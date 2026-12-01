@@ -8,13 +8,13 @@ import {orderContext} from '../src/message-context.ts';
 import {parseEvent} from '../src/market.ts';
 
 async function until(check,timeout=30000) {
-  const start=Date.now();while(Date.now()-start<timeout){const result=check();if(result)return result;await new Promise(resolve=>setTimeout(resolve,100));}
+  const start=Date.now();while(Date.now()-start<timeout){const result=check();if(result)return result;await new Promise(resolve=>setTimeout(resolve,20));}
   throw new Error('Timed out waiting for private demo state');
 }
 test('paid product, separate courier and ride: private orders, chat, tracking and cancellation',{timeout:60000},async()=>{
-  const relay=await startDemoRelay(0);let bots,buyer,row;
+  const relay=await startDemoRelay(0);let bots,buyer,row,clock=Date.now();
   try {
-    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',durationMs:5000,tickMs:100,moneyFactory:async()=>({validatePayment:(token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async(id,token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},close:async()=>{}})});
+    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',durationMs:5000,tickMs:40,clockMs:()=>clock,moneyFactory:async()=>({validatePayment:(token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async(id,token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},close:async()=>{}})});
     for(const listing of bots.listings)assert.equal(parseEvent(listing.event).title,listing.title);
     buyer=createMessaging({getRelays:()=>[relay.url],vault:createVault({backend:{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}})});
     await buyer.createAccount();await until(()=>buyer.state().canSend);
@@ -40,6 +40,7 @@ test('paid product, separate courier and ride: private orders, chat, tracking an
     assert.ok(parcelState.shipment.eta>parcelState.createdAt);
     await buyer.send(rideState.seller,'Is this a real booking?',orderContext(ride.id));
     await until(()=>buyer.state().conversations.some(thread=>thread.messages.some(message=>!message.mine&&message.text.startsWith('Simulated update:')&&message.context?.order_id===ride.id)));
+    clock+=6000;
     await until(()=>[parcel,ride].every(item=>buyer.state().orders.find(order=>order.id===item.id)?.status==='delivered'));
     for(const order of buyer.state().orders.filter(item=>item.id!==product.id)){assert.ok(order.shipment.stops.every(stop=>stop.status==='completed'));assert.equal(order.shipment.location,undefined);}
     const cancelled=await buyer.requestOrder(makeListing(2));await pay(cancelled);

@@ -118,8 +118,11 @@ fn courier_area_indexes_are_not_displayed_as_listing_point_locations() {
 
 #[test]
 fn signed_service_areas_survive_listing_and_closed_revision_roundtrips() {
-    let fixtures: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/service-areas-v1.json")).unwrap();
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/service-areas-v1.json"
+    )))
+    .unwrap();
     let areas: iris_market_core::service_area::ServiceAreas =
         serde_json::from_value(fixtures["cases"][0]["areas"].clone()).unwrap();
     let keys = Keys::generate();

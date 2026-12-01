@@ -160,6 +160,10 @@ test('message projection uses authenticated owner metadata and routes sibling co
   assert.equal(messageProjection(rumor, owner, { senderOwnerPubkey: owner, isSelf: true }, owner).pubkey, peer);
   assert.equal(messageProjection(rumor, device, { senderOwnerPubkey: peer }, owner).pubkey, peer);
   assert.equal(messageProjection({ ...rumor, tags: [['l', 'private-group']] }, peer, {}, owner), null);
+  // Future timestamps beyond clock skew and replayed rumors with mismatched pubkey are rejected.
+  assert.equal(messageProjection({ ...rumor, created_at: Math.floor(Date.now() / 1000) + 1000 }, device, { senderOwnerPubkey: peer }, owner), null);
+  assert.equal(messageProjection({ ...rumor, created_at: 10_000_000_000_000 }, device, { senderOwnerPubkey: peer }, owner), null);
+  assert.equal(messageProjection({ ...rumor, pubkey: owner }, peer, { senderOwnerPubkey: peer, senderDevicePubkey: device }, owner), null);
 });
 
 test('private event validation discards cached signature flags on changed input', () => {
@@ -357,7 +361,7 @@ test('shared chat timer expires both directions; a global local policy applies a
     await a.app.send(peer,'outgoing keep');await p.app.send(ak,'incoming keep');
     await waitFor(()=>texts(a,peer).includes('incoming keep')&&texts(p,ak).includes('outgoing keep'));
   }
-  await new Promise(r=>setTimeout(r,3250));
+  await waitFor(()=>[b,c].every(p=>texts(p,ak).length===1&&texts(p,ak)[0]==='start'),5000);
   await a.app.lock();await a.app.unlock();
   for(const [p,peer] of [[b,bk],[c,ck]]) {
     assert.deepEqual(texts(a,peer).slice(-2).sort(),['incoming keep','outgoing keep']);
@@ -371,7 +375,10 @@ test('shared chat timer expires both directions; a global local policy applies a
     await a.app.send(peer,'outgoing local');await p.app.send(ak,'incoming local');
     await waitFor(()=>texts(a,peer).includes('incoming local')&&texts(p,ak).includes('outgoing local'));
   }
-  await a.app.lock();await new Promise(r=>setTimeout(r,2250));await a.app.unlock();
+  const latestLocal=Math.max(...[bk,ck].flatMap(peer=>a.app.state().conversations.find(x=>x.pubkey===peer)?.messages.map(m=>m.createdAt)??[]));
+  await a.app.lock();
+  await waitFor(()=>Math.floor(Date.now()/1000)>=latestLocal+2,4000);
+  await a.app.unlock();
   assert.deepEqual(a.app.state().retention,{mode:'expire',seconds:2});
   for(const [p,peer] of [[b,bk],[c,ck]]){
     assert.deepEqual(texts(a,peer),[]);
@@ -414,9 +421,12 @@ test('a local keep override does not resend expired ciphertext after reconnect',
   await waitFor(()=>b.app.state().conversations.some(c=>c.messages.some(m=>m.text==='warm up')));
   await b.app.setRetention({mode:'keep'});await a.app.setRetention({mode:'keep'});
   await a.app.setChatTimer(peer,1);await waitFor(()=>b.app.state().chatTimers[owner]?.seconds===1);
-  hold=true;await a.app.send(peer,'expired before delivery');await a.app.lock();
-  await new Promise(r=>setTimeout(r,1250));hold=false;await a.app.unlock();await waitFor(()=>a.app.state().canSend);
-  await a.app.reconnect();await new Promise(r=>setTimeout(r,250));
+  hold=true;await a.app.send(peer,'expired before delivery');
+  const sent=a.app.state().conversations.find(c=>c.pubkey===peer).messages.find(m=>m.text==='expired before delivery');
+  await a.app.lock();
+  await waitFor(()=>Math.floor(Date.now()/1000)>=(sent?.expiresAt??0),3000);
+  hold=false;await a.app.unlock();await waitFor(()=>a.app.state().canSend);
+  await a.app.reconnect();await new Promise(r=>setTimeout(r,100));
   assert.equal(a.app.state().conversations.find(c=>c.pubkey===peer).messages.find(m=>m.text==='expired before delivery')?.delivery,'failed');
   assert.ok(b.app.state().conversations.every(c=>!c.messages.some(m=>m.text==='expired before delivery')));
 });

@@ -20,7 +20,6 @@ use nostr::JsonUtil;
 use nostr_pubsub::InMemoryEventBus;
 use nostr_pubsub_relay::RelayEventBus;
 use serde::Serialize;
-use tokio::time::Instant;
 
 pub const UPDATE_REF: &str = "htree://npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/releases%2Firis-market/latest";
 pub const CURRENT_VERSION: &str = match option_env!("MARKET_RELEASE_VERSION") {
@@ -355,7 +354,7 @@ async fn watch<T, E: Into<anyhow::Error>>(
     limits: Limits,
 ) -> Result<T> {
     tokio::pin!(work);
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut last = (progress.snapshot(), started);
     let mut tick =
         tokio::time::interval((limits.start.min(limits.stall) / 4).min(Duration::from_millis(500)));
@@ -365,7 +364,7 @@ async fn watch<T, E: Into<anyhow::Error>>(
             _ = tick.tick() => {
                 let now = progress.snapshot();
                 if now != last.0 {
-                    last = (now, Instant::now());
+                    last = (now, tokio::time::Instant::now());
                 }
                 let quiet = last.1.elapsed();
                 let stuck = match (last.0.stage, last.0.total) {
@@ -665,7 +664,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_download_that_never_starts_times_out_plainly() {
         let progress = Progress::default();
         progress.start(Stage::Fetching);
@@ -675,7 +674,7 @@ mod tests {
         assert_eq!(error.to_string(), DOWNLOAD_STALLED);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_download_that_stops_midway_times_out_plainly() {
         let progress = Progress::default();
         progress.start(Stage::Fetching);
@@ -686,7 +685,7 @@ mod tests {
             chunk_len: 4,
             downloaded: 4,
         });
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         let error = watch(std::future::pending::<Result<()>>(), &progress, quick())
             .await
             .unwrap_err();
@@ -694,7 +693,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_but_steady_downloads_are_not_cut_off() {
         let progress = Progress::default();
         progress.start(Stage::Fetching);
@@ -719,7 +718,7 @@ mod tests {
         b"bytes"
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn sources_without_a_size_get_the_whole_download_limit() {
         let progress = Progress::default();
         progress.start(Stage::Fetching);

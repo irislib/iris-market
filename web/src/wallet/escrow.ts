@@ -31,7 +31,7 @@ export interface EscrowAction {
   recipient_key?: string;
 }
 const domain = utf8ToBytes('iris-market/escrow/wallet-key/v1');
-const certificate = utf8ToBytes('iris-market/escrow-provider/cashu-2of3-v1\0');
+const certificate = utf8ToBytes('iris-market/escrow-provider/cashu-2of3-v2\0');
 const keyPattern = /^(02|03)[a-f0-9]{64}$/;
 export const validTradeId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 export function escrowRoot(seed: string): string {
@@ -45,13 +45,14 @@ export function escrowSigner(root:string, tradeId:string) {
   prk.fill(0);
   return {key, pubkey: bytesToHex(getPubKeyFromPrivKey(key))};
 }
-export function policy(terms:EscrowTerms) {
+export function policy(terms:EscrowTerms, tradeId:string) {
+  requireEscrow(validTradeId(tradeId), 'Invalid escrow trade.');
   requireEscrow(terms && Number.isSafeInteger(terms.sats) && terms.sats > 0 && terms.sats <= 1e12 && terms.provider, 'Invalid escrow terms.');
   const keys = [terms.buyer_key, terms.seller_key, terms.provider.key];
   requireEscrow(keys.every(key => keyPattern.test(key)) && new Set(keys.map(k=>k.slice(2))).size === 3, 'Escrow needs three distinct spending keys.');
   for (const k of keys) pointFromHex(k);
   requireEscrow(validTradeId(terms.provider.profile) && !keys.some(k => k.slice(2)===terms.provider.profile) &&
-    schnorrVerifyDigest(terms.provider.signature, sha256(concatBytes(certificate,hexToBytes(terms.provider.key))),terms.provider.profile),
+    schnorrVerifyDigest(terms.provider.signature, sha256(concatBytes(certificate,hexToBytes(tradeId),hexToBytes(terms.provider.key))),terms.provider.profile),
     'The provider did not authorize this escrow key.');
   return keys;
 }
@@ -72,13 +73,13 @@ function validateLock(secret:string, [buyer,seller,provider]:string[]) {
   requireEscrow(canonical.every(t=>lock.tags.some(tag=>JSON.stringify(tag)===t)), 'The payment has different spending conditions.');
   return JSON.stringify(lock.tags);
 }
-export async function checkFunding(wallet:Wallet, terms:EscrowTerms, token:string, unspent=true) {
+export async function checkFunding(wallet:Wallet, terms:EscrowTerms, tradeId:string, token:string, unspent=true) {
   requireEscrow(typeof token==='string' && token.length<=32768, 'Invalid or oversized escrow payment.');
   const decoded=wallet.decodeToken(token);
   const proofs=decoded.proofs;
   requireEscrow(decoded.mint===terms.mint && decoded.unit==='sat' && proofs.length>0 && proofs.length<=128 &&
     new Set(proofs.map(p=>p.secret)).size===proofs.length && new Set(proofs.map(p=>p.id)).size<=8, 'This payment does not match the agreed mint or unit.');
-  const keys=policy(terms);
+  const keys=policy(terms, tradeId);
   requireEscrow(new Set(proofs.map(p=>validateLock(p.secret, keys))).size===1, 'All escrow proofs must carry the same lock.');
   await wallet.ensureOperableKeysets(proofs.map(p=>p.id));
   requireEscrow(proofs.every(p=>wallet.getKeyset(p.id).unit==='sat' && wallet.getKeyset(p.id).verify()), 'The mint returned an invalid sat keyset.');

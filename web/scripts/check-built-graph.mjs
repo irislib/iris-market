@@ -13,7 +13,12 @@ import { GRAPH_BOOTSTRAP } from '../src/graph-bootstrap.ts';
 const chunks = new URL('../dist/chunks/', import.meta.url);
 const names = (await readdir(chunks)).filter(name => /^publicGraphSync-.*\.js$/.test(name));
 assert.equal(names.length, 1, 'Build Market before checking its graph chunk');
-const { loadGraphBootstrap, syncGraphLists } = await import(new URL(names[0], chunks));
+const chunk = await import(new URL(names[0], chunks));
+const graphSync = typeof chunk.loadGraphBootstrap === 'function'
+  ? chunk
+  : Object.values(chunk).find(value => value && typeof value === 'object' && typeof value.loadGraphBootstrap === 'function' && typeof value.syncGraphLists === 'function');
+assert(graphSync, 'Built publicGraphSync chunk must export loadGraphBootstrap and syncGraphLists');
+const { loadGraphBootstrap, syncGraphLists } = graphSync;
 const root = GRAPH_BOOTSTRAP.root, author = '1'.repeat(64);
 const graph = new SocialGraph(root);
 graph.addFollower(root, author);

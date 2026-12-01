@@ -223,3 +223,35 @@ test('a request shared before the helper opts in is waiting when they turn match
   await h.receive(a.jobs()[0].rumor,alice,alice)
   assert.equal(h.waiting(),0)
 })
+
+test('alias matches reject non-alias introduce downgrades and withdrawal floods stay scoped per peer',async()=>{
+  const {generateSecretKey,getPublicKey,getEventHash}=await import('nostr-tools')
+  const secret=generateSecretKey(),me=getPublicKey(secret)
+  let saved
+  const vault={get:async()=>structuredClone(saved),put:async(_,v)=>{saved=structuredClone(v)}}
+  const clock={at:1000}
+  const book=createMatchBook(vault,me,me,()=>{},()=>{},()=>clock.at,()=>Uint8Array.from(secret))
+  await book.load()
+  await book.action({op:'enable',enabled:true})
+  await book.action({op:'share',helper,side:'request',summary:'Bike'})
+  const [entry]=Object.keys(book.view().sent)
+  const proposal=crypto.randomUUID(),end=clock.at+7*86400
+  const sendFrom=(from,wire)=>{
+    const ev={kind:14,pubkey:from,created_at:clock.at,content:'Private matching',tags:[['p',me],['iris-market/private-match','1',JSON.stringify(wire)]]}
+    return {...ev,id:getEventHash(ev)}
+  }
+  await book.receive(sendFrom(helper,{op:'suggest',proposal,entry,summary:'Cargo bike',expires_at:end}),helper,helper)
+  await book.action({op:'vote',proposal,accept:true})
+  // Malicious helper sends introduce WITHOUT invite to downgrade alias match to main-profile chat.
+  await book.receive(sendFrom(helper,{op:'introduce',proposal,contact:bob,expires_at:end}),helper,helper)
+  assert.equal(book.view().interests[proposal].contact,null)
+  assert.equal(book.view().interests[proposal].chat,null)
+  // Flood 50 fabricated withdrawals from attacker; honest peer share must still be received.
+  const attacker='9'.repeat(64)
+  for(let i=0;i<50;i++){
+    await book.receive(sendFrom(attacker,{op:'withdraw',entry:crypto.randomUUID(),expires_at:end}),attacker,attacker)
+  }
+  const honestEntry={id:crypto.randomUUID(),side:'offer',summary:'Honest cargo bike',expires_at:end}
+  await book.receive(sendFrom(bob,{op:'share',entry:honestEntry}),bob,bob)
+  assert.equal(book.view().received[honestEntry.id]?.summary,'Honest cargo bike')
+})

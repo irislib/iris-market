@@ -4,7 +4,10 @@ use serde_json::json;
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    Key(String),
+    Key {
+        key: String,
+        trade_id: String,
+    },
     Agreement {
         check: bool,
         dir: String,
@@ -15,7 +18,10 @@ pub enum Command {
 
 pub fn parse(args: &[String]) -> Result<Command> {
     match args {
-        [action, key] if action == "provider-key" => Ok(Command::Key(key.clone())),
+        [action, key, trade_id] if action == "provider-key" => Ok(Command::Key {
+            key: key.clone(),
+            trade_id: trade_id.clone(),
+        }),
         [action, dir, peer, proposal] if matches!(action.as_str(), "request" | "check") => {
             Ok(Command::Agreement {
                 check: action == "check",
@@ -25,7 +31,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
             })
         }
         _ => bail!(
-            "Use escrow provider-key <public-key> or escrow request|check <profile> <peer> <proposal-id>"
+            "Use escrow provider-key <public-key> <trade-id> or escrow request|check <profile> <peer> <proposal-id>"
         ),
     }
 }
@@ -34,7 +40,7 @@ pub fn run(command: Command) -> Result<()> {
     let secret = std::env::var("IRIS_MARKET_SECRET_KEY")
         .context("Set IRIS_MARKET_SECRET_KEY using secure credential storage")?;
     let value = match command {
-        Command::Key(key) => json!(authorize_provider_key(&secret, &key)?),
+        Command::Key { key, trade_id } => json!(authorize_provider_key(&secret, &key, &trade_id)?),
         Command::Agreement {
             check,
             dir,
@@ -48,8 +54,8 @@ pub fn run(command: Command) -> Result<()> {
                     .context("Read one Cashu token from stdin")?;
                 json!(app.check_escrow_funding(&peer, id, &token)?)
             } else {
-                let terms = app.escrow_terms(&peer, id)?;
-                json!({"payment_request": terms.payment_request(id)?.to_string()})
+                let agreed = app.escrow_proposal(&peer, id)?;
+                json!({"payment_request": agreed.terms.payment_request(id, agreed.trade_id.to_bytes())?.to_string()})
             };
             app.shutdown();
             result

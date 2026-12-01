@@ -556,7 +556,7 @@ impl Market {
                 && url.origin().ascii_serialization() == relay,
             "Select one loopback test relay"
         );
-        std::fs::create_dir_all(data_dir)?;
+        store::protect_dir(data_dir)?;
         let store = store::Store::open(&data_dir.join("market.sqlite"))?;
         let mut settings = store.settings()?;
         settings.relays = vec![relay.into()];
@@ -573,7 +573,7 @@ impl Market {
         if path.exists() {
             return Ok(false);
         }
-        std::fs::create_dir_all(data_dir)?;
+        store::protect_dir(data_dir)?;
         let store = store::Store::open(&path)?;
         let mut settings = store.settings()?;
         settings.relays = relays.to_vec();
@@ -584,7 +584,7 @@ impl Market {
     /// Persist the signed first roster and outbox before opening any network task.
     pub fn open_fresh(data_dir: &Path, secret: &str) -> Result<Self> {
         let keys = Keys::new(SecretKey::parse(secret).context("Invalid profile secret")?);
-        std::fs::create_dir_all(data_dir)?;
+        store::protect_dir(data_dir)?;
         let mut store = store::Store::open(&data_dir.join("market.sqlite"))?;
         let authorization = if let Some(event) = store.initial_authorization()? {
             event.verify()?;
@@ -646,7 +646,7 @@ impl Market {
         authorization: Option<nostr::Event>,
         demo: bool,
     ) -> Result<Self> {
-        std::fs::create_dir_all(data_dir)?;
+        store::protect_dir(data_dir)?;
         if owner_keys
             .as_ref()
             .is_some_and(|keys| keys.public_key() != owner)
@@ -875,14 +875,16 @@ impl Market {
             .context("Sign in to review private trades")?;
         Ok(serde_json::to_string(&m.trade_steps(true))?)
     }
-    pub fn escrow_provider(&self, key: &str) -> Result<String> {
+    pub fn escrow_provider(&self, key: &str, trade_id: &str) -> Result<String> {
         let s = self.state.lock().unwrap();
         let keys = s
             .owner_keys
             .as_ref()
             .context("Your profile signer is needed to offer escrow")?;
+        let trade = escrow::parse_trade_id(trade_id)?;
         Ok(serde_json::to_string(&escrow::Provider::authorize(
             keys,
+            trade,
             key.parse()?,
         ))?)
     }
@@ -1572,12 +1574,16 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }
-            Command::ProposeEscrow { listing_id, terms } => {
+            Command::ProposeEscrow {
+                listing_id,
+                trade_id,
+                terms,
+            } => {
                 let event = s.store.event(&listing_id)?;
                 s.messaging
                     .as_mut()
                     .context("Private messaging unavailable")?
-                    .propose_escrow(&event, terms)
+                    .propose_escrow(&event, trade_id, terms)
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }

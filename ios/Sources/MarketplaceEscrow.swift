@@ -221,7 +221,9 @@ private struct EscrowWeb {
                 let rows=try parse(raw) as? [[String:Any]] ?? []
                 return rows.filter {($0["step"] as? [String:Any])?["trade_id"] as? String == trade}
             case "listing": return try parse(await store.escrowRead("listing",value:args["id"] as? String ?? "",owner:owner,refresh:args["latest"] as? Bool == true))
-            case "certificate": return try parse(await store.escrowRead("certificate",value:args["key"] as? String ?? "",owner:owner))
+            case "certificate":
+                guard let trade, id == trade, let key = args["key"] as? String else { throw CancellationError() }
+                return try parse(await store.escrowRead("certificate", value: key, owner: owner, tradeId: trade))
             case "send":
                 guard let step=args["step"] as? [String:Any],let next=step["trade_id"] as? String,let peers=args["peers"] as? [String],let operation=args["operation_id"] as? String else {throw CancellationError()}
                 if trade == nil {guard step["action"] as? String=="invite",let deal=step["deal"] as? [String:Any],deal["listing_id"] as? String==listing,deal["taker"] as? String==owner else {throw CancellationError()}}

@@ -55,9 +55,15 @@ impl Messaging {
         }
         Ok(())
     }
-    pub fn propose_escrow(&mut self, event: &Event, terms: Terms) -> MessagingResult<()> {
+    pub fn propose_escrow(
+        &mut self,
+        event: &Event,
+        trade_id: EventId,
+        terms: Terms,
+    ) -> MessagingResult<()> {
         self.require_unused_trade_keys(&terms, None)?;
-        let p = Proposal::for_event(event, terms, self.owner, now()).map_err(|e| e.to_string())?;
+        let p = Proposal::for_event(event, trade_id, terms, self.owner, now())
+            .map_err(|e| e.to_string())?;
         self.send_private(
             &event.pubkey.to_hex(),
             "Escrow terms proposed.",
@@ -81,7 +87,7 @@ impl Messaging {
         }
         self.require_unused_trade_keys(&p.terms, Some(id))?;
         let taker = PublicKey::from_hex(peer).map_err(|_| "Invalid counterparty")?;
-        let expected = Proposal::for_event(current, p.terms.clone(), taker, now())
+        let expected = Proposal::for_event(current, p.trade_id, p.terms.clone(), taker, now())
             .map_err(|e| e.to_string())?;
         if p != &expected {
             return Err("Escrow proposal no longer matches this listing".into());

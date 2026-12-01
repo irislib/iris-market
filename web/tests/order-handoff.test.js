@@ -7,7 +7,7 @@ import {createRecipientKey,verifyHandoff} from '../src/order-handoff.ts';
 import {createVault} from '../src/messaging/vault.ts';
 
 const vector=JSON.parse(await readFile(new URL('../../shared/handoff-vector.json',import.meta.url)));
-const keys=secret=>({deviceSecret:()=>secret,accountSigner:()=>undefined});
+const keys=secret=>({deviceSecret:()=>Uint8Array.from(secret),accountSigner:()=>undefined});
 test('shared native vector derives the same per-order key and checks only a canonical, fresh signature',()=>{
   assert.deepEqual(createRecipientKey(keys(new Uint8Array(32).fill(7)),vector.id),{id:vector.id,key:vector.key});
   const expected={...vector,action:'scan'};
@@ -22,7 +22,7 @@ test('shared native vector derives the same per-order key and checks only a cano
 const time=1700000000;
 function actor(){
   const secret=generateSecretKey(),device=generateSecretKey(),owner=getPublicKey(secret);
-  const identity={deviceSecret:()=>device,accountSigner:()=>draft=>finalizeEvent(draft,secret)};
+  const identity={deviceSecret:()=>Uint8Array.from(device),accountSigner:()=>draft=>finalizeEvent(draft,secret)};
   return {owner,identity};
 }
 async function open(person,vault){

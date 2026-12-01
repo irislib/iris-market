@@ -1954,25 +1954,7 @@ impl Messaging {
             || chat_setting
             || matches!(inner.kind.as_u16(), 7 | 15)
         {
-            let device = message.sender_device.unwrap_or(message.sender);
-            if device != message.sender
-                && !self
-                    .engine
-                    .owner_device_binding_is_verified(message.sender, device)
-            {
-                return Err(
-                    "Private control device is not bound to its authenticated owner".into(),
-                );
-            }
-            if let Some(heads) = self.state.authorization_heads.get(&message.sender.to_hex()) {
-                let mut signed = VerifiedAppKeysIndex::default();
-                if heads.len() != 1
-                    || signed.ingest(heads[0].clone(), now()).is_err()
-                    || signed.membership(message.sender, device) != DeviceMembership::Authorized
-                {
-                    return Err("Private control device is not authorized".into());
-                }
-            }
+            let device = self.verify_sender_device(message.sender, message.sender_device)?;
             if chat_setting {
                 let target = inner.tags.public_keys().next().copied();
                 if inner
@@ -2072,7 +2054,7 @@ impl Messaging {
             context = None;
         }
         let order_id = if crate::orders::is_order_message(&inner) {
-            let sender_device = message.sender_device.unwrap_or(message.sender);
+            let sender_device = self.verify_sender_device(message.sender, message.sender_device)?;
             let Some((order_id, location)) = self.state.orders.receive(
                 &inner,
                 &message.sender.to_hex(),
@@ -2095,6 +2077,9 @@ impl Messaging {
         };
         let created_at_ms = message_millis(&inner);
         let escrow = crate::escrow::AgreementMessage::from_rumor(&inner);
+        if escrow.is_some() {
+            let _ = self.verify_sender_device(message.sender, message.sender_device)?;
+        }
         let expires_at = inner.tags.expiration().map(|t| t.as_secs());
         if !self
             .retention()
@@ -2122,6 +2107,27 @@ impl Messaging {
         // Optional notification caching must never roll back a valid private message.
         let _ = self.cache_notification(message.event_id.as_deref(), &peer.to_hex(), &stored);
         Ok(())
+    }
+
+    fn verify_sender_device(
+        &self,
+        sender: PublicKey,
+        sender_device: Option<PublicKey>,
+    ) -> MessagingResult<PublicKey> {
+        let device = sender_device.unwrap_or(sender);
+        if device != sender && !self.engine.owner_device_binding_is_verified(sender, device) {
+            return Err("Private control device is not bound to its authenticated owner".into());
+        }
+        if let Some(heads) = self.state.authorization_heads.get(&sender.to_hex()) {
+            let mut signed = VerifiedAppKeysIndex::default();
+            if heads.len() != 1
+                || signed.ingest(heads[0].clone(), now()).is_err()
+                || signed.membership(sender, device) != DeviceMembership::Authorized
+            {
+                return Err("Private control device is not authorized".into());
+            }
+        }
+        Ok(device)
     }
 
     fn transaction<T>(
@@ -2251,11 +2257,17 @@ impl EncryptedStore {
             .map_err(|_| "Unable to open private message storage lock")?;
         crate::public_cache::lock_exclusive_briefly(&lock)
             .map_err(|_| "This profile is already open in another process")?;
-        let conn = Connection::open(directory.join("messages.sqlite3"))
-            .map_err(|_| "Unable to open private message storage")?;
+        let db_path = directory.join("messages.sqlite3");
+        let conn =
+            Connection::open(&db_path).map_err(|_| "Unable to open private message storage")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
+        }
         conn.busy_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| "Unable to configure private message storage")?;
-        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS sealed_state (key TEXT PRIMARY KEY, value BLOB NOT NULL);").map_err(|_| "Unable to initialise private message storage")?;
+        conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS sealed_state (key TEXT PRIMARY KEY, value BLOB NOT NULL);").map_err(|_| "Unable to initialise private message storage")?;
         let hkdf = Hkdf::<Sha256>::new(
             Some(b"iris-market-private-store-v1"),
             &keys.secret_key().to_secret_bytes(),

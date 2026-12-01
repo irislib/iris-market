@@ -55,15 +55,15 @@ export function imageUrl(source: string, { width, height, square = false, static
   let remote, proxy;
   try {
     remote = new URL(original.startsWith('//') ? `https:${original}` : original);
-    if (!['http:', 'https:'].includes(remote.protocol) || remote.username || remote.password) return null;
-    if (!still && globalThis.location?.origin === remote.origin) return original;
+    if (remote.protocol !== 'https:' || remote.username || remote.password) return null;
+    if (!still && !width && !height && globalThis.location?.origin === remote.origin) return original;
     config = normalizeSettings(config);
     if (!config.useProxy) return still ? null : remote.href;
     proxy = new URL(config.url);
     const prefix = proxy.pathname.replace(/\/+$/, '');
-    // A listing can supply an animated URL already hosted by this proxy. Its
-    // path/options are untrusted, so static requests always get our outer PNG.
-    if (!still && remote.origin === proxy.origin && (remote.pathname === prefix || remote.pathname.startsWith(prefix + '/'))) return original;
+    // A listing can supply an animated or oversized URL already hosted by this proxy.
+    // Its path/options are untrusted, so static or sized requests always get our outer options.
+    if (!still && !width && !height && remote.origin === proxy.origin && (remote.pathname === prefix || remote.pathname.startsWith(prefix + '/'))) return original;
     const dimensions = [width || height, height || width];
     if (dimensions.some(value => value !== undefined && (!Number.isInteger(value) || value < 1 || value > 8192))) return null;
     const resize = dimensions[0] ? `rs:${square ? 'fill' : 'fit'}:${dimensions[0]}:${dimensions[1]}/` : '';

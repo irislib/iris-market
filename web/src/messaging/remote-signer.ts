@@ -37,10 +37,12 @@ function signerPermissions(values) {
   if (!Array.isArray(values) || !values.length || values.length > supported.size || values.some(value => !supported.has(value))) throw new Error("Unsupported signer permissions.");
   return [...new Set(values)];
 }
-function signerRelayUrls(values:string[]):string[] {
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+function signerRelayUrls(values:string[], { allowLoopbackWs = true }: { allowLoopbackWs?: boolean } = {}):string[] {
   const urls = [...new Set(values.map((value) => {
     const url = new URL(value);
-    if (!["wss:", "ws:"].includes(url.protocol) || url.username || url.password || url.hash) {
+    const localWs = allowLoopbackWs && url.protocol === "ws:" && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+    if ((url.protocol !== "wss:" && !localWs) || url.username || url.password || url.search || url.hash) {
       throw new Error("Invalid signer message server.");
     }
     return url.toString();
@@ -145,7 +147,8 @@ class RemoteSigner {
         throw new Error("Invalid signer message servers.");
       }
       if (!Array.isArray(urls) || !urls.every((url) => typeof url === "string")) throw new Error("Invalid signer message servers.");
-      await this.listen(signerRelayUrls(urls));
+      const allowLoopbackWs = this.relays.some((relay) => relay.startsWith("ws://"));
+      await this.listen(signerRelayUrls(urls, { allowLoopbackWs }));
     }
     const owner = await this.request("get_public_key", []);
     if (!HEX_KEY.test(owner)) throw new Error("Invalid user ID from signer.");
@@ -247,7 +250,7 @@ class RemoteSigner {
       this.remember(event.id);
       if (response.result === "auth_url") {
         const url = new URL(String(response.error));
-        if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid signer approval link.");
+        if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid signer approval link.");
         this.options.onAuthUrl?.(url.toString());
         return;
       }

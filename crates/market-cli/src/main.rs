@@ -23,6 +23,183 @@ fn tools() -> Value {
      {"name":"market_archive_order","description":"Archive or restore an order locally. Does not cancel it or notify anyone.","inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"archived":{"type":"boolean"}},"required":["order_id","archived"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}
     ])
 }
+fn validate_mcp_call(
+    name: &str,
+    raw_args: Option<&Value>,
+) -> std::result::Result<(&'static str, Value), (i64, String)> {
+    let invalid = |msg: &str| (-32602, msg.to_string());
+    let empty = serde_json::Map::new();
+    let args = match raw_args {
+        None | Some(Value::Null) => &empty,
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err(invalid("Tool arguments must be a JSON object")),
+    };
+    let only_keys = |map: &serde_json::Map<String, Value>, allowed: &[&str]| {
+        if map.keys().any(|key| !allowed.contains(&key.as_str())) {
+            Err(invalid("Unexpected argument for tool"))
+        } else {
+            Ok(())
+        }
+    };
+    fn req_str<'a>(
+        map: &'a serde_json::Map<String, Value>,
+        key: &str,
+    ) -> std::result::Result<&'a str, (i64, String)> {
+        map.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| (-32602, format!("Missing or invalid '{key}'")))
+    }
+    match name {
+        "market_search" => {
+            only_keys(args, &["query", "side"])?;
+            let query = match args.get("query") {
+                None => "",
+                Some(v) => v.as_str().ok_or_else(|| invalid("Invalid 'query'"))?,
+            };
+            let side = match args.get("side") {
+                None => "all",
+                Some(v) => v
+                    .as_str()
+                    .filter(|s| matches!(*s, "all" | "offer" | "request"))
+                    .ok_or_else(|| invalid("Invalid 'side'"))?,
+            };
+            Ok((
+                "set_filter",
+                json!({"type": "set_filter", "query": query, "side": side}),
+            ))
+        }
+        "market_publish" => {
+            only_keys(args, &["draft"])?;
+            let draft = args
+                .get("draft")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid("Missing or invalid 'draft'"))?;
+            only_keys(
+                draft,
+                &[
+                    "title",
+                    "description",
+                    "side",
+                    "price",
+                    "currency",
+                    "location",
+                    "category",
+                    "image_url",
+                    "escrow",
+                    "expires_at",
+                ],
+            )?;
+            let _ = req_str(draft, "title")?;
+            let _ = req_str(draft, "description")?;
+            let side = req_str(draft, "side")?;
+            if !matches!(side, "offer" | "request") {
+                return Err(invalid("Invalid draft 'side'"));
+            }
+            if let Some(escrow) = draft.get("escrow") {
+                let obj = escrow
+                    .as_object()
+                    .ok_or_else(|| invalid("Invalid draft 'escrow'"))?;
+                match obj.get("trade").and_then(Value::as_str) {
+                    Some("goods") => only_keys(obj, &["trade"])?,
+                    Some("bitcoin_fiat") => only_keys(obj, &["trade", "sats", "method"])?,
+                    _ => return Err(invalid("Invalid draft 'escrow'")),
+                }
+            }
+            Ok((
+                "publish",
+                json!({"type": "publish", "draft": Value::Object(draft.clone())}),
+            ))
+        }
+        "market_save" => {
+            only_keys(args, &["id"])?;
+            let id = req_str(args, "id")?;
+            Ok(("save", json!({"type": "save", "id": id})))
+        }
+        "market_contact" => {
+            only_keys(args, &["author", "listing_id"])?;
+            let author = req_str(args, "author")?;
+            let listing_id = req_str(args, "listing_id")?;
+            Ok((
+                "contact",
+                json!({"type": "contact", "author": author, "listing_id": listing_id}),
+            ))
+        }
+        "market_send_message" => {
+            only_keys(args, &["peer_id", "text"])?;
+            let peer_id = req_str(args, "peer_id")?;
+            let text = req_str(args, "text")?;
+            Ok((
+                "send_message",
+                json!({"type": "send_message", "peer_id": peer_id, "text": text}),
+            ))
+        }
+        "market_orders" => {
+            only_keys(args, &[])?;
+            Ok(("orders", json!({"type": "orders"})))
+        }
+        "market_request_order" => {
+            only_keys(args, &["listing_id", "quantity", "note"])?;
+            let listing_id = req_str(args, "listing_id")?;
+            let quantity = match args.get("quantity") {
+                None => 1,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=999).contains(n))
+                    .ok_or_else(|| invalid("Choose a quantity between 1 and 999"))?,
+            };
+            let note = match args.get("note") {
+                None => "",
+                Some(v) => v
+                    .as_str()
+                    .filter(|s| s.chars().count() <= 2000)
+                    .ok_or_else(|| invalid("Invalid order 'note'"))?,
+            };
+            Ok((
+                "request_order",
+                json!({"type": "request_order", "listing_id": listing_id, "quantity": quantity, "note": note}),
+            ))
+        }
+        "market_update_order" => {
+            only_keys(args, &["order_id", "patch"])?;
+            let order_id = req_str(args, "order_id")?;
+            let patch = args
+                .get("patch")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid("Missing or invalid 'patch'"))?;
+            let valid_patch = (patch.len() == 1
+                && (patch.contains_key("status")
+                    || patch.contains_key("shipment")
+                    || patch.get("location").is_some_and(Value::is_null)))
+                || (patch.len() == 2
+                    && patch.contains_key("stopId")
+                    && patch.contains_key("status"));
+            if !valid_patch {
+                return Err(invalid(
+                    "Use a status, shipment, stopId/status, or location:null order patch",
+                ));
+            }
+            Ok((
+                "update_order",
+                json!({"type": "update_order", "order_id": order_id, "patch": Value::Object(patch.clone())}),
+            ))
+        }
+        "market_archive_order" => {
+            only_keys(args, &["order_id", "archived"])?;
+            let order_id = req_str(args, "order_id")?;
+            let archived = args
+                .get("archived")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("Missing or invalid 'archived'"))?;
+            Ok((
+                "archive_order",
+                json!({"type": "archive_order", "order_id": order_id, "archived": archived}),
+            ))
+        }
+        _ => Err(invalid("Unknown tool")),
+    }
+}
+
 fn mcp(app: &iris_market_core::Market, request: Value) -> Option<Value> {
     let id = request.get("id")?.clone();
     let response = match request["method"].as_str().unwrap_or("") {
@@ -32,75 +209,56 @@ fn mcp(app: &iris_market_core::Market, request: Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools":tools()})),
         "tools/call" => {
-            let mut args = request["params"]["arguments"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            let action = match request["params"]["name"].as_str() {
-                Some("market_search") => "set_filter",
-                Some("market_publish") => "publish",
-                Some("market_save") => "save",
-                Some("market_contact") => "contact",
-                Some("market_send_message") => "send_message",
-                Some("market_orders") => "orders",
-                Some("market_request_order") => "request_order",
-                Some("market_update_order") => "update_order",
-                Some("market_archive_order") => "archive_order",
-                _ => "",
-            };
-            if action.is_empty() {
-                Err((-32602, "Unknown tool".to_string()))
-            } else {
-                args.insert("type".into(), action.into());
-                if action == "set_filter" {
-                    args.entry("query").or_insert(json!(""));
-                    args.entry("side").or_insert(json!("all"));
-                }
-                let before = if action == "request_order" {
-                    snapshot(app).unwrap_or_default()
-                } else {
-                    Value::Null
-                };
-                let response = if action == "orders" {
-                    app.snapshot()
-                } else {
-                    app.command(&Value::Object(args.clone()).to_string())
-                };
-                match response {
-                    Ok(state) => {
-                        // Search never exposes private inbox history to a listing-discovery tool.
-                        let text = if action == "set_filter" {
-                            let s: Value = serde_json::from_str(&state).unwrap_or_default();
-                            json!({"listings":s["listings"],"status":s["status"]}).to_string()
-                        } else if action == "orders" {
-                            let s: Value = serde_json::from_str(&state).unwrap_or_default();
-                            order_results(&s).to_string()
-                        } else if action == "request_order" {
-                            let s: Value = serde_json::from_str(&state).unwrap_or_default();
-                            selected_order_result(
-                                &s,
-                                new_order(
-                                    &before,
+            let tool_name = request["params"]["name"].as_str().unwrap_or("");
+            match validate_mcp_call(tool_name, request["params"].get("arguments")) {
+                Err(err) => Err(err),
+                Ok((action, command)) => {
+                    let before = if action == "request_order" {
+                        snapshot(app).unwrap_or_default()
+                    } else {
+                        Value::Null
+                    };
+                    let response = if action == "orders" {
+                        app.snapshot()
+                    } else {
+                        app.command(&command.to_string())
+                    };
+                    match response {
+                        Ok(state) => {
+                            // Search never exposes private inbox history to a listing-discovery tool.
+                            let text = if action == "set_filter" {
+                                let s: Value = serde_json::from_str(&state).unwrap_or_default();
+                                json!({"listings":s["listings"],"status":s["status"]}).to_string()
+                            } else if action == "orders" {
+                                let s: Value = serde_json::from_str(&state).unwrap_or_default();
+                                order_results(&s).to_string()
+                            } else if action == "request_order" {
+                                let s: Value = serde_json::from_str(&state).unwrap_or_default();
+                                selected_order_result(
                                     &s,
-                                    args["listing_id"].as_str().unwrap_or_default(),
-                                ),
-                            )
-                            .to_string()
-                        } else if matches!(action, "update_order" | "archive_order") {
-                            let s: Value = serde_json::from_str(&state).unwrap_or_default();
-                            selected_order_result(
-                                &s,
-                                order(&s, args["order_id"].as_str().unwrap_or_default()),
-                            )
-                            .to_string()
-                        } else {
-                            let s: Value = serde_json::from_str(&state).unwrap_or_default();
-                            json!({"status":s["status"],"error":s["error"]}).to_string()
-                        };
-                        Ok(json!({"content":[{"type":"text","text":text}],"isError":false}))
-                    }
-                    Err(e) => {
-                        Ok(json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}))
+                                    new_order(
+                                        &before,
+                                        &s,
+                                        command["listing_id"].as_str().unwrap_or_default(),
+                                    ),
+                                )
+                                .to_string()
+                            } else if matches!(action, "update_order" | "archive_order") {
+                                let s: Value = serde_json::from_str(&state).unwrap_or_default();
+                                selected_order_result(
+                                    &s,
+                                    order(&s, command["order_id"].as_str().unwrap_or_default()),
+                                )
+                                .to_string()
+                            } else {
+                                let s: Value = serde_json::from_str(&state).unwrap_or_default();
+                                json!({"status":s["status"],"error":s["error"]}).to_string()
+                            };
+                            Ok(json!({"content":[{"type":"text","text":text}],"isError":false}))
+                        }
+                        Err(e) => Ok(
+                            json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}),
+                        ),
                     }
                 }
             }
@@ -809,5 +967,86 @@ mod tests {
                 .unwrap()["annotations"]["readOnlyHint"],
             true
         );
+    }
+    #[test]
+    fn mcp_enforces_declared_tool_schemas_and_patch_allowlists() {
+        // Allowed valid calls pass.
+        assert!(
+            validate_mcp_call(
+                "market_search",
+                Some(&json!({"query": "bike", "side": "offer"}))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mcp_call(
+                "market_contact",
+                Some(&json!({"author": "abc", "listing_id": "abc:bike"}))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mcp_call(
+                "market_update_order",
+                Some(&json!({"order_id": "o1", "patch": {"status": "accepted"}}))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mcp_call(
+                "market_update_order",
+                Some(&json!({"order_id": "o1", "patch": {"location": null}}))
+            )
+            .is_ok()
+        );
+        // Undeclared / dangerous arguments are rejected with -32602.
+        for (tool, args) in [
+            (
+                "market_update_order",
+                json!({"order_id": "o1", "patch": {"payment": {"mint": "https://evil.test", "amount": "1", "unit": "sat", "status": "received"}}}),
+            ),
+            (
+                "market_update_order",
+                json!({"order_id": "o1", "patch": {"pickupAuthorization": {"courierPubkey": "a", "reference": "r"}}}),
+            ),
+            (
+                "market_update_order",
+                json!({"order_id": "o1", "patch": {"location": {"stopId": "s", "coordinates": [0, 0]}}}),
+            ),
+            ("market_contact", json!({"author": "abc"})),
+            (
+                "market_contact",
+                json!({"author": "abc", "listing_id": "   "}),
+            ),
+            (
+                "market_search",
+                json!({"query": "bike", "show_all_results": true}),
+            ),
+            (
+                "market_search",
+                json!({"query": "bike", "network_only": false}),
+            ),
+            ("market_search", json!({"query": "bike", "ai_search": true})),
+            (
+                "market_request_order",
+                json!({"listing_id": "abc:bike", "consume_basket": true}),
+            ),
+            (
+                "market_request_order",
+                json!({"listing_id": "abc:bike", "escrow_provider": "evil"}),
+            ),
+            (
+                "market_send_message",
+                json!({"peer_id": "abc", "text": "hi", "context": {"order_id": "o1"}}),
+            ),
+            (
+                "market_publish",
+                json!({"draft": {"title": "Bike", "description": "Good", "side": "offer", "tags": ["spam"]}}),
+            ),
+            ("market_orders", json!({"extra": true})),
+        ] {
+            let err = validate_mcp_call(tool, Some(&args)).unwrap_err();
+            assert_eq!(err.0, -32602, "expected -32602 for {tool} with {args}");
+        }
     }
 }

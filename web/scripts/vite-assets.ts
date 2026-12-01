@@ -1,9 +1,9 @@
 import { build } from 'esbuild';
 import type { Plugin } from 'vite';
-import { writeFile, readFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { GRAPH_BOOTSTRAP } from '../src/graph-bootstrap.ts';
 import { CPU_RUNTIME, RUNTIME } from '../src/feed-filter/runtime.ts';
 import { previewHandler, unregisterWorker } from './serve.mjs';
@@ -76,18 +76,35 @@ async function checkAssetSizes(folder: string) {
 }
 
 function assetHeaders(downloads: boolean, routeScript?: string, dev = false) {
+  if (downloads) {
+    return {
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self';${dev ? " connect-src 'self' ws://127.0.0.1:* ws://localhost:*;" : ''} object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    };
+  }
   const routeHash = routeScript ? ` 'sha256-${createHash('sha256').update(routeScript).digest('base64')}'` : '';
   // NIP-11 capability checks use HTTPS on the configured default relay hosts.
-  const relayOrigins = downloads ? [] : DEFAULT_RELAYS.map(relay => new URL(relay.replace(/^wss:/, 'https:')).origin);
+  const relayOrigins = DEFAULT_RELAYS.map(relay => new URL(relay.replace(/^wss:/, 'https:')).origin);
   if (dev) {
     relayOrigins.push('ws://127.0.0.1:*', 'ws://localhost:*');
     if (process.env.MARKET_TEST_RELAY === '1') relayOrigins.push('http://127.0.0.1:4785');
   }
   return {
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
-    'Permissions-Policy': `camera=${downloads ? '()' : '(self)'}, microphone=(), geolocation=${downloads ? '()' : '(self)'}`,
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:;${downloads ? '' : " media-src 'self' blob:;"} style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; object-src 'none'; base-uri ${downloads ? "'none'" : "'self'"}; frame-ancestors 'none'; form-action 'self'`,
+    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self)',
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+  };
+}
+
+function nativeMapHeaders(dev = false) {
+  return {
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': `default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' https://cdn.iris.to${dev ? ' ws://127.0.0.1:* ws://localhost:*' : ''}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
   };
 }
 
@@ -102,8 +119,15 @@ async function classicScript(entry: string) {
 async function compressedRuntime(runtime: typeof RUNTIME | typeof CPU_RUNTIME) {
   const bytes = await readFile(resolve(runtimeFolder, runtime.wasm.replace(/\.gz$/, '')));
   if (bytes.length !== runtime.byteLength || hash(bytes) !== runtime.sha256) throw new Error('The installed ONNX runtime does not match the pinned payload.');
+  const cacheDir = resolve(root, 'node_modules/.vite');
+  const cacheFile = resolve(cacheDir, `ort-wasm-${runtime.sha256}.gz`);
+  try {
+    const cached = await readFile(cacheFile);
+    if (cached.length >= 10 && cached.readUInt32LE(4) === 0 && cached.length <= runtime.maxCompressedBytes && hash(gunzipSync(cached)) === runtime.sha256) return cached;
+  } catch { /* Cache miss: compress deterministically below. */ }
   const compressed = gzipSync(bytes, { level: 9 });
   if (compressed.readUInt32LE(4) !== 0 || compressed.length > runtime.maxCompressedBytes) throw new Error('Unexpected gzip runtime size or metadata.');
+  await mkdir(cacheDir, { recursive: true }).then(() => writeFile(cacheFile, compressed)).catch(() => {});
   return compressed;
 }
 
@@ -176,11 +200,18 @@ export function marketAssets(downloads: boolean): Plugin {
       });
     },
     async writeBundle({ dir }, bundle) {
-      for (const [name, get] of assets) await writeFile(resolve(dir, name), await get());
+      await Promise.all([...assets].map(async ([name, get]) => writeFile(resolve(dir, name), await get())));
       const moduleIds = this.getModuleIds();
       await writeNotices(dir, moduleIds, !downloads);
       const headers = Object.entries(assetHeaders(downloads, routeScript)).map(([key, value]) => `  ${key}: ${value}`);
-      await writeFile(resolve(dir, '_headers'), ['/*', ...headers, ''].join('\n'));
+      const blocks = ['/*', ...headers, ''];
+      if (!downloads) {
+        const mapLines = Object.entries(nativeMapHeaders()).map(([key, value]) => `  ${key}: ${value}`);
+        for (const path of ['/native-map', '/native-map.html']) {
+          blocks.push(path, '  ! Permissions-Policy', '  ! Content-Security-Policy', ...mapLines, '');
+        }
+      }
+      await writeFile(resolve(dir, '_headers'), blocks.join('\n'));
       await writeFile(resolve(dir, 'robots.txt'), 'User-agent: *\nAllow: /\n');
       if (downloads) {
         const html = await readFile(resolve(dir, 'index.html'), 'utf8');

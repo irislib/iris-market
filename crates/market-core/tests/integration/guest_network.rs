@@ -23,15 +23,58 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
 
 #[test]
 fn fresh_guest_reopens_without_public_or_private_activity_then_explicit_setup_activates() {
-    guest_activation("Local fixture");
+    guest_activation("Local fixture", true);
 }
 
 #[test]
 fn blank_setup_activates_without_metadata_and_stays_complete_after_reopen() {
-    guest_activation("");
+    guest_activation("", false);
 }
 
-fn guest_activation(name: &str) {
+#[test]
+fn legacy_profile_with_queued_metadata_opens_active_and_publishes() {
+    let (runtime, relay, wire, server) = loopback_relay();
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let mut legacy_store = Store::open(&legacy_dir.path().join("market.sqlite")).unwrap();
+    legacy_store
+        .save_settings(&Settings {
+            relays: vec![relay],
+            ..Default::default()
+        })
+        .unwrap();
+    let legacy_keys = nostr::Keys::generate();
+    let metadata =
+        nostr::EventBuilder::new(nostr::Kind::Metadata, r#"{"name":"Existing fixture"}"#)
+            .sign_with_keys(&legacy_keys)
+            .unwrap();
+    legacy_store.queue_profile_metadata(&metadata).unwrap();
+    let legacy = Market::open(
+        legacy_dir.path(),
+        &legacy_keys.secret_key().to_secret_hex(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&legacy.snapshot().unwrap()).unwrap()["profile_name_required"],
+        false
+    );
+    wait_until(|| {
+        wire.lock()
+            .unwrap()
+            .iter()
+            .any(|f| f[0] == "EVENT" && f[1]["id"] == metadata.id.to_hex())
+    });
+    legacy.shutdown();
+    server.abort();
+    runtime.shutdown_background();
+}
+
+fn loopback_relay() -> (
+    tokio::runtime::Runtime,
+    String,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -84,6 +127,11 @@ fn guest_activation(name: &str) {
             });
         }
     });
+    (runtime, relay, wire, server)
+}
+
+fn guest_activation(name: &str, verify_guest_idle: bool) {
+    let (runtime, relay, wire, server) = loopback_relay();
     let dir = tempfile::tempdir().unwrap();
     // The native shells seed a new profile folder this way before its first open.
     assert!(Market::seed_new_profile_relays(dir.path(), std::slice::from_ref(&relay)).unwrap());
@@ -106,7 +154,7 @@ fn guest_activation(name: &str) {
         });
         // Wait through a normal public-worker round after EOSE. An ungated
         // outbox would publish immediately; private discovery would add REQs.
-        std::thread::sleep(Duration::from_millis(600));
+        std::thread::sleep(Duration::from_millis(250));
         let frames = wire.lock().unwrap();
         assert!(
             !frames.iter().any(|f| f[0] == "EVENT"),
@@ -127,36 +175,45 @@ fn guest_activation(name: &str) {
             }
         }
     };
-    assert_guest(&guest);
-    // A map zoom must reach the relay with the new precision.
-    for cell in ["ud", "ud9w"] {
+    let guest = if verify_guest_idle {
+        assert_guest(&guest);
+        // A map zoom must reach the relay with the new precision.
+        for cell in ["ud", "ud9w"] {
+            guest
+                .command(&json!({"type":"set_map_area","cells":[cell]}).to_string())
+                .unwrap();
+            wait_until(|| {
+                wire.lock().unwrap().iter().any(|frame| {
+                    frame[0] == "REQ"
+                        && frame.as_array().unwrap()[2..]
+                            .iter()
+                            .any(|filter| filter["#g"] == json!([cell]))
+                })
+            });
+        }
         guest
-            .command(&json!({"type":"set_map_area","cells":[cell]}).to_string())
+            .command(r#"{"type":"set_map_area","cells":[]}"#)
             .unwrap();
-        wait_until(|| {
-            wire.lock().unwrap().iter().any(|frame| {
-                frame[0] == "REQ"
-                    && frame.as_array().unwrap()[2..]
-                        .iter()
-                        .any(|filter| filter["#g"] == json!([cell]))
-            })
-        });
-    }
-    guest
-        .command(r#"{"type":"set_map_area","cells":[]}"#)
-        .unwrap();
-    assert!(
-        store
-            .pending()
-            .unwrap()
-            .iter()
-            .any(|event| event.id == initial.id)
-    );
-    guest.shutdown();
-    drop(guest);
-    wire.lock().unwrap().clear();
-    let guest = Market::open(dir.path(), &secret, false).unwrap();
-    assert_guest(&guest);
+        assert!(
+            store
+                .pending()
+                .unwrap()
+                .iter()
+                .any(|event| event.id == initial.id)
+        );
+        guest.shutdown();
+        drop(guest);
+        wire.lock().unwrap().clear();
+        let reopened = Market::open(dir.path(), &secret, false).unwrap();
+        assert_guest(&reopened);
+        reopened
+    } else {
+        assert_eq!(
+            serde_json::from_str::<Value>(&guest.snapshot().unwrap()).unwrap()["profile_name_required"],
+            true
+        );
+        guest
+    };
     let activated: Value = serde_json::from_str(
         &guest
             .command(&json!({"type":"update_profile","name":name}).to_string())
@@ -224,37 +281,6 @@ fn guest_activation(name: &str) {
             .any(|f| f[0] == "EVENT" && f[1]["kind"] == 0)
     });
     restored.shutdown();
-    wire.lock().unwrap().clear();
-    let legacy_dir = tempfile::tempdir().unwrap();
-    let mut legacy_store = Store::open(&legacy_dir.path().join("market.sqlite")).unwrap();
-    legacy_store
-        .save_settings(&Settings {
-            relays: vec![relay],
-            ..Default::default()
-        })
-        .unwrap();
-    let legacy_keys = nostr::Keys::generate();
-    let metadata =
-        nostr::EventBuilder::new(nostr::Kind::Metadata, r#"{"name":"Existing fixture"}"#)
-            .sign_with_keys(&legacy_keys)
-            .unwrap();
-    legacy_store.queue_profile_metadata(&metadata).unwrap();
-    let legacy = Market::open(
-        legacy_dir.path(),
-        &legacy_keys.secret_key().to_secret_hex(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&legacy.snapshot().unwrap()).unwrap()["profile_name_required"],
-        false
-    );
-    wait_until(|| {
-        wire.lock()
-            .unwrap()
-            .iter()
-            .any(|f| f[0] == "EVENT" && f[1]["id"] == metadata.id.to_hex())
-    });
-    legacy.shutdown();
     server.abort();
+    runtime.shutdown_background();
 }

@@ -417,3 +417,42 @@ test('fulfillment can be chosen only for physical goods, including every item in
   }
   assert.equal((await a.book.request({...listing,category:'services',escrow:{trade:'goods'}},{fulfillment:'pickup'})).fulfillment,'pickup');
 });
+
+test('unsolicited order and pending floods are bounded without blocking legitimate orders, and snapshot pickup cannot self-assign',async()=>{
+  let clock=1800000000;
+  const victim=await book(seller,{now:()=>clock});
+  const spammer='9'.repeat(64);
+  const spamListing={...listing,id:`${seller}:item`,author:seller};
+  // Flood 10 unsolicited requests from one spammer: capped per peer (4) and evicts oldest.
+  for(let i=0;i<10;i++){
+    const attacker=await book(spammer,{now:()=>clock+i});
+    await attacker.book.request(spamListing,{note:`spam-${i}`});
+    await victim.book.receive(rumorFor(attacker.book,'request'),spammer);
+  }
+  assert.equal(victim.book.state().length,4);
+  // Snapshot echo cannot bypass pickupAuthorization independent-courier check.
+  const {a,b,id}=await privatePickup();
+  await a.book.update(id,{status:'cancelled'});
+  const evt=eventFor(a.book,'status');
+  evt.snapshot.pickupAuthorization={courierPubkey:buyer,reference:'self-pickup'};
+  assert.throws(()=>applyOrderEnvelope({order:b.book.state()[0],clocks:{},archived:false},evt,buyer,seller,clock),/independent delivery/);
+  // Credentialed order image URLs are rejected.
+  const badImg={...evt.snapshot,items:[{...evt.snapshot.items[0],image:'https://user:pass@evil.example/a.jpg'}]};
+  const imgEvt={...evt,snapshot:badImg};delete imgEvt.snapshot.pickupAuthorization;
+  assert.throws(()=>applyOrderEnvelope({order:b.book.state()[0],clocks:{},archived:false},imgEvt,buyer,seller,clock),/photo/);
+  // Out-of-order pending queue is bounded per peer and expires via prune().
+  const buyerBook=await book(buyer,{now:()=>clock});
+  for(let i=0;i<15;i++){
+    const fakeId=`${buyer}:00000000-0000-4000-8000-${String(i).padStart(12,'0')}`;
+    const snap={id:fakeId,buyer,seller:spammer,items:[{id:`${spammer}:x`,title:'X',price:'1',currency:'EUR',quantity:1}],note:'',status:'accepted',createdAt:clock,updatedAt:clock,shipment:{stops:[]},routeId:''};
+    const fakeEnv={v:1,id:fakeId,opId:crypto.randomUUID(),seq:1,at:clock,action:'status',payload:{status:'accepted'},snapshot:snap};
+    const rumor={kind:14,pubkey:device,created_at:clock,content:'x',tags:[[ORDER_TAG,'1',JSON.stringify(fakeEnv)]],id:'0'.repeat(64)};
+    await buyerBook.book.receive(rumor,spammer);
+  }
+  const storedBefore=await buyerBook.vault.get('market/orders/v1');
+  assert.equal(storedBefore.pending.length,8);
+  clock+=8*86400;
+  await buyerBook.book.prune();
+  const storedAfter=await buyerBook.vault.get('market/orders/v1');
+  assert.equal(storedAfter.pending.length,0);
+});

@@ -126,14 +126,23 @@
       try{
         const t=await state();if(disposed||revision!==epoch)return;
         if(!t){if(!force&&host.childElementCount)return;const form=await start();if(disposed||revision!==epoch)return;banner(form);host.replaceChildren(form);return;}
-        const fingerprint=await E.hash([t.id,t.terms,t.token?.length,t.disputed,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined,t.messages.map(m=>m.id)]);
+        const fingerprint=await E.hash([t.id,t.terms,t.tokens?.map(x=>x.length),t.disputed,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts||{}),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined,t.messages.map(m=>m.id)]);
         if(!force&&fingerprint===lastState)return;lastState=fingerprint;
         const {d}=t,me=context.owner, peers=E.parties(d);
         const push=async(action,more={},source=t)=>E.send(call,me,source.id,d,{action,deal_hash:source.dealHash,terms_hash:source.termsHash,...more});
         const current=async()=>{const s=await state();if(!s||s.id!==t.id||s.dealHash!==t.dealHash||s.termsHash!==t.termsHash||s.declined!==t.declined)throw Error('The trade changed. Review the latest terms.');return s;};
         const ownKey=async()=>{const {key}=await E.wallet(call,t.id,'key');if(t.joins[me]?.key!==key)throw Error('Open the Iris wallet you used to join this trade.');};
         const w=(op,extra={})=>E.wallet(call,t.id,op,{terms:t.terms,...extra});
-        const checkFunds=async()=>{await w('check',{token:t.token});checkedToken=t.token;};
+        const activeToken=()=>t.tokens?.includes(checkedToken)?checkedToken:t.token;
+        const checkFunds=async()=>{
+          const candidates=t.tokens?.length?t.tokens:[t.token].filter(Boolean);
+          let lastError;
+          for(const candidate of candidates){
+            try{await w('check',{token:candidate});checkedToken=candidate;return;}
+            catch(e){lastError=e;}
+          }
+          throw lastError||Error('The escrow payment could not be verified.');
+        };
         const completed=t.settled.release?'release':t.settled.refund?'refund':null;
         const container=node('div',null,'esc-trade');container.append(heading(d.title,me===d.provider?'Your escrow job':d.order_id?'Order with escrow':'Escrow agreement'));
         const info=node('section',null,'esc-panel');
@@ -194,31 +203,34 @@
             }));
           }else box('Waiting for funding',person(d.funder)+' can now fund the agreed amount.');
         }else{
-          const verified=checkedToken===t.token;
+          const verified=!!checkedToken && (t.tokens?.includes(checkedToken) || checkedToken===t.token);
           const panel=box(verified?'Funds verified':'Check the escrow payment',verified?'The mint confirmed the locked funds. Check again before handing over goods or sending fiat.':'The funder shared a locked payment. Check its signatures, amount and current status at the mint.');
           panel.append(button(verified?'Check again':'Verify funds',checkFunds,true));
-          if(verified||Object.keys(t.payouts).length){
+          if(verified||Object.keys(t.payouts).length||Object.keys(t.payoutConflicts||{}).length){
             for(const direction of ['release','refund']){
               const payee=E.recipient(d,direction),toMe=payee===me,swap=t.payouts[direction];
               const title=direction==='release'?'Release payment':'Refund payment';
-              const params={token:t.token,direction,recipient_key:t.joins[payee].key};
-              if(!swap && toMe && verified){
+              const params={token:activeToken(),direction,recipient_key:t.joins[payee].key};
+              if(t.payoutConflicts?.[direction]){
+                box(title,'Conflicting payout requests were received for this direction. Discuss with the participants before settling.');
+              }else if(!swap && toMe && verified){
                 const b=box(title,direction==='release'?'Request payment after fulfilling your side of the trade.':'Request your funds back if the trade will not proceed.');
-                b.append(button(direction==='release'?'Request release':'Request refund',async()=>{await current();await ownKey();await checkFunds();const {swap}=await w('prepare',params);await push('payout',{direction,swap});},direction==='refund'));
+                b.append(button(direction==='release'?'Request release':'Request refund',async()=>{await current();await ownKey();await checkFunds();const {swap}=await w('prepare',{...params,token:activeToken()});await push('payout',{direction,swap});},direction==='refund'));
               }else if(swap){
                 const cosigned=t.cosigns[direction];
+                const cosignedByMe=(t.cosigners?.[direction]||[]).includes(me);
                 if(toMe && cosigned.length){
                   const b=box(title,'A second signature is available. Your wallet can now collect the payment.');
-                  b.append(button(direction==='release'?'Receive payment':'Receive refund',async()=>{await current();await ownKey();let error;
-                    for(const candidate of cosigned){try{await w('complete',{...params,swap:candidate});error=null;break;}catch(e){error=e;}}
+                  b.append(button(direction==='release'?'Receive payment':'Receive refund',async()=>{await current();await ownKey();if(!verified&&(t.tokens?.length??0)>1)await checkFunds();let error;
+                    for(const candidate of cosigned){try{await w('complete',{...params,token:activeToken(),swap:candidate});error=null;break;}catch(e){error=e;}}
                     if(error)throw error;await push('settled',{direction});
                   }));
-                }else if(!toMe && !cosigned.length && (me!==d.provider||t.disputed)){
+                }else if(!toMe && !cosignedByMe && (me!==d.provider||t.disputed)){
                   const reminder=d.fiat && direction==='release' && me===d.funder?'Confirm you received '+fiatPayment(d.fiat)+' before signing.':'Check the trade before you approve.';
                   const b=box(title,'Signing lets '+person(payee)+' receive '+amount(d.sats,d.mint)+'. '+reminder);
                   const confirming=prompt===direction;
                   b.append(button(confirming?'Confirm '+direction:'Review '+direction,async()=>{if(!confirming){prompt=direction;return;}
-                    await current();await checkFunds();await ownKey();const out=await w('cosign',{...params,swap});await push('cosign',{direction,swap:out.swap});prompt=null;
+                    await current();await checkFunds();await ownKey();const out=await w('cosign',{...params,token:activeToken(),swap});await push('cosign',{direction,swap:out.swap});prompt=null;
                   },direction==='refund'));
                 }else box(title,cosigned.length?'Waiting for the recipient to collect the funds.':'Waiting for a second signature.');
               }

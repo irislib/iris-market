@@ -2,6 +2,7 @@
 """Iris Market Linux desktop shell. UI and encrypted storage are the web client."""
 import argparse
 import functools
+import hashlib
 import http.server
 import json
 import os
@@ -28,6 +29,7 @@ class UpdateClient:
         self.root, self.data, self.downloads = Path(root), Path(data), Path(downloads)
         self.process = None
         self.result = None
+        self.download_sha256 = None
         self.silence_limit = 150
         self.preferences = {'automatic': True, 'lastAttempt': 0}
         try:
@@ -51,6 +53,7 @@ class UpdateClient:
             raise ValueError('Unknown update operation')
         if operation == 'check':
             self.result = None
+            self.download_sha256 = None
             self.preferences['lastAttempt'] = time.time()
             self.save()
         # Without a held check, the helper checks again before downloading.
@@ -73,6 +76,11 @@ class UpdateClient:
             if result.get('verified') is not True:
                 raise ValueError('The update could not be verified. It was not installed.')
             self.result = result
+            self.download_sha256 = None
+            if operation == 'download' and result.get('path'):
+                raw = Path(result['path'])
+                if raw.is_file() and not raw.is_symlink():
+                    self.download_sha256 = hashlib.sha256(raw.read_bytes()).hexdigest()
             return result
         except (OSError, ValueError, KeyError):
             self.close()
@@ -107,9 +115,14 @@ class UpdateClient:
     def download_uri(self):
         if not self.result or not self.result.get('path'):
             raise ValueError('Download an update first')
-        path = Path(self.result['path']).resolve()
-        if not path.is_relative_to(self.downloads.resolve()) or not path.is_file():
+        raw = Path(self.result['path'])
+        if raw.is_symlink():
+            raise ValueError('The downloaded update is invalid')
+        path = raw.resolve()
+        if not path.is_relative_to(self.downloads.resolve()) or not path.is_file() or path.suffix != '.deb':
             raise ValueError('The downloaded update is missing')
+        if self.download_sha256 is not None and hashlib.sha256(path.read_bytes()).hexdigest() != self.download_sha256:
+            raise ValueError('The downloaded update changed after verification')
         return path.as_uri()
 
     def open_download(self, handler, context):
@@ -130,6 +143,7 @@ class UpdateClient:
                 self.process.wait()
             self.process = None
         self.result = None
+        self.download_sha256 = None
 
 
 class UpdateFlow:
@@ -300,10 +314,24 @@ class AssetHandler(http.server.BaseHTTPRequestHandler):
                         '.json':'application/json', '.webmanifest':'application/manifest+json',
                         '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg'}.get(target.suffix, 'application/octet-stream')
             self.send_response(200)
+            headers = {}
+            section = None
             for line in (self.root / '_headers').read_text().splitlines():
-                if line.startswith('  ') and ': ' in line:
-                    key, value = line.strip().split(': ', 1)
-                    self.send_header(key, value)
+                if not line.strip():
+                    continue
+                if not line.startswith('  '):
+                    section = line.strip()
+                    continue
+                if section not in ('/*', pathname):
+                    continue
+                trimmed = line.strip()
+                if trimmed.startswith('! '):
+                    headers.pop(trimmed[2:].strip(), None)
+                elif ': ' in trimmed:
+                    key, value = trimmed.split(': ', 1)
+                    headers[key] = value
+            for key, value in headers.items():
+                self.send_header(key, value)
             self.send_header('Content-Type', mime)
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(data)))
@@ -452,7 +480,7 @@ def main():
         if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION and f'{parsed.scheme}://{parsed.netloc}' == ORIGIN:
             return False
         decision.ignore()
-        if external_uri_allowed(uri):
+        if decision.get_navigation_action().is_user_gesture() and external_uri_allowed(uri):
             Gtk.show_uri_on_window(window, uri, 0)
         return True
 

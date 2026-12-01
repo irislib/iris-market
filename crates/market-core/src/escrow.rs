@@ -8,7 +8,22 @@ use nostr::{Event, EventId, Tag, UnsignedEvent};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL: &str = "cashu-2of3-v1";
+pub const AGREEMENT_PROTOCOL: &str = "cashu-2of3-v2";
+const PROVIDER_CERTIFICATE_CONTEXT: &[u8] = b"iris-market/escrow-provider/cashu-2of3-v2\0";
 const TAG: &str = "iris-escrow";
+
+pub(crate) fn parse_trade_id(id: &str) -> Result<[u8; 32]> {
+    ensure!(
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "Invalid trade ID"
+    );
+    Ok(EventId::from_hex(id)
+        .context("Invalid trade ID")?
+        .to_bytes())
+}
 /// A locally selected no-value mint in a development build. Relay input cannot enable it.
 pub(crate) fn local_test_mint() -> Option<String> {
     if !cfg!(debug_assertions) {
@@ -184,25 +199,26 @@ pub struct Provider {
     pub signature: nostr::secp256k1::schnorr::Signature,
 }
 impl Provider {
-    fn digest(key: PublicKey) -> nostr::secp256k1::Message {
+    fn digest(trade_id: [u8; 32], key: PublicKey) -> nostr::secp256k1::Message {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
-        hash.update(b"iris-market/escrow-provider/cashu-2of3-v1\0");
+        hash.update(PROVIDER_CERTIFICATE_CONTEXT);
+        hash.update(trade_id);
         hash.update(key.to_bytes());
         nostr::secp256k1::Message::from_digest(hash.finalize().into())
     }
-    pub fn authorize(profile: &nostr::Keys, key: PublicKey) -> Self {
+    pub fn authorize(profile: &nostr::Keys, trade_id: [u8; 32], key: PublicKey) -> Self {
         Self {
             profile: profile.public_key(),
             key,
-            signature: profile.sign_schnorr(&Self::digest(key)),
+            signature: profile.sign_schnorr(&Self::digest(trade_id, key)),
         }
     }
-    fn verify(&self) -> Result<()> {
+    fn verify(&self, trade_id: [u8; 32]) -> Result<()> {
         nostr::SECP256K1
             .verify_schnorr(
                 &self.signature,
-                &Self::digest(self.key),
+                &Self::digest(trade_id, self.key),
                 &self.profile.xonly()?,
             )
             .context("Invalid escrow provider key authorization")
@@ -220,7 +236,7 @@ pub struct Terms {
     pub provider: Provider,
 }
 impl Terms {
-    pub fn conditions(&self) -> Result<SpendingConditions> {
+    pub fn conditions(&self, trade_id: [u8; 32]) -> Result<SpendingConditions> {
         ensure!((1..=MAX_SATS).contains(&self.sats), "Invalid escrow amount");
         let mint = url::Url::parse(&self.mint).context("Invalid escrow mint")?;
         ensure!(
@@ -235,7 +251,7 @@ impl Terms {
                 && mint.as_str().trim_end_matches('/') == self.mint,
             "Use a canonical HTTPS mint URL without credentials, query or trailing slash"
         );
-        self.provider.verify()?;
+        self.provider.verify(trade_id)?;
         let lock = SpendingConditions::new_p2pk(
             self.buyer_key,
             Some(Conditions {
@@ -254,6 +270,7 @@ impl Terms {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
+    pub trade_id: EventId,
     pub listing_id: String,
     pub revision: EventId,
     pub funder: nostr::PublicKey,
@@ -264,6 +281,7 @@ pub struct Proposal {
 impl Proposal {
     pub fn for_event(
         event: &Event,
+        trade_id: EventId,
         terms: Terms,
         taker: nostr::PublicKey,
         now: u64,
@@ -276,7 +294,7 @@ impl Proposal {
             listing.status == "active" && listing.expires_at.is_none_or(|t| t > now),
             "This listing has closed or expired"
         );
-        terms.conditions()?;
+        terms.conditions(trade_id.to_bytes())?;
         if let Offer::BitcoinFiat { sats, .. } = offer {
             ensure!(
                 terms.sats == sats,
@@ -307,6 +325,7 @@ impl Proposal {
             Offer::BitcoinFiat { .. } => (seller, buyer),
         };
         Ok(Self {
+            trade_id,
             listing_id: listing.id,
             revision: event.id,
             funder,
@@ -326,7 +345,11 @@ pub enum AgreementMessage {
 }
 impl AgreementMessage {
     pub(crate) fn tag(&self) -> Result<Tag> {
-        Ok(Tag::parse([TAG, PROTOCOL, &serde_json::to_string(self)?])?)
+        Ok(Tag::parse([
+            TAG,
+            AGREEMENT_PROTOCOL,
+            &serde_json::to_string(self)?,
+        ])?)
     }
 
     pub(crate) fn from_rumor(rumor: &UnsignedEvent) -> Option<Self> {
@@ -334,7 +357,7 @@ impl AgreementMessage {
         let [_, version, data] = tags.next()? else {
             return None;
         };
-        if tags.next().is_some() || version != PROTOCOL || data.len() > 4096 {
+        if tags.next().is_some() || version != AGREEMENT_PROTOCOL || data.len() > 4096 {
             return None;
         }
         let message: Self = serde_json::from_str(data).ok()?;
@@ -342,7 +365,7 @@ impl AgreementMessage {
             if p.listing_id.len() > 260 {
                 return None;
             }
-            p.terms.conditions().ok()?;
+            p.terms.conditions(p.trade_id.to_bytes()).ok()?;
         }
         Some(message)
     }
@@ -550,7 +573,7 @@ impl crate::Market {
         )?)?)
     }
     /// Resolve only the private agreement explicitly selected by the caller.
-    pub fn escrow_terms(&self, peer: &str, proposal: EventId) -> Result<Terms> {
+    pub fn escrow_proposal(&self, peer: &str, proposal: EventId) -> Result<Proposal> {
         let s = self.state.lock().unwrap();
         let p = s
             .messaging
@@ -558,7 +581,11 @@ impl crate::Market {
             .context("Private messaging unavailable")?
             .agreed_escrow(peer, proposal)
             .map_err(anyhow::Error::msg)?;
-        Ok(p.terms.clone())
+        Ok(p.clone())
+    }
+    /// Resolve only the private agreement explicitly selected by the caller.
+    pub fn escrow_terms(&self, peer: &str, proposal: EventId) -> Result<Terms> {
+        Ok(self.escrow_proposal(peer, proposal)?.terms)
     }
     pub fn check_escrow_funding(
         &self,
@@ -566,7 +593,7 @@ impl crate::Market {
         proposal: EventId,
         encoded: &str,
     ) -> Result<FundingCheck> {
-        let terms = self.escrow_terms(peer, proposal)?;
+        let agreed = self.escrow_proposal(peer, proposal)?;
         let handle = self
             .runtime
             .lock()
@@ -575,11 +602,20 @@ impl crate::Market {
             .context("Market is closed")?
             .handle()
             .clone();
-        handle.block_on(terms.check_funding(encoded))
+        handle.block_on(
+            agreed
+                .terms
+                .check_funding(agreed.trade_id.to_bytes(), encoded),
+        )
     }
 }
 
-pub fn authorize_provider_key(profile_secret: &str, spending_key: &str) -> Result<Provider> {
+pub fn authorize_provider_key(
+    profile_secret: &str,
+    spending_key: &str,
+    trade_id: &str,
+) -> Result<Provider> {
     let profile = nostr::Keys::parse(profile_secret).context("Invalid profile key")?;
-    Ok(Provider::authorize(&profile, spending_key.parse()?))
+    let trade = parse_trade_id(trade_id)?;
+    Ok(Provider::authorize(&profile, trade, spending_key.parse()?))
 }

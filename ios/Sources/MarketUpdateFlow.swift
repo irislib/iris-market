@@ -246,6 +246,15 @@ struct MarketUpdateEnvironment {
         environment.reveal(download)
     }
 
+    private func removeDownloadFolder(for archive: URL) {
+        guard let downloadsRoot = try? environment.downloadDirectory().resolvingSymlinksInPath().standardizedFileURL.path else { return }
+        let folder = archive.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent()
+        let prefix = downloadsRoot.hasSuffix("/") ? downloadsRoot : downloadsRoot + "/"
+        if folder.path.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     private func installDownloaded(_ archive: URL, version: String) {
         if step != .verifying { step = .verifying }
         let environment = environment
@@ -259,12 +268,12 @@ struct MarketUpdateEnvironment {
             environment.main {
                 switch outcome {
                 case .success:
-                    try? FileManager.default.removeItem(at: archive.deletingLastPathComponent())
+                    self.removeDownloadFolder(for: archive)
                     self.archive = nil
                     self.relaunch()
                 case .failure(let error as MarketUpdateProblem):
                     if error.discardDownload {
-                        try? FileManager.default.removeItem(at: archive.deletingLastPathComponent())
+                        self.removeDownloadFolder(for: archive)
                         self.archive = nil
                     }
                     self.step = .failed(MarketUpdateFailure(message: error.message, retry: .install,

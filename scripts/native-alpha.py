@@ -73,15 +73,23 @@ def verify_release_paths(artifact, environment):
                     previous = data[-overlap:]
 
 
-def binding_library(cache, host):
-    return cache/'release'/('libiris_market_app.dylib' if host.endswith('apple-darwin') else 'libiris_market_app.so')
+def binding_library(cache, host, target=None):
+    directory = cache/target/'release' if target else cache/'release'
+    return directory/('libiris_market_app.dylib' if (target or host).endswith('apple-darwin') else 'libiris_market_app.so')
 
 
-def bindings(stage, cache, environment, language):
-    rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '-p', 'iris-market-bindgen')
+def bindings(stage, cache, environment, language, target=None):
     host = subprocess.check_output([environment.get('RUSTC', 'rustc'), '-vV'], env=environment, text=True)
     host = next(line.split(': ', 1)[1] for line in host.splitlines() if line.startswith('host: '))
-    rust(environment, 'run', '--locked', '--release', '-p', 'iris-market-bindgen', '--', 'generate', '--library', binding_library(cache, host), '--language', language, '--out-dir', stage/'Bindings', '--config', ROOT/'crates/market-app/uniffi.toml')
+    built_target = target if target and target == host else None
+    if built_target:
+        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-bindgen')
+        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', built_target)
+    else:
+        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '-p', 'iris-market-bindgen')
+    bindgen = cache/'release'/('iris-market-bindgen.exe' if host.endswith('windows-msvc') else 'iris-market-bindgen')
+    run([bindgen, 'generate', '--library', binding_library(cache, host, built_target), '--language', language, '--out-dir', stage/'Bindings', '--config', ROOT/'crates/market-app/uniffi.toml'], environment)
+    return built_target
 
 
 def apple_headers(stage):
@@ -247,8 +255,8 @@ def build_ios(args, stage, cache, environment):
 def build_macos(args, stage, cache, environment):
     release.require(sys.platform == 'darwin', 'macOS release requires macOS/Xcode')
     environment['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
-    bindings(stage, cache, environment, 'swift')
-    rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-darwin')
+    if bindings(stage, cache, environment, 'swift', target='aarch64-apple-darwin') != 'aarch64-apple-darwin':
+        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-darwin')
     apple_project(stage, args.platform, environment)
     derived = Path(environment.get('MARKET_MACOS_RELEASE_DERIVED_DATA', ROOT/'macos/.build/ReleaseDerivedData'))
     archive = stage/'IrisMarket.xcarchive'

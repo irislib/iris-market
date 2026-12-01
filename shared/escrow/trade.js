@@ -96,15 +96,36 @@
     const dealHash=await hash(d);
     // A second purported taker's invitation cannot reserve or mutate a known trade.
     const relevant=rows.filter(r=>r.step.deal_hash===dealHash && parties(d).includes(actor(r,owner)));
-    function unique(choices, value, description) {
-      const values=choices.map(value);
-      if(values.some(v=>!equal(values[0],v)))fail('Conflicting '+description+'. Pause this trade and contact the participants.');
-      return values[0];
+    const joinLists={};
+    for(const p of parties(d)) {
+      const seen=[];
+      for(const r of relevant.filter(r=>actor(r,owner)===p && r.step.action==='join' && validJoin(r.step,p,d))){
+        const choice={key:r.step.key,...(p===d.provider?{provider:r.step.provider}:{})};
+        if(!seen.some(v=>equal(v,choice)))seen.push(choice);
+      }
+      joinLists[p]=seen;
     }
     const joins={};
-    for(const p of parties(d)) {
-      const choice=unique(relevant.filter(r=>actor(r,owner)===p && r.step.action==='join' && validJoin(r.step,p,d)),r=>({key:r.step.key,...(p===d.provider?{provider:r.step.provider}:{})}),'wallet keys');
-      if(choice)joins[p]=choice;
+    if(parties(d).some(p=>joinLists[p].length>1)){
+      // Before funding, conflicting keys must halt the trade. Once all three
+      // approved a terms hash and funding arrived for it, a late conflicting
+      // join must not brick the funded trade or strand locked funds.
+      const fundedMatches=[];
+      if(parties(d).every(p=>joinLists[p].length>0)){
+        for(const b of joinLists[d.buyer])for(const s of joinLists[d.seller])for(const pr of joinLists[d.provider]){
+          if(new Set([b.key.slice(2),s.key.slice(2),pr.key.slice(2)]).size!==3)continue;
+          const candidateTerms={mint:d.mint,sats:d.sats,buyer_key:b.key,seller_key:s.key,provider:pr.provider};
+          const candidateHash=await hash(candidateTerms);
+          const matching=relevant.filter(r=>r.step.terms_hash===candidateHash);
+          const approvedBy=new Set(matching.filter(r=>r.step.action==='approve').map(r=>actor(r,owner)));
+          const hasFunded=approvedBy.size===3 && matching.some(r=>r.step.action==='funded' && actor(r,owner)===d.funder && typeof r.step.token==='string');
+          if(hasFunded)fundedMatches.push({[d.buyer]:b,[d.seller]:s,[d.provider]:pr});
+        }
+      }
+      if(fundedMatches.length!==1)fail('Conflicting wallet keys. Pause this trade and contact the participants.');
+      Object.assign(joins,fundedMatches[0]);
+    }else{
+      for(const p of parties(d))if(joinLists[p][0])joins[p]=joinLists[p][0];
     }
     const ready=parties(d).every(k=>joins[k]);
     if(ready)insist(new Set(parties(d).map(p=>joins[p].key.slice(2))).size===3,'Each participant needs an independent spending key.');
@@ -125,22 +146,35 @@
     }
     const messages=[...discussion.values()].sort((a,b)=>a.at-b.at);
     const funded=approved.size===3 ? final.filter(r=>r.step.action==='funded' && actor(r,owner)===d.funder && typeof r.step.token==='string') : [];
-    const token=unique(funded,r=>r.step.token,'funding records');
+    const tokens=[...new Set(funded.map(r=>r.step.token))];
+    const token=tokens[0];
     const disputed=!!token && final.some(r=>r.step.action==='dispute' && actor(r,owner)!==d.provider);
-    const payouts={},cosigns={},settled={};
+    const payouts={},payoutConflicts={},cosigns={},cosigners={},settled={};
     for(const direction of ['release','refund']){
       const payee=recipient(d,direction);
       const swaps=final.filter(r=>r.step.direction===direction && r.step.swap?.inputs?.length && r.step.swap?.outputs?.length);
-      const pay=token && unique(swaps.filter(r=>r.step.action==='payout' && actor(r,owner)===payee),r=>r.step.swap,'payouts');
+      const payChoices=[];
+      if(token)for(const r of swaps.filter(r=>r.step.action==='payout' && actor(r,owner)===payee)){
+        if(!payChoices.some(v=>equal(v,r.step.swap)))payChoices.push(r.step.swap);
+      }
+      if(payChoices.length>1){
+        // Isolate a payee's conflicting payout to its own direction so it cannot brick the opposite direction.
+        payoutConflicts[direction]=true;
+        continue;
+      }
+      const pay=payChoices[0];
       if(pay){
         payouts[direction]=pay;
-        const second=swaps.filter(r=>r.step.action==='cosign' && actor(r,owner)!==payee && (actor(r,owner)!==d.provider || disputed));
+        const second=swaps.filter(r=>r.step.action==='cosign' && actor(r,owner)!==payee && (actor(r,owner)!==d.provider || disputed)
+          && r.step.swap.inputs.length===pay.inputs.length && r.step.swap.outputs.length===pay.outputs.length);
         // Allow a valid co-signer to recover the trade when an earlier package is invalid.
-        const distinct = new Map(second.map(r=>[actor(r,owner),r.step.swap]));cosigns[direction]=[...distinct.values()];
+        const distinct = new Map(second.map(r=>[actor(r,owner),r.step.swap]));
+        cosigns[direction]=[...distinct.values()];
+        cosigners[direction]=[...distinct.keys()];
         settled[direction]=second.length>0 && final.some(r=>r.step.action==='settled' && r.step.direction===direction && actor(r,owner)===payee);
       }
     }
-    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,disputed,payouts,cosigns,settled,
+    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,
       rated:final.some(r=>r.step.action==='rated' && actor(r,owner)===owner)};
   }
   async function send(api, owner, id, deal, payload) {
@@ -153,7 +187,7 @@
     await exactListing(api,t.d,owner!==t.d.taker);
     const order=await exactOrder(api,owner,t.id,t.d);
     const {key}=await wallet(api,t.id,'key');
-    const provider=owner===t.d.provider ? await api('certificate',{key}) : undefined;
+    const provider=owner===t.d.provider ? await api('certificate',{key,trade_id:t.id}) : undefined;
     if(owner===t.d.seller && order?.status==='requested')await api('acceptOrder',{id:order.id,trade_id:t.id,provider:t.d.provider});
     await send(api,owner,t.id,t.d,{action:'join',deal_hash:t.dealHash,key,...(provider?{provider}:{})});
   }

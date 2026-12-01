@@ -23,7 +23,15 @@ test('local relative images and data/blob images remain local, including large i
 
 test('protocol-relative remote URLs are proxied and unsafe schemes or credentials never become sources', () => {
   assert.match(imageUrl('//example.com/avatar.jpg'), /^https:\/\/imgproxy\.iris\.to\//);
-  for (const input of ['javascript:alert(1)', 'file:///private/photo', 'data:text/html,hello', 'https://user:pass@example.com/image', '\\example.com\\image.jpg', 'htree://unsupported']) assert.equal(imageUrl(input), null);
+  for (const input of ['http://example.com/insecure.jpg', 'javascript:alert(1)', 'file:///private/photo', 'data:text/html,hello', 'https://user:pass@example.com/image', '\\example.com\\image.jpg', 'htree://unsupported']) assert.equal(imageUrl(input), null);
+});
+
+test('sized requests cannot bypass resize via untrusted pre-hosted proxy URLs', () => {
+  const config = { ...DEFAULT_IMAGE_SETTINGS, url: 'https://images.example/proxy' };
+  const proxied = 'https://images.example/proxy/signature/raw:1/source';
+  const resized = imageUrl(proxied, { width: 1200 }, config);
+  assert.notEqual(resized, proxied);
+  assert.match(resized, /\/rs:fit:1200:1200\//);
 });
 
 test('only the exact proxy origin and path segment boundary bypass signing', () => {

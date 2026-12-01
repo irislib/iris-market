@@ -49,7 +49,12 @@ private class PrivatePlaceBridge {
         }
     }}
     @JavascriptInterface fun requestLocation(id:String){if(id.isEmpty()||id.length>20||!id.all(Char::isDigit))return;web?.post {if(!closed&&ready&&trustedPrivatePlace(web?.url))locate.invoke(id)}}
-    fun send(){if(!closed&&ready&&trustedPrivatePlace(web?.url))web?.evaluateJavascript("window.marketPlace?.setValue(${current ?: "null"});",null)}
+    fun send(){
+        if(!closed&&ready&&trustedPrivatePlace(web?.url)){
+            val payload=current?.let {runCatching {JSONObject(it).toString()}.getOrNull()} ?: "null"
+            web?.evaluateJavascript("window.marketPlace?.setValue($payload);",null)
+        }
+    }
     fun location(id:String,point:JSONArray?){if(!closed&&ready&&trustedPrivatePlace(web?.url))web?.evaluateJavascript("window.marketPlace?.setLocation(${JSONObject.quote(id)},${point ?: "null"});",null)}
 }
 
@@ -101,7 +106,7 @@ private class PrivatePlaceBridge {
             error?.let {Text(it,Modifier.padding(16.dp))}
             if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
             AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
-                settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
                 webViewClient=object:WebViewClient(){
                     override fun onPageStarted(view:WebView?,url:String?,icon:android.graphics.Bitmap?){bridge.ready=false;bridge.navigation++;val generation=bridge.navigation;handler.postDelayed({if(!bridge.closed&&!bridge.ready&&bridge.navigation==generation)failed=true},12000)}

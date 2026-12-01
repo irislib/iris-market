@@ -53,6 +53,7 @@ private struct MarketMapContent: MarketMapRepresentable {
 
     private func makeWebView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(context.coordinator, name: "marketMap")
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = context.coordinator
@@ -118,7 +119,7 @@ private struct MarketMapContent: MarketMapRepresentable {
             if value["type"] as? String == "select", let id = value["id"] as? String, let listing = listings.first(where: { $0.id == id }) { callback?(listing) }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if !closed && trusted(navigationAction.request.url) && navigationAction.targetFrame?.isMainFrame != false { decisionHandler(.allow) }
+            if !closed && trusted(navigationAction.request.url) && navigationAction.targetFrame?.isMainFrame == true { decisionHandler(.allow) }
             else {
                 if !closed, navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url, url.scheme == "https" { MarketPlatform.openExternalURL(url) }
                 decisionHandler(.cancel)

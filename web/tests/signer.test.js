@@ -71,7 +71,8 @@ function clientFor(runtime, options = {}) {
 
 test('signer links accept only bounded WebSocket relays and valid public keys', () => {
   assert.deepEqual(signerRelayUrls(['wss://relay.example', 'wss://relay.example/']), ['wss://relay.example/'])
-  for (const link of ['https://example.org', 'bunker://broken?relay=wss://example.org', `bunker://${owner}?relay=https://example.org`, `bunker://${owner}?relay=wss://user:password@example.org`, `bunker://${owner}/path?relay=wss://example.org`]) assert.throws(() => parseBunkerLink(link))
+  assert.deepEqual(signerRelayUrls(['ws://127.0.0.1:4785']), ['ws://127.0.0.1:4785/'])
+  for (const link of ['https://example.org', 'bunker://broken?relay=wss://example.org', `bunker://${owner}?relay=https://example.org`, `bunker://${owner}?relay=ws://remote.example`, `bunker://${owner}?relay=wss://relay.example/?token=1`, `bunker://${owner}?relay=wss://user:password@example.org`, `bunker://${owner}/path?relay=wss://example.org`]) assert.throws(() => parseBunkerLink(link))
   assert.throws(() => signerRelayUrls([]))
   assert.throws(() => signerRelayUrls(Array.from({ length: 9 }, (_, i) => `wss://relay${i}.example`)))
 })
@@ -95,7 +96,7 @@ test('NIP-46 uses an ephemeral signed/encrypted channel and requests only roster
 })
 
 test('unsupported relay negotiation is optional but explicit denial and unsafe relays fail', async () => {
-  for (const [response, expectedError] of [[{ error: 'Unsupported method' }, null], [{ error: 'Denied by user' }, /declined/], [{ result: ['javascript:alert(1)'] }, /Invalid signer message server/], [{ result: ['wss://new.example'] }, null]]) {
+  for (const [response, expectedError] of [[{ error: 'Unsupported method' }, null], [{ error: 'Denied by user' }, /declined/], [{ result: ['javascript:alert(1)'] }, /Invalid signer message server/], [{ result: ['ws://127.0.0.1:4785'] }, /Invalid signer message server/], [{ result: ['ws://remote.example'] }, /Invalid signer message server/], [{ result: ['wss://new.example'] }, null]]) {
     const runtime = signerRuntime(); runtime.overrides.switch_relays = response
     const client = clientFor(runtime)
     try { if (expectedError) await assert.rejects(client.connect(), expectedError); else assert.equal(await client.connect(), owner) }

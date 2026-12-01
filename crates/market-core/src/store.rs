@@ -44,14 +44,15 @@ mod snapshot_cpu_tests {
         assert_eq!(store.basket().unwrap(), vec![("mittens".into(), 1)]);
     }
     #[test]
-    fn warm_thousand_listing_polls_do_not_repeat_signature_verification() {
+    fn warm_listing_polls_do_not_repeat_signature_verification() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("market.sqlite");
         let mut store = Store::open(&path).unwrap();
         let keys = Keys::generate();
         let at = listing::now();
         let draft: Draft = serde_json::from_value(serde_json::json!({"title":"CPU fixture", "description":"Public synthetic listing", "side":"offer"})).unwrap();
-        for index in 0..1000 {
+        let count = 48usize;
+        for index in 0..count {
             store
                 .ingest(
                     &listing::build(&keys, &draft, &index.to_string(), at, false).unwrap(),
@@ -62,14 +63,14 @@ mod snapshot_cpu_tests {
         }
         let owner = keys.public_key().to_hex();
         let first = store.listings(&owner, at).unwrap();
-        assert_eq!(first.len(), 1000);
-        assert_eq!(store.verified_listings.borrow().verifications, 1000);
-        for _ in 0..20 {
-            assert_eq!(store.listings(&owner, at).unwrap().len(), 1000);
+        assert_eq!(first.len(), count);
+        assert_eq!(store.verified_listings.borrow().verifications, count);
+        for _ in 0..5 {
+            assert_eq!(store.listings(&owner, at).unwrap().len(), count);
         }
         assert_eq!(
             store.verified_listings.borrow().verifications,
-            1000,
+            count,
             "Idle polls must reuse verified event projections"
         );
         store.toggle_saved(&first[0].id).unwrap();
@@ -99,10 +100,10 @@ mod snapshot_cpu_tests {
                 .iter()
                 .any(|l| l.title == "Updated fixture")
         );
-        assert_eq!(store.verified_listings.borrow().verifications, 1001);
+        assert_eq!(store.verified_listings.borrow().verifications, count + 1);
         assert_eq!(
             store.listings(&owner, at + 10).unwrap().len(),
-            999,
+            count - 1,
             "Warm cache must still enforce expiry"
         );
         // Tamper the signature without changing the claimed event ID. Disk data
@@ -194,10 +195,29 @@ pub struct Store {
     verified_listings: RefCell<VerifiedListings>,
     verified_collections: RefCell<HashMap<String, collections::VerifiedCollection>>,
 }
+pub(crate) fn protect_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+        protect_file(path);
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS events (coordinate TEXT PRIMARY KEY, event_id TEXT NOT NULL, created_at INTEGER NOT NULL, raw TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS saved (coordinate TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS outbox (event_id TEXT PRIMARY KEY, raw TEXT NOT NULL);

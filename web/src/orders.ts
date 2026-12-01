@@ -12,7 +12,10 @@ export interface ShipmentStop {id:string;label:string;address:string;status:Stop
 export interface Shipment {stops:ShipmentStop[];trackingUrl?:string;eta?:number;location?:{coordinates:Coordinates;at:number;courierPubkey:string;stopId:string}}
 /** `id` is the replaceable listing address; `eventId` pins the exact signed revision that was ordered. */
 /** An order photo is a plain public HTTPS address, as listings publish. */
-const orderImage=(url:unknown):url is string=>typeof url==='string'&&url.length<=2048&&url.startsWith('https://')&&!/[\u0000-\u001f\u007f]/.test(url);
+const orderImage=(url:unknown):url is string=>{
+  if(typeof url!=='string'||url.length>2048||/[\u0000-\u001f\u007f\\]/.test(url))return false;
+  try{const parsed=new URL(url);return parsed.protocol==='https:'&&!!parsed.hostname&&!parsed.username&&!parsed.password;}catch{return false;}
+};
 /** The most listings one order holds. */
 export const MAX_ITEMS=20;
 export interface OrderItem {id:string;title:string;price:string;currency:string;quantity:number;eventId?:string;image?:string}
@@ -48,6 +51,8 @@ interface OrderData {records:OrderRecord[];jobs:OrderJob[];ephemeral:{id:string;
 export const ORDER_TAG = 'iris-market-order';
 export const LOCATION_TTL = 120;
 const KEY = 'market/orders/v1', MAX_ORDERS = 256, MAX_JOBS = 512;
+const PENDING_TTL = 7 * 86400, MAX_PENDING = 64, MAX_PENDING_PER_PEER = 8;
+const MAX_UNSOLICITED_REQUESTS = 32, MAX_UNSOLICITED_PER_PEER = 4;
 const HEX = /^[a-f0-9]{64}$/, UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const terminal = (order:Order) => ['delivered','cancelled'].includes(order.status);
 const fail = (message:string):never => { throw new Error(message); };
@@ -88,9 +93,11 @@ function deliveryPlace(raw:unknown):DeliveryPlace {
   const value=raw as DeliveryPlace;if(!value||typeof value!=='object')fail('Invalid delivery place.');
   return {label:text(value.label,120,'place label',true),address:text(value.address,500,'address'),...(value.coordinates!==undefined?{coordinates:coordinates(value.coordinates)}:{})};
 }
-function pickupAuthorization(raw:unknown):PickupAuthorization {
+function pickupAuthorization(raw:unknown,buyer?:string,seller?:string):PickupAuthorization {
   const value=raw as PickupAuthorization;if(!value||typeof value!=='object')fail('Invalid pickup authorization.');
-  return {courierPubkey:pubkey(value.courierPubkey),reference:text(value.reference,80,'collection reference')};
+  const courier=pubkey(value.courierPubkey);
+  if((buyer&&courier===buyer)||(seller&&courier===seller))fail('Choose an independent delivery service.');
+  return {courierPubkey:courier,reference:text(value.reference,80,'collection reference')};
 }
 export function deliveryOrganizer(order:Pick<Order,'fulfillment'|'buyer'|'seller'>):string|undefined {
   if(order.fulfillment==='pickup')return undefined;
@@ -133,7 +140,7 @@ function validateSnapshot(raw:unknown,options:OrderValidationOptions={}):Order {
   if(!statusValues.includes(value.status)||!Number.isSafeInteger(value.createdAt)||value.createdAt<0||!Number.isSafeInteger(value.updatedAt)||value.updatedAt<value.createdAt)fail('Invalid order state.');
   if(value.fulfillment!=null && (value.deliveryRequest || !['merchant-delivery','pickup','buyer-courier'].includes(value.fulfillment)))fail('Choose a valid order fulfillment method.');
   if(value.recipientHandoff!==undefined && !value.fulfillment && !value.deliveryRequest?.collection)fail('Recipient handoff requires a goods order or a booked delivery.');
-  return {...escrow,...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
+  return {...escrow,...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
 }
 const immutable = (order:Order) => JSON.stringify([order.id,order.buyer,order.seller,order.items,order.note,order.createdAt,order.deliveryRequest,order.escrowTradeId,order.escrowProvider]);
 // Older clients must not silently interpret an escrow checkout as direct payment.
@@ -335,9 +342,20 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     if(action==='stop'||action==='location')event.routeId=previous.order.routeId;
     const {record}=applyOrderEnvelope(previous,event,owner,owner,now(),device,policy);
     if([record.order.buyer,record.order.seller].includes(owner)&&action!=='location')event.snapshot=snapshot(record.order);
-    if(index===-1){if(next.records.length>=MAX_ORDERS)fail('The local order limit has been reached.');next.records.push(record);}else next.records[index]=record;
+    if(index===-1){
+      if(next.records.length>=MAX_ORDERS)evictUnsolicited(next.records);
+      if(next.records.length>=MAX_ORDERS)fail('The local order limit has been reached.');
+      next.records.push(record);
+    }else next.records[index]=record;
     enqueue(next,record,event);await persist(next);return project(record);
   });
+  const isUnsolicitedRequest=(record:OrderRecord)=>record.order.buyer!==owner&&record.order.status==='requested'&&!record.order.payment&&!record.order.pickupAuthorization&&!record.order.routeId&&!record.order.shipment.stops.length&&!record.deliveryOrderId&&!record.sourceOrderId&&!(record.checkedHandoffs?.length);
+  const evictUnsolicited=(records:OrderRecord[],peer?:string)=>{
+    const idx=records.findIndex(record=>isUnsolicitedRequest(record)&&(!peer||record.order.buyer===peer));
+    if(idx!==-1){records.splice(idx,1);return true;}
+    return false;
+  };
+  const prunePending=(pending:OrderData['pending'],at:number)=>pending.filter(item=>at-item.event.at<=PENDING_TTL);
   return {
     state:()=>data.records.map(project).sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id)),
     async load(){
@@ -366,6 +384,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(merchantPickup && owner!==source.order.seller)fail('Use the pickup place provided by the merchant.');
       const pickup=owner===source.order.seller?merchantPickup:source.order.shipment.stops[0];if(!pickup)fail('Provide a pickup place first.');
       const listing=serviceListing;if(!listing||listing.side!=='offer'||listing.status==='sold'||listing.expiration&&listing.expiration<=now()||[source.order.seller,source.order.buyer].includes(listing.author)||!['parcel','both'].includes(courierListingType(listing)??''))fail('Choose an available separate parcel delivery service.');
+      if(next.records.length>=MAX_ORDERS)evictUnsolicited(next.records);
       if(next.records.length>=MAX_ORDERS)fail('The local order limit has been reached.');
       const at=now(),reference=crypto.randomUUID(),id=`${owner}:${crypto.randomUUID()}`;
       const order=snapshot({id,...(source.order.recipientHandoff?{recipientHandoff:source.order.recipientHandoff}:{}),buyer:owner,seller:listing.author,items:[{id:listing.id,title:listing.title,price:listing.price,currency:listing.currency,quantity:1,...(/^[a-f0-9]{64}$/.test(listing.eventId??'')?{eventId:listing.eventId}:{}),...(orderImage(listing.imageUrl)?{image:listing.imageUrl}:{})}],note:'',status:'requested',createdAt:at,updatedAt:at,shipment:{stops:[]},routeId:'',deliveryRequest:{pickup:deliveryPlace(pickup),destination:deliveryPlace(destination),collection:{merchant:source.order.seller,reference}}});
@@ -412,23 +431,43 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       const next=copy(data),index=next.records.findIndex(record=>record.order.id===event.id);
       let applied;try{applied=applyOrderEnvelope(next.records[index],event,sender,owner,now(),senderDevice,policy);}catch{
         // A sibling's original request can arrive after the seller's reply.
-        // Hold at most 64 authenticated party updates, never courier claims or
-        // positions, and expose nothing until the buyer's request is present.
-        if(index===-1&&event.action!=='request'&&event.action!=='location'&&event.at<=now()+300){
+        // Hold bounded authenticated party updates (FIFO per peer and globally),
+        // never courier claims or positions, and expose nothing until the buyer's request is present.
+        const at=now();
+        if(index===-1&&event.action!=='request'&&event.action!=='location'&&event.at<=at+300&&at-event.at<=PENDING_TTL){
           try{
             const claimed=snapshot(event.snapshot);
             if(claimed.id!==event.id||!((sender===claimed.seller&&owner===claimed.buyer)||(sender===claimed.buyer&&owner===claimed.seller&&event.action==='status'&&event.payload?.status==='cancelled')))return null;
-            if(next.pending.length>=64||next.pending.some(item=>item.event.opId===event.opId))return null;
+            next.pending=prunePending(next.pending,at);
+            if(next.pending.some(item=>item.event.opId===event.opId))return null;
           }catch{return null; /* Invalid snapshots never become pending orders. */}
+          while(next.pending.filter(item=>item.sender===sender).length>=MAX_PENDING_PER_PEER){
+            const drop=next.pending.findIndex(item=>item.sender===sender);if(drop===-1)break;next.pending.splice(drop,1);
+          }
+          while(next.pending.length>=MAX_PENDING)next.pending.shift();
           // A storage failure must reach the durable NDR handler for retry.
           next.pending.push({event,sender,senderDevice});await persist(next);
         }
         return null;
       }
       if(!applied.changed)return null;
-      if(index===-1){if(next.records.length>=MAX_ORDERS)return null;next.records.push(applied.record);}else next.records[index]=applied.record;
+      if(index===-1){
+        if(isUnsolicitedRequest(applied.record)){
+          while(next.records.filter(r=>isUnsolicitedRequest(r)&&r.order.buyer===applied.record.order.buyer).length>=MAX_UNSOLICITED_PER_PEER){
+            if(!evictUnsolicited(next.records,applied.record.order.buyer))break;
+          }
+          while(next.records.filter(isUnsolicitedRequest).length>=MAX_UNSOLICITED_REQUESTS){
+            if(!evictUnsolicited(next.records))break;
+          }
+        }
+        if(next.records.length>=MAX_ORDERS)evictUnsolicited(next.records);
+        if(next.records.length>=MAX_ORDERS)return null;
+        next.records.push(applied.record);
+      }else next.records[index]=applied.record;
+      const at=now();
+      next.pending=prunePending(next.pending,at);
       for(const pending of next.pending.filter(item=>item.event.id===event.id).sort((a,b)=>a.event.at-b.event.at||a.event.seq-b.event.seq||a.event.opId.localeCompare(b.event.opId))){
-        try{applied=applyOrderEnvelope(applied.record,pending.event,pending.sender,owner,now(),pending.senderDevice,policy);}catch{/* An authenticated stale or invalid action is consumed. */}
+        try{applied=applyOrderEnvelope(applied.record,pending.event,pending.sender,owner,at,pending.senderDevice,policy);}catch{/* An authenticated stale or invalid action is consumed. */}
       }
       next.pending=next.pending.filter(item=>item.event.id!==event.id);
       next.records[next.records.findIndex(record=>record.order.id===event.id)]=applied.record;
@@ -436,7 +475,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       await persist(next);return {orderId:event.id,location:event.action==='location'};
     });},
     jobs:()=>copy(data.jobs.filter(job=>job.action!=='location'||canPublish(job.id))),
-    async prune(){return serial(async()=>{const next=copy(data);next.jobs=next.jobs.filter(job=>job.action!=='location'||canPublish(job.id));if(next.jobs.length!==data.jobs.length)await persist(next);});},
+    async prune(){return serial(async()=>{const next=copy(data);next.jobs=next.jobs.filter(job=>job.action!=='location'||canPublish(job.id));next.pending=prunePending(next.pending,now());if(next.jobs.length!==data.jobs.length||next.pending.length!==data.pending.length)await persist(next);});},
     handed(id){return serial(async()=>{const next=copy(data),job=next.jobs.find(job=>job.id===id);if(job){job.handed=true;await persist(next);}});},
     sent(id,recipient){return serial(async()=>{const job=data.jobs.find(job=>job.id===id);if(!job||job.recipient!==recipient)return;const next=copy(data);next.jobs=next.jobs.filter(job=>job.id!==id);await persist(next);});},
     canPublish,

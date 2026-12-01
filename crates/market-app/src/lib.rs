@@ -110,8 +110,8 @@ impl MarketApp {
     pub fn merchant_notice(&self, listing_id: String, send: bool) -> Result<String, MarketError> {
         self.inner.merchant_notice(&listing_id, send).map_err(error)
     }
-    pub fn escrow_provider(&self, key: String) -> Result<String, MarketError> {
-        self.inner.escrow_provider(&key).map_err(error)
+    pub fn escrow_provider(&self, key: String, trade_id: String) -> Result<String, MarketError> {
+        self.inner.escrow_provider(&key, &trade_id).map_err(error)
     }
     pub fn snapshot(&self) -> Result<String, MarketError> {
         self.inner.snapshot().map_err(error)

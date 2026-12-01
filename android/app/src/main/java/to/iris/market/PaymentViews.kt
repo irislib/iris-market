@@ -1,5 +1,11 @@
 package to.iris.market
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -7,8 +13,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -27,7 +32,7 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
     val openWallet = LocalWalletOpener.current
     val formatAmount = LocalWalletAmountFormatter.current
     val displayAmount = if(payment.unit.lowercase() in listOf("sat","sats")) formatAmount(payment.amount,payment.mint,payment.testOnly||payment.mint.trimEnd('/')=="https://testnut.cashu.space") else payment.displayAmount
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copied by remember(payment.token) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(2500); copied = false } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -37,7 +42,15 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
         Text(payment.mintLabel, style = MaterialTheme.typography.bodySmall)
         Text("Verify and redeem in your wallet.", style = MaterialTheme.typography.bodySmall)
         TextButton(onClick={openWallet(payment.token)}) { Text("Open in wallet") }
-        TextButton(onClick = { clipboard.setText(AnnotatedString(payment.token)); copied = true }, colors = ButtonDefaults.textButtonColors(contentColor = if (mine) OnInk else Ink)) {
+        TextButton(onClick = {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("Cashu token", payment.token)
+            if (Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+            }
+            manager.setPrimaryClip(clip)
+            copied = true
+        }, colors = ButtonDefaults.textButtonColors(contentColor = if (mine) OnInk else Ink)) {
             Icon(Icons.Filled.ContentCopy, null, Modifier.size(16.dp)); Spacer(Modifier.width(7.dp)); Text(if (copied) "Copied" else "Copy token")
         }
     }

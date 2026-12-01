@@ -112,13 +112,13 @@ fn destinations(
         let Ok(url) = url::Url::parse(raw) else {
             continue;
         };
+        let in_discovery = discovery
+            .iter()
+            .any(|r| url::Url::parse(r).ok().as_ref() == Some(&url));
         if url.fragment().is_some()
             || url.query().is_some()
             || network::validate_relays(std::slice::from_ref(raw)).is_err()
-            || url.scheme() == "ws"
-                && !discovery
-                    .iter()
-                    .any(|r| url::Url::parse(r).ok().as_ref() == Some(&url))
+            || (!in_discovery && (url.scheme() == "ws" || is_private_or_local_host(&url)))
         {
             continue;
         }
@@ -131,6 +131,42 @@ fn destinations(
         }
     }
     Ok(Some(urls))
+}
+
+fn is_private_or_local_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64)
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some_and(|v4| {
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_multicast()
+                })
+        }
+        Some(url::Host::Domain(host)) => {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+        }
+        None => true,
+    }
 }
 
 fn keep_latest<'a>(slot: &mut Option<&'a Event>, event: &'a Event) {

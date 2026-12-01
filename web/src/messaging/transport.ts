@@ -107,12 +107,18 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
   };
   const accepted = new Map<string,PublishReceipt>();
   const publications = new Map<string,{completion:Promise<PublishReceipt>;callbacks:Set<(receipt:PublishReceipt)=>void>}>();
-  const dispatchQueue:Array<{start:()=>void;cancel:()=>void}>=[];
+  const isLoopback = (value: string) => {
+    try { const parsed = new URL(value); return parsed.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname); }
+    catch { return false; }
+  };
+  const dispatchQueue:Array<{start:()=>boolean;cancel:()=>void}>=[];
   let dispatchTimer:ReturnType<typeof setTimeout>|undefined;
   const pump = () => {
     dispatchTimer=undefined;
-    for(const item of dispatchQueue.splice(0,2))item.start();
-    if(dispatchQueue.length)dispatchTimer=setTimeout(pump,500);
+    const batch=dispatchQueue.splice(0,2);
+    let local=true;
+    for(const item of batch)if(!item.start())local=false;
+    if(dispatchQueue.length)dispatchTimer=setTimeout(pump,local?10:500);
   };
   function beginPublication(raw:Event,options:TransportOptions) {
     assertOpen();
@@ -150,7 +156,8 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
     };
     publications.set(event.id,{completion,callbacks});active.add(abort);options.signal?.addEventListener('abort',abort,{once:true});
     dispatchQueue.push({cancel:abort,start:()=>{
-      if(cancelled)return;
+      if(cancelled)return true;
+      let local=true;
       for(const [index,url] of urls.entries()){
         if(cancelled)break;
         let socket:WebSocket,timer:ReturnType<typeof setTimeout>,done=false,sent=false;
@@ -164,6 +171,7 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
         stops.push(()=>stop());timer=setTimeout(()=>stop(),options.timeoutMs??6000);
         try{
           socket=new WebSocketImpl(url);
+          if(!isLoopback(socket.url||url))local=false;
           socket.addEventListener('open',()=>{
             if(done)return;
             try{socket.send(JSON.stringify(['EVENT',event]));sent=true;}catch{stop();}
@@ -173,8 +181,9 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
             try{const frame=JSON.parse(incoming.data);if(frame[0]==='OK'&&frame[1]===event.id&&typeof frame[2]==='boolean')stop(frame[2]);}catch{}
           });
           socket.addEventListener('close',()=>stop());socket.addEventListener('error',()=>stop());
-        }catch{stop();}
+        }catch{local=false;stop();}
       }
+      return local;
     }});
     if(options.signal?.aborted)abort();
     if(!dispatchTimer)dispatchTimer=setTimeout(pump,0);

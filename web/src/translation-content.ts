@@ -1,4 +1,5 @@
 import {element} from './dom.ts';
+import {safeDescriptionUrl} from './description.ts';
 import {translationFields} from './translation.ts';
 
 export function translateListingTitle(listing:{title:string;description?:string}, title:HTMLElement, changed?:(value:string)=>void):HTMLElement {
@@ -15,10 +16,16 @@ export function setLinkedText(target:HTMLElement,text:string,profileHref:(id:str
   target.replaceChildren();let last=0;
   for(const match of text.matchAll(linkPattern)){
     const value=match[0],index=match.index??0;target.append(text.slice(last,index));last=index+value.length;
-    const link=document.createElement('a');link.textContent=value.replace(/^nostr:/i,'');
-    if(/^https?:/i.test(value)){link.href=value;link.target='_blank';link.rel='noopener noreferrer nofollow';}
-    else link.href=profileHref(value.replace(/^nostr:/i,''));
-    target.append(link);
+    if(/^https?:/i.test(value)){
+      const safe=safeDescriptionUrl(value);
+      if(!safe){target.append(value);continue;}
+      const link=document.createElement('a');link.textContent=value;link.href=safe;link.target='_blank';link.rel='noopener noreferrer nofollow';link.referrerPolicy='no-referrer';
+      target.append(link);
+    }else{
+      const id=value.replace(/^nostr:/i,'');
+      const link=document.createElement('a');link.textContent=id;link.href=profileHref(id);
+      target.append(link);
+    }
   }
   target.append(text.slice(last));
 }

@@ -25,7 +25,7 @@ function fixture(t, { corruptRead=false, uploadError=false, delayReads=0, mutate
     const hash=new URL(url).pathname.slice(1).split('.')[0], value=blobs.get(hash);return new Response(corruptRead?new Uint8Array([1,2,3]):value,{status:value?200:404});
   };
   globalThis.fetch=fetchImpl;t.after(()=>{globalThis.fetch=previous;secret.fill(0);});
-  const uploader=createMediaUploader({store,fetchImpl,onProgress:event=>progress.push(event),signEvent:async draft=>finalizeEvent(mutateSignature?{...draft,content:'changed'}:draft,secret),prepareImage:async file=>({blob:new Blob([new Uint8Array([137,80,78,71,1,2,3])],{type:'image/png'}),width:32,height:16})});
+  const uploader=createMediaUploader({store,fetchImpl,verifyRetryDelayMs:()=>0,onProgress:event=>progress.push(event),signEvent:async draft=>finalizeEvent(mutateSignature?{...draft,content:'changed'}:draft,secret),prepareImage:async file=>({blob:new Blob([new Uint8Array([137,80,78,71,1,2,3])],{type:'image/png'}),width:32,height:16})});
   t.after(()=>uploader.close());return{uploader,store,blobs,approvals,requests,progress};
 }
 

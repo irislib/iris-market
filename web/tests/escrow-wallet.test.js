@@ -5,9 +5,26 @@ import { getPubKeyFromPrivKey, schnorrSignDigest } from '@cashu/cashu-ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { createVault } from '../src/messaging/vault.ts';
 import { createCashuWallet } from '../src/wallet/client.ts';
+import { policy } from '../src/wallet/escrow.ts';
 import { startLocalTestMint } from '../scripts/demo/local-mint.ts';
 
-const context='iris-market/escrow-provider/cashu-2of3-v1\0';
+const context='iris-market/escrow-provider/cashu-2of3-v2\0';
+const legacyContext='iris-market/escrow-provider/cashu-2of3-v1\0';
+
+test('escrow provider certificates bind trade_id and reject v1 or cross-trade replays', () => {
+  const mkKey = () => Buffer.from(getPubKeyFromPrivKey(randomBytes(32))).toString('hex');
+  const buyer_key = mkKey(), seller_key = mkKey(), providerKey = mkKey();
+  const identity = randomBytes(32);
+  const profile = Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
+  const tradeA = '1'.repeat(64), tradeB = '2'.repeat(64);
+  const v2Sig = schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context), Buffer.from(tradeA, 'hex'), Buffer.from(providerKey, 'hex')])), identity);
+  const v1Sig = schnorrSignDigest(sha256(Buffer.concat([Buffer.from(legacyContext), Buffer.from(providerKey, 'hex')])), identity);
+  const terms = { mint: 'https://mint.example', sats: 31, buyer_key, seller_key, provider: { key: providerKey, profile, signature: v2Sig } };
+  assert.deepEqual(policy(terms, tradeA), [buyer_key, seller_key, providerKey]);
+  assert.throws(() => policy(terms, tradeB), /did not authorize/);
+  assert.throws(() => policy({ ...terms, provider: { ...terms.provider, signature: v1Sig } }, tradeA), /did not authorize/);
+  assert.throws(() => policy(terms, 'not-a-trade-id'), /Invalid escrow trade/);
+});
 function backend(){
   let row;
   return {read:async()=>structuredClone(row),write:async(next,expected)=>{
@@ -53,7 +70,7 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       const buyer_key=await key(buyer), seller_key=await key(seller), providerKey=await key(provider);
       const identity=randomBytes(32);
       const profile=Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
-      const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(providerKey,'hex')])),identity);
+      const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(trade_id,'hex'),Buffer.from(providerKey,'hex')])),identity);
       const terms={mint:mint.url,sats:31,buyer_key,seller_key,provider:{key:providerKey,profile,signature}};
       const act=async(wallet,op,more={})=>{try{return await wallet.escrow({op,trade_id,terms,direction,...more});}catch(error){error.message=op+' '+error.message;throw error;}};
       assert.deepEqual(await act(buyer,'recover_funding'),{token:null});

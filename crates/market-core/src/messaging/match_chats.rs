@@ -84,6 +84,9 @@ impl Aliases {
     pub(super) fn forget_pending(&mut self) {
         self.prune(u64::MAX);
     }
+    pub(super) fn contains(&self, chat: Uuid) -> bool {
+        self.chats.contains_key(&chat)
+    }
     #[cfg(test)]
     pub(super) fn pubkey(&self, chat: Uuid) -> Option<PublicKey> {
         self.chats.get(&chat).map(|c| c.pubkey)

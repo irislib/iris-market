@@ -569,15 +569,15 @@ fn backup_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 fn pbkdf2_backup_key(password: &str, salt: &[u8], rounds: u32) -> Result<Zeroizing<[u8; 32]>> {
     use hmac::{Hmac, Mac};
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(password.as_bytes())
+    let base = <Hmac<Sha256> as Mac>::new_from_slice(password.as_bytes())
         .map_err(|_| anyhow::anyhow!("Invalid backup password"))?;
+    let mut mac = base.clone();
     mac.update(salt);
     mac.update(&1u32.to_be_bytes());
     let mut block = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
     let mut key = Zeroizing::new(*block);
     for _ in 1..rounds {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(password.as_bytes())
-            .map_err(|_| anyhow::anyhow!("Invalid backup password"))?;
+        let mut mac = base.clone();
         mac.update(block.as_ref());
         *block = mac.finalize().into_bytes().into();
         for (value, byte) in key.iter_mut().zip(block.iter()) {

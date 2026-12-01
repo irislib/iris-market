@@ -4,8 +4,8 @@ import {stateFile} from './state.ts';
 import {verifiedPrivateEvent} from '../../src/messaging/transport.ts';
 
 /** Optionally durable, loopback-only demo relay. It never forwards events anywhere. */
-export async function startDemoRelay(port = 4787,{stateDir,allowedOrigin}:{stateDir?:string;allowedOrigin?:string}={}) {
-  const disk=stateDir?await stateFile(stateDir,'relay.json',32*1024*1024):undefined;
+export async function startDemoRelay(port = 4787,{stateDir,allowedOrigin,durableSync=true}:{stateDir?:string;allowedOrigin?:string;durableSync?:boolean}={}) {
+  const disk=stateDir?await stateFile(stateDir,'relay.json',32*1024*1024,durableSync):undefined;
   const events = new Map(), clients = new Map();
   const expired=event=>event.tags.some(tag=>tag[0]==='expiration'&&Number(tag[1])<=Date.now()/1000);
   const prune=()=>{for(const [id,event] of events)if(expired(event))events.delete(id);while(events.size>8000||Buffer.byteLength(JSON.stringify([...events.values()]))>30*1024*1024)events.delete(events.keys().next().value);};

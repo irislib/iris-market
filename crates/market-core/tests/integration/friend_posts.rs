@@ -65,7 +65,9 @@ fn only_reviewed_copy_crosses_from_private_request_to_public_outbox() {
             .unwrap();
         for _ in 0..8 {
             sender.retry().unwrap();
-            for event in sender.pending_outbound() {
+            let outgoing = sender.pending_outbound();
+            let mut moved = !outgoing.is_empty();
+            for event in outgoing {
                 let wire = event.as_json();
                 for private in [&author, "Cargo bike", "know_personally"] {
                     assert!(
@@ -78,9 +80,14 @@ fn only_reviewed_copy_crosses_from_private_request_to_public_outbox() {
                 sender.acknowledge_published(&event.id.to_hex()).unwrap();
             }
             recipient.retry().unwrap();
-            for event in recipient.pending_outbound() {
+            let replies = recipient.pending_outbound();
+            moved |= !replies.is_empty();
+            for event in replies {
                 sender.receive(&event).unwrap();
                 recipient.acknowledge_published(&event.id.to_hex()).unwrap();
+            }
+            if !moved {
+                break;
             }
         }
         drop((sender, recipient));

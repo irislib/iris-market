@@ -65,7 +65,10 @@ enum NativePushStorage {
         let fm = FileManager.default
         let hasSource = fm.fileExists(atPath:source.path), hasTarget = fm.fileExists(atPath:destination.path)
         guard !(hasSource && hasTarget) else { throw CocoaError(.fileWriteFileExists) }
-        try fm.createDirectory(at:target,withIntermediateDirectories:true)
+        try fm.createDirectory(at:target,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        var excluded = target
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
         if hasSource { try fm.moveItem(at:source,to:destination) }
         guard fm.fileExists(atPath:destination.appendingPathComponent("messages.sqlite3").path) else { throw CocoaError(.fileNoSuchFile) }
         try fm.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:destination.path)

@@ -14,8 +14,12 @@ use std::{
 };
 
 impl Terms {
-    pub fn payment_request(&self, proposal_id: EventId) -> Result<PaymentRequest> {
-        let secret = Nut10Secret::try_from(self.conditions()?)?;
+    pub fn payment_request(
+        &self,
+        proposal_id: EventId,
+        trade_id: [u8; 32],
+    ) -> Result<PaymentRequest> {
+        let secret = Nut10Secret::try_from(self.conditions(trade_id)?)?;
         Ok(PaymentRequest::builder()
             .payment_id(proposal_id.to_hex())
             .single_use(true)
@@ -28,22 +32,23 @@ impl Terms {
     }
 
     /// The caller explicitly selects the private proposal before contacting its mint.
-    pub async fn check_funding(&self, encoded: &str) -> Result<FundingCheck> {
+    pub async fn check_funding(&self, trade_id: [u8; 32], encoded: &str) -> Result<FundingCheck> {
         let client = reqwest::Client::builder()
             .https_only(true)
             .timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        self.check_at(encoded, &client, &self.mint).await
+        self.check_at(trade_id, encoded, &client, &self.mint).await
     }
 
     pub(crate) async fn check_at(
         &self,
+        trade_id: [u8; 32],
         encoded: &str,
         client: &reqwest::Client,
         endpoint: &str,
     ) -> Result<FundingCheck> {
-        let lock = self.conditions()?;
+        let lock = self.conditions(trade_id)?;
         ensure!(encoded.len() <= 32_768, "Token is too large");
         let token: Token = encoded
             .trim()
@@ -219,14 +224,15 @@ mod tests {
         let endpoint = ready["endpoint"].as_str().unwrap();
         assert!(endpoint.starts_with("http://127.0.0.1:"));
         let key = |n: usize| ready["publicKeys"][n].as_str().unwrap().parse().unwrap();
+        let trade_id = [0x42u8; 32];
         let t = Terms {
             mint: "https://mint.example".into(),
             sats: 63,
             buyer_key: key(0),
             seller_key: key(1),
-            provider: Provider::authorize(&nostr::Keys::generate(), key(2)),
+            provider: Provider::authorize(&nostr::Keys::generate(), trade_id, key(2)),
         };
-        let req = t.payment_request(EventId::all_zeros()).unwrap();
+        let req = t.payment_request(EventId::all_zeros(), trade_id).unwrap();
         writeln!(input, "{req}").unwrap();
         let payment = read();
         let token = payment["token"].as_str().unwrap();
@@ -234,14 +240,17 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let check = t.check_at(token, &client, endpoint).await.unwrap();
+        let check = t
+            .check_at(trade_id, token, &client, endpoint)
+            .await
+            .unwrap();
         assert_eq!(check.agreed_sats, 63);
         assert!(check.sats >= check.agreed_sats);
         let mut wrong = t.clone();
         wrong.sats = check.sats + 1;
         assert!(
             wrong
-                .check_at(token, &client, endpoint)
+                .check_at(trade_id, token, &client, endpoint)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -250,7 +259,7 @@ mod tests {
         writeln!(input, "release").unwrap();
         assert_eq!(read()["received"], check.sats);
         assert!(
-            t.check_at(token, &client, endpoint)
+            t.check_at(trade_id, token, &client, endpoint)
                 .await
                 .unwrap_err()
                 .to_string()

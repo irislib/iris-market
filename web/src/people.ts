@@ -1,5 +1,5 @@
 import { minidenticon } from 'minidenticons';
-import { imageUrl } from './media.ts';
+import { imageUrl, readImageSettings } from './media.ts';
 import { DEFAULT_RELAYS } from './market.ts';
 import { readProfileMetadata, watchProfileMetadata, type SocialConnection } from './profiles.ts';
 let getRelays = () => DEFAULT_RELAYS, isPreview = () => false, onChange = () => {}, pending = new Set<string>(), attempted = new Map<string,number>(), queued = false, generation = 0;
@@ -21,7 +21,10 @@ export const personFor = key => readProfileMetadata(key, { relays: getRelays() }
 export const nameFor = key => personFor(key).name;
 const identicon = key => `data:image/svg+xml,${encodeURIComponent(minidenticon(key, 65, 55))}`;
 function paintAvatar(image, person) {
-  const fallback = identicon(person.pubkey), source = imageUrl(person.pictureUrl, { width: image.width || 28, square: true }) || fallback;
+  const fallback = identicon(person.pubkey), config = readImageSettings(), size = image.width || 28;
+  const source = imageUrl(person.pictureUrl, { width: size, square: true, static: true }, config)
+    || (config.useProxy ? null : imageUrl(person.pictureUrl, { width: size, square: true }, config))
+    || fallback;
   if (image.dataset.source === source) return;
   image.dataset.source = source; image.src = source;
   image.onerror = () => { image.onerror = null; image.src = fallback; };

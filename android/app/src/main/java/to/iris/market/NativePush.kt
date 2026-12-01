@@ -82,13 +82,28 @@ class MarketFirebaseMessagingService:FirebaseMessagingService() {
             if(Build.VERSION.SDK_INT>=33&&ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return
             val manager=context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel("private-activity","Private updates",NotificationManager.IMPORTANCE_DEFAULT))
-            val intent=Intent(context,MainActivity::class.java).setData(android.net.Uri.parse("irismarket://notification/${resolution.notificationID}")).putExtra("market_push_payload",payload).putExtra("market_push_message_id",resolution.messageID).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val intent=Intent(context,PushLaunchActivity::class.java).setData(android.net.Uri.parse("irismarket://notification/${resolution.notificationID}")).putExtra("market_push_payload",payload).putExtra("market_push_message_id",resolution.messageID)
             val pending=PendingIntent.getActivity(context,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification=NotificationCompat.Builder(context,"private-activity").setSmallIcon(R.drawable.ic_notification).setContentTitle("Iris Market").setContentText("New private activity").setAutoCancel(true).setContentIntent(pending).setGroup("private-market").build()
             manager.notify(resolution.notificationID,0,notification)
         }
     }
 }
+
+/** Non-exported trampoline authenticating notification PendingIntents before forwarding to MainActivity. */
+class PushLaunchActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        val forward = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(MainActivity.INTERNAL_TOKEN_EXTRA, MainActivity.INTERNAL_TOKEN)
+        intent?.getStringExtra("market_push_payload")?.let { forward.putExtra("market_push_payload", it) }
+        intent?.getStringExtra("market_push_message_id")?.let { forward.putExtra("market_push_message_id", it) }
+        startActivity(forward)
+        finish()
+    }
+}
+
 /** Signed ciphertext handoff, separate from the public listing cache and ratchet writer. */
 object NativePushPending {
     private val lock=Any()

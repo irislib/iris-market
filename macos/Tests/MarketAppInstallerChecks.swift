@@ -80,7 +80,7 @@ final class MarketAppInstallerChecks: XCTestCase {
 
     func testDamagedOrUnsignedUpdatesAreRefusedAndTheAppIsUntouched() throws {
         let current = try app(in: root.appendingPathComponent("Applications"), version: "1.0")
-        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: "8G9P8AN75D")
+        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: "TESTTEAM01")
 
         let damaged = root.appendingPathComponent("damaged.zip")
         try Data("not a zip".utf8).write(to: damaged)
@@ -98,17 +98,18 @@ final class MarketAppInstallerChecks: XCTestCase {
 
     func testReleaseArchiveReplacesTheAppInPlace() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["MARKET_UPDATE_ARCHIVE"], let expected = environment["MARKET_UPDATE_VERSION"] else {
-            throw XCTSkip("Set MARKET_UPDATE_ARCHIVE and MARKET_UPDATE_VERSION to a downloaded release")
+        guard let path = environment["MARKET_UPDATE_ARCHIVE"],
+              let expected = environment["MARKET_UPDATE_VERSION"],
+              let team = environment["MARKET_UPDATE_TEAM"], !team.isEmpty else {
+            throw XCTSkip("Set MARKET_UPDATE_ARCHIVE, MARKET_UPDATE_VERSION and MARKET_UPDATE_TEAM to a downloaded release")
         }
         let current = try app(in: root.appendingPathComponent("Applications"), version: "0.0.1")
-        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market",
-                                           team: environment["MARKET_UPDATE_TEAM"] ?? "8G9P8AN75D")
+        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: team)
         XCTAssertNotNil(problem { _ = try installer.prepare(archive: URL(fileURLWithPath: path), version: "0.0.2") })
         let prepared = try installer.prepare(archive: URL(fileURLWithPath: path), version: expected)
         try installer.replace(with: prepared)
         XCTAssertEqual(version(of: current), expected)
-        try MarketAppInstaller.verify(app: current, identifier: "to.iris.market", team: environment["MARKET_UPDATE_TEAM"] ?? "8G9P8AN75D")
+        try MarketAppInstaller.verify(app: current, identifier: "to.iris.market", team: team)
         XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.deletingLastPathComponent().path))
     }
 

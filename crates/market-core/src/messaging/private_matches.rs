@@ -429,20 +429,42 @@ impl Book {
                 self.received.entry(entry.id).or_insert(Row { peer, entry });
             }
             Wire::Withdraw { entry, expires_at } if current(expires_at, now) => {
-                if self.received.get(&entry).is_some_and(|r| r.peer == peer) {
+                let had_received = self.received.get(&entry).is_some_and(|r| r.peer == peer);
+                if had_received {
                     self.received.remove(&entry);
                 }
                 let key = format!("{peer}/{entry}");
-                if self.withdrawn.len() < 4 * CAP || self.withdrawn.contains_key(&key) {
-                    self.withdrawn
-                        .entry(key)
-                        .and_modify(|old| *old = (*old).max(expires_at))
-                        .or_insert(expires_at);
-                } else {
-                    // Older controls may still be in transit. Fail closed without growing the mailbox.
-                    self.ignore_shares_through =
-                        Some(self.ignore_shares_through.unwrap_or(0).max(created));
+                if let Some(old) = self.withdrawn.get_mut(&key) {
+                    *old = (*old).max(expires_at);
+                    return;
                 }
+                // Keep withdrawals bounded per peer so one peer cannot poison global matching.
+                let prefix = format!("{peer}/");
+                let peer_entries: Vec<(String, u64)> = self
+                    .withdrawn
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                if peer_entries.len() >= 32
+                    && let Some((evict, _)) = peer_entries.into_iter().min_by_key(|(_, exp)| *exp)
+                {
+                    self.withdrawn.remove(&evict);
+                }
+                if self.withdrawn.len() >= 4 * CAP {
+                    if !had_received {
+                        return;
+                    }
+                    if let Some(evict) = self
+                        .withdrawn
+                        .iter()
+                        .min_by_key(|(_, exp)| *exp)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.withdrawn.remove(&evict);
+                    }
+                }
+                self.withdrawn.insert(key, expires_at);
             }
             Wire::Suggest {
                 proposal,
@@ -739,7 +761,12 @@ impl Messaging {
         {
             return;
         }
-        if let Ok(wire) = serde_json::from_str(raw) {
+        if let Ok(wire) = serde_json::from_str::<Wire>(raw) {
+            // Never downgrade a per-match alias into a non-anonymous main-account introduction.
+            if matches!(wire, Wire::Introduce { proposal, invite: None, .. } if self.state.aliases.contains(proposal))
+            {
+                return;
+            }
             self.state
                 .matches
                 .receive(self.owner, peer, wire, inner.created_at.as_secs(), now());

@@ -26,7 +26,17 @@ struct ListingDetailView: View {
     private var current: MarketListing { latest ?? listing }
     private var formattedDescription: AttributedString {
         guard current.externalOrder == nil else { return AttributedString(current.description) }
-        return (try? AttributedString(markdown: current.description, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(current.description)
+        guard var parsed = try? AttributedString(markdown: current.description, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return AttributedString(current.description)
+        }
+        // Only permit plain HTTPS links without embedded credentials; strip all other URI schemes.
+        for run in parsed.runs {
+            if let url = run.link {
+                let allowed = url.scheme?.lowercased() == "https" && url.host != nil && url.user == nil && url.password == nil
+                if !allowed { parsed[run.range].link = nil }
+            }
+        }
+        return parsed
     }
     private var quoteAvailable: Bool { listing.externalOrder == nil || latest != nil }
     private func closeListing() {

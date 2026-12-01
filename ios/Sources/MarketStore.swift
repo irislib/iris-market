@@ -174,7 +174,10 @@ final class MarketStore: ObservableObject {
                     try SecureStore.write(secret, account: credential)
                 }
                 let base = try NativeTestStorage.applicationSupportDirectory()
-                let baseFolder = base.appendingPathComponent(demo ? "IrisMarketPreview" : "IrisMarket", isDirectory: true)
+                var baseFolder = base.appendingPathComponent(demo ? "IrisMarketPreview" : "IrisMarket", isDirectory: true)
+                try FileManager.default.createDirectory(at: baseFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                var backupExclusion = URLResourceValues(); backupExclusion.isExcludedFromBackup = true
+                try? baseFolder.setResourceValues(backupExclusion)
                 let app: MarketApp
                 var publicDirectory = baseFolder
                 var notificationDeviceSecret = secret
@@ -190,8 +193,9 @@ final class MarketStore: ObservableObject {
                     #endif
                 } else if !demo, let owner = try SecureStore.read("active.account") {
                     guard let bundle = try NativeAccountBundle.load(owner) else { throw SecureStore.StorageError.status(-25300) }
-                    let folder = NativeAccountFolder.url(base: baseFolder, owner: bundle.ownerPublicKey, legacy: bundle.legacy)
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    var folder = NativeAccountFolder.url(base: baseFolder, owner: bundle.ownerPublicKey, legacy: bundle.legacy)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    try? folder.setResourceValues(backupExclusion)
                     publicDirectory = folder; notificationDeviceSecret = bundle.deviceSecret
                     if let shared = NativePushStorage.directory(owner:bundle.ownerPublicKey), FileManager.default.fileExists(atPath:shared.appendingPathComponent("private-messages/messages.sqlite3").path) {
                         guard !FileManager.default.fileExists(atPath:folder.appendingPathComponent("private-messages/messages.sqlite3").path) else { throw CocoaError(.fileWriteFileExists) }
@@ -1040,14 +1044,14 @@ extension MarketStore {
 }
 
 extension MarketStore {
-    func escrowRead(_ method: String, value: String, owner: String, refresh: Bool = false) async throws -> String {
+    func escrowRead(_ method: String, value: String, owner: String, refresh: Bool = false, tradeId: String = "") async throws -> String {
         guard let app, !demo, snapshot.publicKey == owner else { throw CancellationError() }
         let generation = accountGeneration
         let result = try await Task.detached(priority: .userInitiated) {
             switch method {
             case "records": return try app.tradeSteps()
             case "listing": return try app.tradeListing(id:value, refresh:refresh)
-            case "certificate": return try app.escrowProvider(key:value)
+            case "certificate": return try app.escrowProvider(key:value, tradeId:tradeId)
             default: throw CancellationError()
             }
         }.value

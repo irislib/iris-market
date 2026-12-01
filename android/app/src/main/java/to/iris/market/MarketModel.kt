@@ -663,13 +663,13 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 {if(continuation.isActive)continuation.resumeWith(Result.failure(IllegalStateException("Payment is saved in your wallet. Retry sending it to this order.")))})
         }
     }
-    internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false):String = withContext(Dispatchers.IO) {
+    internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {
         val app=core ?: error("Open your profile first")
         check(!preview && state.value.publicKey==owner)
         when(method) {
             "records"->app.tradeSteps()
             "listing"->app.tradeListing(value,refresh)
-            "certificate"->app.escrowProvider(value)
+            "certificate"->app.escrowProvider(value,tradeId)
             else->error("Unknown trade action")
         }
     }

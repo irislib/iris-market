@@ -343,7 +343,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     try {
       if(op==='key')return {key:pubkey};
       requireEscrow(terms && normalize(terms.mint)===terms.mint, 'Invalid escrow mint.');
-      const keys=policy(terms), fingerprint=binding(terms);
+      const keys=policy(terms, trade), fingerprint=binding(terms);
       requireEscrow(keys.includes(pubkey), 'This wallet has no spending key in the agreement.');
       requireEscrow(!data.reviewRequired || op==='check' || op==='recover_funding', 'Refresh the restored wallet before moving funds.');
       const known=data.ops.filter(item=>item.escrow?.trade===trade);
@@ -395,7 +395,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         return {swap:structuredClone(vote.signed)};
       }
       await requireEscrowMint(wallet);
-      const {amount,fee,proofs}=await checkFunding(wallet,terms,token,op!=='complete');
+      const {amount,fee,proofs}=await checkFunding(wallet,terms,trade,token,op!=='complete');
       if(op==='check')return {amount,fee};
       if(op==='prepare'){
         requireEscrow(pubkey!==terms.provider.key && !vote, 'Only the receiving trader can prepare this payout.');

@@ -17,13 +17,20 @@ fn draft(bitcoin: bool, side: &str, now: u64) -> Draft {
                           else {json!({"trade":"goods"})}
     })).unwrap()
 }
-fn terms() -> Terms {
+fn trade_id(byte: u8) -> EventId {
+    EventId::from_byte_array([byte; 32])
+}
+fn terms(trade: EventId) -> Terms {
     Terms {
         mint: "https://mint.example".into(),
         sats: 63,
         buyer_key: SecretKey::generate().public_key(),
         seller_key: SecretKey::generate().public_key(),
-        provider: Provider::authorize(&Keys::generate(), SecretKey::generate().public_key()),
+        provider: Provider::authorize(
+            &Keys::generate(),
+            trade.to_bytes(),
+            SecretKey::generate().public_key(),
+        ),
     }
 }
 #[test]
@@ -46,8 +53,10 @@ fn both_sides_of_each_trade_bind_the_correct_funder_to_the_signed_quote() {
         assert_eq!(listing.side, side);
         assert_eq!(listing.escrow, d.escrow);
         assert!(store.ingest(&event, now, false).unwrap());
-        let p = Proposal::for_event(&event, terms(), taker, now).unwrap();
+        let trade = trade_id(0x11);
+        let p = Proposal::for_event(&event, trade, terms(trade), taker, now).unwrap();
         assert_eq!(p.revision, event.id);
+        assert_eq!(p.trade_id, trade);
         assert_eq!(
             p.funder,
             if maker_funds {
@@ -62,8 +71,8 @@ fn both_sides_of_each_trade_bind_the_correct_funder_to_the_signed_quote() {
         assert!(store.ingest(&closed, now + 1, false).unwrap());
         assert!(!store.ingest(&event, now + 1, false).unwrap());
         assert_eq!(store.event(&p.listing_id).unwrap().id, closed.id);
-        assert!(Proposal::for_event(&closed, terms(), taker, now + 1).is_err());
-        assert!(Proposal::for_event(&event, terms(), taker, now + 3600).is_err());
+        assert!(Proposal::for_event(&closed, trade, terms(trade), taker, now + 1).is_err());
+        assert!(Proposal::for_event(&event, trade, terms(trade), taker, now + 3600).is_err());
     }
 }
 #[test]
@@ -124,20 +133,35 @@ fn malformed_quotes_and_forged_or_collapsed_signer_sets_fail_closed() {
         .sign_with_keys(&maker)
         .unwrap();
     assert!(listing::parse(&duplicate, now).is_err());
-    let mut t = terms();
+    let trade = trade_id(0x22);
+    let mut t = terms(trade);
     t.sats += 1;
-    assert!(Proposal::for_event(&event, t, Keys::generate().public_key(), now).is_err());
-    let mut t = terms();
+    assert!(Proposal::for_event(&event, trade, t, Keys::generate().public_key(), now).is_err());
+    let t = terms(trade);
+    assert!(t.conditions(trade.to_bytes()).is_ok());
+    // Provider certificate bound to trade 0x22 must not replay in trade 0x33.
+    assert!(t.conditions(trade_id(0x33).to_bytes()).is_err());
+    assert!(
+        Proposal::for_event(
+            &event,
+            trade_id(0x33),
+            t,
+            Keys::generate().public_key(),
+            now
+        )
+        .is_err()
+    );
+    let mut t = terms(trade);
     t.provider.profile = Keys::generate().public_key();
-    assert!(t.conditions().is_err());
-    let mut t = terms();
+    assert!(t.conditions(trade.to_bytes()).is_err());
+    let mut t = terms(trade);
     let mut opposite = t.buyer_key.to_bytes();
     opposite[0] ^= 1;
     t.seller_key = cashu::PublicKey::from_slice(&opposite).unwrap();
-    assert!(t.conditions().is_err());
-    let mut t = terms();
+    assert!(t.conditions(trade.to_bytes()).is_err());
+    let mut t = terms(trade);
     t.mint = "https://user:pass@mint.example".into();
-    assert!(t.conditions().is_err());
+    assert!(t.conditions(trade.to_bytes()).is_err());
     assert!(
         serde_json::from_value::<Offer>(
             json!({"trade":"bitcoin_fiat","sats":63,"method":"cash","secret":"private"})
@@ -150,11 +174,16 @@ fn exchange(a: &mut Messaging, b: &mut Messaging) {
     for _ in 0..10 {
         a.retry().unwrap();
         b.retry().unwrap();
-        for event in a.pending_outbound() {
+        let outgoing_a = a.pending_outbound();
+        let outgoing_b = b.pending_outbound();
+        if outgoing_a.is_empty() && outgoing_b.is_empty() {
+            break;
+        }
+        for event in outgoing_a {
             b.receive(&event).unwrap();
             a.acknowledge_published(&event.id.to_hex()).unwrap();
         }
-        for event in b.pending_outbound() {
+        for event in outgoing_b {
             a.receive(&event).unwrap();
             b.acknowledge_published(&event.id.to_hex()).unwrap();
         }
@@ -175,9 +204,10 @@ fn private_agreement_survives_restart_then_produces_a_wallet_request_and_rateabl
     let event = listing::build(&maker, &d, "btc", now, false).unwrap();
     b.accept_invite(&a.invite().unwrap()).unwrap();
     exchange(&mut a, &mut b);
-    let t = terms();
-    b.propose_escrow(&event, t.clone()).unwrap();
-    assert!(b.propose_escrow(&event, t.clone()).is_err());
+    let trade = trade_id(0x44);
+    let t = terms(trade);
+    b.propose_escrow(&event, trade, t.clone()).unwrap();
+    assert!(b.propose_escrow(&event, trade, t.clone()).is_err());
     for e in b.pending_outbound() {
         assert!(!e.as_json().contains(&t.provider.profile.to_hex()));
     }
@@ -201,7 +231,7 @@ fn private_agreement_survives_restart_then_produces_a_wallet_request_and_rateabl
     let b = Messaging::open(dir_b.path(), taker.clone()).unwrap();
     let agreed = b.agreed_escrow(&maker_id, id).unwrap();
     assert_eq!(agreed, a.agreed_escrow(&taker_id, id).unwrap());
-    let req = agreed.terms.payment_request(id).unwrap();
+    let req = agreed.terms.payment_request(id, trade.to_bytes()).unwrap();
     let decoded: cashu::PaymentRequest = req.to_string().parse().unwrap();
     assert_eq!(req, decoded);
     assert_eq!(decoded.payment_id.as_deref(), Some(message.id.as_str()));
@@ -209,7 +239,7 @@ fn private_agreement_survives_restart_then_produces_a_wallet_request_and_rateabl
     let lock: cashu::Nut10Secret = decoded.nut10.unwrap().into();
     assert_eq!(
         cashu::SpendingConditions::try_from(lock).unwrap(),
-        t.conditions().unwrap()
+        t.conditions(trade.to_bytes()).unwrap()
     );
     let target = t.provider.profile.to_hex();
     drop(b);
@@ -255,15 +285,16 @@ fn cashu_requires_two_distinct_signers_and_binds_the_selected_outputs() {
     let buyer = SecretKey::generate();
     let seller = SecretKey::generate();
     let provider = SecretKey::generate();
-    let mut t = terms();
+    let trade = trade_id(0x55);
+    let mut t = terms(trade);
     t.buyer_key = buyer.public_key();
     t.seller_key = seller.public_key();
-    t.provider = Provider::authorize(&Keys::generate(), provider.public_key());
+    t.provider = Provider::authorize(&Keys::generate(), trade.to_bytes(), provider.public_key());
     let id = "009a1f293253e41e".parse().unwrap();
     let proof = cashu::Proof::new(
         64.into(),
         id,
-        t.conditions().unwrap().try_into().unwrap(),
+        t.conditions(trade.to_bytes()).unwrap().try_into().unwrap(),
         SecretKey::generate().public_key(),
     );
     let out = cashu::BlindedMessage::new(63.into(), id, SecretKey::generate().public_key());

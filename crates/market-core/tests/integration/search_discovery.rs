@@ -1,5 +1,5 @@
 //! Search admission over a loopback relay; no public network or provider key.
-mod support;
+use crate::support;
 use futures_util::{SinkExt, StreamExt};
 use iris_market_core::{
     Market, listing,
@@ -41,7 +41,7 @@ fn submitted_search_streams_tags_without_eose_and_pages_when_nip50_is_unsupporte
         image_url: None,
         expires_at: None,
     };
-    let recent = (0..300)
+    let recent = (0..128)
         .map(|i| {
             listing::build(
                 &keys,

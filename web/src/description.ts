@@ -1,5 +1,5 @@
 import { Lexer } from 'marked';
-import { imageUrl } from './media.ts';
+import { imageUrl, readImageSettings } from './media.ts';
 
 // Marked is a lexer only. No listing-controlled HTML is ever passed to innerHTML.
 export function safeDescriptionUrl(value) {
@@ -36,7 +36,7 @@ export function descriptionNodes(source) {
         case 'blockquote': return [element('blockquote',children())];
         case 'list': return [element(token.ordered?'ol':'ul',token.items.map(item=>element('li',walk(item.tokens,depth+1))),token.ordered&&Number.isSafeInteger(token.start)&&token.start>0?{start:String(token.start)}:{})];
         case 'link': { const href=safeDescriptionUrl(entities(token.href));return href?[element('a',children(),{href,target:'_blank',rel:'noopener noreferrer nofollow',referrerpolicy:'no-referrer'})]:children(); }
-        case 'image': { const href=safeDescriptionUrl(entities(token.href)),src=href&&imageUrl(href,{width:900});return src?[element('img',[],{src,alt:entities(token.text),loading:'lazy',referrerpolicy:'no-referrer',class:'description-image'})]:[text(entities(token.text))]; }
+        case 'image': { const href=safeDescriptionUrl(entities(token.href)),config=readImageSettings(),src=href&&(imageUrl(href,{width:900,static:true},config)||(config.useProxy?null:imageUrl(href,{width:900},config)));return src?[element('img',[],{src,alt:entities(token.text),loading:'lazy',referrerpolicy:'no-referrer',class:'description-image'})]:[text(entities(token.text))]; }
         case 'html': return [text(token.raw || token.text)];
         case 'escape': return [text(token.text)];
         case 'text': return children();

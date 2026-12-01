@@ -2,6 +2,7 @@ package to.iris.market
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -83,6 +84,25 @@ class NativeUpdates(private val application: Application, private val scope: Cor
 
     private fun openInstaller(file: File) {
         if (!(file.isFile && file.canonicalFile.toPath().startsWith(downloads.canonicalFile.toPath()))) throw UpdateProblem("The downloaded update is missing. Retry to download it again.")
+        val pm = application.packageManager
+        @Suppress("DEPRECATION")
+        val archive = pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
+            ?: throw UpdateProblem("The downloaded update isn’t a valid Android package. Retry to download it again.")
+        if (archive.packageName != application.packageName) {
+            throw UpdateProblem("The downloaded update isn’t for Iris Market. Retry to download it again.")
+        }
+        @Suppress("DEPRECATION")
+        val installed = pm.getPackageInfo(application.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val expectedSigners = installed.signingInfo?.apkContentsSigners?.map { it.toByteArray().contentHashCode() }?.toSet().orEmpty()
+        val archiveSigners = archive.signingInfo?.apkContentsSigners?.map { it.toByteArray().contentHashCode() }?.toSet().orEmpty()
+        val exactMatch = installed.signingInfo?.apkContentsSigners?.let { exp ->
+            archive.signingInfo?.apkContentsSigners?.let { got ->
+                exp.isNotEmpty() && got.size == exp.size && exp.all { e -> got.any { g -> e.toByteArray().contentEquals(g.toByteArray()) } }
+            }
+        } ?: false
+        if (expectedSigners.isEmpty() || archiveSigners.isEmpty() || !exactMatch) {
+            throw UpdateProblem("The downloaded update isn’t signed by Iris Market’s developer. Retry to download it again.")
+        }
         val uri = FileProvider.getUriForFile(application, "${application.packageName}.updates", file)
         application.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))

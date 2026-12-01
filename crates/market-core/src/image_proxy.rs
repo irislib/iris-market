@@ -40,7 +40,11 @@ pub fn image_url(
 ) -> Option<String> {
     let source = source.trim();
     let original = Url::parse(source).ok()?;
-    if !matches!(original.scheme(), "https" | "http") || original.host_str().is_none() {
+    if original.scheme() != "https"
+        || original.host_str().is_none()
+        || !original.username().is_empty()
+        || original.password().is_some()
+    {
         return None;
     }
     if !settings.enabled {
@@ -138,12 +142,22 @@ mod tests {
         for source in [
             "https://images.example/proxy-other/avatar.jpg",
             "https://images.example.attacker.test/proxy/avatar.jpg",
-            "https://images.example@attacker.test/proxy/avatar.jpg",
         ] {
             let result = image_url(source, &settings, 64, 64, true).unwrap();
             assert_ne!(result, source);
             assert!(result.starts_with("https://images.example/proxy/"));
         }
+        assert!(
+            image_url(
+                "https://images.example@attacker.test/proxy/avatar.jpg",
+                &settings,
+                64,
+                64,
+                true
+            )
+            .is_none()
+        );
+        assert!(image_url("http://example.com/avatar.jpg", &settings, 64, 64, true).is_none());
         assert!(image_url("file:///private/avatar.jpg", &settings, 64, 64, true).is_none());
     }
 }

@@ -96,9 +96,14 @@ impl Record {
 fn invite_matches(step: &Value, actor: &str, participant: &str) -> bool {
     let deal = &step["deal"];
     let parties = ["buyer", "seller", "provider"].map(|key| deal[key].as_str().unwrap_or(""));
+    let funder = deal["funder"].as_str().unwrap_or("");
+    let beneficiary = deal["beneficiary"].as_str().unwrap_or("");
     deal["taker"] == actor
         && parties[..2].contains(&actor)
         && parties.contains(&participant)
+        && parties[..2].contains(&funder)
+        && parties[..2].contains(&beneficiary)
+        && funder != beneficiary
         && parties.iter().all(|key| PublicKey::from_hex(key).is_ok())
         && parties.iter().collect::<BTreeSet<_>>().len() == 3
 }

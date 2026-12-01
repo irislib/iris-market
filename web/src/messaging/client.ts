@@ -103,11 +103,13 @@ export function canPublishToDevice(event, context:PublicationContext, snapshots,
 
 export function messageProjection(rumor:Rumor, from:string, meta:OnEventMeta, owner:string, retention:Retention=follow):{pubkey:string;message:ChatMessage}|null {
   if (rumor.kind !== 14 || typeof rumor.content !== 'string' || rumor.content.length > 16_000 || rumor.tags.some(tag => tag[0] === 'l')) return null;
+  if (!Number.isSafeInteger(rumor.created_at) || rumor.created_at < 0 || rumor.created_at > now() + 300) return null;
   const expiry = rumor.tags.find(tag => tag[0] === 'expiration')?.[1];
   if (expiry!==undefined && (!/^\d+$/.test(expiry)||!Number.isSafeInteger(Number(expiry)))) return null;
   const end=deadline(retention,{createdAt:rumor.created_at,expiresAt:expiry===undefined?undefined:Number(expiry)});
   if(end!==undefined && end<=now())return null;
   const mine = meta?.isSelf === true || meta?.senderOwnerPubkey === owner;
+  if (!mine && rumor.pubkey !== undefined && ![meta?.senderOwnerPubkey, meta?.senderDevicePubkey, meta?.fromDeviceId, from].includes(rumor.pubkey)) return null;
   const pubkey = mine ? rumor.tags.find(tag => tag[0] === 'p')?.[1] ?? owner : meta?.senderOwnerPubkey ?? from;
   if (!HEX.test(pubkey) || !HEX.test(rumor.id)) return null;
   return { pubkey, message: { id: rumor.id, text: rumor.content, mine, createdAt: rumor.created_at,...(rumorMilliseconds(rumor)!==undefined?{createdAtMs:rumorMilliseconds(rumor)}:{}),
@@ -177,6 +179,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       check(attempt);
       const previous = conversations.get(pubkey) ?? [];
       const index = previous.findIndex(existing => existing.id === message.id);
+      if (index >= 0 && previous[index].mine !== message.mine) return;
       const next = [...previous];
       let combined=index<0?structuredClone(message):{...next[index],...message,_chat:next[index]._chat};
       if(index>=0&&message.mine&&deliveryRank(next[index].delivery)>deliveryRank(combined.delivery))combined.delivery=next[index].delivery;
@@ -339,6 +342,19 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         }
       } finally { recoveryBusy = false; }
     };
+    let retryingOutbox = false, retryOutboxAgain = false;
+    const retryOutbox = () => {
+      if (attempt !== generation || !outbox) return;
+      if (retryingOutbox) { retryOutboxAgain = true; return; }
+      retryingOutbox = true;
+      setTimeout(() => {
+        if (attempt !== generation || !outbox) { retryingOutbox = false; return; }
+        void outbox.retry().catch(report).finally(() => {
+          retryingOutbox = false;
+          if (retryOutboxAgain && attempt === generation) { retryOutboxAgain = false; retryOutbox(); }
+        });
+      }, 0);
+    };
     outbox = createPersistentNostrOutbox({ storage: privateStorage, concurrency: 3,
       publish: async (event, _innerId, context:PublicationContext) => {
         check(attempt);
@@ -347,7 +363,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         if ((context?.wireDeadline??wireDeadlines.get(_innerId)?.end??Infinity)<=now() || _innerId && orders && !orders.canPublish(_innerId)) return event;
         if ([1059, 1060].includes(event.kind) && (!authorizationChecked || !runtime?.getState().isCurrentDeviceRegistered || !hasMetadataPrivacyVersion(event))) throw new Error('This device is not authorized to send.');
         if (!canPublishToDevice(event, context, runtime?.getKnownAppKeysSnapshots() ?? [], runtime?.getSessionManager()?.getUserRecords())) throw new Error('The receiving device was removed.');
-        const options={signal:controller.signal,onAccepted:()=>{if(attempt===generation)void outbox.retry().catch(report);}};
+        const options={signal:controller.signal,onAccepted:retryOutbox};
         const receipt = await (transport.dispatch ? transport.dispatch(event,options) : transport.publish(event,options));
         check(attempt);
         if (!receipt.remoteAccepted) {
@@ -404,7 +420,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
               void runtime.republishInvite().catch(report);
               void recoverPreviousOutbox().catch(report);
             }
-            void outbox.retry().catch(report); scheduleBackground();
+            retryOutbox(); scheduleBackground();
           }
         }).catch(report);
       } }, { signal: controller.signal }).close,
@@ -424,51 +440,59 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       onPublishError:failure=>{if(!(failure.error instanceof PendingRelayAcceptance))report();}, appKeysFetchTimeoutMs: 6000, appKeysFastTimeoutMs: 1500,
     });
     runtime.onStateChange(() => { if (attempt === generation) notify(); });
+    const authorizedSender = (sender?:string, device?:string) => !!sender && !!device && (sender === device || runtime.getKnownAppKeysSnapshots().some(s => s.ownerPubkey === sender && s.appKeys.getDevice(device)));
+    const verifyAuthorizedSender = async (sender?:string, device?:string) => {
+      if (authorizedSender(sender, device)) return true;
+      if (!sender || !device || sender === device) return false;
+      await runtime.setupUser(sender).catch(() => {});
+      check(attempt);
+      return authorizedSender(sender, device);
+    };
     runtime.onDurableSessionEvent([14,7,15,CHAT_SETTINGS_KIND], async (rumor, from, meta) => {
       check(attempt);
+      const senderOwner = meta?.senderOwnerPubkey, senderDevice = meta?.senderDevicePubkey ?? meta?.fromDeviceId;
       if(rumor.kind===CHAT_SETTINGS_KIND) {
-        const sender=meta?.senderOwnerPubkey,device=meta?.senderDevicePubkey??meta?.fromDeviceId;
-        if(!sender||!device||sender!==device&&!runtime.getKnownAppKeysSnapshots().some(s=>s.ownerPubkey===sender&&s.appKeys.getDevice(device)))return;
+        if(!await verifyAuthorizedSender(senderOwner,senderDevice))return;
         const target=rumor.tags.find(t=>t[0]==='p')?.[1];
-        if(rumor.tags.some(t=>t[0]==='l')||sender!==account.owner&&target&&target!==account.owner)return;
-        const peer=sender===account.owner?target:sender;
+        if(rumor.tags.some(t=>t[0]==='l')||senderOwner!==account.owner&&target&&target!==account.owner)return;
+        const peer=senderOwner===account.owner?target:senderOwner;
         if(HEX.test(peer??''))await adoptTimer(peer,rumor);
         return;
       }
       if(rumor.kind===7||rumor.kind===15){
-        const sender=meta?.senderOwnerPubkey;if(!HEX.test(sender??''))return;
+        if(!HEX.test(senderOwner??'')||!await verifyAuthorizedSender(senderOwner,senderDevice))return;
         const targets=rumor.tags.filter(t=>t[0]==='e').map(t=>t[1]);
         const selfPeer=rumor.tags.find(t=>t[0]==='p')?.[1]??[...conversations].find(([,messages])=>messages.some(message=>targets.includes(message.id)))?.[0];
-        const peer=sender===account.owner?selfPeer:sender;
+        const peer=senderOwner===account.owner?selfPeer:senderOwner;
         if(!peer||!conversations.has(peer))return;
-        const accepted=await controls.receive(rumor,sender,peer);
+        const accepted=await controls.receive(rumor,senderOwner,peer);
         for(const target of new Set(accepted.map(c=>c.target))){const message=conversations.get(peer)?.find(m=>m.id===target);if(message)await saveMessage(peer,message);}
         return;
       }
       if(isPrivateMatch(rumor)||rumor.tags.some(t=>t[0]===TRADE_TAG)){
-        const owner=meta?.senderOwnerPubkey,device=meta?.senderDevicePubkey??meta?.fromDeviceId;
-        if(owner && device && (owner===device || runtime.getKnownAppKeysSnapshots().some(s=>s.ownerPubkey===owner&&s.appKeys.getDevice(device)))) {
-          if(isPrivateMatch(rumor)){await matches?.receive(rumor,owner,device);void syncMatches();}
-          else await tradeBook?.receive(rumor,owner,device);check(attempt);notify();
+        if(await verifyAuthorizedSender(senderOwner,senderDevice)) {
+          if(isPrivateMatch(rumor)){await matches?.receive(rumor,senderOwner,senderDevice);void syncMatches();}
+          else await tradeBook?.receive(rumor,senderOwner,senderDevice);check(attempt);notify();
         }
         return;
       }
+      if(!await verifyAuthorizedSender(senderOwner,senderDevice))return;
       const projection = messageProjection(rumor, from, meta, account.owner,isOrderMessage(rumor)?follow:retention);
       if (isOrderMessage(rumor)) {
         // A transport/device key or a claimed JSON field never grants order roles.
-        const sender = meta?.senderOwnerPubkey;
-        const senderDevice=meta?.senderDevicePubkey??meta?.fromDeviceId;
-        const accepted = projection && HEX.test(sender ?? '') ? await orders?.receive(rumor, sender, senderDevice) : null;
+        if (projection && !projection.message.mine && rumor.tags.some(t => t[0] === 'p' && t[1] !== account.owner)) return;
+        const accepted = projection && HEX.test(senderOwner ?? '') ? await orders?.receive(rumor, senderOwner, senderDevice) : null;
         if(accepted)await pruneOrderQueues();
-        if (accepted && !accepted.location) {await saveMessage(projection.pubkey, { ...projection.message, orderId: accepted.orderId,context:orderContext(accepted.orderId),system:true });if(!projection.message.mine&&meta?.senderOwnerPubkey===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);}
+        if (accepted && !accepted.location) {await saveMessage(projection.pubkey, { ...projection.message, orderId: accepted.orderId,context:orderContext(accepted.orderId),system:true });if(!projection.message.mine&&senderOwner===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);}
         return;
       }
       if (projection) {
+        if (!projection.message.mine && rumor.tags.some(t => t[0] === 'p' && t[1] !== account.owner)) return;
         const context=projection.message.context;
         if(context?.order_id&&!validOrderContext(context.order_id,projection.pubkey))delete projection.message.context;
         projection.message.orderId=projection.message.context?.order_id;
         await saveMessage(projection.pubkey, projection.message);
-        if(!projection.message.mine&&meta?.senderOwnerPubkey===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);
+        if(!projection.message.mine&&senderOwner===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);
       }
     });
     await runtime.initManagers();
@@ -492,7 +516,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     if (authorizationChecked && runtime.getState().isCurrentDeviceRegistered) {
       void recoverPreviousOutbox().catch(report);
       void runtime.republishInvite().catch(report);
-      void outbox.retry().catch(report);
+      retryOutbox();
     }
     return state();
   };
@@ -711,14 +735,32 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
   }
   const authorize = async ({owner,mode,sign,password,localSecret,remote,freshOwner=false}:{owner:string;mode:AccountMode;sign:AccountSigner;password?:string;localSecret?:Uint8Array;remote?:RemoteSigner;freshOwner?:boolean;signal?:AbortSignal;onCommitting?:()=>void}) => {
     const attempt=generation;
-    if(runtime||status==='ready')throw new Error('A profile is already open on this device.');
-    transport?.close();transport=transportFactory();controller?.abort();controller=new AbortController();
-    const existing=(await vault.status()).exists;check(attempt);
-    if(existing){await vault.unlock(password);account=await vault.get<AccountRecord>('market/account');check(attempt);if(account?.owner!==owner)throw new Error('A different profile is saved on this device.');}
-    else {account={owner,mode,installed:false,freshOwner,deviceSecret:Array.from(generateSecretKey()),...(localSecret?{ownerSecret:Array.from(localSecret)}:{})};await vault.create({'market/account':account},{password});}
-    savedStatus=await vault.status();check(attempt);
-    enrollmentSigner=sign;enrollmentRemote=remote;signer=mode==='linked'?undefined:sign;
-    try{return await openLocal();}finally{localSecret?.fill(0);}
+    try {
+      if(runtime||status==='ready')throw new Error('A profile is already open on this device.');
+      transport?.close();transport=transportFactory();controller?.abort();controller=new AbortController();
+      const existing=(await vault.status()).exists;check(attempt);
+      if(existing){
+        await vault.unlock(password);
+        const saved=await vault.get<AccountRecord>('market/account');
+        check(attempt);
+        if(saved?.owner!==owner){vault.lock();throw new Error('A different profile is saved on this device.');}
+        account=saved;
+      } else {
+        account={owner,mode,installed:false,freshOwner,deviceSecret:Array.from(generateSecretKey()),...(localSecret?{ownerSecret:Array.from(localSecret)}:{})};
+        await vault.create({'market/account':account},{password});
+      }
+      savedStatus=await vault.status();check(attempt);
+      enrollmentSigner=sign;enrollmentRemote=remote;signer=mode==='linked'?undefined:sign;
+      return await openLocal();
+    } catch (cause) {
+      if (attempt === generation && status !== 'ready') {
+        vault.lock();
+        account = undefined;
+      }
+      throw cause;
+    } finally {
+      localSecret?.fill(0);
+    }
   };
   return {
     state,
@@ -768,12 +810,13 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     },
     async createAccount({ password }:{password?:string} = {}) {
       let key;
-      if ((await vault.status()).exists) {
+      const existing = (await vault.status()).exists;
+      if (existing) {
         await vault.unlock(password); const pending = await vault.get<AccountRecord>('market/account');
-        if (pending?.installed !== false || pending.mode !== 'local') throw new Error('An account already exists on this device.');
+        if (pending?.installed !== false || pending.mode !== 'local') { vault.lock(); throw new Error('An account already exists on this device.'); }
         key = Uint8Array.from(pending.ownerSecret);
       } else key = generateSecretKey();
-      return authorize({ owner: getPublicKey(key), mode: 'local', sign: draft => finalizeEvent(draft, key), password, localSecret: key, freshOwner: !(await vault.status()).exists });
+      return authorize({ owner: getPublicKey(key), mode: 'local', sign: draft => finalizeEvent(draft, key), password, localSecret: key, freshOwner: !existing });
     },
     async loginWithKey({ key, password }:{key?:string|Uint8Array;password?:string} = {}) {
       const bytes = secretBytes(key);
@@ -805,7 +848,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       await closing; await messageWrites; await vault.flush();
       ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined;
       await orders?.flush();await controls?.flush();await matches?.flush();await tradeBook?.flush();matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
-      authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;signer=enrollmentSigner=undefined;
+      authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;
       return openLocal();
     },
     async connectExtensionSigner() {
@@ -851,8 +894,11 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       lastChatMs=Math.max(Date.now(),lastChatMs+1,...(conversations.get(pubkey)??[]).filter(message=>message.mine).map(message=>messageMilliseconds(message)+1));
       const seconds=chatTimers[pubkey]?.seconds;
       const rumor = await runtime.sendMessage(pubkey, text, {expiration:seconds?{ttlSeconds:seconds}:null,tags:[...contextTags(context),['ms',String(lastChatMs)]]});
+      const expiresAt = getExpirationTimestampSeconds(rumor);
       const diagnostics = await runtime.queuedMessageDiagnostics(rumor.id);
-      await saveMessage(pubkey, { id: rumor.id, text, context,orderId:context?.order_id,mine: true, createdAt: rumor.created_at,expiresAt:getExpirationTimestampSeconds(rumor),...(rumorMilliseconds(rumor)!==undefined?{createdAtMs:rumorMilliseconds(rumor)}:{}), delivery: diagnostics.some(entry=>entry.ownerPubkey===pubkey)||await hasQueuedRecipientEnvelope(rumor.id,pubkey) ? 'queued' : 'sent' });
+      const queued = diagnostics.some(entry=>entry.ownerPubkey===pubkey)||await hasQueuedRecipientEnvelope(rumor.id,pubkey);
+      const delivery = queued ? 'queued' : (expiresAt !== undefined && expiresAt <= now()) ? 'failed' : 'sent';
+      await saveMessage(pubkey, { id: rumor.id, text, context,orderId:context?.order_id,mine: true, createdAt: rumor.created_at,expiresAt,...(rumorMilliseconds(rumor)!==undefined?{createdAtMs:rumorMilliseconds(rumor)}:{}), delivery });
       return rumor.id;
     },
     async react(peer:string,messageId:string,emoji:string){
@@ -897,10 +943,10 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       if(['invite','join'].includes(step.action) && !marketplaceToolEnabled('escrow',account.owner))throw Error('Enable escrow in Settings to start or join a trade.');
       await tradeBook.send(peers,step,operationId);notify();scheduleBackground();
     },
-    escrowProvider(key:string){requireReady();
+    escrowProvider(key:string, tradeId:string){requireReady();
       if(!ownerSecret||!account||getPublicKey(ownerSecret)!==account.owner)throw Error('Use your local profile signer to act as an escrow provider.');
-      if(!/^(02|03)[0-9a-f]{64}$/.test(key))throw Error('Invalid wallet key.');
-      const digest=sha256(concatBytes(new TextEncoder().encode('iris-market/escrow-provider/cashu-2of3-v1\0'),hexToBytes(key)));
+      if(!/^(02|03)[0-9a-f]{64}$/.test(key)||!/^[0-9a-f]{64}$/.test(tradeId))throw Error('Invalid wallet key or trade.');
+      const digest=sha256(concatBytes(new TextEncoder().encode('iris-market/escrow-provider/cashu-2of3-v2\0'),hexToBytes(tradeId),hexToBytes(key)));
       return {key,profile:account.owner,signature:bytesToHex(schnorr.sign(digest,ownerSecret))};
     },
     signEvent: signing,

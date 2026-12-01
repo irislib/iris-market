@@ -36,8 +36,11 @@ struct Invalid {
     target: String,
 }
 fn fixtures() -> Fixtures {
-    let fixtures: Fixtures =
-        serde_json::from_str(include_str!("fixtures/reviews-interop.json")).unwrap();
+    let fixtures: Fixtures = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/reviews-interop.json"
+    )))
+    .unwrap();
     assert_eq!(fixtures.version, 1);
     fixtures
 }

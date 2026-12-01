@@ -61,7 +61,7 @@ export function createOfflineShell({scope,revision,assets,caches,fetch}:ShellOpt
       if(cached)return cached
       // Cache eviction may occur under storage pressure. Do not save an
       // unverified network replacement into this immutable release cache.
-      return fetch(new Request(networkURL(url),{credentials:'omit'}))
+      return fetch(new Request(networkURL(url),{credentials:'omit',redirect:'error'}))
     },
   }
 }

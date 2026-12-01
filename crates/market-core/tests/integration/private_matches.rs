@@ -43,6 +43,7 @@ fn encrypted_offer_reaches_only_the_helpers_private_mailbox() {
         .receive(&recipient.public_contact_event().unwrap())
         .unwrap();
     for _ in 0..8 {
+        let mut moved = false;
         for outbound in [true, false] {
             let (src, dst) = if outbound {
                 (&mut sender, &mut recipient)
@@ -50,7 +51,9 @@ fn encrypted_offer_reaches_only_the_helpers_private_mailbox() {
                 (&mut recipient, &mut sender)
             };
             src.retry().unwrap();
-            for event in src.pending_outbound() {
+            let outgoing = src.pending_outbound();
+            moved |= !outgoing.is_empty();
+            for event in outgoing {
                 let wire = event.as_json();
                 for hidden in [
                     "A private cargo bike",
@@ -63,6 +66,9 @@ fn encrypted_offer_reaches_only_the_helpers_private_mailbox() {
                 dst.receive(&event).unwrap();
                 src.acknowledge_published(&event.id.to_hex()).unwrap();
             }
+        }
+        if !moved {
+            break;
         }
     }
     drop((sender, recipient));

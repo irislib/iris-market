@@ -1,5 +1,5 @@
 //! Two independent app profiles communicate through a real WebSocket Nostr relay.
-mod support;
+use crate::support;
 use futures_util::{SinkExt, StreamExt};
 use iris_market_core::{
     Market,

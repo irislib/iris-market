@@ -65,7 +65,7 @@ test('public actors serve concurrent customers privately and drain each buyer qu
   };
   const until=async(check,timeout=30000)=>{const started=Date.now();while(Date.now()-started<timeout){if(check())return;await new Promise(resolve=>setTimeout(resolve,35));}throw Error('Public offline demo timed out');};
   try {
-    bots=await startDemoActors({publicRelays:[endpoint],origin:'https://market.iris.to',stateDir:directory,password:'offline-public-test-password',tickMs:60,durationMs:9000,clockMs:()=>clock,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})});
+    bots=await startDemoActors({publicRelays:[endpoint],origin:'https://market.iris.to',stateDir:directory,password:'offline-public-test-password',tickMs:40,durationMs:9000,clockMs:()=>clock,durableSync:false,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})});
     assert(bots.listings.every(item=>new URL(item.url).origin==='https://market.iris.to'&&!item.url.includes('test-relay')));
     buyer=createMessaging({getRelays:()=>[endpoint],vault:createVault({backend:{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}})});
     await buyer.createAccount();await until(()=>buyer.state().canSend);

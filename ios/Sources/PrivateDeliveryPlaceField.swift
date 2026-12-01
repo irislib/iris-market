@@ -74,6 +74,8 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
     #endif
     private func make(_ context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.userContentController.add(context.coordinator, name: "marketMap")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
@@ -158,7 +160,7 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
                   let raw = String(data: data, encoding: .utf8) else { return }
             web?.evaluateJavaScript("(()=>{const v=\(raw);window.marketPlace?.setLocation(v.id,v.point);})();", completionHandler: nil)
         }
-        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) { decisionHandler(!closed && trusted(action.request.url) && action.targetFrame?.isMainFrame != false ? .allow : .cancel) }
+        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) { decisionHandler(!closed && trusted(action.request.url) && action.targetFrame?.isMainFrame == true ? .allow : .cancel) }
         func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             ready = false; locationID = nil; manager?.stopUpdatingLocation(); readinessTimer?.invalidate()
             readinessTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in guard let self, !self.closed, !self.ready else { return }; self.failure?() }

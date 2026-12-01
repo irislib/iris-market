@@ -553,6 +553,7 @@ pub enum Command {
     },
     ProposeEscrow {
         listing_id: String,
+        trade_id: nostr::EventId,
         terms: crate::escrow::Terms,
     },
     AcceptEscrow {

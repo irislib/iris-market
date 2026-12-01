@@ -21,7 +21,10 @@ use std::{
 /// that is starting can briefly hold an inherited copy of the descriptor before
 /// exec closes it, which must not be mistaken for another open store.
 pub(crate) fn lock_exclusive_briefly(file: &File) -> std::io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    lock_exclusive_for(file, std::time::Duration::from_millis(500))
+}
+fn lock_exclusive_for(file: &File, timeout: std::time::Duration) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => return Ok(()),
@@ -45,6 +48,10 @@ struct Cache {
     db: Connection,
     guard: File,
     events: BTreeMap<String, Event>,
+    event_bytes: BTreeMap<String, usize>,
+    total_bytes: usize,
+    max_coordinates: usize,
+    max_bytes: usize,
     disabled: bool,
     revision: u64,
 }
@@ -117,6 +124,9 @@ impl PublicEventCache {
     /// One local profile owns the path. The fixed-size guard also holds the writer
     /// lease. A crash or failed commit leaves it set, suppressing stale replay.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_limits(path, MAX_COORDINATES, MAX_PUBLIC_CACHE_BYTES)
+    }
+    fn open_with_limits(path: &Path, max_coordinates: usize, max_bytes: usize) -> Result<Self> {
         let parent = path.parent().context("Public cache needs a directory")?;
         std::fs::create_dir_all(parent)?;
         let mut guard_path = path.as_os_str().to_os_string();
@@ -145,6 +155,7 @@ impl PublicEventCache {
             bail!("Public cache exceeds its file limit");
         }
         let db = Connection::open(path)?;
+        crate::store::protect_file(path);
         db.busy_timeout(std::time::Duration::from_millis(100))?;
         db.execute_batch("PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
             PRAGMA journal_size_limit=0; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA max_page_count=4096;
@@ -159,11 +170,20 @@ impl PublicEventCache {
             db,
             guard,
             events: BTreeMap::new(),
+            event_bytes: BTreeMap::new(),
+            total_bytes: 0,
+            max_coordinates,
+            max_bytes,
             disabled: byte[0] != b'0',
             revision: 1,
         };
         if !cache.disabled {
-            let loaded = (|| -> Result<BTreeMap<String, Event>> {
+            struct LoadedCache {
+                events: BTreeMap<String, Event>,
+                event_bytes: BTreeMap<String, usize>,
+                total_bytes: usize,
+            }
+            let loaded = (|| -> Result<LoadedCache> {
                 let mut statement = cache
                     .db
                     .prepare("SELECT id,coordinate,raw FROM public_events LIMIT 769")?;
@@ -175,13 +195,15 @@ impl PublicEventCache {
                     ))
                 })?;
                 let mut events = BTreeMap::new();
+                let mut event_bytes = BTreeMap::new();
                 let mut coordinates = 0;
                 let mut deletion_count = 0;
-                let mut bytes = 0;
+                let mut total_bytes = 0;
                 for row in rows {
                     let (id, key, raw) = row?;
-                    bytes += raw.len();
-                    if raw.len() > MAX_EVENT_BYTES || bytes > MAX_PUBLIC_CACHE_BYTES {
+                    let raw_len = raw.len();
+                    total_bytes += raw_len;
+                    if raw_len > MAX_EVENT_BYTES || total_bytes > max_bytes {
                         bail!("Public cache exceeds its byte budget");
                     }
                     let event = Event::from_json(raw)?;
@@ -194,15 +216,24 @@ impl PublicEventCache {
                     } else {
                         deletion_count += 1;
                     }
-                    if coordinates > MAX_COORDINATES || deletion_count > MAX_DELETIONS {
+                    if coordinates > max_coordinates || deletion_count > MAX_DELETIONS {
                         bail!("Public cache exceeds its record budget");
                     }
+                    event_bytes.insert(id.clone(), raw_len);
                     events.insert(id, event);
                 }
-                Ok(events)
+                Ok(LoadedCache {
+                    events,
+                    event_bytes,
+                    total_bytes,
+                })
             })();
             match loaded {
-                Ok(events) => cache.events = events,
+                Ok(loaded) => {
+                    cache.events = loaded.events;
+                    cache.event_bytes = loaded.event_bytes;
+                    cache.total_bytes = loaded.total_bytes;
+                }
                 Err(_) => {
                     cache.disabled = true;
                     mark(&mut cache.guard, true)?;
@@ -287,12 +318,15 @@ impl PublicEventCache {
             .filter(|e| coordinate(e).is_some())
             .count();
         let deletion_count = cache.events.len() - ordinary;
-        let total: usize = cache.events.values().map(|e| e.as_json().len()).sum();
-        let fits = (key.is_none() || previous.is_some() || ordinary < MAX_COORDINATES)
+        let raw_json = event.as_json();
+        let raw_len = raw_json.len();
+        let prev_len = previous
+            .as_ref()
+            .and_then(|e| cache.event_bytes.get(&e.id.to_hex()).copied())
+            .unwrap_or(0);
+        let fits = (key.is_none() || previous.is_some() || ordinary < cache.max_coordinates)
             && (key.is_some() || deletion_count < MAX_DELETIONS)
-            && total - previous.as_ref().map(|e| e.as_json().len()).unwrap_or(0)
-                + event.as_json().len()
-                <= MAX_PUBLIC_CACHE_BYTES;
+            && cache.total_bytes - prev_len + raw_len <= cache.max_bytes;
         if !fits {
             if known {
                 cache.disabled = true;
@@ -308,18 +342,24 @@ impl PublicEventCache {
         cache.revision = cache.revision.saturating_add(1);
         mark(&mut cache.guard, true)?;
         let transaction = cache.db.transaction()?;
-        if let Some(old) = previous {
+        if let Some(old) = &previous {
             transaction.execute("DELETE FROM public_events WHERE id=?1", [old.id.to_hex()])?;
         }
         transaction.execute(
             "INSERT INTO public_events(id,coordinate,raw) VALUES (?1,?2,?3)",
-            params![id, key, event.as_json()],
+            params![id, key, raw_json],
         )?;
         transaction.commit()?;
         mark(&mut cache.guard, false)?;
-        cache
-            .events
-            .retain(|_, old| key.is_none() || coordinate(old) != key);
+        if let Some(old) = previous {
+            let old_id = old.id.to_hex();
+            if let Some(old_len) = cache.event_bytes.remove(&old_id) {
+                cache.total_bytes -= old_len;
+            }
+            cache.events.remove(&old_id);
+        }
+        cache.event_bytes.insert(id.clone(), raw_len);
+        cache.total_bytes += raw_len;
         cache.events.insert(id, event.clone());
         cache.disabled = false;
         Ok(true)
@@ -455,13 +495,13 @@ mod tests {
         let holder = open();
         holder.try_lock_exclusive().unwrap();
         let started = std::time::Instant::now();
-        assert!(lock_exclusive_briefly(&open()).is_err());
-        assert!(started.elapsed() >= std::time::Duration::from_millis(500));
+        assert!(lock_exclusive_for(&open(), std::time::Duration::from_millis(60)).is_err());
+        assert!(started.elapsed() >= std::time::Duration::from_millis(60));
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(15));
             drop(holder);
         });
-        lock_exclusive_briefly(&open()).unwrap();
+        lock_exclusive_for(&open(), std::time::Duration::from_millis(200)).unwrap();
         releaser.join().unwrap();
     }
 
@@ -613,18 +653,21 @@ mod tests {
     }
     #[test]
     fn logical_byte_pressure_keeps_unknown_records_out_and_quarantines_failed_winner() {
-        let (dir, cache) = db();
+        let dir = tempfile::tempdir().unwrap();
+        let cache =
+            PublicEventCache::open_with_limits(&dir.path().join("public.sqlite"), 64, 32 * 1024)
+                .unwrap();
         let keys = Keys::generate();
         let at = crate::listing::now() - 10;
         cache.ingest(&signed(&keys, 0, at, "Old", vec![])).unwrap();
-        for _ in 0..8 {
+        for _ in 0..7 {
             assert!(
                 cache
                     .ingest(&signed(
                         &Keys::generate(),
                         0,
                         at,
-                        &"x".repeat(1_000_000),
+                        &"x".repeat(4_000),
                         vec![]
                     ))
                     .unwrap()
@@ -636,29 +679,38 @@ mod tests {
                     &Keys::generate(),
                     0,
                     at,
-                    &"x".repeat(500_000),
+                    &"x".repeat(4_000),
                     vec![]
                 ))
                 .unwrap()
         );
-        assert_eq!(cache.authority().unwrap().len(), 9);
+        assert_eq!(cache.authority().unwrap().len(), 8);
         assert!(
             cache
-                .ingest(&signed(&keys, 0, at + 1, &"x".repeat(900_000), vec![]))
+                .ingest(&signed(&keys, 0, at + 1, &"x".repeat(4_000), vec![]))
                 .is_err()
         );
         assert!(cache.disabled());
         drop(cache);
-        let cache = PublicEventCache::open(&dir.path().join("public.sqlite")).unwrap();
+        let cache =
+            PublicEventCache::open_with_limits(&dir.path().join("public.sqlite"), 64, 32 * 1024)
+                .unwrap();
         assert!(cache.disabled());
         assert!(cache.query_local(&[], 10).unwrap().is_empty());
     }
     #[test]
     fn byte_and_record_budgets_reject_unknown_records_without_eviction() {
-        let (dir, cache) = db();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = 16;
+        let cache = PublicEventCache::open_with_limits(
+            &dir.path().join("public.sqlite"),
+            limit,
+            MAX_PUBLIC_CACHE_BYTES,
+        )
+        .unwrap();
         let at = crate::listing::now() - 10;
         let mut first = None;
-        for _ in 0..MAX_COORDINATES {
+        for _ in 0..limit {
             let event = signed(&Keys::generate(), 0, at, "{}", vec![]);
             first.get_or_insert(event.clone());
             assert!(cache.ingest(&event).unwrap());
@@ -668,7 +720,7 @@ mod tests {
                 .ingest(&signed(&Keys::generate(), 0, at + 1, "{}", vec![]))
                 .unwrap()
         );
-        assert_eq!(cache.authority().unwrap().len(), MAX_COORDINATES);
+        assert_eq!(cache.authority().unwrap().len(), limit);
         assert!(cache.permits(&first.unwrap()).unwrap());
         assert!(
             std::fs::metadata(dir.path().join("public.sqlite"))

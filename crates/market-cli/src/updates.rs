@@ -115,6 +115,15 @@ fn report_progress<T>(
     progress: Arc<Progress>,
     work: impl FnOnce() -> T,
 ) -> T {
+    report_progress_every(output, progress, Duration::from_millis(200), work)
+}
+
+fn report_progress_every<T>(
+    output: &Mutex<impl Write + Send>,
+    progress: Arc<Progress>,
+    interval: Duration,
+    work: impl FnOnce() -> T,
+) -> T {
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -128,7 +137,7 @@ fn report_progress<T>(
                     }
                     last = Some(now);
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(interval);
             }
         });
         let result = work();
@@ -164,12 +173,13 @@ mod tests {
         use iris_market_core::updater::Stage;
         let output = Mutex::new(Vec::new());
         let progress = Arc::new(Progress::default());
-        let result = report_progress(&output, progress.clone(), || {
-            std::thread::sleep(Duration::from_millis(300));
-            progress.start(Stage::Fetching);
-            std::thread::sleep(Duration::from_millis(300));
-            42
-        });
+        let result =
+            report_progress_every(&output, progress.clone(), Duration::from_millis(10), || {
+                std::thread::sleep(Duration::from_millis(30));
+                progress.start(Stage::Fetching);
+                std::thread::sleep(Duration::from_millis(30));
+                42
+            });
         assert_eq!(result, 42);
         let lines = String::from_utf8(output.into_inner().unwrap()).unwrap();
         let stages: Vec<String> = lines

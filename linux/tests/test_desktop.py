@@ -84,6 +84,21 @@ class UpdatesTest(unittest.TestCase):
         artifact.write_bytes(b'package')
         self.client.result = {'path': str(artifact)}
         self.assertEqual(self.client.download_uri(), artifact.resolve().as_uri())
+        # Reject symlinks, non-.deb files, and post-verification tampering.
+        non_deb = self.client.downloads / 'update.sh'
+        non_deb.write_bytes(b'#!/bin/sh')
+        self.client.result = {'path': str(non_deb)}
+        with self.assertRaises(ValueError): self.client.download_uri()
+        link = self.client.downloads / 'link.deb'
+        link.symlink_to(artifact)
+        self.client.result = {'path': str(link)}
+        with self.assertRaises(ValueError): self.client.download_uri()
+        process = Mock(stdin=io.StringIO(), stdout=io.StringIO(json.dumps({'ok': True, 'result': {'available': True, 'verified': True, 'path': str(artifact)}}) + '\n'))
+        with patch.object(APP.subprocess, 'Popen', return_value=process):
+            self.client.request('download')
+        self.assertEqual(self.client.download_uri(), artifact.resolve().as_uri())
+        artifact.write_bytes(b'tampered')
+        with self.assertRaises(ValueError): self.client.download_uri()
 
 
 
@@ -198,7 +213,7 @@ class DesktopTest(unittest.TestCase):
         self.root.mkdir()
         (self.root / 'index.html').write_text('market')
         (self.root / 'app.js').write_text('let x = 1;')
-        (self.root / '_headers').write_text("/*\n  Content-Security-Policy: default-src 'self'; object-src 'none'\n  X-Content-Type-Options: nosniff\n")
+        (self.root / '_headers').write_text("/*\n  Content-Security-Policy: default-src 'self'; object-src 'none'\n  X-Content-Type-Options: nosniff\n\n/native-map\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self'\n")
         (Path(self.temp.name) / 'secret').write_text('secret')
         (self.root / 'link').symlink_to(Path(self.temp.name) / 'secret')
         import functools

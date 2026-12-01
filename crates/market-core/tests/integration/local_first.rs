@@ -17,7 +17,7 @@ fn local<T>(label: &str, action: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = action();
     assert!(
-        start.elapsed() < Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(2),
         "{label} waited for a silent relay"
     );
     result

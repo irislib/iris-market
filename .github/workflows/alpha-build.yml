@@ -29,7 +29,7 @@ env:
   RELEASE_COMMIT: ${{ inputs.commit }}
   RELEASE_TAG: ${{ inputs.tag }}
   RELEASE_BUILD_NUMBER: ${{ inputs.build_number }}
-  CARGO_BUILD_JOBS: '2'
+  CARGO_BUILD_JOBS: '4'
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:

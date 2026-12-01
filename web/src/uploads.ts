@@ -11,6 +11,7 @@ export interface MediaUpload { url: string; nhash: string; fileLink: string; sha
 export interface MediaUploaderOptions {
   signEvent?: (event: EventTemplate) => Promise<NostrEvent>; getCacheMiB?: () => number; onProgress?: (progress: UploadProgress) => void
   store?: MapCacheStore; fetchImpl?: typeof fetch; prepareImage?: (file: File, options?: UploadOptions) => Promise<PreparedPhoto>
+  verifyRetryDelayMs?: (attempt: number) => number
 }
 
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
@@ -44,7 +45,7 @@ export async function preparePhoto(file: File, { signal }: UploadOptions = {}): 
 }
 
 /** Public leaf blobs have ordinary HTTPS URLs and complete unencrypted Hashtree CIDs. */
-export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CACHE_MIB, onProgress = () => {}, store, fetchImpl = globalThis.fetch, prepareImage = preparePhoto }: MediaUploaderOptions = {}) {
+export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CACHE_MIB, onProgress = () => {}, store, fetchImpl = globalThis.fetch, prepareImage = preparePhoto, verifyRetryDelayMs = attempt => 250 * (attempt + 1) }: MediaUploaderOptions = {}) {
   let cache: MapBlockCache, closed = false, queue: Promise<unknown> = Promise.resolve();
   const progress = (phase: UploadProgress['phase'], loaded: number, total: number) => { try { onProgress({phase,loaded,total}); } catch {} };
   const run = async (file: File, { signal }: UploadOptions = {}): Promise<MediaUpload> => {
@@ -102,7 +103,8 @@ export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CAC
       } catch (error) {
         checkAbort(signal);
         if (attempt===2) throw new Error('The file was uploaded but could not be verified yet. Your draft is still here; retry before publishing.');
-        await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));
+        const delay = verifyRetryDelayMs(attempt);
+        if (delay > 0) await new Promise(resolve=>setTimeout(resolve,delay));
       }
     }
     if (!verified) throw new Error('The uploaded file could not be verified.');

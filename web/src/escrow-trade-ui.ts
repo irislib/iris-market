@@ -77,7 +77,10 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           return true;
         }
         case 'records':return (await a.messaging.tradeSteps()).filter(r=>r.step.trade_id===args.trade_id);
-        case 'certificate':return a.messaging.escrowProvider(args.key);
+        case 'certificate':{
+          if(!activeTrade || args.trade_id!==activeTrade)throw Error('Reopen the selected trade.');
+          return a.messaging.escrowProvider(args.key,activeTrade);
+        }
         case 'send':{
           const step=args.step;
           if(activeTrade?activeTrade!==step.trade_id:step.action!=='invite'||step.deal?.listing_id!==selection.listing_id||step.deal?.taker!==owner)throw Error('Reopen the selected trade.');
@@ -154,7 +157,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   const statusLabel=(status:string)=>({'Release receipt':'Payment released','Refund receipt':'Refunded'} as Record<string,string>)[status]??status;
   /** Once escrow funds are locked or settled, cancelling the order would no longer match the money. */
-  function locked(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&((s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&!!r.step?.token)||['Release receipt','Refund receipt','Help requested'].includes(t.status));}
+  function locked(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&((s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='funded'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder)||['Release receipt','Refund receipt','Help requested'].includes(t.status));}
   function matchingTrade(order:OrderView,state){
     return engine.list(state.tradeSteps??[],state.ownerPubkey).find(t=>t.id===order.escrowTradeId&&t.deal.order_id===order.id&&
       t.deal.provider===order.escrowProvider&&t.deal.seller===order.seller&&t.deal.buyer===order.buyer&&

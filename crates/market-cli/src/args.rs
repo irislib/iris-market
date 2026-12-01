@@ -13,7 +13,7 @@ pub const HELP: &str = "Iris Market
   iris-market accept <profile> <invite-file|-> [--wait 5]
   iris-market send <profile> <peer-id> <text|-> [--wait 5]
   iris-market friend-posts <profile> [--wait 0]   Inspect your private posting policy and requests
-  iris-market escrow provider-key <compressed-cashu-pubkey>
+  iris-market escrow provider-key <compressed-cashu-pubkey> <trade-id>
   iris-market escrow request <profile> <peer-id> <proposal-message-id>
   iris-market escrow check <profile> <peer-id> <proposal-message-id>  (token on stdin)
   iris-market orders <profile> [--wait 0]

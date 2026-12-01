@@ -1,6 +1,6 @@
 <script lang="ts">
   import {translateListingTitle} from '../translation-content.ts'
-  import {imageUrl} from '../media.ts'
+  import {imageUrl, readImageSettings} from '../media.ts'
   import {art} from '../art.ts'
   import type {createDeliveryPlaceInput} from '../delivery-place-ui.ts'
   import {place} from '../svelte/place.ts'
@@ -21,7 +21,8 @@
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersGoodsEscrow(listing))
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
   let fulfillment = $state<Fulfillment>('merchant-delivery')
-  let image = $state(listing ? imageUrl(listing.imageUrl, {width: 160}) || art(listing) : '')
+  const imageConfig = readImageSettings()
+  let image = $state(listing ? (imageUrl(listing.imageUrl, {width: 160, static: true}, imageConfig) || (imageConfig.useProxy ? null : imageUrl(listing.imageUrl, {width: 160}, imageConfig)) || art(listing)) : '')
   let fellBack = false
   let protect = $state(s.withEscrow && escrowable)
   let quantity = $state<number | undefined>(firstQuantity)

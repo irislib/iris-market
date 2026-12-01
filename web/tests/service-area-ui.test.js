@@ -133,14 +133,15 @@ test('map appearance follows app and system themes, including changes while open
 });
 
 
-test('place selection creates a boundary only after choosing a suggestion and stale searches cannot change roles',async()=>{
+test('place selection creates a boundary only after choosing a suggestion and stale searches cannot change roles',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   let resolve;const f=fixture({searchPlaces:()=>new Promise(done=>{resolve=done;})});await f.ui.show();
   const search=label(f.ui.element,'Search places');search.value='Synthetic';fire(search,'input');
-  await new Promise(done=>setTimeout(done,270));
-  find(f.ui.element,'Destination').click();resolve([{name:'Synthetic place',lat:60,lng:24}]);await new Promise(done=>setTimeout(done,0));
+  t.mock.timers.tick(270);await Promise.resolve();
+  find(f.ui.element,'Destination').click();resolve([{name:'Synthetic place',lat:60,lng:24}]);await Promise.resolve();await Promise.resolve();
   assert.equal(f.ui.getValue(),null);assert.equal(find(f.ui.element,'Synthetic place'),undefined);
   const pending=fixture({searchPlaces:async()=>[{name:'Synthetic place',lat:60,lng:24}]});await pending.ui.show();
-  const input=label(pending.ui.element,'Search places');input.value='Synthetic';fire(input,'input');await new Promise(done=>setTimeout(done,270));
+  const input=label(pending.ui.element,'Search places');input.value='Synthetic';fire(input,'input');t.mock.timers.tick(270);await Promise.resolve();await Promise.resolve();
   assert.equal(pending.ui.getValue(),null);find(pending.ui.element,'Synthetic place').click();assert.ok(serviceAreaContains(pending.ui.getValue().pickup,[24,60]));
   await pending.ui.destroy();await f.ui.destroy();
 });
@@ -154,10 +155,11 @@ test('reopening a saved circle restores its point and radius without rewriting g
 });
 
 
-test('catalog failure is shown as unavailable rather than a successful empty search',async()=>{
+test('catalog failure is shown as unavailable rather than a successful empty search',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const f=fixture({searchPlaces:async()=>{throw new Error('Catalog download timed out');}});await f.ui.show();
   const input=label(f.ui.element,'Search places');input.value='Synthetic absent place';fire(input,'input');
-  await new Promise(done=>setTimeout(done,270));
+  t.mock.timers.tick(270);await Promise.resolve();await Promise.resolve();
   assert(find(f.ui.element,'Place search unavailable. Choose a point on the map.'));
   assert.equal(find(f.ui.element,'No matching places. Choose a point on the map.'),undefined);
   assert.equal(f.ui.getValue(),null);assert.deepEqual(f.changes,[]);await f.ui.destroy();

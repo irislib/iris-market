@@ -25,8 +25,15 @@ export function recipientKey(raw:unknown,buyer:string,seller:string):HandoffKey 
 
 function withSecret<T>(keys:HandoffKeys,id:string,use:(secret:Uint8Array)=>T):T {
   if(!keys)throw Error('Open the order on the device used at checkout.');
-  const secret=hkdf(sha256,keys.deviceSecret(),hexToBytes(id.replaceAll('-','')),info,32);
-  try{return use(secret);}finally{secret.fill(0);}
+  const device=keys.deviceSecret();
+  let secret:Uint8Array|undefined;
+  try{
+    secret=hkdf(sha256,device,hexToBytes(id.replaceAll('-','')),info,32);
+    return use(secret);
+  }finally{
+    device.fill(0);
+    secret?.fill(0);
+  }
 }
 export function createRecipientKey(keys:HandoffKeys,id:string=crypto.randomUUID()):HandoffKey {
   return {id,key:withSecret(keys,id,getPublicKey)};

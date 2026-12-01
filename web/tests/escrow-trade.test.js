@@ -119,4 +119,41 @@ test('merchant consents to both the named provider and order before announcing a
   await E.exactOrder(api,buyer,id,linked,true);
   await E.join(api,seller,{id,d:linked,dealHash:await E.hash(linked)});
   assert.equal(actions.filter(a=>a==='acceptOrder').length,1);
+  // Provider join must request a trade_id-bound certificate.
+  let certArgs;
+  const providerApi=async(method,args)=>{
+    if(method==='listing')return listing;
+    if(method==='wallet')return {key:key(6)};
+    if(method==='certificate'){certArgs=args;return terms.provider;}
+  };
+  await E.join(providerApi,provider,{id,d:linked,dealHash:await E.hash(linked)});
+  assert.deepEqual(certArgs,{key:key(6),trade_id:id});
+});
+
+test('post-funding conflicting steps and spoofed cosigns cannot brick a funded trade or lock out provider resolution',async()=>{
+  const as=(viewer,rows)=>rows.map(r=>{const who=r.mine?buyer:r.peer;return {...r,mine:who===viewer,peer:who===viewer?(viewer===buyer?seller:buyer):who};});
+  const funded=[...phases,row(buyer,'funded',{deal_hash,terms_hash,token:'valid-locked-token'})];
+  // Post-funding conflicting join from a dishonest trader must not throw or strand funds.
+  const afterJoinSabotage=await E.project(as(provider,[...funded,row(seller,'join',{deal_hash,key:key(7)})]),id,provider);
+  assert.deepEqual(afterJoinSabotage.terms,terms);
+  assert.equal(afterJoinSabotage.token,'valid-locked-token');
+  // Conflicting second funded record from funder preserves both candidates for verification instead of bricking.
+  const afterFundedSabotage=await E.project(as(seller,[...funded,row(buyer,'funded',{deal_hash,terms_hash,token:'bogus-token'})]),id,seller);
+  assert.deepEqual(afterFundedSabotage.tokens,['valid-locked-token','bogus-token']);
+  // Conflicting refund payouts from buyer isolate conflict to refund without blocking seller release.
+  const releaseArgs={deal_hash,terms_hash,direction:'release',swap:{inputs:[{id:'a'}],outputs:[{id:'b'}]}};
+  const refund1={deal_hash,terms_hash,direction:'refund',swap:{inputs:[{id:'r1'}],outputs:[{id:'o1'}]}};
+  const refund2={deal_hash,terms_hash,direction:'refund',swap:{inputs:[{id:'r2'}],outputs:[{id:'o2'}]}};
+  const mixed=await E.project(as(provider,[...funded,row(seller,'payout',releaseArgs),row(buyer,'payout',refund1),row(buyer,'payout',refund2)]),id,provider);
+  assert.equal(mixed.payoutConflicts.refund,true);
+  assert.equal(mixed.payouts.refund,undefined);
+  assert.deepEqual(mixed.payouts.release,releaseArgs.swap);
+  // Spoofed cosign by buyer during dispute leaves provider able to cosign (tracked per actor in cosigners).
+  const disputed=[...funded,row(seller,'payout',releaseArgs),row(seller,'dispute',{deal_hash,terms_hash}),row(buyer,'cosign',{...releaseArgs,swap:{inputs:[{bad:true}],outputs:[{bad:true}]}})];
+  const beforeProvider=await E.project(as(provider,disputed),id,provider);
+  assert.deepEqual(beforeProvider.cosigners.release,[buyer]);
+  assert.equal(beforeProvider.cosigners.release.includes(provider),false);
+  const afterProvider=await E.project(as(seller,[...disputed,row(provider,'cosign',releaseArgs)]),id,seller);
+  assert.deepEqual(afterProvider.cosigners.release,[buyer,provider]);
+  assert.equal(afterProvider.cosigns.release.length,2);
 });

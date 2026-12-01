@@ -147,7 +147,7 @@ impl RemoteSigner {
             .filter(|(name, _)| name == "relay")
             .map(|(_, v)| v.into_owned())
             .collect::<Vec<_>>();
-        validate_relays(&relays)?;
+        validate_relays(&relays, true)?;
         let secrets = url
             .query_pairs()
             .filter(|(name, _)| name == "secret")
@@ -191,7 +191,11 @@ impl RemoteSigner {
         {
             let next: Vec<String> =
                 serde_json::from_str(&value).context("Invalid signer relay list")?;
-            validate_relays(&next)?;
+            let allow_loopback_ws = channel
+                .relays
+                .iter()
+                .any(|relay| relay.starts_with("ws://"));
+            validate_relays(&next, allow_loopback_ws)?;
             channel.relays = next;
         }
         let owner =
@@ -216,7 +220,7 @@ impl RemoteSigner {
             SIGNED_KINDS.contains(&draft.kind.as_u16()),
             "This action cannot use the Market signer"
         );
-        validate_relays(&self.relays)?;
+        validate_relays(&self.relays, true)?;
         let channel = Channel {
             server: self.server,
             relays: self.relays.clone(),
@@ -235,21 +239,39 @@ impl RemoteSigner {
     }
 }
 
-fn validate_relays(relays: &[String]) -> Result<()> {
+fn validate_relays(relays: &[String], allow_loopback_ws: bool) -> Result<()> {
     ensure!(
         !relays.is_empty() && relays.len() <= 8,
         "Invalid signer relays"
     );
     for relay in relays {
         let url = Url::parse(relay)?;
+        let local_ws = allow_loopback_ws
+            && url.scheme() == "ws"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         ensure!(
-            matches!(url.scheme(), "wss" | "ws")
+            (url.scheme() == "wss" || local_ws)
                 && url.host().is_some()
                 && url.username().is_empty()
                 && url.password().is_none()
+                && url.query().is_none()
                 && url.fragment().is_none(),
             "Invalid signer relay"
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_relays;
+
+    #[test]
+    fn remote_signer_relays_require_wss_except_explicit_loopback_ws() {
+        assert!(validate_relays(&["wss://relay.example".into()], false).is_ok());
+        assert!(validate_relays(&["ws://127.0.0.1:4785".into()], true).is_ok());
+        assert!(validate_relays(&["ws://127.0.0.1:4785".into()], false).is_err());
+        assert!(validate_relays(&["ws://remote.example".into()], true).is_err());
+        assert!(validate_relays(&["wss://relay.example/?token=secret".into()], true).is_err());
+    }
 }

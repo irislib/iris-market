@@ -10,7 +10,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <application android:label="Iris Market" android:theme="@style/Theme.IrisMarket"
         android:icon="@drawable/ic_launcher" android:allowBackup="false"
-        android:usesCleartextTraffic="true" android:supportsRtl="true">
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true">
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
@@ -28,8 +30,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="irismarket" />
+                <data android:scheme="irismarket" android:host="open" />
             </intent-filter>
         </activity>
+        <activity android:name=".PushLaunchActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" />
     </application>
 </manifest>

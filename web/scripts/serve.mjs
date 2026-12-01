@@ -30,8 +30,17 @@ export function previewHandler(base, prefix, downloads) {
         data = await readFile(target);
       }
       const headers = await readFile(resolve(base, '_headers'), 'utf8');
-      for (const [, key, value] of headers.matchAll(/^  ([^:]+): (.+)$/gm)) {
-        response.setHeader(key, key === 'Content-Security-Policy' && process.env.MARKET_TEST_RELAY === '1'
+      let section = null;
+      for (const line of headers.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        if (!line.startsWith('  ')) { section = line.trim(); continue; }
+        if (section !== '/*' && section !== name) continue;
+        const trimmed = line.trim();
+        if (trimmed.startsWith('! ')) { response.removeHeader(trimmed.slice(2).trim()); continue; }
+        const sepIdx = trimmed.indexOf(': ');
+        if (sepIdx < 0) continue;
+        const key = trimmed.slice(0, sepIdx), value = trimmed.slice(sepIdx + 2);
+        response.setHeader(key, key === 'Content-Security-Policy' && process.env.MARKET_TEST_RELAY === '1' && section === '/*'
           ? value.replace('wss:', 'wss: ws://127.0.0.1:4785 http://127.0.0.1:4785') : value);
       }
       response.setHeader('Content-Type', types[extname(target)] || 'application/octet-stream');

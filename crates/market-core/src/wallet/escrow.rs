@@ -181,13 +181,7 @@ impl Wallet {
         ensure!(request.len() <= 128 * 1024, "Escrow request too large");
         let a: Action = serde_json::from_str(request).context("Invalid escrow wallet action")?;
         let id = &a.trade_id;
-        ensure!(
-            id.len() == 64
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "Invalid trade ID"
-        );
+        let trade_id = crate::escrow::parse_trade_id(id)?;
         let secret = SecretKey::from_slice(
             derive(self.seed.as_ref(), b"iris-market/escrow/wallet-key/v1", id)?.as_ref(),
         )?;
@@ -196,7 +190,7 @@ impl Wallet {
             return Ok(json!({"key":key}).to_string());
         }
         let terms = a.terms.as_ref().context("Missing agreed escrow terms")?;
-        let lock = terms.conditions()?;
+        let lock = terms.conditions(trade_id)?;
         normalize_mint(&terms.mint, self.developer_mint.as_deref())?;
         ensure!(
             [terms.buyer_key, terms.seller_key, terms.provider.key].contains(&key),
@@ -248,7 +242,7 @@ impl Wallet {
             }
             let raw = f.token.clone().context("Mint confirmation is pending")?;
             if !f.checked {
-                terms.check_at(&raw, &client, &terms.mint).await?;
+                terms.check_at(trade_id, &raw, &client, &terms.mint).await?;
                 f.checked = true;
                 self.escrow_save(id, &row).await?;
             }
@@ -319,7 +313,9 @@ impl Wallet {
             self.escrow_save(id, &row).await?;
             return Ok(json!({"received":credited}).to_string());
         }
-        let checked = terms.check_at(token, &client, &terms.mint).await?;
+        let checked = terms
+            .check_at(trade_id, token, &client, &terms.mint)
+            .await?;
         if a.op == "check" {
             return Ok(json!({"amount":checked.sats,"fee":checked.input_fee_sats}).to_string());
         }
@@ -418,6 +414,7 @@ impl Wallet {
         opts: SendOptions,
         row: &mut Journal,
     ) -> Result<Value> {
+        let trade_id = crate::escrow::parse_trade_id(&a.trade_id)?;
         let preview = a.op == "preview_fund";
         if let Some(f) = row.funding.as_ref() {
             let fee = f.fee()?;
@@ -432,7 +429,7 @@ impl Wallet {
             );
             if let Some(raw) = f.token.clone() {
                 if !f.checked {
-                    t.check_at(&raw, client, &t.mint).await?;
+                    t.check_at(trade_id, &raw, client, &t.mint).await?;
                     row.funding.as_mut().unwrap().checked = true;
                     self.escrow_save(&a.trade_id, row).await?;
                 }
@@ -535,7 +532,7 @@ impl Wallet {
         // Preserve the exact token before a live check that can fail independently.
         f.token = Some(raw.clone());
         self.escrow_save(&a.trade_id, row).await?;
-        t.check_at(&raw, client, &t.mint).await?;
+        t.check_at(trade_id, &raw, client, &t.mint).await?;
         row.funding.as_mut().unwrap().checked = true;
         self.escrow_save(&a.trade_id, row).await?;
         Ok(json!({"token":raw}))

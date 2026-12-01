@@ -5,7 +5,7 @@ import type {VerifiedEvent} from 'nostr-tools'
 import * as aliases from './private-match/aliases.ts'
 import type {Alias,AliasJob,AliasChat} from './private-match/aliases.ts'
 
-const WEEK=7*86400, CAP=128, KEY='market/private-matches-v1'
+const WEEK=7*86400, CAP=128, MAX_WITHDRAWN_PER_PEER=32, KEY='market/private-matches-v1'
 const tag='iris-market/private-match'
 const key=(v:unknown):v is string=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v)
 const uuid=(v:unknown):v is string=>typeof v==='string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v)
@@ -64,13 +64,27 @@ function incoming(b:Book,me:string,peer:string,w:Wire,at:number,created:number){
   }
   if(!current(w.expires_at,at))return
   switch(w.op){
-    case 'withdraw':
+    case 'withdraw':{
       if(!uuid(w.entry))return
-      if(b.received[w.entry]?.peer===peer)delete b.received[w.entry]
+      const hadReceived=b.received[w.entry]?.peer===peer
+      if(hadReceived)delete b.received[w.entry]
       const id=peer+'/'+w.entry
-      if(b.withdrawn[id]||Object.keys(b.withdrawn).length<4*CAP)b.withdrawn[id]=Math.max(b.withdrawn[id]||0,w.expires_at)
-      else b.ignoreSharesThrough=Math.max(b.ignoreSharesThrough??-1,created)
+      if(b.withdrawn[id]){b.withdrawn[id]=Math.max(b.withdrawn[id],w.expires_at);break}
+      // Keep withdrawals scoped per peer so one peer cannot poison global matching or other peers.
+      const prefix=peer+'/'
+      const ownEntries=Object.entries(b.withdrawn).filter(([k])=>k.startsWith(prefix))
+      if(ownEntries.length>=MAX_WITHDRAWN_PER_PEER){
+        ownEntries.sort((a,c)=>a[1]-c[1])
+        delete b.withdrawn[ownEntries[0][0]]
+      }
+      if(Object.keys(b.withdrawn).length>=4*CAP){
+        if(!hadReceived)break
+        const oldest=Object.entries(b.withdrawn).sort((a,c)=>a[1]-c[1])[0]
+        if(oldest)delete b.withdrawn[oldest[0]]
+      }
+      b.withdrawn[id]=w.expires_at
       break
+    }
     case 'suggest':{
       if(!uuid(w.entry)||!uuid(w.proposal)||!summary(w.summary))return
       const row=b.sent[w.entry]
@@ -90,6 +104,8 @@ function incoming(b:Book,me:string,peer:string,w:Wire,at:number,created:number){
     case 'introduce':{
       if(!uuid(w.proposal)||!key(w.contact)||[me,peer].includes(w.contact))return
       if(w.invite!==undefined&&aliases.aliasOf(w.invite)!==w.contact)return
+      // Never downgrade an alias match to a non-anonymous main-account introduction.
+      if(b.aliases?.[w.proposal]&&w.invite===undefined)return
       const p=b.interests[w.proposal]
       if(p?.helper===peer&&p.vote===true&&p.expires_at===w.expires_at&&!p.contact){p.contact=w.contact;p.invite=w.invite??null;p.alias=w.invite!==undefined}
       break

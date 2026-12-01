@@ -540,10 +540,21 @@ fn message_resolution(
     }
     let mut order_id = context.as_ref().and_then(|c| c.order_id.clone());
     if crate::orders::is_order_message(&inner) {
+        let sender_device = message.sender_device.unwrap_or(message.sender);
+        if let Some(heads) = state.authorization_heads.get(&peer) {
+            let mut signed = nostr_double_ratchet::VerifiedAppKeysIndex::default();
+            if heads.len() != 1
+                || signed.ingest(heads[0].clone(), now()).is_err()
+                || signed.membership(message.sender, sender_device)
+                    != nostr_double_ratchet::DeviceMembership::Authorized
+            {
+                return None;
+            }
+        }
         let (id, location) = state.orders.receive(
             &inner,
             &peer,
-            &message.sender_device.unwrap_or(message.sender).to_hex(),
+            &sender_device.to_hex(),
             &owner.to_hex(),
             now(),
         )?;

@@ -106,7 +106,15 @@ pub struct Shipment {
 pub const MAX_ITEMS: usize = 20;
 /// An order photo is a plain public HTTPS address, as listings publish.
 fn order_image(url: &str) -> bool {
-    url.len() <= 2048 && url.starts_with("https://") && !url.chars().any(char::is_control)
+    if url.len() > 2048 || url.chars().any(char::is_control) || url.contains('\\') {
+        return false;
+    }
+    url::Url::parse(url).is_ok_and(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+    })
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OrderItem {
@@ -553,8 +561,12 @@ fn snapshot_with_mint(mut value: Order, developer_mint: Option<&str>) -> Result<
         )?;
         delivery_request(request)?;
     }
-    if let Some(value) = &value.pickup_authorization {
-        pickup_authorization(value)?;
+    if let Some(pickup) = &value.pickup_authorization {
+        pickup_authorization(pickup)?;
+        require(
+            pickup.courier_pubkey != value.buyer && pickup.courier_pubkey != value.seller,
+            "Choose an independent delivery service",
+        )?;
     }
     require(
         hex(&value.buyer)
@@ -1626,12 +1638,27 @@ impl OrderBook {
             now,
             self.developer_mint.as_deref(),
         );
+        const PENDING_TTL: u64 = 7 * 86_400;
+        const MAX_PENDING: usize = 64;
+        const MAX_PENDING_PER_PEER: usize = 8;
+        const MAX_UNSOLICITED_REQUESTS: usize = 32;
+        const MAX_UNSOLICITED_PER_PEER: usize = 4;
+        let is_unsolicited = |r: &Record| {
+            r.order.buyer != owner
+                && r.order.status == OrderStatus::Requested
+                && r.order.payment.is_none()
+                && r.order.pickup_authorization.is_none()
+                && r.order.route_id.is_empty()
+                && r.order.shipment.stops.is_empty()
+                && r.delivery_order_id.is_none()
+                && r.source_order_id.is_none()
+                && r.checked_handoffs.is_empty()
+        };
         let Ok((mut record, changed)) = applied else {
             if previous.is_none()
                 && !matches!(event.action.as_str(), "request" | "location")
                 && event.at <= now.saturating_add(300)
-                && self.pending.len() < 64
-                && !self.pending.iter().any(|p| p.event.op_id == event.op_id)
+                && now.saturating_sub(event.at) <= PENDING_TTL
                 && hex(sender)
                 && hex(device)
                 && event.v == 1
@@ -1648,18 +1675,84 @@ impl OrderBook {
                             && event.action == "status"
                             && event.payload["status"] == "cancelled"))
                 {
-                    self.pending.push(Pending {
-                        event,
-                        sender: sender.into(),
-                        device: device.into(),
-                    });
+                    self.pending
+                        .retain(|p| now.saturating_sub(p.event.at) <= PENDING_TTL);
+                    if !self.pending.iter().any(|p| p.event.op_id == event.op_id) {
+                        while self.pending.iter().filter(|p| p.sender == sender).count()
+                            >= MAX_PENDING_PER_PEER
+                        {
+                            if let Some(pos) = self.pending.iter().position(|p| p.sender == sender)
+                            {
+                                self.pending.remove(pos);
+                            } else {
+                                break;
+                            }
+                        }
+                        while self.pending.len() >= MAX_PENDING {
+                            self.pending.remove(0);
+                        }
+                        self.pending.push(Pending {
+                            event,
+                            sender: sender.into(),
+                            device: device.into(),
+                        });
+                    }
                 }
             }
             return None;
         };
-        if !changed || (previous.is_none() && self.records.len() >= MAX_ORDERS) {
+        if !changed {
             return None;
         }
+        if previous.is_none() {
+            if is_unsolicited(&record) {
+                while self
+                    .records
+                    .values()
+                    .filter(|r| is_unsolicited(r) && r.order.buyer == record.order.buyer)
+                    .count()
+                    >= MAX_UNSOLICITED_PER_PEER
+                {
+                    if let Some(drop_id) = self
+                        .records
+                        .iter()
+                        .filter(|(_, r)| is_unsolicited(r) && r.order.buyer == record.order.buyer)
+                        .min_by_key(|(_, r)| r.order.created_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.records.remove(&drop_id);
+                    } else {
+                        break;
+                    }
+                }
+                while self.records.values().filter(|r| is_unsolicited(r)).count()
+                    >= MAX_UNSOLICITED_REQUESTS
+                {
+                    if let Some(drop_id) = self
+                        .records
+                        .iter()
+                        .filter(|(_, r)| is_unsolicited(r))
+                        .min_by_key(|(_, r)| r.order.created_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        self.records.remove(&drop_id);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if self.records.len() >= MAX_ORDERS {
+                let drop_id = self
+                    .records
+                    .iter()
+                    .filter(|(_, r)| is_unsolicited(r))
+                    .min_by_key(|(_, r)| r.order.created_at)
+                    .map(|(k, _)| k.clone())?;
+                self.records.remove(&drop_id);
+            }
+        }
+        self.pending
+            .retain(|p| now.saturating_sub(p.event.at) <= PENDING_TTL);
         let mut pending: Vec<_> = self
             .pending
             .iter()
@@ -1731,6 +1824,8 @@ impl OrderBook {
             .map(|job| job.id.clone())
             .collect::<BTreeSet<_>>();
         self.jobs.retain(|job| !retired.contains(&job.id));
+        self.pending
+            .retain(|p| now.saturating_sub(p.event.at) <= 7 * 86_400);
     }
     pub(crate) fn sent(&mut self, id: &str, recipient: &str) {
         self.jobs.retain(|j| j.id != id || j.recipient != recipient);

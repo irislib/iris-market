@@ -154,7 +154,7 @@ private class TradeBridge(val model:MarketModel,val owner:String,val listing:Str
             "records"->{check(trade!=null && args.getString("trade_id")==trade);val rows=JSONArray(model.escrowRead(method,"",owner))
                 JSONArray().apply {for(i in 0 until rows.length()){val r=rows.getJSONObject(i);if(r.getJSONObject("step").optString("trade_id")==trade)put(r)}}}
             "listing"->JSONObject(model.escrowRead(method,args.getString("id"),owner,args.optBoolean("latest")))
-            "certificate"->JSONObject(model.escrowRead(method,args.getString("key"),owner))
+            "certificate"->{val current=checkNotNull(trade);check(args.getString("trade_id")==current);JSONObject(model.escrowRead(method,args.getString("key"),owner,tradeId=current))}
             "send"->{val step=args.getJSONObject("step");val next=step.getString("trade_id")
                 if(trade==null){val deal=step.getJSONObject("deal");check(step.getString("action")=="invite" && deal.getString("listing_id")==listing && deal.getString("taker")==owner)}
                 else check(trade==next)
@@ -187,7 +187,7 @@ private class TradeBridge(val model:MarketModel,val owner:String,val listing:Str
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){Text("Escrow trade",Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge);TextButton(onClick=done){Text("Close")}}
             AndroidView(factory={ctx->WebView(ctx).apply {
                 settings.javaScriptEnabled=true;settings.domStorageEnabled=false;settings.allowFileAccess=false;settings.allowContentAccess=false
-                settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.blockNetworkLoads=true;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 webViewClient=object:WebViewClient(){
                     override fun shouldOverrideUrlLoading(view:WebView?,request:WebResourceRequest?):Boolean=true
                     override fun shouldInterceptRequest(view:WebView?,req:WebResourceRequest?):WebResourceResponse{

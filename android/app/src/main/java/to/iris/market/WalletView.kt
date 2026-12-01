@@ -1,7 +1,13 @@
 package to.iris.market
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -128,7 +134,19 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     var notice by remember {mutableStateOf("")}
     LaunchedEffect(mode,session){session.clearActionFeedback();notice=""}
     DisposableEffect(session){onDispose {session.close()}}
-    fun copy(text:String){clipboard.setText(AnnotatedString(text));notice="Copied"}
+    fun copy(text:String, sensitive:Boolean=false){
+        if (sensitive) {
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("Payment", text)
+            if (Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+            }
+            manager.setPrimaryClip(clip)
+        } else {
+            clipboard.setText(AnnotatedString(text))
+        }
+        notice="Copied"
+    }
     fun openExternal(invoice:String){runCatching {context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("lightning:"+invoice.removePrefix("lightning:"))))}.onFailure {notice="No Lightning wallet is available. Copy the invoice to your wallet."}}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Wallet",style=MaterialTheme.typography.headlineMedium);TextButton(onClick=close){Text("Close")}}
@@ -183,7 +201,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             Text("Keep the backup and password safe and separate. It contains wallet recovery material.")
             OutlinedTextField(backupPassword,{backupPassword=it},label={Text("Backup password")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!state.busy)
             Button(enabled=!state.busy&&backupPassword.length>=12,onClick={val password=backupPassword;session.run{exportBackup(password)}}){Text("Create encrypted backup")}
-            if(state.backup.isNotBlank())Button(onClick={copy(state.backup)}){Text("Copy encrypted backup")}
+            if(state.backup.isNotBlank())Button(onClick={copy(state.backup, sensitive=true)}){Text("Copy encrypted backup")}
         }
         if(state.snapshot.optBoolean("review_required"))Text("Refresh this restored wallet before spending or sharing saved tokens.")
         state.invoice?.let {invoice->
@@ -196,7 +214,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         }
         state.token?.let {token->
             Text("Cashu transfer",style=MaterialTheme.typography.titleMedium);Text(amountLabel(token));if(amountLabel(token)!=exactAmountLabel(token))Text(exactAmountLabel(token),style=MaterialTheme.typography.bodySmall);Text("Anyone with this token can redeem it. Keep it private.",style=MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=!state.snapshot.optBoolean("review_required"),onClick={copy(token.getString("token"))}){Text("Copy token")};OutlinedButton(enabled=!state.snapshot.optBoolean("review_required"),onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,token.getString("token")),"Share Cashu token"))}){Text("Share")}}
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=!state.snapshot.optBoolean("review_required"),onClick={copy(token.getString("token"), sensitive=true)}){Text("Copy token")};OutlinedButton(enabled=!state.snapshot.optBoolean("review_required"),onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,token.getString("token")),"Share Cashu token"))}){Text("Share")}}
             TextButton(enabled=!state.busy,onClick={confirmReclaim=token.getString("mint") to token.getString("operation_id")}){Text("Reclaim payment")}
         }
         Text("Activity",style=MaterialTheme.typography.titleLarge)

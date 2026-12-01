@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use iris_market_core::{
     Market, listing,
     model::{Draft, Settings},
@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 
 #[test]
 fn native_and_web_share_single_term_matching_cases() {
-    let fixtures: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../web/tests/fixtures/single-term-search.json"
-    ))
+    let fixtures: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/tests/fixtures/single-term-search.json"
+    )))
     .unwrap();
     for fixture in fixtures {
         assert_eq!(

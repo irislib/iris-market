@@ -38,9 +38,12 @@ struct MarketAppInstaller {
         }
         do {
             try unpack(archive, into: staging)
-            let apps = try FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
+            try Self.verifyNoEscapingSymlinks(in: staging)
+            let apps = try FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 .filter { $0.pathExtension == "app" }
             guard apps.count == 1, let app = apps.first,
+                  let values = try? app.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isSymbolicLink == false, values.isDirectory == true,
                   let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
                   info["CFBundleIdentifier"] as? String == identifier,
                   info["MarketReleaseVersion"] as? String == version else {
@@ -100,17 +103,40 @@ struct MarketAppInstaller {
         }
     }
 
-    /// Apple-issued Developer ID signature from the same team, valid for
-    /// every nested binary.
+    private static func verifyNoEscapingSymlinks(in staging: URL) throws {
+        let refused = MarketUpdateProblem(message: "The downloaded file isn’t the expected update. Retry to download it again.", discardDownload: true)
+        let root = staging.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard let enumerator = FileManager.default.enumerator(at: staging, includingPropertiesForKeys: [.isSymbolicLinkKey]) else {
+            throw refused
+        }
+        for case let entry as URL in enumerator {
+            guard let values = try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]) else { throw refused }
+            if values.isSymbolicLink == true {
+                let resolved = entry.resolvingSymlinksInPath().standardizedFileURL.path
+                guard resolved == root || resolved.hasPrefix(prefix) else { throw refused }
+            }
+        }
+    }
+
+    /// Apple-issued Developer ID signature from the same team with Hardened Runtime,
+    /// valid for every nested binary.
     static func verify(app: URL, identifier: String, team: String) throws {
         let refused = MarketUpdateProblem(message: "The update isn’t signed by Iris Market’s developer, so it was not installed. Retry to download it again.", discardDownload: true)
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { throw refused }
         var requirement: SecRequirement?
-        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(team)\""
         guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { throw refused }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
         guard SecStaticCodeCheckValidityWithErrors(code, flags, requirement, nil) == errSecSuccess else { throw refused }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let info = information as? [String: Any],
+              let codeFlags = info[kSecCodeInfoFlags as String] as? UInt32,
+              (codeFlags & SecCodeSignatureFlags.runtime.rawValue) != 0 else {
+            throw refused
+        }
     }
 
     static func runningTeam() -> String? {

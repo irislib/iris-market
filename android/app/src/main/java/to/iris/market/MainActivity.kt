@@ -31,16 +31,24 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        internal const val INTERNAL_TOKEN_EXTRA = "market_internal_token"
+        internal val INTERNAL_TOKEN: String = java.util.UUID.randomUUID().toString()
+    }
+    private fun isTrustedInternal(value: Intent?): Boolean =
+        value?.getStringExtra(INTERNAL_TOKEN_EXTRA) == INTERNAL_TOKEN
+
     private val marketModel: MarketModel by lazy {
+        val allowDemo = BuildConfig.DEBUG || isTrustedInternal(intent)
         ViewModelProvider(this, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                MarketModel(application, intent.getBooleanExtra("demo", false)) as T
+                MarketModel(application, allowDemo && intent.getBooleanExtra("demo", false)) as T
         })[MarketModel::class.java]
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
-        marketModel.handlePushIntent(intent)
+        if (isTrustedInternal(intent)) marketModel.handlePushIntent(intent)
         setContent {
             val preferences = remember { getSharedPreferences("market-appearance", MODE_PRIVATE) }
             var appearance by remember { mutableStateOf(Appearance.entries.firstOrNull {
@@ -62,12 +70,12 @@ class MainActivity : ComponentActivity() {
                     appearance = value
                     preferences.edit().putString("mode", value.name).apply()
                 }) { preview ->
-                    startActivity(Intent(this, MainActivity::class.java).putExtra("demo", preview)); finish()
+                    startActivity(Intent(this, MainActivity::class.java).putExtra("demo", preview).putExtra(INTERNAL_TOKEN_EXTRA, INTERNAL_TOKEN)); finish()
                 }
             }
         }
     }
-    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);marketModel.handlePushIntent(intent)}
+    override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if (isTrustedInternal(intent)) marketModel.handlePushIntent(intent)}
     override fun onResume() { super.onResume(); marketModel.setActive(true) }
     override fun onPause() { marketModel.setActive(false); super.onPause() }
 }

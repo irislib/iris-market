@@ -64,8 +64,8 @@ if [[ "$skip_rust" == false ]]; then
     *) echo 'Build on macOS or Linux.' >&2; exit 1 ;;
   esac
   cd "$root"
-  CARGO_TARGET_DIR="$target" cargo build --locked -p iris-market-app --features cashu-wallet
-  CARGO_TARGET_DIR="$target" cargo run --locked -p iris-market-bindgen -- generate --library "$host_lib" --language kotlin --out-dir "$root/android/app/build/generated/uniffi" --config "$root/crates/market-app/uniffi.toml"
+  CARGO_TARGET_DIR="$target" cargo build --locked -p iris-market-app --features iris-market-app/cashu-wallet -p iris-market-bindgen
+  "$target/debug/iris-market-bindgen" generate --library "$host_lib" --language kotlin --out-dir "$root/android/app/build/generated/uniffi" --config "$root/crates/market-app/uniffi.toml"
   bin="$ndk/toolchains/llvm/prebuilt/$host_tag/bin"
   CARGO_TARGET_DIR="$target" \
     CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android29-clang" \

@@ -91,8 +91,12 @@ async fn native_wallet_escrow_interoperates_with_browser_both_directions() -> Re
         };
         let wk = serde_json::from_value(web.action("key", json!({}), &id)?["key"].clone())?;
         let nk = serde_json::from_value(native_action("key", json!({})).await?["key"].clone())?;
-        let provider =
-            Provider::authorize(&nostr::Keys::generate(), SecretKey::generate().public_key());
+        let trade_bytes = crate::escrow::parse_trade_id(&id)?;
+        let provider = Provider::authorize(
+            &nostr::Keys::generate(),
+            trade_bytes,
+            SecretKey::generate().public_key(),
+        );
         let terms = Terms {
             mint: mint.clone(),
             sats: 27,
@@ -149,7 +153,11 @@ async fn native_wallet_escrow_fund_reopen_release_and_replay() -> Result<()> {
         sats: 63,
         buyer_key: public(&buyer).await?,
         seller_key: public(&seller).await?,
-        provider: Provider::authorize(&nostr::Keys::generate(), public(&provider).await?),
+        provider: Provider::authorize(
+            &nostr::Keys::generate(),
+            [0xabu8; 32],
+            public(&provider).await?,
+        ),
     };
     buyer.top_up(&mint, 256).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);

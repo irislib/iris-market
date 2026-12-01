@@ -17,7 +17,7 @@ type DemoMoney = {validatePayment?:(token:string,amount:string)=>void;grant:(id:
 const now = () => Math.floor(Date.now()/1000);
 
 /** Real signed listings, private orders and NDR chat; only the journeys are simulated. */
-export async function startDemoActors({relay,publicRelays,origin,durationMs=120000,model='',tickMs=2000,stateDir,password,modelReady=()=>true,moneyFactory,clockMs=Date.now,mintUrl=TEST_MINT}:{relay?:string;publicRelays?:string[];origin:string;durationMs?:number;model?:string;tickMs?:number;stateDir?:string;password?:string;modelReady?:()=>boolean;moneyFactory?:(name:string,vault:any)=>Promise<DemoMoney>;clockMs?:()=>number;mintUrl?:string}) {
+export async function startDemoActors({relay,publicRelays,origin,durationMs=120000,model='',tickMs=2000,stateDir,password,modelReady=()=>true,moneyFactory,clockMs=Date.now,mintUrl=TEST_MINT,durableSync=true}:{relay?:string;publicRelays?:string[];origin:string;durationMs?:number;model?:string;tickMs?:number;stateDir?:string;password?:string;modelReady?:()=>boolean;moneyFactory?:(name:string,vault:any)=>Promise<DemoMoney>;clockMs?:()=>number;mintUrl?:string;durableSync?:boolean}) {
   const publicMode=publicRelays!==undefined;
   if(publicMode&&(relay||!stateDir||new URL(origin).origin!=='https://market.iris.to'))throw new Error('Public demos require their own persistent state and Market origin.');
   const relays=publicMode?privateRelayUrls(publicRelays):[relay!];
@@ -37,7 +37,7 @@ export async function startDemoActors({relay,publicRelays,origin,durationMs=1200
   try {
   async function actor(name:string) {
     let row:VaultRow|undefined;
-    const vault=createVault({backend:stateDir?await persistentVaultBackend(stateDir,name.replaceAll(' ','-')+'.json'):{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}});
+    const vault=createVault({backend:stateDir?await persistentVaultBackend(stateDir,name.replaceAll(' ','-')+'.json',durableSync):{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}});
     vaults.push(vault);const client=createMessaging({getRelays:()=>relays,vault,developerMint});
     clients.push(client);if((await vault.status()).exists){await client.restore();await client.unlock(password);}else {await client.createAccount({password:stateDir?password:undefined});if(!publicMode)await client.updateProfile({name});}return client;
   }

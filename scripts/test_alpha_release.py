@@ -100,6 +100,20 @@ class AlphaContract(unittest.TestCase):
         self.assertIn('- path: '+str(stage/'Bindings'), project)
         self.assertEqual(run.call_args.args[0][0], '/verified/xcodegen')
 
+    def test_macos_stage_rewrites_all_relative_source_paths(self):
+        source = self.root/'source'; (source/'macos').mkdir(parents=True)
+        repository = Path(__file__).resolve().parents[1]
+        (source/'macos/project.yml').write_bytes((repository/'macos/project.yml').read_bytes())
+        stage = self.root/'macos-stage'; stage.mkdir(); (stage/'headers').mkdir()
+        with patch.object(native, 'ROOT', source), patch.object(native, 'run'):
+            native.apple_project(stage, 'macos-arm64', {'MARKET_XCODEGEN': '/verified/xcodegen'})
+        project = (stage/'project.yml').read_text()
+        self.assertIn('- path: '+str(source/'macos/Tests'), project)
+        self.assertIn('- path: '+str(source/'macos/Assets.xcassets'), project)
+        self.assertIn('- path: '+str(source/'ios/Sources'), project)
+        self.assertIn('- path: '+str(source/'shared/escrow'), project)
+        self.assertNotIn('- path: Tests\n', project)
+
     def test_ios_stage_paths_and_profiles_are_target_scoped(self):
         source = self.root/'source'; (source/'ios').mkdir(parents=True)
         for filename in ('project.yml', 'Info.plist', 'NotificationService/Info.plist'):

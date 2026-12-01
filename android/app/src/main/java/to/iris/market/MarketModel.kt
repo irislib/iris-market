@@ -156,8 +156,9 @@ data class MarketSnapshot(
     val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false
 ) {
     companion object {
-        fun parse(raw: String): MarketSnapshot {
-            val o = JSONObject(raw)
+        fun parse(raw: String): MarketSnapshot = parse(JSONObject(raw))
+
+        fun parse(o: JSONObject): MarketSnapshot {
             val ls = o.optJSONArray("listings") ?: JSONArray()
             val cs = o.optJSONArray("conversations") ?: JSONArray()
             return MarketSnapshot(
@@ -279,6 +280,11 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         approval.value = null
     }
     @Volatile private var active = true
+    @Volatile private var lastSnapshot: Pair<String, MarketSnapshot>? = null
+    private fun snapshotIsCurrent(raw: String): Boolean {
+        val cached = lastSnapshot ?: return false
+        return cached.second === state.value && cached.first == raw
+    }
     private var operationCount = 0
     @Volatile private var accountGeneration = 0L
     private val linking = MutableStateFlow<String?>(null)
@@ -394,6 +400,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
         mutablePushRoute.value=null;activePushPeerID=null;activePushThreadID=null
         accountGeneration += 1
+        lastSnapshot = null
         aiIntentGate.advance()
         core?.shutdown();core?.close();core=null
         val application=getApplication<Application>()
@@ -586,23 +593,39 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     fun closeDeviceLink() {linkJob?.cancel();linkJob=null;linking.value=null}
     fun setActive(value: Boolean) { active = value; if (!value) { setActivePushContext(null,null);cancelLocalAI() } else { homeStartedContext=null;syncPush(); updates.checkIfDue() } }
-    private fun publishSnapshot(next: MarketSnapshot) {
-        mutable.update { previous -> if(previous.publicKey==next.publicKey&&next.revision<previous.revision) previous else next }
+    private fun publishSnapshot(next: MarketSnapshot, raw: String? = null) {
+        mutable.update { previous ->
+            if (previous.publicKey == next.publicKey && next.revision < previous.revision) previous else next
+        }
+        val current = state.value
+        if (current == next) lastSnapshot = raw?.let { it to current }
         if (!state.value.profileNameRequired || state.value.demo) dismissProfileSetup()
-        viewModelScope.launch { continueLocalSearch();syncPush() }
+        viewModelScope.launch { continueLocalSearch(); syncPush() }
     }
     private suspend fun pollSnapshot() {
         val lease = remoteSnapshotLease
         if (lease == null) { mutex.withLock { refreshSnapshot() }; return }
         // The command holds the lifecycle mutex; UniFFI also retains each concurrent call.
         // A completed/closed lease is harmless: discard its snapshot or closed-object error.
-        runCatching { MarketSnapshot.parse(lease.first.snapshot()) }.getOrNull()?.let { next ->
-            if (remoteSnapshotLease === lease && accountGeneration == lease.second && core === lease.first) publishSnapshot(next)
+        runCatching {
+            val raw = lease.first.snapshot()
+            if (snapshotIsCurrent(raw)) return@runCatching null
+            raw to MarketSnapshot.parse(raw)
+        }.getOrNull()?.let { (raw, next) ->
+            if (remoteSnapshotLease === lease && accountGeneration == lease.second && core === lease.first) {
+                publishSnapshot(next, raw)
+            }
         }
     }
     private fun refreshSnapshot(reset: Boolean = false) { core?.let {
-        val next=MarketSnapshot.parse(it.snapshot())
-        if(reset) mutable.value=next else publishSnapshot(next)
+        val raw = it.snapshot()
+        if (!reset && snapshotIsCurrent(raw)) return
+        val next = MarketSnapshot.parse(raw)
+        if (reset) {
+            mutable.value = next
+            val current = state.value
+            if (current == next) lastSnapshot = raw to current
+        } else publishSnapshot(next, raw)
     } }
     fun dismissNotice() { alert.value = null }
     internal suspend fun uploadMedia(file:PreparedListingFile,expectedOwner:String):ListingMediaUpload {
@@ -679,24 +702,26 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             submit(request,{if(c.isActive)c.resumeWith(Result.success(Unit))},{error->if(c.isActive)c.resumeWith(Result.failure(IllegalStateException(error)))})
         }
     }
-    /** A shown pass is returned only to its open dialog. Only successful checks enter the order snapshot. */
     internal suspend fun orderHandoff(owner: String, orderId: String, kind: String, scanned: String? = null): String? {
+        val request = JSONObject().put("kind", kind)
+        if (scanned == null) request.put("type", "show_order_handoff")
+        else request.put("type", "verify_order_handoff").put("pass", scanned)
+        return orderHandoffCommand(owner, orderId, request)
+    }
+
+    /** The returned code is transient. Only the projection of the receipt enters observable state. */
+    internal suspend fun orderHandoffCommand(owner: String, orderId: String, request: JSONObject): String? {
         val generation = accountGeneration
         return withContext(Dispatchers.IO) {
             mutex.withLock {
                 check(!preview && generation == accountGeneration && state.value.publicKey == owner)
-                val request = JSONObject().put("order_id", orderId).put("kind", kind)
-                if (scanned == null) request.put("type", "show_order_handoff")
-                else request.put("type", "verify_order_handoff").put("pass", scanned)
-                val raw = (core ?: error("Profile unavailable")).command(request.toString())
+                val raw = (core ?: error("Profile unavailable")).command(request.put("order_id", orderId).toString())
                 if (generation != accountGeneration || state.value.publicKey != owner) throw CancellationException("Profile changed")
-                if (scanned == null) JSONObject(raw).getString("handoff_pass")
-                else {
-                    val next = MarketSnapshot.parse(raw)
-                    check(next.orders.any { it.id == orderId && OrderHandoff(kind, "checked") in it.handoffs })
-                    publishSnapshot(next)
-                    null
-                }
+                val reply = JSONObject(raw)
+                val next = MarketSnapshot.parse(reply)
+                next.error?.takeIf { it.isNotBlank() }?.let { error(it) }
+                publishSnapshot(next)
+                reply.optString("handoff_pass").takeIf { it.isNotBlank() }
             }
         }
     }
@@ -719,18 +744,20 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                         if (generation != accountGeneration) throw CancellationException("Profile changed")
                         val app = core ?: error("Not ready")
                         if(preferenceEpoch!=null) {
-                            val next=aiIntentGate.perform(preferenceEpoch) {
+                            val (raw, next)=aiIntentGate.perform(preferenceEpoch) {
                                 val commit=JSONObject(request.toString())
                                 val fresh=JSONObject(MarketSnapshot.parse(app.snapshot()).settings)
                                 if(expectedAIIntent==null) commit.getJSONObject("settings").put("ai",fresh.getJSONObject("ai"))
                                 else commit.put("settings",JSONObject(NativeSettingsCommit.editorSave(fresh.fields(),commit.getJSONObject("settings").fields())))
-                                MarketSnapshot.parse(app.command(commit.toString()))
+                                val response = app.command(commit.toString())
+                                response to MarketSnapshot.parse(response)
                             } ?: throw CancellationException("Superseded AI preference")
-                            publishSnapshot(next)
+                            publishSnapshot(next, raw)
                         } else {
                             val commit=JSONObject(request.toString())
                             if(publishExpiry!=null && commit.optString("type")=="publish") commit.getJSONObject("draft").put("expires_at",publishExpiry.deadline(System.currentTimeMillis()/1000) ?: JSONObject.NULL)
-                            publishSnapshot(MarketSnapshot.parse(app.command(commit.toString())))
+                            val response = app.command(commit.toString())
+                            publishSnapshot(MarketSnapshot.parse(response), response)
                         }
                     }
                 }

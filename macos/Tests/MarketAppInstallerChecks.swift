@@ -1,8 +1,9 @@
+import Security
 import XCTest
 
 /// Exercises the real unpack, signature check and bundle swap in a private
-/// folder. The release check runs only when given a downloaded release:
-/// TEST_RUNNER_MARKET_UPDATE_ARCHIVE=…zip TEST_RUNNER_MARKET_UPDATE_VERSION=…
+/// folder. The release fixture takes an archive, version and independently
+/// trusted team through the TEST_RUNNER_MARKET_UPDATE_* environment variables.
 final class MarketAppInstallerChecks: XCTestCase {
     private var root: URL!
 
@@ -80,7 +81,7 @@ final class MarketAppInstallerChecks: XCTestCase {
 
     func testDamagedOrUnsignedUpdatesAreRefusedAndTheAppIsUntouched() throws {
         let current = try app(in: root.appendingPathComponent("Applications"), version: "1.0")
-        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: "TESTTEAM01")
+        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: "TEAM")
 
         let damaged = root.appendingPathComponent("damaged.zip")
         try Data("not a zip".utf8).write(to: damaged)
@@ -98,21 +99,35 @@ final class MarketAppInstallerChecks: XCTestCase {
 
     func testReleaseArchiveReplacesTheAppInPlace() throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["MARKET_UPDATE_ARCHIVE"],
-              let expected = environment["MARKET_UPDATE_VERSION"],
-              let team = environment["MARKET_UPDATE_TEAM"], !team.isEmpty else {
-            throw XCTSkip("Set MARKET_UPDATE_ARCHIVE, MARKET_UPDATE_VERSION and MARKET_UPDATE_TEAM to a downloaded release")
+        let keys = ["MARKET_UPDATE_ARCHIVE", "MARKET_UPDATE_VERSION", "MARKET_UPDATE_TEAM"]
+        guard keys.contains(where: { environment[$0] != nil }) else {
+            throw XCTSkip("No signed release fixture was configured")
         }
+        func required(_ key: String) throws -> String {
+            try XCTUnwrap(environment[key].flatMap { $0.isEmpty ? nil : $0 }, "Missing \(key) for the signed release fixture")
+        }
+        let path = try required("MARKET_UPDATE_ARCHIVE")
+        let expected = try required("MARKET_UPDATE_VERSION")
+        let expectedTeam = try required("MARKET_UPDATE_TEAM")
         let current = try app(in: root.appendingPathComponent("Applications"), version: "0.0.1")
-        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: team)
+        let installer = MarketAppInstaller(current: current, identifier: "to.iris.market", team: expectedTeam)
         XCTAssertNotNil(problem { _ = try installer.prepare(archive: URL(fileURLWithPath: path), version: "0.0.2") })
         let prepared = try installer.prepare(archive: URL(fileURLWithPath: path), version: expected)
         try installer.replace(with: prepared)
         XCTAssertEqual(version(of: current), expected)
-        try MarketAppInstaller.verify(app: current, identifier: "to.iris.market", team: team)
+        try MarketAppInstaller.verify(app: current, identifier: "to.iris.market", team: expectedTeam)
         XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.deletingLastPathComponent().path))
     }
 
+    func testDeveloperIDRequirementRequiresBothCertificateMarkers() throws {
+        let requirement = try XCTUnwrap(MarketAppInstaller.developerIDRequirement(identifier: "to.iris.market", team: "TEAM"))
+        var string: CFString?
+        XCTAssertEqual(SecRequirementCopyString(requirement, [], &string), errSecSuccess)
+        let clauses = try XCTUnwrap(string as String?).components(separatedBy: " and ")
+        XCTAssertEqual(clauses.count, 5)
+        XCTAssertTrue(clauses.contains { $0.hasPrefix("certificate 1[field.1.2.840.113635.100.6.2.6]") })
+        XCTAssertTrue(clauses.contains { $0.hasPrefix("certificate leaf[field.1.2.840.113635.100.6.1.13]") })
+    }
     func testRelaunchWaitsForTheOldProcessToExit() throws {
         let waiting = Process()
         waiting.executableURL = URL(fileURLWithPath: "/bin/sleep")

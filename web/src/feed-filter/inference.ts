@@ -37,9 +37,10 @@ async function ensureRuntime(device: 'wasm' | 'webgpu') {
   env.backends.onnx.wasm.wasmBinary = await runtimePromise
 }
 let tokenizer, model, info: FeedModelInfo, loadedKey = ''
+const conditionTokens = new Map<string, number>()
 export async function disposeModel() {
   const previous = model
-  tokenizer = model = info = undefined; loadedKey = ''
+  tokenizer = model = info = undefined; loadedKey = ''; conditionTokens.clear()
   await previous?.dispose()
 }
 export async function loadModel(id: string, requested: string, progress: ProgressHandler = () => {}, cacheOnly=false): Promise<FeedModelInfo> {
@@ -74,15 +75,25 @@ async function disposeTensors(value, seen = new Set()) {
   if (typeof value.dispose === 'function') { await value.dispose(); return }
   for (const child of Object.values(value)) await disposeTensors(child, seen)
 }
+function conditionTokenLength(condition: string): number {
+  let length = conditionTokens.get(condition)
+  if (length === undefined) {
+    length = tokenizer.encode(condition).length
+    if (conditionTokens.size >= 64) conditionTokens.clear()
+    conditionTokens.set(condition, length)
+  }
+  return length
+}
 export async function classifyListing(condition: string, content: string, searchHead = false): Promise<ClassificationResult> {
   validateInput(condition, content)
   if (!model || !tokenizer || !info) throw new Error('Load a local model first.')
   const started = performance.now(), maxTokens = info.model === 'deberta' ? 512 : 1024
-  const tokens = tokenizer.encode(content.slice(0, MAX_LISTING_LENGTH), { add_special_tokens: false })
-  const budget = maxTokens - tokenizer.encode(condition).length - (info.model === 'deberta' ? 32 : 160)
+  const clipped = content.slice(0, MAX_LISTING_LENGTH)
+  const budget = maxTokens - conditionTokenLength(condition) - (info.model === 'deberta' ? 32 : 160)
   if (budget < 1) throw new Error('Please shorten the filter condition.')
+  const tokens = tokenizer.encode(clipped, { add_special_tokens: false })
   const shortened = tokens.length > budget
-  const listing = shortened ? tokenizer.decode(tokens.slice(0, budget), { skip_special_tokens: true }) : content.slice(0, MAX_LISTING_LENGTH)
+  const listing = shortened ? tokenizer.decode(tokens.slice(0, budget), { skip_special_tokens: true }) : clipped
   let inputs, output
   try {
     let score

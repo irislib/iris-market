@@ -226,6 +226,86 @@ class UpdateFlow:
         self.update(step='handed', installer=installer)
 
 
+class UpdateFlow:
+    """What Settings → App updates shows after each press. The desktop glue
+    supplies threads and the installer; tests run everything inline."""
+    def __init__(self, client, emit, run, on_main, open_installer):
+        self.client, self.emit, self.run, self.on_main, self.open_installer = client, emit, run, on_main, open_installer
+        self.state = {'step': 'idle', 'error': None, 'retry': None, 'result': None, 'progress': None, 'installer': None}
+        pending = client.preferences.get('pendingVersion')
+        if pending and pending == client.version:
+            self.state['step'] = 'updated'
+            client.preferences.pop('pendingVersion')
+            try:
+                client.save()
+            except OSError:
+                pass
+
+    @property
+    def busy(self):
+        return self.state['step'] in BUSY_STEPS
+
+    def act(self, action):
+        if action == 'retry':
+            action = self.state['retry'] or 'check'
+        if self.busy:
+            return
+        if action == 'check':
+            self.start('checking', 'check')
+        elif action == 'install':
+            if self.client.downloaded():
+                self.hand_off()
+            else:
+                self.start('fetching', 'download')
+        elif action == 'open':
+            self.hand_off()
+
+    def update(self, **changes):
+        self.state.update(changes)
+        self.emit()
+
+    def start(self, step, operation):
+        self.update(step=step, error=None, retry=None, progress=None, installer=None,
+                    **({'result': None} if operation == 'check' else {}))
+        def progress(value):
+            stage = value.get('stage')
+            if stage in ('fetching', 'downloading', 'verifying'):
+                self.on_main(lambda: self.update(step=stage, progress=value))
+        def work():
+            try:
+                return self.client.request(operation, on_progress=progress), None
+            except (OSError, ValueError, KeyError) as failure:
+                return None, str(failure) or UPDATE_STOPPED
+        def done(outcome):
+            result, error = outcome
+            if error is not None:
+                retry = 'check' if operation == 'check' else 'install'
+                self.update(step='failed', error=error, retry=retry, progress=None)
+            elif operation == 'check':
+                self.update(step='available' if result.get('available') else 'current', result=result)
+            else:
+                self.state['result'] = result
+                self.hand_off()
+        self.run(work, done)
+
+    def hand_off(self):
+        self.update(step='opening', error=None, retry=None, progress=None)
+        try:
+            installer = self.open_installer()
+        except Exception:  # GLib and launcher errors carry no useful detail for people.
+            self.update(step='failed', retry='open',
+                        error='Couldn’t open the installer. The update is in Downloads → Iris Market Updates.')
+            return
+        version = (self.state['result'] or {}).get('latest_version')
+        if version:
+            self.client.preferences['pendingVersion'] = version
+            try:
+                self.client.save()
+            except OSError:
+                pass
+        self.update(step='handed', installer=installer)
+
+
 def configure_webkit_environment(environ=None):
     env = os.environ if environ is None else environ
     # WebKitGTK's optimizing WASM tier can exceed 8 GiB while compiling the

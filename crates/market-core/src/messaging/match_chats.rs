@@ -87,6 +87,9 @@ impl Aliases {
     pub(super) fn contains(&self, chat: Uuid) -> bool {
         self.chats.contains_key(&chat)
     }
+    pub(super) fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.chats.values().flat_map(|c| c.messages.iter())
+    }
     #[cfg(test)]
     pub(super) fn pubkey(&self, chat: Uuid) -> Option<PublicKey> {
         self.chats.get(&chat).map(|c| c.pubkey)

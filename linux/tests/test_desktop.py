@@ -206,6 +206,111 @@ class UpdateFlowTest(unittest.TestCase):
         self.assertEqual(self.flow(older)[0].state['step'], 'idle')
 
 
+
+class FakeClient:
+    def __init__(self, responses, version='0.1.4-alpha.5'):
+        self.responses = list(responses)
+        self.version = version
+        self.preferences = {'automatic': True, 'lastAttempt': 0}
+        self.saved = 0
+        self.has_download = False
+
+    def request(self, operation, on_progress=None):
+        expected, progress, outcome = self.responses.pop(0)
+        assert operation == expected, (operation, expected)
+        for value in progress:
+            on_progress(value)
+        if isinstance(outcome, Exception):
+            raise outcome
+        self.has_download = bool(outcome.get('path'))
+        return outcome
+
+    def downloaded(self):
+        return self.has_download
+
+    def save(self):
+        self.saved += 1
+
+
+class UpdateFlowTest(unittest.TestCase):
+    def flow(self, client, installer=lambda: 'Software'):
+        steps = []
+        flow = APP.UpdateFlow(client, lambda: steps.append(dict(flow.state)), lambda work, done: done(work()),
+                              lambda fn: fn(), installer)
+        return flow, steps
+
+    def test_install_shows_each_step_until_the_installer_takes_over(self):
+        available = {'available': True, 'verified': True, 'latest_version': '0.1.4-alpha.6'}
+        client = FakeClient([('check', [], available),
+                             ('download', [{'stage': 'fetching', 'downloaded': 0, 'total': None},
+                                           {'stage': 'downloading', 'downloaded': 4, 'total': 8},
+                                           {'stage': 'verifying', 'downloaded': 8, 'total': 8}],
+                              {**available, 'path': '/downloads/update.deb'})])
+        flow, steps = self.flow(client)
+        flow.act('check')
+        self.assertEqual(flow.state['step'], 'available')
+        flow.act('install')
+        self.assertEqual([step['step'] for step in steps],
+                         ['checking', 'available', 'fetching', 'fetching', 'downloading', 'verifying', 'opening', 'handed'])
+        self.assertEqual(steps[4]['progress'], {'stage': 'downloading', 'downloaded': 4, 'total': 8})
+        self.assertEqual(flow.state['installer'], 'Software')
+        self.assertEqual(client.preferences['pendingVersion'], '0.1.4-alpha.6')
+        self.assertFalse(flow.busy)
+
+    def test_failures_say_what_happened_and_retry_the_same_step(self):
+        stalled = ValueError('The download stopped. Check your connection, then retry.')
+        client = FakeClient([('check', [], ValueError('Couldn’t check for updates. Check your connection, then retry.')),
+                             ('check', [], {'available': True, 'verified': True, 'latest_version': '2'}),
+                             ('download', [{'stage': 'downloading', 'downloaded': 1, 'total': 8}], stalled),
+                             ('download', [], {'available': True, 'verified': True, 'latest_version': '2', 'path': 'p'})])
+        flow, _ = self.flow(client)
+        flow.act('check')
+        self.assertEqual((flow.state['step'], flow.state['retry']), ('failed', 'check'))
+        self.assertIn('Couldn’t check', flow.state['error'])
+        flow.act('retry')
+        self.assertEqual(flow.state['step'], 'available')
+        flow.act('install')
+        self.assertEqual((flow.state['step'], flow.state['retry'], flow.state['error']), ('failed', 'install', str(stalled)))
+        self.assertIsNone(flow.state['progress'])
+        flow.act('retry')
+        self.assertEqual(flow.state['step'], 'handed')
+        self.assertEqual(client.responses, [])
+
+    def test_installer_failure_offers_retry_without_downloading_again(self):
+        attempts = []
+        def installer():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise OSError('no handler')
+            return None
+        client = FakeClient([('download', [], {'available': True, 'verified': True, 'latest_version': '2', 'path': 'p'})])
+        flow, _ = self.flow(client, installer)
+        flow.act('install')
+        self.assertEqual((flow.state['step'], flow.state['retry']), ('failed', 'open'))
+        self.assertIn('Downloads → Iris Market Updates', flow.state['error'])
+        flow.act('retry')
+        self.assertEqual((flow.state['step'], flow.state['installer']), ('handed', None))
+        self.assertEqual(len(attempts), 2)
+
+    def test_presses_while_busy_are_ignored(self):
+        client = FakeClient([])
+        flow, steps = self.flow(client)
+        flow.state['step'] = 'downloading'
+        for action in ('check', 'install', 'retry', 'open'):
+            flow.act(action)
+        self.assertEqual(steps, [])
+
+    def test_reopening_the_new_version_says_it_updated(self):
+        client = FakeClient([], version='2')
+        client.preferences['pendingVersion'] = '2'
+        flow, _ = self.flow(client)
+        self.assertEqual(flow.state['step'], 'updated')
+        self.assertNotIn('pendingVersion', client.preferences)
+        older = FakeClient([], version='1')
+        older.preferences['pendingVersion'] = '2'
+        self.assertEqual(self.flow(older)[0].state['step'], 'idle')
+
+
 class DesktopTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

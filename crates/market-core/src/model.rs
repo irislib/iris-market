@@ -162,6 +162,12 @@ pub struct Listing {
     pub coordinates: Option<[f64; 2]>,
 }
 
+impl Listing {
+    pub(crate) fn visible_at(&self, at: u64) -> bool {
+        self.status == "active" && self.expires_at.is_none_or(|expires| expires > at)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AiSettings {
@@ -587,6 +593,21 @@ pub enum Command {
     ShowOrderHandoff {
         order_id: String,
         kind: crate::orders::HandoffKind,
+    },
+    AcknowledgeOrderPickup {
+        order_id: String,
+    },
+    ConfirmOrderPickup {
+        order_id: String,
+    },
+    ShowPickupReceipt {
+        order_id: String,
+        #[serde(default)]
+        reference: Option<String>,
+    },
+    VerifyPickupReceipt {
+        order_id: String,
+        receipt: String,
     },
     VerifyOrderHandoff {
         order_id: String,

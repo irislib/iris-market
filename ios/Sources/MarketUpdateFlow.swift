@@ -254,7 +254,6 @@ struct MarketUpdateEnvironment {
             try? FileManager.default.removeItem(at: folder)
         }
     }
-
     private func installDownloaded(_ archive: URL, version: String) {
         if step != .verifying { step = .verifying }
         let environment = environment

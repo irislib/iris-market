@@ -125,9 +125,7 @@ struct MarketAppInstaller {
         let refused = MarketUpdateProblem(message: "The update isn’t signed by Iris Market’s developer, so it was not installed. Retry to download it again.", discardDownload: true)
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { throw refused }
-        var requirement: SecRequirement?
-        let text = "anchor apple generic and identifier \"\(identifier)\" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"\(team)\""
-        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { throw refused }
+        guard let requirement = developerIDRequirement(identifier: identifier, team: team) else { throw refused }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
         guard SecStaticCodeCheckValidityWithErrors(code, flags, requirement, nil) == errSecSuccess else { throw refused }
         var information: CFDictionary?
@@ -137,6 +135,19 @@ struct MarketAppInstaller {
               (codeFlags & SecCodeSignatureFlags.runtime.rawValue) != 0 else {
             throw refused
         }
+    }
+
+    static func developerIDRequirement(identifier: String, team: String) -> SecRequirement? {
+        // Apple TN3127 identifies the Developer ID issuer and Application leaf by these OIDs.
+        let text = """
+        anchor apple generic and identifier "\(identifier)"
+        and certificate 1[field.1.2.840.113635.100.6.2.6] exists
+        and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+        and certificate leaf[subject.OU] = "\(team)"
+        """
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
     }
 
     static func runningTeam() -> String? {

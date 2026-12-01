@@ -7,7 +7,7 @@ use nostr::{Event, JsonUtil};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
     sync::Arc,
 };
@@ -43,6 +43,39 @@ mod snapshot_cpu_tests {
         store.consume_basket_order("second", "scarf", 3).unwrap();
         assert_eq!(store.basket().unwrap(), vec![("mittens".into(), 1)]);
     }
+    #[test]
+    fn metadata_uses_only_signed_authors_of_visible_listings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("market.sqlite")).unwrap();
+        let at = listing::now() - 600;
+        let draft: Draft = serde_json::from_value(serde_json::json!({
+            "title":"Chair", "description":"Wooden chair", "side":"offer"
+        }))
+        .unwrap();
+        let active = Keys::generate();
+        for id in ["chair", "table"] {
+            store
+                .ingest(
+                    &listing::build(&active, &draft, id, at, false).unwrap(),
+                    at,
+                    false,
+                )
+                .unwrap();
+        }
+        let sold = listing::build(&Keys::generate(), &draft, "sold", at, true).unwrap();
+        store.ingest(&sold, at, false).unwrap();
+        let timed = Draft {
+            expires_at: Some(at + 10),
+            ..draft
+        };
+        let expired = listing::build(&Keys::generate(), &timed, "old", at, false).unwrap();
+        store.ingest(&expired, at, false).unwrap();
+        assert_eq!(
+            store.listing_authors().unwrap(),
+            vec![active.public_key().to_hex()]
+        );
+    }
+
     #[test]
     fn warm_listing_polls_do_not_repeat_signature_verification() {
         let dir = tempfile::tempdir().unwrap();
@@ -219,6 +252,7 @@ impl Store {
         protect_file(path);
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS events (coordinate TEXT PRIMARY KEY, event_id TEXT NOT NULL, created_at INTEGER NOT NULL, raw TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS events_created_at ON events(created_at DESC, event_id);
             CREATE TABLE IF NOT EXISTS saved (coordinate TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS outbox (event_id TEXT PRIMARY KEY, raw TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -461,7 +495,34 @@ impl Store {
         )?)
     }
     pub fn listings(&self, owner: &str, at: u64) -> Result<Vec<Listing>> {
+        Ok(self.listings_for_scope(owner, at, None)?.0)
+    }
+    pub(crate) fn listings_with_expiry(
+        &self,
+        owner: &str,
+        at: u64,
+    ) -> Result<(Vec<Listing>, Option<u64>)> {
         self.listings_for_scope(owner, at, None)
+    }
+    /// Select metadata peers from the same verified, visible winners as the feed.
+    pub(crate) fn listing_authors(&self) -> Result<Vec<String>> {
+        let at = listing::now();
+        let mut stmt = self
+            .db
+            .prepare("SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut cache = self.verified_listings.borrow_mut();
+        let mut seen = HashSet::new();
+        let mut authors = Vec::new();
+        for raw in rows {
+            let verified = cache.parse(&raw?, at)?;
+            let listing = &verified.listing;
+            if listing.visible_at(at) && !seen.contains(&listing.author) {
+                seen.insert(listing.author.clone());
+                authors.push(listing.author.clone());
+            }
+        }
+        Ok(authors)
     }
     /// Only already-verified projections can add spellings. Read the winning IDs,
     /// so stale revisions cannot teach the next search tags that sellers removed.
@@ -483,9 +544,7 @@ impl Store {
             if !winners.contains(&item.listing.event_id) {
                 continue;
             }
-            if item.listing.status != "active"
-                || item.listing.expires_at.is_some_and(|expires| expires <= at)
-            {
+            if !item.listing.visible_at(at) {
                 continue;
             }
             for tag in &item.relay_tags {
@@ -503,14 +562,14 @@ impl Store {
     }
     pub fn listings_for_author(&self, owner: &str, author: &str, at: u64) -> Result<Vec<Listing>> {
         let author = nostr::PublicKey::from_hex(author)?.to_hex();
-        self.listings_for_scope(owner, at, Some(&author))
+        Ok(self.listings_for_scope(owner, at, Some(&author))?.0)
     }
     fn listings_for_scope(
         &self,
         owner: &str,
         at: u64,
         author: Option<&str>,
-    ) -> Result<Vec<Listing>> {
+    ) -> Result<(Vec<Listing>, Option<u64>)> {
         let lower = author.map(|author| format!("{author}:"));
         let upper = author.map(|author| format!("{author};"));
         let mut stmt = self.db.prepare("SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id WHERE (?1 IS NULL OR (e.coordinate >= ?1 AND e.coordinate < ?2)) ORDER BY e.created_at DESC,e.event_id LIMIT 5000")?;
@@ -523,6 +582,7 @@ impl Store {
             ))
         })?;
         let mut listings = Vec::new();
+        let mut next_expiration: Option<u64> = None;
         for row in rows {
             let (raw, saved, queued, relevance) = row?;
             let mut l = self
@@ -531,8 +591,11 @@ impl Store {
                 .parse(&raw, at)?
                 .listing
                 .clone();
-            if l.status != "active" || l.expires_at.is_some_and(|x| x <= at) {
+            if !l.visible_at(at) {
                 continue;
+            }
+            if let Some(exp) = l.expires_at {
+                next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
             }
             l.saved = saved;
             l.mine = l.author == owner;
@@ -542,7 +605,7 @@ impl Store {
             l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
             listings.push(l);
         }
-        Ok(listings)
+        Ok((listings, next_expiration))
     }
     /// Raw local winning public events, including sold and expired authority.
     /// No outbox, keys, messages or derived visible-feed projection enters sync.

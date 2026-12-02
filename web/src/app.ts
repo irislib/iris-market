@@ -78,7 +78,7 @@ function closeDetailAreas(){void detailAreaPreview?.destroy();detailAreaPreview=
 let toastTimer, focusedListing=null, aiFilter, aiCandidates=[], structuredOrderCount=0, submittedTextQuery='';
 let detailRenderKey='';
 let userLocation:ReturnType<typeof setupUserLocation>;
-const searchDiscovery=createSearchDiscovery({getClient:()=>client,getAI:()=>aiFilter,planTopics:planTopicFilters,onPlanChange:updateFilterSummary});
+const searchDiscovery=createSearchDiscovery({getClient:()=>client?.running?client:null,getAI:()=>aiFilter,planTopics:planTopicFilters,onPlanChange:updateFilterSummary});
 const load=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}};
 const persist=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}catch{toast('Storage is unavailable')}};
 const savedData=load('market-saved-'+(preview?'preview':'live'),[]);
@@ -139,6 +139,7 @@ const privateRelays=()=>privateRelaySelection(relays,hasSavedRelayChoice);
 let useDiscoveryRelays=usesDefaultRelays(relays);
 // Local browser acceptance can use an isolated relay; production URLs ignore it.
 if(['127.0.0.1','localhost'].includes(location.hostname)&&params.has('test-relay')){try{const testRelay=new URL(params.get('test-relay'));if(testRelay.protocol==='ws:'&&['127.0.0.1','localhost'].includes(testRelay.hostname)){relays=validateRelays([testRelay.href]);hasSavedRelayChoice=true;useDiscoveryRelays=false;}}catch{}}
+let graphLoading=true;
 let listingNetwork: ReturnType<typeof watchListingNetwork>;
 function selectListingNetwork() {
   listingNetwork?.close();
@@ -221,9 +222,10 @@ function inFeedNetwork(author: string) {
   if (feedAudience === 'following') return distance === 1;
   return distance !== null || author === accountUI?.state().ownerPubkey;
 }
-function render(){client?.setBuying(!savedOnly&&side==='request'&&['home','search'].includes(currentRoute.type));void loadShippingDetails();const aiEnabled=!!aiFilter?.enabled(),submitted=aiEnabled?aiFilter.query?.()||'':submittedTextQuery;if(aiEnabled&&submitted)submittedTextQuery=submitted;const aiSelected=aiEnabled&&!aiFilter.showingAll();searchDiscovery.update(submitted,aiSelected?'expanded':'literal');updateFilterSummary();syncOrderFeed();
+function submittedSearch(){return (aiFilter?.enabled()?aiFilter.query()||'':submittedTextQuery).trim().slice(0,300);}
+function render(){client?.setBuying(!savedOnly&&side==='request'&&['home','search'].includes(currentRoute.type));void loadShippingDetails();const aiEnabled=!!aiFilter?.enabled(),submitted=submittedSearch();if(aiEnabled&&submitted)submittedTextQuery=submitted;const aiSelected=aiEnabled&&!aiFilter.showingAll();const activeQuery=currentRoute.type==='search'?currentRoute.query:submitted;const switchingQuery=activeQuery!==submitted;searchDiscovery.update(activeQuery,aiSelected?'expanded':'literal');updateFilterSummary();syncOrderFeed();
 const orders=(savedOnly||currentRoute.type==='search')?bitcoinOrders.listings():[];
-const inventory=[...listings,...orders];let result=savedOnly?inventory.filter(l=>saved.has(l.id)):inventory.filter(l=>inFeedNetwork(l.author)&&!hiddenListings.has(l.id)&&(!photosOnly()||!!l.imageUrl||photoFilter===null&&(l.externalOrder||l.escrow?.trade==='bitcoin_fiat'))).filter(l=>(feedAuthors===null||feedAuthors.includes(l.author))&&(!feedTags.length||feedTags.some(t=>(l.tags||[l.category]).includes(t)))).filter(l=>side==='all'||l.side===side);const query=(aiFilter?.enabled()?aiFilter.query?.()||'':submittedTextQuery).trim().toLowerCase(),place=locationFilter.toLowerCase(),cell=locationHash(place);
+const inventory=switchingQuery?[]:[...listings,...orders];let result=savedOnly?inventory.filter(l=>saved.has(l.id)):inventory.filter(l=>inFeedNetwork(l.author)&&!hiddenListings.has(l.id)&&(!photosOnly()||!!l.imageUrl||photoFilter===null&&(l.externalOrder||l.escrow?.trade==='bitcoin_fiat'))).filter(l=>(feedAuthors===null||feedAuthors.includes(l.author))&&(!feedTags.length||feedTags.some(t=>(l.tags||[l.category]).includes(t)))).filter(l=>side==='all'||l.side===side);const query=activeQuery.trim().toLowerCase(),place=locationFilter.toLowerCase(),cell=locationHash(place);
 if(!savedOnly)result=result.filter(l=>!l.externalOrder||matchesLiteralSearch(l.externalOrder.search,query));
 const literalQuery=aiSelected?'':query;
 if(!savedOnly&&(literalQuery||nearbyFilter||place||shipsTo))result=result.filter(l=>
@@ -231,7 +233,7 @@ if(!savedOnly&&(literalQuery||nearbyFilter||place||shipsTo))result=result.filter
   &&(nearbyFilter?listingMatchesNearby(l,nearbyFilter):cell?mapVisible||l.originalTags?.some(t=>t[0]==='g'&&t.length===2&&decodeGeohash(t[1])?.geohash.startsWith(cell)):(l.location||'').toLowerCase().includes(place))
   &&(!shipsTo||matchesShippingDestination(shippingResolver.forListing(l),shipsTo)));
 if(!savedOnly&&$('sort').value==='price')result=sortByPrice(result,{preferredCurrency,rates:rateService?.snapshot()});
-if(!savedOnly&&$('sort').value!=='price')result=rankListings(result,{sort:$('sort').value as 'suggested'|'social'|'newest',query,aiScoreFor:listing=>aiFilter?.scoreFor(listing),location:nearbyFilter||userLocation?.point(),relationFor:key=>graphContext?.rankRelationFor(key)||graphContext?.relationFor(key)});aiCandidates=savedOnly?[]:result.filter(l=>!l.externalOrder);structuredOrderCount=savedOnly?0:result.length-aiCandidates.length;if(!savedOnly)result=result.filter(l=>l.externalOrder||!aiFilter||aiFilter.isVisible(l));visibleResult=result;const forYou=!!aiFilter?.homeActive()&&!aiFilter.showingAll();if(['home','search','saved'].includes(currentRoute.type))gridUI.update(result,JSON.stringify([preview,savedOnly,side,query,place,nearbyFilter,shipsTo,$('sort').value,feedTags,feedAuthors,feedAudience,contextKey,aiFilter?.enabled(),forYou,photosOnly()]),forYou&&currentRoute.type==='home'&&$('sort').value==='suggested');mapUI?.refresh();$('saved-count').textContent=String(saved.size);$('page-title').textContent=savedOnly?'Saved listings':query?'Search results':forYou?'For you':'Listings';$('result-count').textContent=result.length+' '+(result.length===1?'listing':'listings');
+if(!savedOnly&&$('sort').value!=='price')result=rankListings(result,{sort:$('sort').value as 'suggested'|'social'|'newest',query,aiScoreFor:listing=>aiFilter?.scoreFor(listing),location:nearbyFilter||userLocation?.point(),relationFor:key=>graphContext?.rankRelationFor(key)||graphContext?.relationFor(key)});aiCandidates=savedOnly?[]:result.filter(l=>!l.externalOrder);structuredOrderCount=savedOnly?0:result.length-aiCandidates.length;if(!savedOnly)result=result.filter(l=>l.externalOrder||!aiFilter||aiFilter.isVisible(l));visibleResult=result;const forYou=!!aiFilter?.homeActive()&&!aiFilter.showingAll();if(['home','search','saved'].includes(currentRoute.type))gridUI.update(result,JSON.stringify([preview,savedOnly,side,query,place,nearbyFilter,shipsTo,$('sort').value,feedTags,feedAuthors,feedAudience,contextKey,aiFilter?.enabled(),forYou,photosOnly()]),forYou&&currentRoute.type==='home'&&$('sort').value==='suggested');mapUI?.refresh();$('saved-count').textContent=String(saved.size);$('page-title').textContent=savedOnly?'Saved listings':query?'Search results':forYou?'For you':'Listings';$('result-count').textContent=!result.length&&currentRoute.type==='search'&&gridUI.unresolved()?'':result.length+' '+(result.length===1?'listing':'listings');
 const orderSearch=currentRoute.type==='search'&&matchesLiteralSearch('bitcoin btc sats satoshis',query);
 const orderState=bitcoinOrders.state(),notice=$('order-status');
 notice.hidden=!orderSearch||orders.some(l=>l.side===side)||orderState==='ready'||preview;
@@ -364,25 +366,35 @@ $('filter-form').onsubmit=e=>{
   }
 };
 async function loadGraph(){
-  graphAbort?.abort();graphContext=null;graphAbort=new AbortController();
+  graphAbort?.abort();graphContext=null;graphLoading=true;graphAbort=new AbortController();
   $('graph-context').textContent=contextKey===DEFAULT_SOCIAL_GRAPH_ROOT?'Sirius Business network':nameFor(contextKey)+' network';
   if(preview){setLoadingStatus($('curation-status'),'Preview · social data stays offline');return;}
   if(routeReady)render();
   setLoadingStatus($('curation-status'),'Loading public connections…',true);
   const active=graphAbort;
-  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');render();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}
+  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');render();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}finally{if(active===graphAbort){graphLoading=false;render();}}
 }
 const curatedGrid=()=>aiFilter?.enabled()&&(aiFilter.query()||aiFilter.homeActive())&&!aiFilter.showingAll();
-const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),button:$('load-more'),status:$('grid-progress'),makeCard:card,discardCard:disposeCard,
+const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),button:$('load-more'),status:$('grid-progress'),onSettled:render,makeCard:card,discardCard:disposeCard,
   cardKey:l=>JSON.stringify([l.eventId||l.id,priceFor(l).primary,hiddenListings.has(l.id),graphContext?.relationFor(l.author),readImageSettings()]),
   olderState:()=>{
-    if(preview||savedOnly||!client)return {hasMore:false};
-    const general=client.pagination();
-    if(curatedGrid())return aiFilter.pagination(general.hasMore);
-    if(currentRoute.type!=='search'||!client.queryText)return general;
+    const searching=currentRoute.type==='search';
+    const pending={hasMore:false,loading:true,emptyPending:'Searching listings…'};
+    if(searching && currentRoute.query!==submittedSearch())return pending;
+    if(preview||savedOnly)return {hasMore:false};
+    if(!client?.running)return searching?pending:{hasMore:false};
+    const general=client.pagination(), curated=curatedGrid()?aiFilter.pagination(general.hasMore):null;
+    if(!searching)return curated||general;
     const targeted=client.queryPagination();
-    return {hasMore:targeted.hasMore||general.hasMore,loading:targeted.loading||general.loading,
-      error:targeted.answered?'':targeted.error||general.error,emptyError:'Search incomplete. Some listing sources didn’t finish.',emptyPending:'Searching listings…',emptyMore:'No matches so far.'};
+    const waitingForNetwork=feedAudience!=='everyone'&&graphLoading;
+    const searchError=targeted.error||general.error||curated?.error;
+    const hasMore=curated?curated.hasMore:targeted.hasMore||general.hasMore;
+    return {hasMore,retryable:hasMore,
+      loading:targeted.loading||general.loading||curated?.loading,
+      emptyLoading:general.initialLoading||waitingForNetwork||shippingBusy,
+      paused:curated?.paused,error:searchError||(!targeted.answered&&!client.initialAnswered&&!general.initialLoading?'No response':''),
+      incomplete:targeted.limited||general.limited?'Search reached its listing limit. Try a more specific search.':'',
+      emptyError:'Some listing sources didn’t finish.',emptyPending:'Searching listings…',emptyMore:'No matches in the listings checked.'};
   },
   loadOlder:async()=>{
     try {
@@ -423,7 +435,7 @@ function renderProfileCollections(author:string,host:HTMLElement){
   refreshProfileListings=panel.refresh;
   return ()=>{panel.close();if(refreshProfileListings===panel.refresh)refreshProfileListings=()=>{};};
 }
-const rootChoice=createSocialRootController({initialContext:contextKey,loadContext:(owner,{signal})=>loadCurationContext({relays,contextPubkey:owner,targetAuthors:listings.map(item=>item.author),signal}),onChange:selection=>{const changed=selection.root!==contextKey;contextKey=selection.root;if(changed)selectListingNetwork();if(selection.context){graphAbort?.abort();graphContext=selection.context;$('graph-context').textContent=nameFor(contextKey)+' network';render();refreshPeople();}else if(changed)loadGraph();updateFilterSummary();}});
+const rootChoice=createSocialRootController({initialContext:contextKey,loadContext:(owner,{signal})=>loadCurationContext({relays,contextPubkey:owner,targetAuthors:listings.map(item=>item.author),signal}),onChange:selection=>{const changed=selection.root!==contextKey;contextKey=selection.root;if(changed)selectListingNetwork();if(selection.context){graphAbort?.abort();graphLoading=false;graphContext=selection.context;$('graph-context').textContent=nameFor(contextKey)+' network';render();refreshPeople();}else if(changed)loadGraph();updateFilterSummary();}});
 window.addEventListener('pagehide',()=>{rootChoice.dispose();listingNetwork?.close()});
 profiles=setupProfiles({page:$('profile-page'),onNavigate:key=>pageOpened(profileURL(key,location.href)),onClose:backToBrowse,getRelays:()=>relays,getContext:()=>contextKey,isPreview:()=>preview,onContextChange:key=>{persist('market-graph-context',key);rootChoice.selectContext(key)},onMessage:key=>accountUI.openChat(key).catch(error=>toast(error.message)),renderListings:renderProfileListings,renderCollections:renderProfileCollections,
   queryReviews:(filters,options)=>getPublicRuntime(relays).query(filters,options),

@@ -26,7 +26,7 @@ test('existing listings retain an ordinary load-more control after a remote fail
   let requests=0;const remote={hasMore:false,error:'A server is unavailable'};
   const {grid,button,status,controls,view}=streamingGrid(t,async()=>{requests++;},()=>remote);
   view.update(items(3),'profile');assert.equal(grid.children.length,3);assert.equal(controls.hidden,false);assert.equal(button.hidden,false);assert.equal(button.textContent,'Load more');assert.equal(status.textContent,'3 listings shown');
-  await button.onclick();assert.equal(requests,1,'an explicit retry remains available');assert.equal(status.textContent,'3 listings shown');
+  await button.onclick();assert.equal(requests,1,'an explicit retry remains available');assert.equal(button.textContent,'Try again');assert.equal(status.textContent,'Could not load listings.');
 });
 test('an empty failed feed offers a concise retry, and arriving listings immediately replace the error',t=>{
   const {button,status,view}=streamingGrid(t,async()=>{},()=>({hasMore:false,error:'Offline'}));
@@ -191,4 +191,30 @@ test('late approvals can separate unseen repeats while cards already read keep t
   view.update(rows.slice(0,4),'home',true);view.pin(1);
   assert.deepEqual(view.update(rows,'home',true).map(r=>r.id),['a1','b1','c1','a2','b2','a3','a4']);
   assert.deepEqual(view.update(rows.filter(r=>r.author!=='c'),'home',true).map(r=>r.id),['a1','b1','a2','b2','a3','a4']);
+});
+
+test('one click continues past duplicate pages, preserves cards, and stops at the first new listing',async t=>{
+  let pages=0;
+  const {grid,view,button}=streamingGrid(t,async()=>{if(++pages===2)view.update(items(2),'search');});
+  view.update(items(1),'search');const first=grid.children[0];
+  await button.onclick();
+  assert.equal(pages,2);assert.equal(grid.children.length,2);assert.equal(first,grid.children[0]);
+});
+
+test('sparse pages give persistent feedback, bound work per click, and hide an exhausted control',async t=>{
+  let pages=0;const remote={hasMore:true};
+  const {view,button,status}=streamingGrid(t,async()=>{if(++pages===4)remote.hasMore=false;},()=>remote);
+  view.update(items(1),'search');await button.onclick();
+  assert.equal(pages,3);view.update(items(1),'search');
+  assert.match(status.textContent,/No new listings/);
+  await button.onclick();assert.equal(pages,4);assert.equal(button.hidden,true);
+  assert.match(status.textContent,/No more listings/);
+});
+
+test('pending initial inventory suppresses zero until it settles and never hides arriving cards',t=>{
+  const remote={hasMore:true,emptyLoading:true,emptyPending:'Searching listings…'};
+  const {view,button,status}=streamingGrid(t,async()=>{},()=>remote);
+  view.update([],'search');assert.equal(view.unresolved(),true);assert.equal(status.textContent,remote.emptyPending);
+  view.update(items(2),'search');assert.equal(view.unresolved(),false);assert.equal(button.disabled,false);
+  remote.emptyLoading=false;view.update([],'search');assert.equal(view.unresolved(),false);
 });

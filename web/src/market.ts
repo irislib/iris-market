@@ -175,7 +175,7 @@ export interface MarketFilter {
   search?: string
   limit: number
 }
-export interface MarketPagination { loading: boolean; exhausted: boolean; limited: boolean; hasMore: boolean; error: string; added: number; records: number }
+export interface MarketPagination { initialLoading:boolean; loading: boolean; exhausted: boolean; limited: boolean; hasMore: boolean; error: string; added: number; records: number }
 export interface MarketStatus { state: 'closed' | 'empty' | 'live' | 'connecting' | 'offline'; connected: number; total: number; message: string }
 interface RelayHistory { initialOldest: number | null; cursor: number | null; started: boolean; exhausted: boolean; limited: boolean; requests: number; answered?:boolean; rankedLimit?:number; pager?: HistoryCursor }
 interface HistoryPage { error?: string; limited?: boolean; count?: number; oldest?: number | null }
@@ -273,6 +273,9 @@ export class MarketRelayClient {
   geoSequence: number
   indexSearch:boolean
   indexQuery: MarketRelayOptions['indexQuery']
+  initialRelays = new Set<string>()
+  initialAnswered = false
+  restoring = false
   indexReads = new Set<AbortController>()
   indexRequests = 0
   indexBytes = 0
@@ -346,6 +349,8 @@ export class MarketRelayClient {
     if(this.queryController.signal.aborted){this.queryController=new AbortController();this.queryPromise=null}
     if (this.hasQueries && typeof this.WebSocket !== 'function') fail('This browser cannot connect to message servers')
     this.running = true
+    this.initialRelays = new Set(this.hasInventoryQuery ? this.relays : [])
+    this.initialAnswered = false
     if(this.hasInventoryQuery&&this.recoveryEnabled){
       this.recovery=createListingRecovery({runtime:getPublicRuntime(this.relays),
         readCache:async()=>this.offlineCache?(this.offlineCache.loadForRecovery?.()??this.offlineCache.load()):[],
@@ -357,7 +362,11 @@ export class MarketRelayClient {
       void this.recovery.recover(filter)
       void this.recovery.recover(bitcoinFilter(filter))
     }
-    void this.restoreOffline(++this.cacheGeneration)
+    const generation = ++this.cacheGeneration
+    this.restoring = true
+    void this.restoreOffline(generation).finally(() => {
+      if (this.running && this.cacheGeneration === generation) { this.restoring = false; this.emitChange(); this.emitPagination() }
+    })
     if (this.hasQueries) for (const url of this.activeRelays()) this.connect(url)
     this.requestIndex()
     if (this.buying) this.requestIndex(this.buyingFilters(),false)
@@ -476,9 +485,7 @@ export class MarketRelayClient {
 
   loadMoreSearchResults() {
     this.openSearchPage()
-    const current = this.queryPagination()
-    // Retry keyword sources as well as tags, including sources which timed out on the first pass.
-    if (!current.loading && (current.error || this.pageError)) this.applyQueryTags(this.queryTags,true)
+    // Failed chronological reads retain their cursor; completed sources stay exhausted.
     return Promise.all([this.loadQueryCandidates(),this.loadOlder()])
   }
 
@@ -548,7 +555,7 @@ export class MarketRelayClient {
           seen.add(listing.eventId);oldest=Math.min(oldest??listing.createdAt,listing.createdAt);count++;this.acceptListing(listing)
         }catch{/* Invalid index records are not candidates. */}
       }
-      if(count)history.answered=true;
+      if(report.complete)history.answered=true;
       if(search){this.finishRankedPage(history,limit,count);return{}}
       if(oldest!==null&&oldest<until)history.cursor=oldest
       else if(count>=limit){history.limited=true;return{limited:true}}
@@ -577,7 +584,7 @@ export class MarketRelayClient {
         try{this.acceptListing(this.parseIncoming(event))}catch{/* Signature and field errors never enter listings. */}
       }
       this.emitPagination()
-    }).catch(()=>{/* Relay results remain available when an index is offline. */}).finally(()=>this.indexReads.delete(controller))
+    }).catch(()=>{/* Relay results remain available when an index is offline. */}).finally(()=>{this.indexReads.delete(controller);if(this.running){this.emitChange();this.emitPagination()}})
   }
 
   private buyingFilters():Filter[] {
@@ -778,6 +785,8 @@ export class MarketRelayClient {
         const bitcoin = this.bitcoinHistory.get(url)
         if (bitcoin && !bitcoin.started) bitcoin.initialOldest = connection.bitcoinOldest ?? null
         connection.ready = true
+        this.initialRelays.delete(url); this.initialAnswered = true
+        this.emitChange(); this.emitPagination()
         connection.attempt = 0
         clearTimeout(connection.timer)
         connection.timer = null
@@ -828,6 +837,7 @@ export class MarketRelayClient {
     const exhausted = !this.hasInventoryQuery || (histories.length > 0 && histories.every(item => item.exhausted))
     const limited = this.inventoryFull || (!exhausted && histories.length > 0 && histories.every(item => item.limited || item.exhausted))
     return {
+      initialLoading: this.restoring || this.initialRelays.size > 0 || this.indexReads.size > 0,
       loading: this.pageLoading, exhausted, limited,
       hasMore: !exhausted && !limited && this.hasInventoryQuery,
       error: this.pageError, added: this.pageAdded, records: this.records.size,
@@ -1020,6 +1030,7 @@ export class MarketRelayClient {
   failed(connection: RelayConnection) {
     if (!this.running || this.connections.get(connection.url) !== connection || connection.failed) return
     connection.failed = true
+    this.initialRelays.delete(connection.url); this.emitPagination()
     connection.ready = false
     clearTimeout(connection.timer)
     try { connection.socket?.close() } catch { /* Already closed. */ }

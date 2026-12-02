@@ -311,3 +311,19 @@ test('semantic relevance is independent of inventory depth and equal scores pres
  assert.equal(result[0],violin);
  assert.equal(result[1],peer);
 });
+
+test('retrying a partial source preserves a completed ranked read and the shared request budget',async()=>{
+  let failed=true;const calls=[];
+  const feed=new MarketRelayClient({relays:[],indexSearch:true,indexQuery:async ([filter])=>{
+    calls.push(filter);return {events:[],complete:filter.search||!filter['#t']||!failed};
+  }}).start();
+  try{
+    feed.searchTags('camera');const first=await feed.loadQueryCandidates();
+    assert.ok(first.answered);assert.ok(first.error);
+    const spent=feed.queryRequestBudget.count;failed=false;
+    await feed.loadMoreSearchResults();
+    assert.equal(calls.filter(f=>f.search==='camera').length,1);
+    assert.equal(feed.queryRequestBudget.count,spent+1);
+    assert.equal(feed.queryPagination().error,'');assert.equal(feed.queryPagination().hasMore,false);
+  }finally{feed.close();}
+});

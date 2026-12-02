@@ -6,7 +6,7 @@ export class ListingWindow {
   constructor(pageSize = 24) { this.pageSize = pageSize; this.reset(); }
   reset() { this.key = null; this.limit = this.pageSize; this.ids = []; this.pinned = false; this.pinnedCount = 0; }
   pin(count = this.ids.length) { this.pinned = true; this.pinnedCount = Math.max(this.pinnedCount,count); }
-  more(count = this.ids.length) { this.pin(count); this.limit += this.pageSize; }
+  more(count = this.ids.length) { this.pin(count); this.limit = Math.max(this.limit, this.ids.length + this.pageSize); }
   update<T extends {id:string;author?:string}>(items:T[], key:string, mixSellers=false) {
     if (this.key !== key) { this.reset(); this.key = key; }
     const byId = new Map(items.map(item => [item.id, item]));
@@ -24,7 +24,7 @@ export class ListingWindow {
   }
 }
 
-export function setupListingGrid({grid, controls, button, status, makeCard, cardKey, olderState, loadOlder, discardCard = (_card: HTMLElement) => {}}) {
+export function setupListingGrid({grid, controls, button, status, makeCard, cardKey, olderState, loadOlder, onSettled = null, discardCard = (_card: HTMLElement) => {}}) {
   const windowed = new ListingWindow();
   let items = [], viewKey, rendered = new Map(), automatic = 0, loading = false, loadGeneration = 0, disposed = false, visible = true, scrolled = false, mixSellers = false;
   // Once scrolling starts, keep cards the reader has reached in their places.
@@ -34,7 +34,8 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     return below < 0 ? grid.children.length : below;
   }
   const pagination = () => olderState?.() || {hasMore:false};
-  let ownsEmptyState = false;
+  let ownsEmptyState = false, unresolved = false;
+  let pageFeedback = '';
   function paint() {
     if (disposed) return;
     const shown = windowed.update(items, viewKey, mixSellers), next = new Map();
@@ -54,14 +55,19 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     rendered = next;
     const remote = pagination(), localMore = shown.length < items.length;
     const hasMore = localMore || remote.hasMore;
-    controls.hidden = !visible || !hasMore && !loading && !remote.loading && !remote.error && !shown.length;
-    button.hidden = !hasMore && !remote.error;
-    button.disabled = loading || Boolean(remote.loading);
-    ownsEmptyState = !shown.length && Boolean(remote.loading || remote.error || remote.hasMore && remote.emptyMore);
-    const emptyFailure = Boolean(remote.error) && !shown.length && !loading && !remote.loading;
-    button.textContent = loading || remote.loading ? 'Loading…' : emptyFailure ? 'Try again' : 'Load more';
-    status.textContent = shown.length ? `${shown.length} ${shown.length===1?'listing':'listings'} shown` : emptyFailure ? remote.emptyError || 'Could not load listings.' : (loading || remote.loading) ? remote.emptyPending || '' : remote.hasMore ? remote.emptyMore || '' : '';
-    grid.setAttribute('aria-busy', String(loading || Boolean(remote.loading)));
+    const busy = loading || Boolean(remote.loading || !shown.length && remote.emptyLoading);
+    const failed = !busy && Boolean(remote.error);
+    unresolved = !shown.length && (busy || failed || Boolean(remote.incomplete));
+    ownsEmptyState = !shown.length && (unresolved || Boolean(hasMore && remote.emptyMore));
+    controls.hidden = !visible || !shown.length && !ownsEmptyState && !hasMore;
+    button.hidden = !hasMore && !(failed && remote.retryable !== false);
+    button.disabled = (busy && !localMore) || loading;
+    button.textContent = button.disabled ? 'Loading…' : failed && (!shown.length || pageFeedback) ? 'Try again' : 'Load more';
+    const count = `${shown.length} ${shown.length===1?'listing':'listings'} shown`;
+    status.textContent = busy ? shown.length ? count : remote.emptyPending || '' :
+      failed && (!shown.length || pageFeedback) ? remote.emptyError || 'Could not load listings.' :
+      (!shown.length && remote.incomplete) || pageFeedback || (shown.length ? count : (hasMore ? remote.emptyMore : '') || '');
+    grid.setAttribute('aria-busy', String(busy));
     // Two automatic batches, then explicit loading keeps the footer reachable.
     observer?.unobserve(controls);
     if (scrolled && visible && hasMore && automatic < 2 && !loading && !remote.loading && !remote.error && !remote.paused && shown.length) observer?.observe(controls);
@@ -71,13 +77,29 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     // Once the reader chooses Load more, every further batch stays explicit.
     if (manual) automatic = 2; else automatic++;
     const count = browsedCount();
-    if (windowed.ids.length < items.length) { windowed.more(count); paint(); return; }
+    if (windowed.ids.length < items.length) { pageFeedback = ''; windowed.more(count); paint(); return; }
     if (!pagination().hasMore && !pagination().error) return;
     // Reserve space now: verified rows and AI matches arrive before the request ends.
     const current = ++loadGeneration;
-    windowed.more(count); loading = true; paint();
-    try { await loadOlder(); }
-    finally { if (current === loadGeneration) { loading = false; paint(); } }
+    const before = new Set(windowed.ids);
+    pageFeedback = ''; windowed.more(count); loading = true; paint();
+    try {
+      // Sparse or duplicate pages may add no visible rows. Keep this gesture bounded.
+      for (let page = 0; page < (manual ? 3 : 1); page++) {
+        await loadOlder();
+        if (disposed || current !== loadGeneration) return;
+        const remote = pagination();
+        if (windowed.ids.some(id => !before.has(id))) break;
+        if (manual) pageFeedback = remote.hasMore ? 'No new listings in this batch.' : 'No more listings found.';
+        if (!remote.hasMore || remote.error || remote.paused || remote.incomplete) break;
+      }
+    } finally {
+      if (!disposed && current === loadGeneration) {
+        loading = false;
+        if (windowed.ids.some(id => !before.has(id))) pageFeedback = '';
+        if (onSettled) onSettled(); else paint();
+      }
+    }
   }
   const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     if (scrolled && entries.some(entry => entry.isIntersecting) && automatic < 2 && !document.querySelector('dialog[open]')) void more();
@@ -89,17 +111,19 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     }
   };
   window.addEventListener('scroll', pinOnScroll, {passive:true});
-  button.onclick = () => void more(true);
+  button.onclick = () => more(true);
   return {
     update(next, key, mix=false) {
+      if (viewKey !== key || pageFeedback && next.length > items.length) pageFeedback = '';
       if (viewKey !== key) { loadGeneration++; loading = false; automatic = 0; scrolled = false; windowed.reset(); }
       if (mix && scrolled && visible) windowed.pin(browsedCount());
       items=next;viewKey=key;mixSellers=mix;paint();
     },
     ownsEmptyState: () => ownsEmptyState,
+    unresolved: () => unresolved,
     pin() { windowed.pin(browsedCount()); },
     setVisible(value) { visible = value; paint(); },
-    reset() {loadGeneration++; loading = false; automatic = 0; scrolled = false; windowed.reset(); },
+    reset() {pageFeedback = ''; loadGeneration++; loading = false; automatic = 0; scrolled = false; windowed.reset(); },
     dispose() { disposed = true; loadGeneration++; observer?.disconnect(); window.removeEventListener('scroll', pinOnScroll); },
   };
 }

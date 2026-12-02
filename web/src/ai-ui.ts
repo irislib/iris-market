@@ -341,7 +341,7 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
           if(sourceRequest?.done){
             const completed=sourceRequest;sourceRequest=null;
             if(completed.epoch===sourceEpoch){
-              if(completed.error){paused=true;sourceError='Could not fetch more results.';sourceErrorVisible=retrySource;sourceExhausted=false;break;}
+              if(completed.error){paused=true;sourceError='Could not fetch more results.';sourceErrorVisible=retrySource||!matchCount()&&!getOrderCount();sourceExhausted=false;break;}
               if(completed.more===false)sourceExhausted=true;
               reviewRows=undefined;
             }

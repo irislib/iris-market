@@ -290,6 +290,7 @@ export class MarketRelayClient {
   queryBudget={bytes:0,max:8*1024*1024}
   queryAdded=0
   queryError=''
+  searchHistoryError=''
   queryText=''
   queryExpansion:SearchTagExpansion='literal'
   tagSelectionTimer:ReturnType<typeof setTimeout>|null=null
@@ -452,7 +453,7 @@ export class MarketRelayClient {
     // those reads finish and keep their spent request budget and cursors.
     if(reset||!this.queryExtraTerms.length){this.queryController.abort();this.queryController=new AbortController();this.queryPromise=null}
     this.queryTags=Object.freeze(selected);this.queryAdded=0;this.queryError=''
-    if(reset){this.queryBudget={bytes:0,max:8*1024*1024};this.queryRequestBudget={count:0,max:32}}
+    if(reset){this.searchHistoryError='';this.queryBudget={bytes:0,max:8*1024*1024};this.queryRequestBudget={count:0,max:32}}
     const previous=reset?[]:this.queryPlans,newHistory=():RelayHistory=>({initialOldest:null,cursor:null,started:false,exhausted:false,limited:false,requests:0})
     // Give the direct phrase its own response limit. A broad related tag must
     // not crowd exact matches out of a combined OR query.
@@ -486,14 +487,18 @@ export class MarketRelayClient {
   loadMoreSearchResults() {
     this.openSearchPage()
     // Failed chronological reads retain their cursor; completed sources stay exhausted.
-    return Promise.all([this.loadQueryCandidates(),this.loadOlder()])
+    const owner = this.queryController
+    return Promise.all([this.loadQueryCandidates(),this.loadOlder()]).then(result => {
+      if (this.queryController === owner) this.searchHistoryError = result[1].error
+      return result
+    })
   }
 
   queryPagination():QueryCandidates {
     const histories=this.queryPlans.flatMap(plan=>[...plan.history.values(),plan.indexHistory])
     const full=this.inventoryFull||this.queryBudget.bytes>=this.queryBudget.max||this.queryRequestBudget.count>=this.queryRequestBudget.max
     const limited=full||histories.some(item=>item.limited)
-    return{answered:histories.some(item=>item.answered),loading:!!this.queryPromise,added:this.queryAdded,error:this.queryError,limited,
+    return{answered:histories.some(item=>item.answered),loading:!!this.queryPromise,added:this.queryAdded,error:this.queryError||this.searchHistoryError,limited,
       hasMore:!!this.queryPlans.length&&this.hasInventoryQuery&&!full&&histories.some(item=>!item.exhausted&&!item.limited)}
   }
 
@@ -557,10 +562,11 @@ export class MarketRelayClient {
       }
       if(report.complete)history.answered=true;
       if(search){this.finishRankedPage(history,limit,count);return{}}
+      if(!report.complete)return{error:'Index history is incomplete.'}
       if(oldest!==null&&oldest<until)history.cursor=oldest
       else if(count>=limit){history.limited=true;return{limited:true}}
-      else if(report.complete){if(count)history.cursor=Math.max(0,until-1);else history.exhausted=true}
-      else return{error:'Index history is incomplete.'}
+      else if(count)history.cursor=Math.max(0,until-1)
+      else history.exhausted=true
       return{}
     }catch{if(search){if(!signal.aborted)history.exhausted=true;return{}}return{error:'Index history is unavailable.'}}
     finally{clearTimeout(timer);signal.removeEventListener('abort',abort)}

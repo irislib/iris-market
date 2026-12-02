@@ -264,7 +264,7 @@ test('match collection fetches older candidates and stops once filled or source 
 test('older inventory failure pauses without automatic retry or revealing unknown listings',async()=>{
   let fetches=0;const client={info:{model:'deberta'},load:async()=>{},classify:async()=>({score:.1}),dispose(){this.info=null;}};
   const {field,ui}=fixture({query:'a bicycle',client,fetchMoreCandidates:async()=>{fetches++;throw Error('Listings unavailable');}});
-  await field('search-run').onclick();assert.equal(fetches,1);assert.equal(ui.pagination().paused,true);assert.equal(ui.pagination().error,'');assert.equal(field('ai-error').textContent,'');assert.equal(field('ai-progress').textContent,'');assert(client.info);assert.equal(ui.isVisible(bicycle),false);
+  await field('search-run').onclick();assert.equal(fetches,1);assert.equal(ui.pagination().paused,true);assert.equal(ui.pagination().error,'Could not fetch more results.');assert.equal(field('ai-error').textContent,'');assert.equal(field('ai-progress').textContent,'');assert(client.info);assert.equal(ui.isVisible(bicycle),false);
 });
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return{promise,resolve,reject};};

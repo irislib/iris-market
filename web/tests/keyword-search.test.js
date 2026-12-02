@@ -312,11 +312,12 @@ test('semantic relevance is independent of inventory depth and equal scores pres
  assert.equal(result[1],peer);
 });
 
-test('retrying a partial source preserves a completed ranked read and the shared request budget',async()=>{
+test('retrying a partial source preserves a completed ranked read and the shared request budget',async t=>{
   let failed=true;const calls=[];
   const feed=new MarketRelayClient({relays:[],indexSearch:true,indexQuery:async ([filter])=>{
     calls.push(filter);return {events:[],complete:filter.search||!filter['#t']||!failed};
   }}).start();
+  t.mock.method(feed,'loadOlder',async()=>({error:''}));
   try{
     feed.searchTags('camera');const first=await feed.loadQueryCandidates();
     assert.ok(first.answered);assert.ok(first.error);
@@ -326,4 +327,19 @@ test('retrying a partial source preserves a completed ranked read and the shared
     assert.equal(feed.queryRequestBudget.count,spent+1);
     assert.equal(feed.queryPagination().error,'');assert.equal(feed.queryPagination().hasMore,false);
   }finally{feed.close();}
+});
+
+test('a late ordinary history failure belongs only to the search that requested it',async t=>{
+  const {feed}=indexed();t.after(()=>feed.close());
+  let finish;
+  t.mock.method(feed,'loadOlder',()=>new Promise(resolve=>{finish=resolve}));
+  feed.searchTags('camera');const old=feed.loadMoreSearchResults();
+  feed.searchTags('viola');await feed.loadQueryCandidates();
+  finish({error:'Old request failed'});await old;
+  assert.equal(feed.queryPagination().error,'');
+  const current=feed.loadMoreSearchResults();
+  finish({error:'Current request failed'});await current;
+  assert.equal(feed.queryPagination().error,'Current request failed');
+  feed.searchTags('cello');await feed.loadQueryCandidates();
+  assert.equal(feed.queryPagination().error,'');
 });

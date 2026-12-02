@@ -387,7 +387,7 @@ const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),
     if(!searching)return curated||general;
     const targeted=client.queryPagination();
     const waitingForNetwork=feedAudience!=='everyone'&&graphLoading;
-    const searchError=targeted.error||general.error||curated?.error;
+    const searchError=targeted.error||curated?.error;
     const hasMore=curated?curated.hasMore:targeted.hasMore||general.hasMore;
     return {hasMore,retryable:hasMore,
       loading:targeted.loading||general.loading||curated?.loading,

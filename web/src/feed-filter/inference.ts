@@ -9,6 +9,7 @@ import { createPinnedModelFetch } from './assets.ts'
 import { CPU_RUNTIME, RUNTIME, loadRuntimeBinary } from './runtime.ts'
 import { SEARCH_MODEL_FILE, withSearchHead } from './search-head.ts'
 import { marketplaceEntailmentScore } from './scoring.ts'
+import { createVocabularyCaseNormalizer } from './vocabulary-casing.ts'
 
 env.allowLocalModels = false
 env.cacheKey = 'iris-market-local-filter-v1'
@@ -37,10 +38,11 @@ async function ensureRuntime(device: 'wasm' | 'webgpu') {
   env.backends.onnx.wasm.wasmBinary = await runtimePromise
 }
 let tokenizer, model, info: FeedModelInfo, loadedKey = ''
+let normalizeText: (text: string) => string = text => text
 const conditionTokens = new Map<string, number>()
 export async function disposeModel() {
   const previous = model
-  tokenizer = model = info = undefined; loadedKey = ''; conditionTokens.clear()
+  tokenizer = model = info = undefined; loadedKey = ''; normalizeText = text => text; conditionTokens.clear()
   await previous?.dispose()
 }
 export async function loadModel(id: string, requested: string, progress: ProgressHandler = () => {}, cacheOnly=false): Promise<FeedModelInfo> {
@@ -64,6 +66,7 @@ export async function loadModel(id: string, requested: string, progress: Progres
     tokenizer = await AutoTokenizer.from_pretrained(spec.repo, { revision: spec.revision })
     const loader = id === 'deberta' ? AutoModelForSequenceClassification : AutoModelForCausalLM
     model = await loader.from_pretrained(spec.repo, { revision: spec.revision, dtype: spec.dtype, device, ...(id === 'deberta' ? {model_file_name: SEARCH_MODEL_FILE} : {}) })
+    normalizeText = id === 'deberta' ? createVocabularyCaseNormalizer(tokenizer) : text => text
     loadedKey = key
     info = { device, model: id, revision: spec.revision, dtype: spec.dtype, loadMilliseconds: performance.now() - started }
     return info
@@ -88,17 +91,19 @@ export async function classifyListing(condition: string, content: string, search
   validateInput(condition, content)
   if (!model || !tokenizer || !info) throw new Error('Load a local model first.')
   const started = performance.now(), maxTokens = info.model === 'deberta' ? 512 : 1024
+  const effectiveCondition = info.model === 'deberta' ? normalizeText(condition) : condition
   const clipped = content.slice(0, MAX_LISTING_LENGTH)
-  const budget = maxTokens - conditionTokenLength(condition) - (info.model === 'deberta' ? 32 : 160)
+  const prepared = info.model === 'deberta' ? normalizeText(clipped) : clipped
+  const budget = maxTokens - conditionTokenLength(effectiveCondition) - (info.model === 'deberta' ? 32 : 160)
   if (budget < 1) throw new Error('Please shorten the filter condition.')
-  const tokens = tokenizer.encode(clipped, { add_special_tokens: false })
+  const tokens = tokenizer.encode(prepared, { add_special_tokens: false })
   const shortened = tokens.length > budget
-  const listing = shortened ? tokenizer.decode(tokens.slice(0, budget), { skip_special_tokens: true }) : clipped
+  const listing = shortened ? tokenizer.decode(tokens.slice(0, budget), { skip_special_tokens: true }) : prepared
   let inputs, output
   try {
     let score
     if (info.model === 'deberta') {
-      inputs = tokenizer(listing, { text_pair: condition, truncation: true, max_length: 512 })
+      inputs = tokenizer(listing, { text_pair: effectiveCondition, truncation: true, max_length: 512 })
       output = await model(inputs)
       const logits = output.logits
       if(logits.dims.at(-1)!==4)throw new Error('The local model returned invalid relevance scores.')

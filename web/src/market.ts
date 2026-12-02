@@ -479,6 +479,13 @@ export class MarketRelayClient {
 
   private get inventoryFull(){return this.records.size>=this.inventoryCapacity+this.mapOverflow+this.buyingOverflow}
   get mapDiscoveryLimited(){return this.inventoryFull&&(!this.browseDiscovery||this.mapOverflow>=MAP_RECORD_RESERVE)}
+  canExpandSearchPage():boolean {
+    if (!this.browseDiscovery || !this.queryText || !this.inventoryFull || this.inventoryCapacity >= SEARCH_RECORD_LIMIT) return false
+    const open = (history:RelayHistory) => !history.exhausted && !history.limited
+    if ([...this.history.values(), ...this.bitcoinHistory.values()].some(open)) return true
+    return this.queryBudget.bytes < this.queryBudget.max && this.queryRequestBudget.count < this.queryRequestBudget.max &&
+      this.queryPlans.some(plan => [...plan.history.values(), plan.indexHistory].some(open))
+  }
   openSearchPage(){
     if(this.browseDiscovery&&this.queryText&&this.inventoryFull)
       this.inventoryCapacity=Math.min(SEARCH_RECORD_LIMIT,this.inventoryCapacity+HISTORY_PAGE_SIZE)

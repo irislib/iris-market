@@ -388,12 +388,13 @@ const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),
     const targeted=client.queryPagination();
     const waitingForNetwork=feedAudience!=='everyone'&&graphLoading;
     const searchError=targeted.error||curated?.error;
-    const hasMore=curated?curated.hasMore:targeted.hasMore||general.hasMore;
+    const expandable=client.canExpandSearchPage();
+    const hasMore=curated?curated.hasMore:expandable||targeted.hasMore||general.hasMore;
     return {hasMore,retryable:hasMore,
       loading:targeted.loading||general.loading||curated?.loading,
       emptyLoading:general.initialLoading||waitingForNetwork||shippingBusy,
       paused:curated?.paused,error:searchError||(!targeted.answered&&!client.initialAnswered&&!general.initialLoading?'No response':''),
-      incomplete:targeted.limited||general.limited?'Search reached its listing limit. Try a more specific search.':'',
+      incomplete:!hasMore&&(targeted.limited||general.limited)?'Search reached its listing limit. Try a more specific search.':'',
       emptyError:'Some listing sources didn’t finish.',emptyPending:'Searching listings…',emptyMore:'No matches in the listings checked.'};
   },
   loadOlder:async()=>{

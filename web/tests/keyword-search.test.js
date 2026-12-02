@@ -343,3 +343,17 @@ test('a late ordinary history failure belongs only to the search that requested 
   feed.searchTags('cello');await feed.loadQueryCandidates();
   assert.equal(feed.queryPagination().error,'');
 });
+
+test('a full search inventory can fetch the next chronological page within its existing ceiling',async t=>{
+  Relay.calls=[];
+  const feed=new MarketRelayClient({relays:['wss://one.test'],maxRecords:2,browseDiscovery:true,WebSocketImpl:Relay,now:()=>now}).start();
+  t.after(()=>feed.close());
+  feed.searchTags('camera');await feed.loadQueryCandidates();
+  for(const event of fixtures.slice(0,2))feed.acceptListing(feed.parseIncoming(event));
+  assert.equal(feed.pagination().hasMore,false);
+  assert.equal(feed.queryPagination().hasMore,false);
+  assert.equal(feed.canExpandSearchPage(),true);
+  await feed.loadMoreSearchResults();
+  assert.ok(feed.inventoryCapacity>2);assert.equal(feed.pagination().exhausted,true);
+  assert.equal(feed.canExpandSearchPage(),false);
+});

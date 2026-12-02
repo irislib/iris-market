@@ -66,7 +66,7 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     const count = `${shown.length} ${shown.length===1?'listing':'listings'} shown`;
     status.textContent = busy ? shown.length ? count : remote.emptyPending || '' :
       failed && (!shown.length || pageFeedback) ? remote.emptyError || 'Could not load listings.' :
-      (!shown.length && remote.incomplete) || pageFeedback || (shown.length ? count : (hasMore ? remote.emptyMore : '') || '');
+      remote.incomplete || pageFeedback || (shown.length ? count : (hasMore ? remote.emptyMore : '') || '');
     grid.setAttribute('aria-busy', String(busy));
     // Two automatic batches, then explicit loading keeps the footer reachable.
     observer?.unobserve(controls);
@@ -90,7 +90,7 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
         if (disposed || current !== loadGeneration) return;
         const remote = pagination();
         if (windowed.ids.some(id => !before.has(id))) break;
-        if (manual) pageFeedback = remote.hasMore ? 'No new listings in this batch.' : 'No more listings found.';
+        if (manual || !remote.hasMore) pageFeedback = remote.hasMore ? 'No new listings in this batch.' : 'No more listings found.';
         if (!remote.hasMore || remote.error || remote.paused || remote.incomplete) break;
       }
     } finally {

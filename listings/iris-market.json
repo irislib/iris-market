@@ -1,0 +1,23 @@
+{
+  "schema": "haps.listing.v1",
+  "channel": "haps",
+  "publisher": "336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b",
+  "id": "iris-market",
+  "name": "Iris Market",
+  "summary": "Find goods and services on Nostr, post what you need, and trade directly.",
+  "description": "Browse offers or see what people are looking for. If you have something to sell or a job you need help with, publish a listing of your own. Save interesting finds and talk to the other person in an encrypted conversation.\n\nChoose from the pickup and delivery options on a listing. Keep instructions in the private order conversation and follow the handoff with a pickup receipt. You can try browsing with sample listings in Preview.",
+  "icon": {
+    "file": "media/iris-market.png",
+    "url": "https://cdn.iris.to/7fb366d8c9aa8cf3987e14837bfda0d73cda8cf6ca42c6d0edaad04940fa0b47.png"
+  },
+  "images": [
+    {
+      "file": "media/linux-browse.png",
+      "url": "https://cdn.iris.to/b130e356558da69e3b54859d5a844afe9a45bd662d177d0044ca63908dc068de.png"
+    },
+    {
+      "file": "media/macos-browse.png",
+      "url": "https://cdn.iris.to/dbaf0e6a3e73413783985084f54b2cb1fee09b4c42bd6b1795d68b097b76dc88.png"
+    }
+  ]
+}

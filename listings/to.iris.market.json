@@ -1,0 +1,27 @@
+{
+  "schema": "haps.listing.v1",
+  "channel": "zapstore",
+  "publisher": "336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b",
+  "id": "to.iris.market",
+  "name": "Iris Market",
+  "summary": "Find goods and services on Nostr, post what you need, and trade directly.",
+  "description": "Browse offers or see what people are looking for. If you have something to sell or a job you need help with, publish a listing of your own. Save interesting finds and talk to the other person in an encrypted conversation.\n\nChoose from the pickup and delivery options on a listing. Keep instructions in the private order conversation and follow the handoff with a pickup receipt. You can try browsing with sample listings in Preview.",
+  "icon": {
+    "file": "media/iris-market.png",
+    "url": "https://cdn.zapstore.dev/7fb366d8c9aa8cf3987e14837bfda0d73cda8cf6ca42c6d0edaad04940fa0b47.png"
+  },
+  "images": [
+    {
+      "file": "media/android-browse.png",
+      "url": "https://cdn.zapstore.dev/40d322d1d6c34cb8d066d8340900a63c3d52e51ace76fdaca3eabd0a2ec15ba1.png"
+    },
+    {
+      "file": "media/android-basket.png",
+      "url": "https://cdn.zapstore.dev/7dde9cad9ab76767188284b9e7edc32ca97af93649df0279825158fe5bc9de53.png"
+    },
+    {
+      "file": "media/android-pickup.png",
+      "url": "https://cdn.zapstore.dev/836752c1739da6449cb5e648ea78dacf56d6438d258201211346679f553673ad.png"
+    }
+  ]
+}

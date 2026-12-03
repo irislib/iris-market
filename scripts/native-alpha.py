@@ -82,13 +82,19 @@ def bindings(stage, cache, environment, language, target=None):
     host = subprocess.check_output([environment.get('RUSTC', 'rustc'), '-vV'], env=environment, text=True)
     host = next(line.split(': ', 1)[1] for line in host.splitlines() if line.startswith('host: '))
     built_target = target if target and target == host else None
+    bindgen_env = dict(environment)
+    if not host.endswith('apple-darwin'):
+        # uniffi_bindgen extracts ELF metadata from .symtab, which release strip="symbols" removes.
+        bindgen_env['CARGO_PROFILE_RELEASE_STRIP'] = 'none'
     if built_target:
-        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-bindgen')
-        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', built_target)
+        rust(bindgen_env, 'build', '--locked', '--release', '-p', 'iris-market-bindgen')
+        rust(bindgen_env, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', built_target)
     else:
-        rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '-p', 'iris-market-bindgen')
+        rust(bindgen_env, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '-p', 'iris-market-bindgen')
     bindgen = cache/'release'/('iris-market-bindgen.exe' if host.endswith('windows-msvc') else 'iris-market-bindgen')
     run([bindgen, 'generate', '--library', binding_library(cache, host, built_target), '--language', language, '--out-dir', stage/'Bindings', '--config', ROOT/'crates/market-app/uniffi.toml'], environment)
+    expected = stage/'Bindings/to/iris/market/core/iris_market_app.kt' if language == 'kotlin' else stage/'Bindings/IrisMarketCore.swift'
+    release.require(expected.is_file() and expected.stat().st_size > 0, 'UniFFI bindgen produced no bindings: '+expected.name)
     return built_target
 
 

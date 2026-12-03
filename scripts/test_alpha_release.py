@@ -600,19 +600,30 @@ class AlphaContract(unittest.TestCase):
 
     def test_bindings_reuses_built_bindgen_and_avoids_duplicate_macos_core_build(self):
         stage=self.root/'stage'; cache=self.root/'cache'
-        with patch.object(native.subprocess,'check_output',return_value='host: aarch64-apple-darwin\n'), patch.object(native,'rust') as rust, patch.object(native,'run') as run:
+        def emit_swift(command, env):
+            out = Path(command[command.index('--out-dir')+1])/'IrisMarketCore.swift'
+            out.parent.mkdir(parents=True, exist_ok=True); out.write_text('// swift\n')
+        def emit_kotlin(command, env):
+            out = Path(command[command.index('--out-dir')+1])/'to/iris/market/core/iris_market_app.kt'
+            out.parent.mkdir(parents=True, exist_ok=True); out.write_text('package to.iris.market.core\n')
+        with patch.object(native.subprocess,'check_output',return_value='host: aarch64-apple-darwin\n'), patch.object(native,'rust') as rust, patch.object(native,'run',side_effect=emit_swift) as run:
             built = native.bindings(stage, cache, {}, 'swift', target='aarch64-apple-darwin')
         self.assertEqual(built, 'aarch64-apple-darwin')
         self.assertTrue(all(call.args[1] == 'build' for call in rust.call_args_list))
         self.assertEqual(len(rust.call_args_list), 2)
+        self.assertNotIn('CARGO_PROFILE_RELEASE_STRIP', rust.call_args_list[0].args[0])
         self.assertEqual(run.call_args_list[0].args[0][0], cache/'release/iris-market-bindgen')
         self.assertIn(cache/'aarch64-apple-darwin/release/libiris_market_app.dylib', run.call_args_list[0].args[0])
-        with patch.object(native.subprocess,'check_output',return_value='host: x86_64-unknown-linux-gnu\n'), patch.object(native,'rust') as rust, patch.object(native,'run') as run:
+        with patch.object(native.subprocess,'check_output',return_value='host: x86_64-unknown-linux-gnu\n'), patch.object(native,'rust') as rust, patch.object(native,'run',side_effect=emit_kotlin) as run:
             built = native.bindings(stage, cache, {}, 'kotlin')
         self.assertIsNone(built)
         self.assertEqual(len(rust.call_args_list), 1)
+        self.assertEqual(rust.call_args_list[0].args[0].get('CARGO_PROFILE_RELEASE_STRIP'), 'none')
         self.assertEqual(run.call_args_list[0].args[0][0], cache/'release/iris-market-bindgen')
         self.assertIn(cache/'release/libiris_market_app.so', run.call_args_list[0].args[0])
+        with patch.object(native.subprocess,'check_output',return_value='host: x86_64-unknown-linux-gnu\n'), patch.object(native,'rust'), patch.object(native,'run'):
+            with self.assertRaisesRegex(ValueError, 'produced no bindings'):
+                native.bindings(self.root/'empty-stage', cache, {}, 'kotlin')
 
 
 if __name__ == '__main__': unittest.main()

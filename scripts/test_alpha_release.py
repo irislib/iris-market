@@ -168,8 +168,10 @@ class AlphaContract(unittest.TestCase):
         output=self.root/'output';output.mkdir()
         args=SimpleNamespace(tag=TAG,build_number=12,platform='ios-arm64',output=output)
         environment={'MARKET_IOS_PUSH_ENABLED':'1','MARKET_APPLE_TEAM_ID':'fixture-team','MARKET_IOS_SIGNING_IDENTITY':'fixture-identity','MARKET_IOS_PROFILE_UUID':'fixture-main','MARKET_IOS_NSE_PROFILE_UUID':'fixture-nse'}
-        with patch.object(native,'ROOT',source),patch.object(native.sys,'platform','darwin'),patch.object(native,'ios_signing_preflight'),patch.object(native,'bindings'),patch.object(native,'rust'),patch.object(native,'apple_headers'),patch.object(native,'apple_project'),patch.object(native.subprocess,'check_output',return_value=str(sdk)),patch.object(native,'run') as run:
+        with patch.object(native,'ROOT',source),patch.object(native.sys,'platform','darwin'),patch.object(native,'ios_signing_preflight'),patch.object(native,'bindings'),patch.object(native,'rust'),patch.object(native,'apple_headers'),patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'),patch.object(native,'apple_project'),patch.object(native.subprocess,'check_output',return_value=str(sdk)),patch.object(native,'run') as run:
             native.build_ios(args,stage,self.root/'cache',environment)
+        xcfw = next(call.args[0] for call in run.call_args_list if '-create-xcframework' in call.args[0])
+        self.assertIn('-framework', xcfw)
         archive=next(call.args[0] for call in run.call_args_list if 'archive' in call.args[0])
         self.assertIn('MARKET_PUSH_CONFIGURED=YES', archive)
         self.assertFalse(any(str(value).startswith('PROVISIONING_PROFILE_SPECIFIER=') for value in archive))
@@ -211,7 +213,7 @@ class AlphaContract(unittest.TestCase):
         output=self.root/'output'; output.mkdir()
         args=SimpleNamespace(tag=TAG,build_number=13,platform='ios-arm64',output=output)
         environment={'MARKET_IOS_PUSH_ENABLED':'0','MARKET_APPLE_TEAM_ID':'fixture-team','MARKET_IOS_SIGNING_IDENTITY':'fixture-identity','MARKET_IOS_PROFILE_UUID':'fixture-main'}
-        with patch.object(native,'ROOT',source), patch.object(native.sys,'platform','darwin'), patch.object(native,'ios_signing_preflight') as signing, patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_headers'), patch.object(native,'apple_project'), patch.object(native.subprocess,'check_output',return_value=str(sdk)), patch.object(native,'run') as run:
+        with patch.object(native,'ROOT',source), patch.object(native.sys,'platform','darwin'), patch.object(native,'ios_signing_preflight') as signing, patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_headers'), patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'), patch.object(native,'apple_project'), patch.object(native.subprocess,'check_output',return_value=str(sdk)), patch.object(native,'run') as run:
             native.build_ios(args,stage,self.root/'cache',environment)
         signing.assert_called_once_with(environment)
         archive=next(call.args[0] for call in run.call_args_list if 'archive' in call.args[0])
@@ -329,15 +331,19 @@ class AlphaContract(unittest.TestCase):
 
     def test_macos_packages_signed_archive_product_not_build_product(self):
         stage=self.root/'stage'; cache=self.root/'cache'
+        sdk=self.root/'macos-sdk'; (sdk/'usr/lib').mkdir(parents=True); (sdk/'usr/lib/libsqlite3.tbd').write_text('fixture')
         args=SimpleNamespace(platform='macos-arm64',tag=TAG,build_number=1,output=self.root)
         environment={'MARKET_MACOS_SIGNING_IDENTITY':'synthetic identity','MARKET_APPLE_TEAM_ID':'synthetic team'}
-        with patch.object(native.sys,'platform','darwin'), patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_project'), patch.object(native,'run') as run, patch.object(native.subprocess,'check_output') as signature:
-            signature.return_value = plistlib.dumps({})
+        def fake_check_output(command, **kwargs):
+            if command[0] == 'xcrun': return str(sdk)
+            return entitlements_xml[0]
+        entitlements_xml = [plistlib.dumps({})]
+        with patch.object(native.sys,'platform','darwin'), patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_project'), patch.object(native,'run') as run, patch.object(native.subprocess,'check_output',side_effect=fake_check_output):
             with self.assertRaisesRegex(ValueError, 'camera access'):
                 native.build_macos(args,stage,cache,environment)
             self.assertNotIn('ditto', [call.args[0][0] for call in run.call_args_list])
             run.reset_mock()
-            signature.return_value = plistlib.dumps({'com.apple.security.device.camera': True})
+            entitlements_xml[0] = plistlib.dumps({'com.apple.security.device.camera': True})
             native.build_macos(args,stage,cache,environment)
         commands=[call.args[0] for call in run.call_args_list]
         archive=stage/'IrisMarket.xcarchive'
@@ -345,7 +351,55 @@ class AlphaContract(unittest.TestCase):
         self.assertEqual(commands[0][-1],'archive')
         self.assertEqual(commands[0][commands[0].index('-archivePath')+1],archive)
         self.assertEqual(commands[1],['codesign','--verify','--deep','--strict',app])
+        self.assertIn('--zlibCompressionLevel', commands[2])
         self.assertEqual(commands[2][-2],app)
+        self.assertEqual(environment['SQLITE3_LIB_DIR'], str(sdk/'usr/lib'))
+
+    def test_ios_framework_bundle_sets_rpath_install_name_and_plist(self):
+        stage=self.root/'fw-stage'; (stage/'Bindings').mkdir(parents=True)
+        (stage/'Bindings/IrisMarketCoreFFI.h').write_text('// ffi header\n')
+        dylib=self.root/'libiris_market_app.dylib'; dylib.write_bytes(b'synthetic dylib')
+        with patch.object(native,'run') as run:
+            fw=native.apple_ios_framework(stage,dylib,'0.1.4',39,{})
+        self.assertEqual(fw, stage/'IrisMarketCoreFFI.framework')
+        self.assertEqual((fw/'IrisMarketCoreFFI').read_bytes(), b'synthetic dylib')
+        self.assertIn('framework module IrisMarketCoreFFI', (fw/'Modules/module.modulemap').read_text())
+        info=plistlib.loads((fw/'Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleExecutable'],'IrisMarketCoreFFI')
+        self.assertEqual(info['CFBundleIdentifier'],'to.iris.market.IrisMarketCoreFFI')
+        self.assertEqual(info['CFBundleSupportedPlatforms'],['iPhoneOS'])
+        self.assertEqual(info['MinimumOSVersion'],'16.0')
+        self.assertEqual(run.call_args.args[0][:3],['install_name_tool','-id','@rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI'])
+
+    def test_build_cli_disables_unwind_tables_on_non_windows_only(self):
+        inputs = self.root/'inputs/receipt.json'
+        (inputs.parent/'toolchain/bin').mkdir(parents=True)
+        for name in ('cargo', 'rustc', 'rustdoc'):
+            (inputs.parent/'toolchain/bin'/name).write_text('fixture')
+            (inputs.parent/'toolchain/bin'/(name+'.exe')).write_text('fixture')
+        for platform, target, expect_flag in (
+            ('cli-linux-x64', 'x86_64-unknown-linux-gnu', True),
+            ('cli-windows-x64', 'x86_64-pc-windows-msvc', False),
+        ):
+            out = self.root/('cli-out-'+platform)
+            receipt = {'host': target, 'targets': [target], 'passed': True, 'sourceCommit': COMMIT,
+                       'pinsSHA256': release.sha256(release.PINS), 'installerSHA256': release.sha256(release.INSTALLER),
+                       'versions': {'RUSTC': 'rustc 1.99.0 (fixture)'}}
+            inputs.write_text(json.dumps(receipt))
+            cache = self.root/('cache-'+platform)
+            exe = 'iris-market.exe' if target.endswith('windows-msvc') else 'iris-market'
+            binary = cache/target/'release'/exe
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'synthetic cli')
+            captured = []
+            def fake_run(cmd, **kwargs):
+                captured.append((cmd, kwargs.get('env', {})))
+            args = SimpleNamespace(tag=TAG, commit=COMMIT, platform=platform, inputs=inputs, output=out)
+            with patch.object(release, 'preflight', return_value=receipt), patch.object(release, 'exact_source'), patch.object(release, 'git', return_value='1700000000'), patch.object(release.subprocess, 'run', side_effect=fake_run), patch.dict(os.environ, {'CARGO_TARGET_DIR': str(cache)}):
+                release.build_cli(args)
+            build_env = captured[0][1]
+            flags = build_env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f')
+            self.assertEqual('force-unwind-tables=no' in flags, expect_flag)
 
     def test_native_reuse_verifies_every_payload_byte_and_executable_mode(self):
         destination=self.root/'native';destination.mkdir()

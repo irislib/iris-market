@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -184,6 +185,12 @@ def build_cli(args):
     environment['MARKET_RELEASE_VERSION'] = args.tag[1:]
     if 'apple-darwin' in target:
         environment['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
+    if not target.endswith('windows-msvc'):
+        flags = (environment.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if environment.get('CARGO_ENCODED_RUSTFLAGS')
+                 else shlex.split(environment.get('RUSTFLAGS', '')))
+        flags += ['-C', 'force-unwind-tables=no']
+        environment['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
+        environment.pop('RUSTFLAGS', None)
     cargo = environment.get('CARGO', 'cargo')
     subprocess.run([cargo, 'build', '--locked', '--release', '-p', 'iris-market', '--target', target], cwd=ROOT, env=environment, check=True)
     cache = Path(environment.get('CARGO_TARGET_DIR', ROOT/'target'))

@@ -14,6 +14,16 @@ settings:
     CODE_SIGN_STYLE: Manual
     CODE_SIGN_IDENTITY: "-"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+  configs:
+    Release:
+      DEAD_CODE_STRIPPING: YES
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_STYLE: all
+      STRIP_SWIFT_SYMBOLS: YES
+      DEPLOYMENT_POSTPROCESSING: YES
+      LD_EXPORT_SYMBOLS: NO
 schemes:
   IrisMarketMac:
     build:
@@ -54,9 +64,11 @@ targets:
         INFOPLIST_FILE: Info.plist
         ENABLE_APP_SANDBOX: NO
         SWIFT_INCLUDE_PATHS: '$(inherited) "$(PROJECT_DIR)/.build/headers"'
-        OTHER_LDFLAGS: '$(inherited) "$(MARKET_MACOS_STATIC_LIB)" -framework Security -framework SystemConfiguration -lresolv'
-        DEBUG_INFORMATION_FORMAT: dwarf
+        OTHER_LDFLAGS: '$(inherited) "$(MARKET_MACOS_STATIC_LIB)" -framework Security -framework SystemConfiguration -lresolv -lsqlite3'
         COMPILER_INDEX_STORE_ENABLE: NO
+      configs:
+        Debug:
+          DEBUG_INFORMATION_FORMAT: dwarf
   # Update flow and installer only: no host app, Rust core or profile.
   IrisMarketMacChecks:
     type: bundle.unit-test

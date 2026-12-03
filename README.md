@@ -161,7 +161,7 @@ By default, live Home and search include your own listings and authors reachable
 
 Requires macOS, Xcode with an arm64 iOS simulator SDK, XcodeGen and the `aarch64-apple-ios-sim` Rust target. The app targets iOS 16+. The Rust C dependencies receive the matching minimum deployment version.
 
-iOS uses the SQLite library supplied by the selected Apple SDK and operating system; the build wrappers explicitly select it and do not search host package-manager libraries. Other targets retain the lockfile-pinned bundled SQLite. Private message encryption remains in the existing application storage layer, before database writes.
+iOS and macOS app releases use the SQLite library supplied by the selected Apple SDK and operating system; the build wrappers explicitly select it and do not search host package-manager libraries. CLI and Android targets retain the lockfile-pinned bundled SQLite. Private message encryption remains in the existing application storage layer, before database writes.
 
 ```sh
 ./scripts/ios-core

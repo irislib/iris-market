@@ -100,7 +100,7 @@ def main():
             os.utime(path, (int(epoch), int(epoch)))
         os.utime(stage, (int(epoch), int(epoch)))
         deb = args.output / f'{stem}.deb'
-        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', str(stage), str(deb)], check=True,
+        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '-z9', '--build', str(stage), str(deb)], check=True,
                        env={**os.environ, 'SOURCE_DATE_EPOCH': epoch})
         portable = Path(temporary) / stem
         shutil.copytree(app, portable)
@@ -108,7 +108,7 @@ def main():
         launcher.write_text('#!/bin/sh\nHERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec /usr/bin/python3 "$HERE/iris_market.py" "$@"\n')
         package_permissions(portable, {'iris-market', 'iris-market-updater'})
         archive = args.output / f'{stem}.tar.gz'
-        with archive.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=int(epoch)) as compressed, tarfile.open(fileobj=compressed, mode='w') as tar:
+        with archive.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=9, mtime=int(epoch)) as compressed, tarfile.open(fileobj=compressed, mode='w') as tar:
             for path in [portable, *sorted(portable.rglob('*'))]:
                 info = tar.gettarinfo(str(path), str(path.relative_to(portable.parent)))
                 info.uid = info.gid = 0

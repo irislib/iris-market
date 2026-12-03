@@ -43,6 +43,8 @@ debug = 0
 incremental = false
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = true
 codegen-units = 1
-strip = "debuginfo"
+panic = "abort"
+strip = "symbols"

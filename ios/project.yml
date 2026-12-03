@@ -18,6 +18,13 @@ settings:
   configs:
     Release:
       MARKET_APS_ENVIRONMENT: production
+      DEAD_CODE_STRIPPING: YES
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_STYLE: all
+      STRIP_SWIFT_SYMBOLS: YES
+      DEPLOYMENT_POSTPROCESSING: YES
+      LD_EXPORT_SYMBOLS: NO
 schemes:
   IrisMarket:
     build:
@@ -55,9 +62,11 @@ targets:
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Simulator.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
     dependencies:
       - framework: Frameworks/IrisMarketCore.xcframework
-        embed: false
+        embed: true
+        codeSign: true
       - sdk: Security.framework
       - sdk: libsqlite3.tbd
 
@@ -91,6 +100,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Simulator.entitlements
         SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
     dependencies:
       - framework: Frameworks/IrisMarketCore.xcframework
         embed: false

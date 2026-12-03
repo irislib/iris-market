@@ -40,7 +40,12 @@ android {
     buildTypes {
         debug { applicationIdSuffix = ".debug"; versionNameSuffix = "-dev" }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (providers.environmentVariable("MARKET_ANDROID_UNSIGNED_RELEASE").orNull != "1") {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -56,7 +61,15 @@ android {
         assets.srcDir(compactAssets.get().asFile)
         jniLibs.srcDir(providers.environmentVariable("MARKET_ANDROID_JNI_DIR").orNull ?: layout.buildDirectory.dir("generated/jniLibs").get().asFile)
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "/META-INF/*.version",
+            "/DebugProbesKt.bin",
+        )
+        jniLibs { useLegacyPackaging = true }
+        dex { useLegacyPackaging = true }
+    }
 }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     if (!name.contains("Test")) source(providers.environmentVariable("MARKET_ANDROID_BINDINGS_DIR").orNull ?: layout.buildDirectory.dir("generated/uniffi").get().asFile)

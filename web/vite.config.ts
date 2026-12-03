@@ -49,7 +49,13 @@ export default defineConfig(({ command, mode }) => {
             'feed-filter.worker': resolve(web, 'src/feed-filter/worker.ts'),
           }),
         },
-        output: { entryFileNames: '[name].js', chunkFileNames: 'chunks/[name]-[hash].js' },
+        output: {
+          entryFileNames: '[name].js',
+          chunkFileNames: 'chunks/[name]-[hash].js',
+          manualChunks(id) {
+            if (id === '\0market-place-labels') return 'place-labels'
+          },
+        },
       },
     },
   }

@@ -2,14 +2,14 @@
 set -euo pipefail
 TASK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TASK_IOS="$TASK_ROOT/ios"
-TASK_LIB="${MARKET_IOS_STATIC_LIB:-$TASK_ROOT/target/aarch64-apple-ios-sim/debug/libiris_market_app.a}"
+TASK_LIB="${MARKET_IOS_DYLIB:-${MARKET_IOS_STATIC_LIB:-$TASK_ROOT/target/aarch64-apple-ios-sim/debug/libiris_market_app.dylib}}"
 TASK_BINDINGS="${MARKET_IOS_BINDINGS:-$TASK_IOS/Bindings}"
 TASK_DERIVED="${MARKET_IOS_DERIVED_DATA:-$TASK_IOS/.build}"
 TASK_FRAMEWORK="$TASK_IOS/Frameworks/IrisMarketCore.xcframework"
 TASK_ACTION="${1:-build}"
 if [[ "$TASK_ACTION" == "--help" ]]; then
   echo 'Usage: scripts/ios-build [project|framework|build]'
-  echo 'Consumes generated ios/Bindings and a prebuilt simulator Rust static library. Requires the cashu-wallet Rust feature and matching bindings. Does not run Cargo.'
+  echo 'Consumes generated ios/Bindings and a prebuilt simulator Rust dynamic library. Requires the cashu-wallet Rust feature and matching bindings. Does not run Cargo.'
   exit 0
 fi
 command -v xcodegen >/dev/null || { echo 'XcodeGen is required.' >&2; exit 1; }
@@ -29,12 +29,43 @@ cp "${TASK_HEADERS[@]}" "$TASK_DERIVED/headers/"
 cp "${TASK_MODULES[0]}" "$TASK_DERIVED/headers/module.modulemap"
 # This script owns only the generated framework under this repository.
 if [[ -d "$TASK_FRAMEWORK" ]]; then
-  if [[ "$TASK_LIB" -nt "$TASK_FRAMEWORK/Info.plist" || "${TASK_MODULES[0]}" -nt "$TASK_FRAMEWORK/Info.plist" ]]; then
+  if [[ "$TASK_LIB" -nt "$TASK_FRAMEWORK/Info.plist" || "${TASK_MODULES[0]}" -nt "$TASK_FRAMEWORK/Info.plist" || ! -d "$TASK_FRAMEWORK/ios-arm64-simulator/IrisMarketCoreFFI.framework" ]]; then
     mv "$TASK_FRAMEWORK" "$TASK_DERIVED/previous-framework-$(date +%s).xcframework"
   fi
 fi
 if [[ ! -d "$TASK_FRAMEWORK" ]]; then
-  xcodebuild -create-xcframework -library "$TASK_LIB" -headers "$TASK_DERIVED/headers" -output "$TASK_FRAMEWORK"
+  TASK_FMWK="$TASK_DERIVED/IrisMarketCoreFFI.framework"
+  rm -rf "$TASK_FMWK"
+  mkdir -p "$TASK_FMWK/Headers" "$TASK_FMWK/Modules"
+  cp "$TASK_LIB" "$TASK_FMWK/IrisMarketCoreFFI"
+  chmod 755 "$TASK_FMWK/IrisMarketCoreFFI"
+  install_name_tool -id @rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI "$TASK_FMWK/IrisMarketCoreFFI"
+  cp "${TASK_HEADERS[@]}" "$TASK_FMWK/Headers/"
+  cat > "$TASK_FMWK/Modules/module.modulemap" <<'EOF'
+framework module IrisMarketCoreFFI {
+    header "IrisMarketCoreFFI.h"
+    export *
+}
+EOF
+  cat > "$TASK_FMWK/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>IrisMarketCoreFFI</string>
+  <key>CFBundleIdentifier</key><string>to.iris.market.IrisMarketCoreFFI</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>IrisMarketCoreFFI</string>
+  <key>CFBundlePackageType</key><string>FMWK</string>
+  <key>CFBundleShortVersionString</key><string>0.1.4</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+  <key>MinimumOSVersion</key><string>16.0</string>
+</dict>
+</plist>
+EOF
+  xcodebuild -create-xcframework -framework "$TASK_FMWK" -output "$TASK_FRAMEWORK"
 fi
 [[ "$TASK_ACTION" == "framework" ]] && exit 0
 [[ "$TASK_ACTION" == "build" ]] || { echo 'Unknown action. Use project, framework or build.' >&2; exit 2; }

@@ -1,10 +1,11 @@
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import type { Plugin } from 'vite';
 import { mkdir, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { resolve, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { GRAPH_BOOTSTRAP } from '../src/graph-bootstrap.ts';
+import { COUNTRY_BOUNDARY_ASSET } from '../src/location-country.ts';
 import { CPU_RUNTIME, RUNTIME } from '../src/feed-filter/runtime.ts';
 import { previewHandler, unregisterWorker } from './serve.mjs';
 import { buildPwa } from './pwa-build.mjs';
@@ -138,7 +139,10 @@ function assetSources(downloads: boolean) {
   file('icon.svg');
   sources.set('theme-init.js', () => classicScript('theme-init.ts'));
   if (downloads) {
-    file('styles.css');
+    sources.set('styles.css', async () => {
+      const css = await readFile(resolve(root, 'styles.css'), 'utf8');
+      return (await transform(css, { loader: 'css', minify: true })).code;
+    });
     for (const name of ['app-light.jpg', 'app-dark.jpg']) file(name, '../site/' + name);
   } else {
     for (const name of ['demo-delivery.svg', 'demo-ride.svg', 'manifest.webmanifest']) file(name);
@@ -146,6 +150,11 @@ function assetSources(downloads: boolean) {
     file('escrow.css', '../shared/escrow/trade.css');
     file('topic-vectors.bin', 'assets/topic-vectors.bin');
     for (const name of mapFiles) file(name, 'node_modules/maplibre-gl/dist/' + name);
+    sources.set('location-country-data.bin', async () => {
+      const bytes = await readFile(resolve(root, COUNTRY_BOUNDARY_ASSET.packagePath));
+      if (bytes.length !== COUNTRY_BOUNDARY_ASSET.byteLength || hash(bytes) !== COUNTRY_BOUNDARY_ASSET.sha256) throw new Error('Unexpected country boundary payload');
+      return bytes;
+    });
     sources.set('social-graph.bin', async () => {
       const bytes = await readFile(resolve(root, GRAPH_BOOTSTRAP.packagePath));
       if (bytes.length !== GRAPH_BOOTSTRAP.byteLength || hash(bytes) !== GRAPH_BOOTSTRAP.sha256) throw new Error('Unexpected social graph bootstrap payload');
@@ -163,9 +172,29 @@ const mime = { css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', s
 
 export function marketAssets(downloads: boolean): Plugin {
   const assets = assetSources(downloads);
+  const placeLabelsPath = resolve(root, 'src/places/labels.json');
+  const placeLabelsVirtualId = '\0market-place-labels';
   let routeScript: string;
   return {
     name: 'market-assets',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (downloads || !importer || !source.endsWith('labels.json')) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      return resolved && resolved.id.split('?')[0] === placeLabelsPath ? placeLabelsVirtualId : null;
+    },
+    async load(id) {
+      if (downloads || id !== placeLabelsVirtualId) return null;
+      const data = JSON.parse(await readFile(placeLabelsPath, 'utf8')) as {
+        labels: { name: string; kind: string; lat: number; lng: number; population?: number }[];
+      };
+      const rows = data.labels.map(entry => {
+        if (/[\t\n\r]/.test(entry.name)) throw new Error('Unexpected control character in place label');
+        const kind = entry.kind === 'city' ? 'c' : entry.kind === 'country' ? 'k' : entry.kind;
+        return `${entry.name}\t${kind}\t${entry.lat}\t${entry.lng}\t${entry.population ?? 0}`;
+      }).join('\n');
+      return `const raw=${JSON.stringify(rows)};let parsed;export default{get labels(){return parsed??=raw.split('\\n').map(r=>{const[name,k,lat,lng,pop]=r.split('\\t');return{name,kind:k==='c'?'city':k==='k'?'country':k,lat:+lat,lng:+lng,population:+pop}})}};`;
+    },
     async transformIndexHtml(html, { server }) {
       const marker = '<!-- route-bootstrap -->';
       if (!html.includes(marker)) return html;

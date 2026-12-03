@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {countryForCoordinates, createCountryLookup, COUNTRY_BOUNDARY_GUARD_METERS} from '../src/location-country.ts';
+import {countryForCoordinates, createCountryLookup, COUNTRY_BOUNDARY_GUARD_METERS, COUNTRY_BOUNDARY_ASSET, decodeCountryBoundaryBinary} from '../src/location-country.ts';
 import {COUNTRY_CODES} from '../src/shipping.ts';
 
 const square = (west, south, east, north) => [[west,south],[east,south],[east,north],[west,north],[west,south]];
@@ -60,12 +60,13 @@ test('invalid coordinates, uncertainty, open ocean and unsupported regions fail 
 });
 
 test('bundled source is pinned, bounded and retains closed rings and supported ISO codes', async () => {
-  const raw = await readFile(new URL('../src/location-country-data.json',import.meta.url));
-  assert(raw.length<2_000_000);
-  assert.equal(createHash('sha256').update(raw).digest('hex'),'07ad2d9dfe315c2a1d00a93c59994966593ec1bda80de475104a1bd10a078c5b');
-  const data=JSON.parse(raw),codes=new Set(COUNTRY_CODES);
-  assert.equal(data.sourceCommit,'9380cca83db5f9aef52d5e762765100745f84b27');
-  assert.equal(data.sourceSha256,'b8d421aca6e9e08e8cdf09cc26af111cc3e0deba4fe915611d58ade71e8a4db0');
+  const raw = await readFile(new URL('../src/data/location-country-data.bin',import.meta.url));
+  assert.equal(raw.length,COUNTRY_BOUNDARY_ASSET.byteLength);
+  assert(raw.length<500_000);
+  assert.equal(createHash('sha256').update(raw).digest('hex'),COUNTRY_BOUNDARY_ASSET.sha256);
+  const data=decodeCountryBoundaryBinary(new Uint8Array(raw)),codes=new Set(COUNTRY_CODES);
+  assert.equal(COUNTRY_BOUNDARY_ASSET.sourceCommit,'9380cca83db5f9aef52d5e762765100745f84b27');
+  assert.equal(COUNTRY_BOUNDARY_ASSET.sourceSha256,'b8d421aca6e9e08e8cdf09cc26af111cc3e0deba4fe915611d58ade71e8a4db0');
   let vertices=0,rings=0,polygons=0;
   for (const [code,shapes] of data.countries) {
     assert(code===null||codes.has(code));
@@ -78,4 +79,7 @@ test('bundled source is pinned, bounded and retains closed rings and supported I
     }
   }
   assert.equal(data.countries.length,265);assert.equal(polygons,1628);assert.equal(rings,1641);assert.equal(vertices,100218);
+  let requested;
+  assert.equal(await countryForCoordinates([24.9384,60.1699],{baseURI:'https://gateway.example/htree/nhash1example/market/',fetchImpl:async url=>{requested=url;return new Response(raw);}}),'FI');
+  assert.equal(requested,'https://gateway.example/htree/nhash1example/market/location-country-data.bin');
 });

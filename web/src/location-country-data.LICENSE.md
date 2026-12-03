@@ -17,11 +17,14 @@ de facto boundaries. No political or delivery-service conclusion is inferred.
 - [Immutable source file](https://raw.githubusercontent.com/nvkelso/natural-earth-vector/9380cca83db5f9aef52d5e762765100745f84b27/geojson/ne_50m_admin_0_map_units.geojson)
 - Source SHA-256: `b8d421aca6e9e08e8cdf09cc26af111cc3e0deba4fe915611d58ade71e8a4db0`
 - Source bytes: `3179420`
-- Bundled SHA-256: `07ad2d9dfe315c2a1d00a93c59994966593ec1bda80de475104a1bd10a078c5b`
-- Bundled bytes: `1862110`
+- Bundled file: `web/src/data/location-country-data.bin`
+- Bundled SHA-256: `90d2eea87d15ec282997bd9db70d45718c7cbba835fd3fc35fb538970db9d428`
+- Bundled bytes: `389621`
 
 The transformation removes descriptive attributes, retains the source
-`ISO_A2_EH` code, and rounds longitude/latitude to four decimal places. It retains
+`ISO_A2_EH` code, rounds longitude/latitude to four decimal places, and encodes
+each ring losslessly using delta + zigzag varint coordinates (omitting only the
+duplicate closing vertex, which the decoder restores). It retains
 all 265 features, 1,628 polygons, 1,641 rings and 100,218 vertices; no geometric
 simplification or island removal is performed. Four features with no supported
 ISO alpha-2 code (`-99` or `XK`) retain their geometry with a null code, so lookup
@@ -53,22 +56,42 @@ url = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
 with urllib.request.urlopen(url, timeout=25) as response:
     raw = response.read(4_000_001)
 assert len(raw) <= 4_000_000 and hashlib.sha256(raw).hexdigest() == digest
-countries = []
-for feature in json.loads(raw)["features"]:
+
+def encode_varint(out, n):
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+
+def encode_zigzag(out, n):
+    encode_varint(out, (-2 * n - 1) if n < 0 else (2 * n))
+
+features = json.loads(raw)["features"]
+out = bytearray(b"IMCB\x01")
+encode_varint(out, len(features))
+for feature in features:
     code = feature["properties"]["ISO_A2_EH"]
     geometry = feature["geometry"]
     assert geometry["type"] in ("Polygon", "MultiPolygon")
     polygons = geometry["coordinates"]
     if geometry["type"] == "Polygon":
         polygons = [polygons]
-    countries.append([
-        None if code in ("-99", "XK") else code,
-        [[[[round(x, 4), round(y, 4)] for x, y in ring]
-          for ring in polygon] for polygon in polygons],
-    ])
-data = {"version": 1, "sourceCommit": commit,
-        "sourceSha256": digest, "countries": countries}
-output = (json.dumps(data, separators=(",", ":"), ensure_ascii=True) + "\n").encode()
-assert hashlib.sha256(output).hexdigest() == "07ad2d9dfe315c2a1d00a93c59994966593ec1bda80de475104a1bd10a078c5b"
-Path("web/src/location-country-data.json").write_bytes(output)
+    out.extend(b"\x00\x00" if code in ("-99", "XK") else code.encode("ascii"))
+    encode_varint(out, len(polygons))
+    for polygon in polygons:
+        encode_varint(out, len(polygon))
+        for ring in polygon:
+            pts = [(round(x, 4), round(y, 4)) for x, y in ring]
+            assert pts[0] == pts[-1] and len(pts) >= 4
+            encode_varint(out, len(pts) - 1)
+            px = py = 0
+            for x, y in pts[:-1]:
+                ix, iy = round(x * 10_000), round(y * 10_000)
+                encode_zigzag(out, ix - px)
+                encode_zigzag(out, iy - py)
+                px, py = ix, iy
+
+output = bytes(out)
+assert hashlib.sha256(output).hexdigest() == "90d2eea87d15ec282997bd9db70d45718c7cbba835fd3fc35fb538970db9d428"
+Path("web/src/data/location-country-data.bin").write_bytes(output)
 ```

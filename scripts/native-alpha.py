@@ -99,6 +99,34 @@ def apple_headers(stage):
     return headers
 
 
+def apple_ios_framework(stage, dylib, marketing_version, build_number, environment, platform='iPhoneOS'):
+    """Package the iOS Rust cdylib as an embedded framework shared by the app and NSE."""
+    framework = stage/'IrisMarketCoreFFI.framework'
+    (framework/'Headers').mkdir(parents=True)
+    (framework/'Modules').mkdir(parents=True)
+    binary = framework/'IrisMarketCoreFFI'
+    shutil.copyfile(dylib, binary)
+    binary.chmod(0o755)
+    run(['install_name_tool', '-id', '@rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI', binary], environment)
+    shutil.copyfile(stage/'Bindings/IrisMarketCoreFFI.h', framework/'Headers/IrisMarketCoreFFI.h')
+    (framework/'Modules/module.modulemap').write_text('framework module IrisMarketCoreFFI {\n    header "IrisMarketCoreFFI.h"\n    export *\n}\n')
+    info = {
+        'CFBundleDevelopmentRegion': 'en',
+        'CFBundleExecutable': 'IrisMarketCoreFFI',
+        'CFBundleIdentifier': 'to.iris.market.IrisMarketCoreFFI',
+        'CFBundleInfoDictionaryVersion': '6.0',
+        'CFBundleName': 'IrisMarketCoreFFI',
+        'CFBundlePackageType': 'FMWK',
+        'CFBundleShortVersionString': marketing_version,
+        'CFBundleVersion': str(build_number),
+        'CFBundleSupportedPlatforms': [platform],
+        'MinimumOSVersion': '16.0',
+    }
+    with (framework/'Info.plist').open('xb') as stream:
+        plistlib.dump(info, stream)
+    return framework
+
+
 def apple_project(stage, platform, environment):
     headers = stage/'headers'
     if not headers.is_dir(): apple_headers(stage)
@@ -231,15 +259,21 @@ def build_ios(args, stage, cache, environment):
     release.require((sdk/'usr/lib/libsqlite3.tbd').is_file(), 'Selected iOS SDK lacks system SQLite')
     # libsqlite3-sys supports explicit system linkage even when another crate
     # enables its bundled feature. Never resolve a host Homebrew/pkg-config lib.
-    environment.update(LIBSQLITE3_SYS_USE_PKG_CONFIG='1', SQLITE3_NO_PKG_CONFIG='1',
-                       SQLITE3_STATIC='0', SQLITE3_LIB_DIR=str(sdk/'usr/lib'), SQLITE3_INCLUDE_DIR=str(sdk/'usr/include'))
-    rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-ios')
-    headers = apple_headers(stage)
-    run(['xcodebuild', '-create-xcframework', '-library', cache/'aarch64-apple-ios/release/libiris_market_app.a', '-headers', headers, '-output', stage/'IrisMarketCore.xcframework'], environment)
+    ios_env = dict(environment)
+    ios_env.update(LIBSQLITE3_SYS_USE_PKG_CONFIG='1', SQLITE3_NO_PKG_CONFIG='1',
+                   SQLITE3_STATIC='0', SQLITE3_LIB_DIR=str(sdk/'usr/lib'), SQLITE3_INCLUDE_DIR=str(sdk/'usr/include'))
+    ios_flags = ios_env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if ios_env.get('CARGO_ENCODED_RUSTFLAGS') else []
+    ios_flags += ['-C', 'link-arg=-Wl,-install_name,@rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI']
+    ios_env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(ios_flags)
+    rust(ios_env, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-ios')
+    apple_headers(stage)
+    marketing_version = args.tag[1:].split('-')[0]
+    framework = apple_ios_framework(stage, cache/'aarch64-apple-ios/release/libiris_market_app.dylib', marketing_version, args.build_number, environment)
+    run(['xcodebuild', '-create-xcframework', '-framework', framework, '-output', stage/'IrisMarketCore.xcframework'], environment)
     apple_project(stage, args.platform, environment)
     archive = stage/'IrisMarket.xcarchive'
     push = release.ios_push_enabled(environment)
-    run(['xcodebuild', '-project', stage/'IrisMarket.xcodeproj', '-scheme', 'IrisMarket', '-configuration', 'Release', '-destination', 'generic/platform=iOS', '-archivePath', archive, '-derivedDataPath', environment.get('MARKET_IOS_RELEASE_DERIVED_DATA', ROOT/'ios/.build/ReleaseDerivedData'), '-jobs', '2', 'CODE_SIGN_STYLE=Manual', 'CODE_SIGN_IDENTITY='+environment['MARKET_IOS_SIGNING_IDENTITY'], 'DEVELOPMENT_TEAM='+environment['MARKET_APPLE_TEAM_ID'], 'MARKETING_VERSION='+args.tag[1:].split('-')[0], 'CURRENT_PROJECT_VERSION='+str(args.build_number), 'MARKET_PUSH_CONFIGURED='+('YES' if push else 'NO'), 'archive'], environment)
+    run(['xcodebuild', '-project', stage/'IrisMarket.xcodeproj', '-scheme', 'IrisMarket', '-configuration', 'Release', '-destination', 'generic/platform=iOS', '-archivePath', archive, '-derivedDataPath', environment.get('MARKET_IOS_RELEASE_DERIVED_DATA', ROOT/'ios/.build/ReleaseDerivedData'), '-jobs', '2', 'CODE_SIGN_STYLE=Manual', 'CODE_SIGN_IDENTITY='+environment['MARKET_IOS_SIGNING_IDENTITY'], 'DEVELOPMENT_TEAM='+environment['MARKET_APPLE_TEAM_ID'], 'MARKETING_VERSION='+marketing_version, 'CURRENT_PROJECT_VERSION='+str(args.build_number), 'MARKET_PUSH_CONFIGURED='+('YES' if push else 'NO'), 'archive'], environment)
     profiles = {'to.iris.market': environment['MARKET_IOS_PROFILE_UUID']}
     if push: profiles['to.iris.market.NotificationService'] = environment['MARKET_IOS_NSE_PROFILE_UUID']
     options = {'method': 'app-store-connect', 'destination': 'export', 'signingStyle': 'manual', 'teamID': environment['MARKET_APPLE_TEAM_ID'], 'signingCertificate': environment['MARKET_IOS_SIGNING_IDENTITY'], 'provisioningProfiles': profiles, 'testFlightInternalTestingOnly': True, 'uploadSymbols': False, 'manageAppVersionAndBuildNumber': False}
@@ -255,6 +289,10 @@ def build_ios(args, stage, cache, environment):
 def build_macos(args, stage, cache, environment):
     release.require(sys.platform == 'darwin', 'macOS release requires macOS/Xcode')
     environment['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
+    sdk = Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
+    release.require((sdk/'usr/lib/libsqlite3.tbd').is_file(), 'Selected macOS SDK lacks system SQLite')
+    environment.update(LIBSQLITE3_SYS_USE_PKG_CONFIG='1', SQLITE3_NO_PKG_CONFIG='1',
+                       SQLITE3_STATIC='0', SQLITE3_LIB_DIR=str(sdk/'usr/lib'), SQLITE3_INCLUDE_DIR=str(sdk/'usr/include'))
     if bindings(stage, cache, environment, 'swift', target='aarch64-apple-darwin') != 'aarch64-apple-darwin':
         rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-darwin')
     apple_project(stage, args.platform, environment)
@@ -269,7 +307,7 @@ def build_macos(args, stage, cache, environment):
     release.require(plistlib.loads(entitlements).get('com.apple.security.device.camera') is True,
                     'The signed Mac app must allow camera access for QR scanning')
     # Notarization/stapling and exact-archive runtime acceptance remain promotion gates.
-    run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, args.output/release.asset_name(args.tag, args.platform)], environment)
+    run(['ditto', '-c', '-k', '--sequesterRsrc', '--zlibCompressionLevel', '9', '--keepParent', app, args.output/release.asset_name(args.tag, args.platform)], environment)
 
 
 def build_android(args, stage, cache, environment):
@@ -294,8 +332,12 @@ def build_android(args, stage, cache, environment):
     bindings(stage, cache, environment, 'kotlin')
     host = 'darwin-x86_64' if sys.platform == 'darwin' else 'linux-x86_64'
     tools = ndk/'toolchains/llvm/prebuilt'/host/'bin'
-    environment.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=str(tools/'aarch64-linux-android29-clang'), CC_aarch64_linux_android=str(tools/'aarch64-linux-android29-clang'), AR_aarch64_linux_android=str(tools/'llvm-ar'))
-    rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-linux-android')
+    android_env = dict(environment)
+    android_env.update(CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=str(tools/'aarch64-linux-android29-clang'), CC_aarch64_linux_android=str(tools/'aarch64-linux-android29-clang'), AR_aarch64_linux_android=str(tools/'llvm-ar'))
+    android_flags = android_env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if android_env.get('CARGO_ENCODED_RUSTFLAGS') else []
+    android_flags += ['-C', 'force-unwind-tables=no', '-C', 'link-arg=-Wl,--pack-dyn-relocs=android', '-C', 'link-arg=-Wl,--icf=safe']
+    android_env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(android_flags)
+    rust(android_env, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-linux-android')
     jni = stage/'jniLibs/arm64-v8a'; jni.mkdir(parents=True)
     shutil.copyfile(cache/'aarch64-linux-android/release/libiris_market_app.so', jni/'libiris_market_app.so')
     environment.update(MARKET_ANDROID_BINDINGS_DIR=str(stage/'Bindings'), MARKET_ANDROID_JNI_DIR=str(stage/'jniLibs'), MARKET_RELEASE_VERSION=args.tag[1:], MARKET_ANDROID_VERSION_CODE=str(args.build_number), ANDROID_HOME=str(sdk))

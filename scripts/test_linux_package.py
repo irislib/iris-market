@@ -30,6 +30,10 @@ class LinuxPackagePermissions(unittest.TestCase):
             with self.assertRaises(ValueError): package.updater_digest(binary, 'arm64', digest)
             with self.assertRaises(ValueError): package.updater_digest(binary, 'amd64', '0' * 64)
 
+    def test_deb_command_uses_xz_max_compression(self):
+        source = (Path(__file__).with_name('linux-package.py')).read_text()
+        self.assertIn("'-Zxz', '-z9'", source)
+
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires the documented dpkg-deb packaging prerequisite')
     def test_payload_permissions_ignore_source_modes_and_umask(self):
         payloads = []

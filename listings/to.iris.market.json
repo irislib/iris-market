@@ -5,7 +5,7 @@
   "id": "to.iris.market",
   "name": "Iris Market",
   "summary": "Find goods and services on Nostr, post what you need, and trade directly.",
-  "description": "Browse offers or see what people are looking for. If you have something to sell or a job you need help with, publish a listing of your own. Save interesting finds and talk to the other person in an encrypted conversation.\n\nChoose from the pickup and delivery options on a listing. Keep instructions in the private order conversation and follow the handoff with a pickup receipt. You can try browsing with sample listings in Preview.",
+  "description": "This is the Android alpha of Iris Market.\n\nBrowse offers or see what people are looking for. If you have something to sell or a job you need help with, publish a listing of your own. Save interesting finds and talk to the other person in an encrypted conversation.\n\nChoose from the pickup and delivery options on a listing. Keep instructions in the private order conversation and follow the handoff with a pickup receipt. You can try browsing with sample listings in Preview.",
   "icon": {
     "file": "media/iris-market.png",
     "url": "https://cdn.zapstore.dev/7fb366d8c9aa8cf3987e14837bfda0d73cda8cf6ca42c6d0edaad04940fa0b47.png"

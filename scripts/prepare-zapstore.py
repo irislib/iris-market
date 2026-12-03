@@ -40,7 +40,7 @@ def main():
     config = {key: listing[key] for key in ("name", "summary", "description")}
     config.update(repository=repository, release_source=repository,
                   release_filter=f"^{re.escape(tag)}$", match=f"^{re.escape(apk['name'])}$",
-                  prerelease_channel="alpha", channel="alpha", license="MIT",
+                  prerelease_channel="alpha", channel="main", license="MIT",
                   website="https://market.iris.to/", tags=["shopping", "nostr"],
                   icon=listing["icon"]["file"], images=[image["file"] for image in listing["images"]],
                   metadata_sources=[])

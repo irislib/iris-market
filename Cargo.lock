@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "iris-market"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "iris-market-core",
@@ -1942,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "iris-market-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "iris-market-core",
  "nostr",
@@ -1954,14 +1954,14 @@ dependencies = [
 
 [[package]]
 name = "iris-market-bindgen"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "iris-market-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",

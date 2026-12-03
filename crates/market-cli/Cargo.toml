@@ -16,7 +16,7 @@ name = "iris-market"
 path = "src/main.rs"
 
 [dependencies]
-iris-market-core = { version = "=0.1.4", path = "../market-core" }
+iris-market-core = { version = "=0.1.5", path = "../market-core" }
 serde_json.workspace = true
 nostr.workspace = true
 anyhow.workspace = true

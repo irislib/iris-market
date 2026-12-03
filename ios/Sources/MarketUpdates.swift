@@ -11,7 +11,7 @@ extension MarketUpdateModel {
 
 extension MarketUpdateEnvironment {
     static var live: MarketUpdateEnvironment {
-        let version = Bundle.main.object(forInfoDictionaryKey: "MarketReleaseVersion") as? String ?? "0.1.4-alpha.5"
+        let version = Bundle.main.object(forInfoDictionaryKey: "MarketReleaseVersion") as? String ?? "0.1.5-alpha.1"
         let installer = MarketAppInstaller.running()
         let updates = { try NativeTestStorage.applicationSupportDirectory().appendingPathComponent("IrisMarket/Updates") }
         return MarketUpdateEnvironment(

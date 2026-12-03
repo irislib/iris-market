@@ -196,7 +196,7 @@ pub(crate) struct HomeDefaults {
 }
 pub(crate) fn home_defaults() -> &'static HomeDefaults {
     static DEFAULTS: std::sync::LazyLock<HomeDefaults> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../shared/home-feed.json"))
+        serde_json::from_str(include_str!("../data/home-feed.json"))
             .expect("valid home preferences")
     });
     &DEFAULTS
@@ -650,5 +650,26 @@ mod marketplace_feature_flags {
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(restored.escrow_ui);
+    }
+
+    #[test]
+    fn packaged_data_matches_workspace_sources() {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (packaged, shared) in [
+            ("data/home-feed.json", "../../shared/home-feed.json"),
+            (
+                "data/social-graph.bin",
+                "../../web/src/data/social-graph.bin",
+            ),
+        ] {
+            let shared_path = crate_dir.join(shared);
+            if shared_path.is_file() {
+                assert_eq!(
+                    std::fs::read(crate_dir.join(packaged)).unwrap(),
+                    std::fs::read(&shared_path).unwrap(),
+                    "{packaged} drifted from {shared}",
+                );
+            }
+        }
     }
 }

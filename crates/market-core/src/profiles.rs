@@ -394,7 +394,7 @@ impl Profiles {
                         std::sync::Arc::new(
                             SocialGraph::from_binary(
                                 DEFAULT_ROOT,
-                                include_bytes!("../../../web/src/data/social-graph.bin"),
+                                include_bytes!("../data/social-graph.bin"),
                             )
                             .expect("pinned public graph"),
                         )

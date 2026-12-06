@@ -99,7 +99,7 @@ function assetHeaders(downloads: boolean, routeScript?: string, dev = false) {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self)',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; frame-src 'self' https://login.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
   };
 }
 

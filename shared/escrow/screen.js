@@ -94,9 +94,9 @@
           b.append(node('strong',p.name),caption((badges.length?badges.join(' · ')+' · ':'')+p.id.slice(0,10)+'…'+p.id.slice(-6)));
           b.onclick=()=>choose(p.id);matches.append(b);
         }
-        if(/^(?:nostr:)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
+        if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
-          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^nostr:/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;});matches.append(use);
+          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;});matches.append(use);
         }
       }
       search.oninput=()=>{draft.query=search.value;refresh();};

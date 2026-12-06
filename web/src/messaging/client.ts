@@ -28,13 +28,14 @@ import type { Vault } from './vault.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
-type AccountMode='local'|'extension'|'linked';
+import { getSharedLoginClient, isSharedLoginEnabled, writeSharedLoginSelection } from '../shared-login.ts';
+type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
 export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
 export interface MessagingState {retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
-interface MessagingOptions {developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined}
+interface MessagingOptions {developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
 interface SignerLoginOptions {password?:string;bunkerLink?:string;signal?:AbortSignal;onConnectionLink?:(url:string)=>void;onAuthUrl?:(url:string)=>void;onCommitting?:()=>void}
 type PublicationContext=NostrPublishContext&{recipientDeviceOwnerPubkey?:string;recipientDevicePubkey?:string;wireDeadline?:number};
 
@@ -118,7 +119,8 @@ export function messageProjection(rumor:Rumor, from:string, meta:OnEventMeta, ow
 
 /** Public account identity and per-device chat key follow the active Iris Chat NDR runtime. */
 export function createMessaging({ developerMint, getRelays=()=>[], getPublicRelays=getRelays, onChange = () => {}, vault = createVault(),
-  transportFactory = () => createPrivateTransport(getRelays), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr }:MessagingOptions = {}) {
+  transportFactory = () => createPrivateTransport(getRelays), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr,
+  sharedSigner = (pubkey:string) => (isSharedLoginEnabled() ? getSharedLoginClient().createNip07Signer(pubkey) : undefined) }:MessagingOptions = {}) {
   let account:AccountRecord,runtime:NdrRuntime,transport:PrivateTransport,outbox:ReturnType<typeof createPersistentNostrOutbox>,ownerSecret:Uint8Array,signer:AccountSigner,controller:AbortController,postingRemote:RemoteSigner,postingTransport:PrivateTransport,generation = 0;
   let status = 'signed-out', error = '', authorizationChecked = false, savedStatus;
   let chatStatus = 'connecting', activation, syncing, syncingProfile, retryTimer, enrollmentSigner, enrollmentRemote;
@@ -599,6 +601,8 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       } else if (!account.proof || account.installed===false) {
         if (!enrollmentSigner && account.mode==='extension') {
           const nip07=extension();if(nip07&&await nip07.getPublicKey()===account.owner){check(attempt);signer=enrollmentSigner=draft=>nip07.signEvent(draft);}
+        } else if (!enrollmentSigner && account.mode==='shared') {
+          const shared=sharedSigner(account.owner);if(shared&&await shared.getPublicKey()===account.owner){check(attempt);signer=enrollmentSigner=draft=>shared.signEvent(draft);}
         }
         if (!enrollmentSigner) {chatStatus='pending';return;}
         const result=await authorizeSignerDevice({owner:account.owner,runtime:transport,relays:getRelays(),signal:controller.signal,
@@ -735,6 +739,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     profilePatch=await vault.get<{name:string;picture?:string}>('market/profile-patch');
     check(attempt);status='ready';error='';chatStatus='connecting';notify();scheduleBackground();
     if(account.mode==='extension'&&!signer){const nip07=extension();if(nip07)void nip07.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>nip07.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
+    if(account.mode==='shared'&&!signer){const shared=sharedSigner(account.owner);if(shared)void shared.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>shared.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
     return state();
   }
   const authorize = async ({owner,mode,sign,password,localSecret,remote,freshOwner=false}:{owner:string;mode:AccountMode;sign:AccountSigner;password?:string;localSecret?:Uint8Array;remote?:RemoteSigner;freshOwner?:boolean;signal?:AbortSignal;onCommitting?:()=>void}) => {
@@ -834,6 +839,19 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       check(attempt);
       if (!HEX.test(owner)) throw new Error('Invalid account from signer.');
       return authorize({ owner, mode: 'extension', sign: draft => nip07.signEvent(draft), password });
+    },
+    async loginWithShared({ pubkey, freshOwner = false, password }:{pubkey:string;freshOwner?:boolean;password?:string}) {
+      const attempt = generation;
+      const normalized = pubkey.trim().toLowerCase();
+      if (!HEX.test(normalized)) throw new Error('Invalid account from Iris Login.');
+      const shared = sharedSigner(normalized);
+      if (!shared) throw new Error('Iris Login is unavailable.');
+      const owner = await shared.getPublicKey();
+      check(attempt);
+      if (owner.toLowerCase() !== normalized) throw new Error('Account changed in Iris Login.');
+      const next = await authorize({ owner: normalized, mode: 'shared', sign: draft => shared.signEvent(draft), password, freshOwner });
+      if (isSharedLoginEnabled()) writeSharedLoginSelection({ kind: 'shared', pubkey: normalized });
+      return next;
     },
     async loginWithSigner({ password, bunkerLink, signal = new AbortController().signal, onConnectionLink, onAuthUrl, onCommitting }:SignerLoginOptions = {}) {
       const attempt = generation;

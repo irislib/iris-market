@@ -39,7 +39,7 @@ async function writeNotices(dest: string, moduleIds: Iterable<string>, includeRu
     const files = (await readdir(folder, { withFileTypes: true }))
       .filter(file => file.isFile() && /^(licen[sc]e|copying|notice)(?:[.-]|$)/i.test(file.name))
       .map(file => file.name).sort();
-    if (!files.length && !['pmtiles','nostr-double-ratchet','@fips/tcp','qrcode-generator'].includes(info.name) && !info.name.startsWith('onnxruntime-')) {
+    if (!files.length && !['pmtiles','nostr-double-ratchet','@fips/tcp','qrcode-generator','@iris/identity'].includes(info.name) && !info.name.startsWith('onnxruntime-')) {
       throw new Error(`Missing bundled dependency license: ${info.name}@${info.version}`);
     }
     const texts = await Promise.all(files.map(file => readFile(resolve(folder, file), 'utf8')));
@@ -52,6 +52,7 @@ async function writeNotices(dest: string, moduleIds: Iterable<string>, includeRu
     // qrcode-generator 2.0.4 omits its root license; source 83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8.
     if (info.name === 'qrcode-generator') texts.push(await readFile(resolve(root, 'licenses/QRCODE-GENERATOR-LICENSE.txt'), 'utf8'));
     if (info.name === 'pmtiles') texts.push(await readFile(resolve(root, 'licenses/PMTILES-LICENSE.txt'), 'utf8'));
+    if (info.name === '@iris/identity') texts.push(await readFile(resolve(root, 'src/shared/iris-kit/LICENSE.txt'), 'utf8'));
     notices.push(`${info.name}@${info.version} (${info.license ?? 'see license below'})\n${texts.join('\n\n') || 'Covered by the ONNX Runtime notices below.'}`);
   }
   if (includeRuntime) for (const file of ['ONNX-RUNTIME-LICENSE.txt', 'ONNX-RUNTIME-ThirdPartyNotices.txt']) {

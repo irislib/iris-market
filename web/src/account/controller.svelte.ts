@@ -18,6 +18,7 @@ import {personFor, warmProfiles, resetPeople} from '../people.ts'
 import qrcode from 'qrcode-generator'
 import {normalizePublicKey} from '../social.ts'
 import {cacheProfileMetadata} from '../profiles.ts'
+import {getSharedLoginBackupUrl, getSharedLoginClient, isSharedLoginEnabled, isSharedLoginUnavailableError, writeSharedLoginSelection} from '../shared-login.ts'
 
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
 export interface AccountOptions {
@@ -36,7 +37,7 @@ type Defaulted = Required<Omit<AccountOptions, 'guestNotices' | 'accountPage' | 
 export type AccountView = {
   heading: string; headingHidden: boolean; existing: boolean; signingOnly: boolean; busy: boolean
   loginHidden: boolean; unlockHidden: boolean; passwordHidden: boolean; readyHidden: boolean; openInviteHidden: boolean
-  backupHidden: boolean; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
+  backupHidden: boolean; backupUrl?: string; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean
 }
@@ -197,7 +198,7 @@ export class AccountController {
       loginHidden: ready && !this.signingOnly || locked && !state.needsLogin,
       unlockHidden: !locked || !!state.needsLogin, passwordHidden: !state.password,
       readyHidden: !ready || this.signingOnly, openInviteHidden: !this.pendingInvite,
-      backupHidden: state.mode !== 'local', postingSignerHidden: !!state.canSign,
+      backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey)) : undefined, postingSignerHidden: !!state.canSign,
       owner: state.ownerPubkey, displayName: state.displayName, canSign: !!state.canSign,
       devices: state.devices.map((device, index) => ({pubkey: device.pubkey, label: device.current ? 'This device' : `Linked device ${index + 1}`, revocable: !device.current && !!state.canSign})),
       retentionDisabled: this.preview || !(ready || state.status === 'signed-out' && !!guestNotices),
@@ -318,9 +319,31 @@ export class AccountController {
   showExisting() { this.loginView = 'existing'; this.accountError = ''; this.renderAccount() }
   backToNew(keyInput: HTMLInputElement) { this.controller?.abort(); this.loginView = 'new'; keyInput.value = ''; this.accountError = ''; this.renderAccount() }
   useExtension() { return this.login(() => this.signingOnly ? this.messaging.connectExtensionSigner() : this.messaging.loginWithExtension({})) }
-  create(name: string) { return this.login(async () => { await createProfileWithOptionalName(this.messaging, name); resetPeople(); warmProfiles([this.state.ownerPubkey]) }) }
+  create(name: string) {
+    return this.login(async () => {
+      if (isSharedLoginEnabled()) {
+        try {
+          const trimmed = name.trim()
+          const account = await getSharedLoginClient().createAccount({name: trimmed || undefined})
+          await this.messaging.loginWithShared({pubkey: account.pubkey, freshOwner: true})
+          if (trimmed) await this.messaging.updateProfile({name: trimmed})
+          resetPeople(); warmProfiles([this.state.ownerPubkey])
+          return
+        } catch (error) {
+          if (!isSharedLoginUnavailableError(error)) throw error
+        }
+      }
+      await createProfileWithOptionalName(this.messaging, name); resetPeople(); warmProfiles([this.state.ownerPubkey])
+    })
+  }
   /** The key goes straight from its field to messaging; it is never kept here. */
-  loginWithKey(input: HTMLInputElement) { const key = input.value; input.value = ''; return this.login(() => this.messaging.loginWithKey({key})) }
+  loginWithKey(input: HTMLInputElement) {
+    const key = input.value; input.value = ''
+    return this.login(async () => {
+      const next = await this.messaging.loginWithKey({key})
+      if (isSharedLoginEnabled() && next.ownerPubkey) writeSharedLoginSelection({kind: 'local', pubkey: next.ownerPubkey})
+    })
+  }
   unlock(input: HTMLInputElement) { const password = input.value; input.value = ''; return this.login(() => this.messaging.unlock(password)) }
   connectRemote(bunker: string) {
     this.controller?.abort(); this.controller = new AbortController()

@@ -9,6 +9,7 @@ import AccountPanel from './account/AccountPanel.svelte';
 import Inbox from './account/Inbox.svelte';
 import MessageSettings from './account/MessageSettings.svelte';
 import {AccountController, type AccountOptions, type AccountState} from './account/controller.svelte.ts';
+import {getSharedLoginClient, initSharedLoginFlag, isSharedLoginEnabled, readSharedLoginSelection} from './shared-login.ts';
 
 export type {AccountState};
 
@@ -34,8 +35,29 @@ export function setupAccount(options:AccountOptions) {
   const showInbox=()=>c.showInbox();
   document.getElementById('account-button')!.onclick=()=>showAccount();document.getElementById('inbox-tab')!.onclick=showInbox;
   const messaging=c.messaging;
+  initSharedLoginFlag();
   c.restored=isPreview()?Promise.resolve(c.renderAccount()):messaging.restore().then(value=>{c.state=value as AccountState;c.renderAccount();if(c.pendingInvite)c.showAccount();}).catch(error=>{c.fail(error);if(c.pendingInvite)c.showAccount();});
-  if(!isPreview())void c.restored.then(async()=>{if(c.state.status==='signed-out'){await c.loadGuest();c.renderAccount();}}).catch(()=>{});
+  if(!isPreview())void c.restored.then(async()=>{
+    if(c.state.status==='signed-out'){
+      await c.loadGuest();c.renderAccount();
+      if (isSharedLoginEnabled() && readSharedLoginSelection()?.kind !== 'signed_out') {
+        try {
+          const accounts = await getSharedLoginClient().listAccounts({ timeoutMs: 3_500 });
+          const selection = readSharedLoginSelection();
+          const preferred = selection?.kind === 'shared'
+            ? accounts.find(a => a.pubkey === selection.pubkey)
+            : undefined;
+          const target = preferred ?? accounts.at(-1);
+          if (target && c.state.status === 'signed-out') {
+            c.state = await messaging.loginWithShared({ pubkey: target.pubkey }) as AccountState;
+            c.renderAccount();
+          }
+        } catch {
+          // Bridge blocked, offline, or slow: keep guest browsing usable.
+        }
+      }
+    }
+  }).catch(()=>{});
   window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();messaging.destroy();});
   const api={ messaging, restored:c.restored, refreshGuestHistory:async()=>{await c.loadGuest();if(c.state.status==='signed-out')c.renderInbox();}, state:()=>c.state, showAccount, showInbox, openChat:(pubkey:string,settings?:Parameters<AccountController['openChat']>[1])=>c.openChat(pubkey,settings), composeMessage:(text:string)=>c.composeMessage(text), hideInbox:()=>c.inbox.hide(), closeAccount:()=>c.account.hide(), hideAccount:()=>c.account.hide(), onReady:(listener:()=>void)=>c.readyListeners.add(listener), onState:(listener:(state:AccountState)=>void)=>{c.stateListeners.add(listener);return()=>c.stateListeners.delete(listener)} };
   setupMarketplaceFlags(api);

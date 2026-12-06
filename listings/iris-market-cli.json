@@ -7,8 +7,8 @@
   "summary": "The command-line companion to Iris Market for finding listings, publishing offers, and managing orders.",
   "description": "Search offers and requests on Nostr from a terminal. Publish a listing, save a find, contact a seller privately, or check the status of an order. Commands return JSON for use in scripts. An offline preview lets you explore sample listings before connecting a profile.",
   "icon": {
-    "file": "media/iris-market.png",
-    "url": "https://cdn.iris.to/7fb366d8c9aa8cf3987e14837bfda0d73cda8cf6ca42c6d0edaad04940fa0b47.png"
+    "file": "media/iris-market-desktop.png",
+    "url": "https://cdn.iris.to/3a554865ba30d392284f0315f339118975f3b63575af54f9d448a370fc5112c3.png"
   },
   "images": [
     {

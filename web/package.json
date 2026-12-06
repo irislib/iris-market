@@ -27,7 +27,7 @@
     "@hashtree/nostr-pubsub": "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-nostr-pubsub-0.1.21.tgz",
     "@hashtree/worker": "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.71/hashtree-worker-0.4.40.tgz",
     "@huggingface/transformers": "4.3.2",
-    "@iris/identity": "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.25/iris-identity-0.5.3.tgz",
+    "@iris/identity": "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.29/iris-identity-0.5.4.tgz",
     "@noble/hashes": "2.0.1",
     "jsqr": "1.4.0",
     "maplibre-gl": "6.15.0",

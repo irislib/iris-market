@@ -9,7 +9,7 @@ import AccountPanel from './account/AccountPanel.svelte';
 import Inbox from './account/Inbox.svelte';
 import MessageSettings from './account/MessageSettings.svelte';
 import {AccountController, type AccountOptions, type AccountState} from './account/controller.svelte.ts';
-import {getSharedLoginClient, initSharedLoginFlag, isSharedLoginEnabled, readSharedLoginSelection} from './shared-login.ts';
+import {initSharedLoginFlag, isSharedLoginEnabled, sharedLogin} from './shared-login.ts';
 
 export type {AccountState};
 
@@ -40,22 +40,39 @@ export function setupAccount(options:AccountOptions) {
   if(!isPreview())void c.restored.then(async()=>{
     if(c.state.status==='signed-out'){
       await c.loadGuest();c.renderAccount();
-      if (isSharedLoginEnabled() && readSharedLoginSelection()?.kind !== 'signed_out') {
-        try {
-          const accounts = await getSharedLoginClient().listAccounts({ timeoutMs: 3_500 });
-          const selection = readSharedLoginSelection();
-          const preferred = selection?.kind === 'shared'
-            ? accounts.find(a => a.pubkey === selection.pubkey)
-            : undefined;
-          const target = preferred ?? accounts.at(-1);
-          if (target && c.state.status === 'signed-out') {
-            c.state = await messaging.loginWithShared({ pubkey: target.pubkey }) as AccountState;
-            c.renderAccount();
-          }
-        } catch {
-          // Bridge blocked, offline, or slow: keep guest browsing usable.
+    }
+    if (!isSharedLoginEnabled()) return;
+    if (c.state.status === 'ready' && c.state.mode !== 'shared') {
+      return;
+    }
+    if (c.state.status === 'locked') {
+      return;
+    }
+    const currentAccountKind = c.state.status === 'ready' && c.state.mode === 'shared' ? 'shared' : 'none';
+    const currentPubkey = currentAccountKind === 'shared' ? c.state.ownerPubkey ?? null : null;
+    try {
+      const resolution = await sharedLogin.resolveStartupSession({
+        currentAccountKind,
+        currentPubkey,
+        timeoutMs: 3_500,
+      });
+      if (resolution.action === 'sign_out') {
+        if (c.state.status === 'ready' && c.state.mode === 'shared') {
+          await messaging.lock();
+          c.renderAccount();
         }
+        return;
       }
+      if (resolution.action === 'activate' && c.state.status === 'signed-out') {
+        c.state = await messaging.loginWithShared({
+          pubkey: resolution.account.pubkey,
+          name: resolution.account.name,
+          persistSelection: false,
+        }) as AccountState;
+        c.renderAccount();
+      }
+    } catch {
+      // Bridge blocked, offline, or slow: keep guest browsing or restored session usable.
     }
   }).catch(()=>{});
   window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();messaging.destroy();});

@@ -8,7 +8,7 @@ globalThis.Event=window.Event;
 // Assertions follow clicks directly, so apply Svelte's updates synchronously.
 const nativeClick=HTMLElement.prototype.click;
 HTMLElement.prototype.click=function(){nativeClick.call(this);flushSync();};
-const storage=new Map();
+const storage=new Map([['iris:shared-login:enabled','0']]);
 Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)}});
 document.body.innerHTML='<button id="account-button">Sign in</button><button id="inbox-tab">Messages</button><button id="header-menu-button"><span>…</span></button><button id="profile-menu" hidden></button><section id="preferences-dialog"></section><main id="workspace-page"></main>';
 

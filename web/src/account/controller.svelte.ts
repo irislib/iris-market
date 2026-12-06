@@ -18,7 +18,7 @@ import {personFor, warmProfiles, resetPeople} from '../people.ts'
 import qrcode from 'qrcode-generator'
 import {normalizePublicKey} from '../social.ts'
 import {cacheProfileMetadata} from '../profiles.ts'
-import {getSharedLoginBackupUrl, getSharedLoginClient, isSharedLoginEnabled, isSharedLoginUnavailableError, writeSharedLoginSelection} from '../shared-login.ts'
+import {getSharedLoginBackupUrl, getSharedLoginClient, isSharedLoginEnabled, sharedLogin} from '../shared-login.ts'
 
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
 export interface AccountOptions {
@@ -318,30 +318,57 @@ export class AccountController {
   // Profile dialog actions.
   showExisting() { this.loginView = 'existing'; this.accountError = ''; this.renderAccount() }
   backToNew(keyInput: HTMLInputElement) { this.controller?.abort(); this.loginView = 'new'; keyInput.value = ''; this.accountError = ''; this.renderAccount() }
-  useExtension() { return this.login(() => this.signingOnly ? this.messaging.connectExtensionSigner() : this.messaging.loginWithExtension({})) }
+  useExtension() {
+    return this.login(async () => {
+      if (this.signingOnly) {
+        await this.messaging.connectExtensionSigner()
+        return
+      }
+      if (isSharedLoginEnabled()) {
+        const nip07 = (globalThis.window as (Window & { nostr?: { getPublicKey(): Promise<string> } }) | undefined)?.nostr
+        if (!nip07) throw new Error('Install or enable a Nostr signer extension.')
+        const pubkey = await nip07.getPublicKey()
+        if (!/^[a-f0-9]{64}$/i.test(pubkey)) throw new Error('Invalid account from signer.')
+        const account = await sharedLogin.registerExtension({ pubkey })
+        if (account) {
+          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: account.name, persistSelection: false })
+          return
+        }
+      }
+      const next = await this.messaging.loginWithExtension({})
+      if (isSharedLoginEnabled() && next?.ownerPubkey) sharedLogin.selectLocalAccount(next.ownerPubkey)
+    })
+  }
   create(name: string) {
     return this.login(async () => {
       if (isSharedLoginEnabled()) {
-        try {
-          const trimmed = name.trim()
-          const account = await getSharedLoginClient().createAccount({name: trimmed || undefined})
-          await this.messaging.loginWithShared({pubkey: account.pubkey, freshOwner: true})
-          if (trimmed) await this.messaging.updateProfile({name: trimmed})
+        const trimmed = name.trim()
+        const account = await sharedLogin.createAccount(trimmed ? { name: trimmed } : {})
+        if (account) {
+          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: trimmed || account.name, freshOwner: true, persistSelection: false })
+          if (trimmed) await this.messaging.updateProfile({ name: trimmed })
           resetPeople(); warmProfiles([this.state.ownerPubkey])
           return
-        } catch (error) {
-          if (!isSharedLoginUnavailableError(error)) throw error
         }
       }
-      await createProfileWithOptionalName(this.messaging, name); resetPeople(); warmProfiles([this.state.ownerPubkey])
+      await createProfileWithOptionalName(this.messaging, name)
+      if (isSharedLoginEnabled() && this.state.ownerPubkey) sharedLogin.selectLocalAccount(this.state.ownerPubkey)
+      resetPeople(); warmProfiles([this.state.ownerPubkey])
     })
   }
   /** The key goes straight from its field to messaging; it is never kept here. */
   loginWithKey(input: HTMLInputElement) {
     const key = input.value; input.value = ''
     return this.login(async () => {
-      const next = await this.messaging.loginWithKey({key})
-      if (isSharedLoginEnabled() && next.ownerPubkey) writeSharedLoginSelection({kind: 'local', pubkey: next.ownerPubkey})
+      if (isSharedLoginEnabled()) {
+        const account = await sharedLogin.importNsec(key)
+        if (account) {
+          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: account.name, persistSelection: false })
+          return
+        }
+      }
+      const next = await this.messaging.loginWithKey({ key })
+      if (isSharedLoginEnabled() && next?.ownerPubkey) sharedLogin.selectLocalAccount(next.ownerPubkey)
     })
   }
   unlock(input: HTMLInputElement) { const password = input.value; input.value = ''; return this.login(() => this.messaging.unlock(password)) }
@@ -358,12 +385,25 @@ export class AccountController {
   usePostingRemote() { this.signingOnly = true; this.loginView = 'existing'; this.renderAccount(); flushNow(); if (this.remoteOption) this.remoteOption.open = true }
   editDefaults() { const person = personFor(this.state.ownerPubkey); return {name: this.state.displayName || person.name || '', picture: person.pictureUrl || ''} }
   saveProfile(name: string, picture: string) {
-    return this.login(async () => { await this.messaging.updateProfile({name, picture: picture.trim() || undefined}); resetPeople(); warmProfiles([this.state.ownerPubkey]); this.accountStatus = 'Profile saved' })
+    return this.login(async () => {
+      await this.messaging.updateProfile({name, picture: picture.trim() || undefined})
+      if (this.state.mode === 'shared' && this.state.ownerPubkey && name.trim() && isSharedLoginEnabled()) {
+        void getSharedLoginClient().updateAccountMetadata(this.state.ownerPubkey, { name: name.trim() }).catch(() => undefined)
+      }
+      resetPeople(); warmProfiles([this.state.ownerPubkey]); this.accountStatus = 'Profile saved'
+    })
   }
   openInvite() { return this.withBusy(async () => { const peer = await this.messaging.acceptInvite(this.pendingInvite); this.pendingInvite = null; this.account.hide(); await this.openChat(peer) }).catch(() => {}) }
   openInboxFromAccount() { this.account.hide(); void this.showInbox() }
   openOwnProfile() { this.account.hide(); this.options.onProfile(this.state.ownerPubkey) }
-  lock() { return this.login(() => this.messaging.lock()) }
+  lock() {
+    return this.login(async () => {
+      await this.messaging.lock()
+      if (isSharedLoginEnabled()) {
+        await sharedLogin.signOut()
+      }
+    })
+  }
   copyId() { return navigator.clipboard.writeText(npubEncode(this.state.ownerPubkey)).then(() => { this.accountStatus = 'Profile ID copied' }).catch(this.fail) }
   copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.accountStatus = 'Backup key copied. Store it privately.' }).catch(() => {}) }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */

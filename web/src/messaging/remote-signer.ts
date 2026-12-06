@@ -180,6 +180,20 @@ class RemoteSigner {
   get transportPubkey() {
     return this.publicKey;
   }
+  exportRemoteSignerSession(ownerPubkey:string):{pubkey:string;connection:string;clientKey:string}|null {
+    const normalizedOwner = ownerPubkey.trim().toLowerCase();
+    if (this.closed || !HEX_KEY.test(normalizedOwner) || !HEX_KEY.test(this.remoteKey) || !this.relays.length) {
+      return null;
+    }
+    const url = new URL(`bunker://${this.remoteKey}`);
+    for (const relay of this.relays) url.searchParams.append("relay", relay);
+    const clientKey = Array.from(this.key, byte => byte.toString(16).padStart(2, "0")).join("");
+    return {
+      pubkey: normalizedOwner,
+      connection: url.toString(),
+      clientKey,
+    };
+  }
   request(method:string, params:string[], timeoutMs = 9e4):Promise<string> {
     this.check();
     const id = crypto.randomUUID();

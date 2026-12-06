@@ -28,7 +28,7 @@ import type { Vault } from './vault.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
-import { getSharedLoginClient, isSharedLoginEnabled, writeSharedLoginSelection } from '../shared-login.ts';
+import { isSharedLoginEnabled, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
 export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
@@ -120,7 +120,7 @@ export function messageProjection(rumor:Rumor, from:string, meta:OnEventMeta, ow
 /** Public account identity and per-device chat key follow the active Iris Chat NDR runtime. */
 export function createMessaging({ developerMint, getRelays=()=>[], getPublicRelays=getRelays, onChange = () => {}, vault = createVault(),
   transportFactory = () => createPrivateTransport(getRelays), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr,
-  sharedSigner = (pubkey:string) => (isSharedLoginEnabled() ? getSharedLoginClient().createNip07Signer(pubkey) : undefined) }:MessagingOptions = {}) {
+  sharedSigner = (pubkey:string) => (isSharedLoginEnabled() ? sharedLogin.createNip07Signer(pubkey) : undefined) }:MessagingOptions = {}) {
   let account:AccountRecord,runtime:NdrRuntime,transport:PrivateTransport,outbox:ReturnType<typeof createPersistentNostrOutbox>,ownerSecret:Uint8Array,signer:AccountSigner,controller:AbortController,postingRemote:RemoteSigner,postingTransport:PrivateTransport,generation = 0;
   let status = 'signed-out', error = '', authorizationChecked = false, savedStatus;
   let chatStatus = 'connecting', activation, syncing, syncingProfile, retryTimer, enrollmentSigner, enrollmentRemote;
@@ -611,7 +611,19 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
           onPrepared:async({event,deviceSecret})=>{check(attempt);account={...account,deviceSecret:Array.from(deviceSecret),proof:event};await vault.put('market/account',account);},
         });
         result.deviceSecret.fill(0);check(attempt);account.installed=true;await vault.put('market/account',account);
+        const remoteSession = !enrollmentRemote?.linkInfo && isSharedLoginEnabled()
+          ? enrollmentRemote?.exportRemoteSignerSession(account.owner)
+          : null;
         enrollmentRemote?.close();enrollmentRemote=undefined;
+        if (remoteSession) {
+          void sharedLogin.importRemoteSigner(remoteSession, { timeoutMs: 3_500 })
+            .then(() => {
+              if (account?.mode === 'linked' && account.owner === remoteSession.pubkey) {
+                sharedLogin.selectLocalAccount(account.owner);
+              }
+            })
+            .catch(() => null);
+        }
         await startRuntime({justAuthorized:true});
       } else await startRuntime();
       check(attempt);
@@ -840,7 +852,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       if (!HEX.test(owner)) throw new Error('Invalid account from signer.');
       return authorize({ owner, mode: 'extension', sign: draft => nip07.signEvent(draft), password });
     },
-    async loginWithShared({ pubkey, freshOwner = false, password }:{pubkey:string;freshOwner?:boolean;password?:string}) {
+    async loginWithShared({ pubkey, name, freshOwner = false, password, persistSelection = true }:{pubkey:string;name?:string;freshOwner?:boolean;password?:string;persistSelection?:boolean}) {
       const attempt = generation;
       const normalized = pubkey.trim().toLowerCase();
       if (!HEX.test(normalized)) throw new Error('Invalid account from Iris Login.');
@@ -850,7 +862,9 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       check(attempt);
       if (owner.toLowerCase() !== normalized) throw new Error('Account changed in Iris Login.');
       const next = await authorize({ owner: normalized, mode: 'shared', sign: draft => shared.signEvent(draft), password, freshOwner });
-      if (isSharedLoginEnabled()) writeSharedLoginSelection({ kind: 'shared', pubkey: normalized });
+      if (persistSelection && isSharedLoginEnabled()) {
+        await sharedLogin.selectSharedAccount(normalized, name ? { name } : undefined);
+      }
       return next;
     },
     async loginWithSigner({ password, bunkerLink, signal = new AbortController().signal, onConnectionLink, onAuthUrl, onCommitting }:SignerLoginOptions = {}) {
@@ -860,7 +874,9 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       try {
         const owner = await remote.connect();
         check(attempt);
-        return await authorize({ owner, mode: 'linked', sign: draft => remote.signEvent(draft), remote, password, signal, onCommitting });
+        const next = await authorize({ owner, mode: 'linked', sign: draft => remote.signEvent(draft), remote, password, signal, onCommitting });
+        if (isSharedLoginEnabled()) sharedLogin.selectLocalAccount(owner);
+        return next;
       } catch(cause) {remote.close();signerTransport.close();throw cause;}
     },
     async reconnect() {
@@ -897,7 +913,18 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         check(attempt);
         postingRemote?.close(); postingTransport?.close();
         postingRemote = remote; postingTransport = channel;
-        signer = draft => remote.signEvent(draft); notify(); return state();
+        signer = draft => remote.signEvent(draft); notify();
+        const remoteSession = isSharedLoginEnabled() ? remote.exportRemoteSignerSession(owner) : null;
+        if (remoteSession) {
+          void sharedLogin.importRemoteSigner(remoteSession, { timeoutMs: 3_500 })
+            .then(() => {
+              if (account?.mode === 'linked' && account.owner === remoteSession.pubkey) {
+                sharedLogin.selectLocalAccount(account.owner);
+              }
+            })
+            .catch(() => null);
+        }
+        return state();
       } catch (cause) { remote.close(); channel.close(); throw cause; }
     },
     async open(pubkey) {

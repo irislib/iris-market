@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {lookupGitHubRelease, previousRelease, publicationRecord, recordFrom, validateGitHubRelease, validatePublicProof} from './publish-alpha.mjs';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {lookupGitHubRelease, previousRelease, publicationRecord, recordFrom, validateGitHubRelease, validateOptionalGitHubProof, validatePublicProof} from './publish-alpha.mjs';
 
 const expected={tag:'v0.1.3-alpha.1',sourceCommit:'a'.repeat(40),files:Array.from({length:11},(_,index)=>({name:`asset-${index}`,bytes:index+1,sha256:String(index%10).repeat(64)}))};
 const github=()=>({tag_name:expected.tag,target_commitish:expected.sourceCommit,draft:true,prerelease:true,assets:expected.files.map(file=>({name:file.name,size:file.bytes,digest:`sha256:${file.sha256}`,state:'uploaded'}))});
@@ -57,4 +60,18 @@ test('previous release proof constrains publisher and established tree',()=>{
   const proof={passed:true,tag:'v0.1.1-alpha.1',sourceCommit:'b'.repeat(40),releaseTree:'releases/iris-market',versionNhash:'nhash1qqqqqq',releaseRecordURL:'https://upload.iris.to/npub1qqqqqq/releases%2Firis-market/v0.1.1-alpha.1/release.json'};
   assert.equal(previousRelease(proof).owner,'npub1qqqqqq');
   for(const mutation of [{releaseTree:'another-tree'},{versionNhash:'https://other.invalid'},{releaseRecordURL:'https://other.invalid/npub1qqqqqq/file'},{passed:false}])assert.throws(()=>previousRelease({...proof,...mutation}));
+});
+
+test('hashtree publication does not require a prior GitHub release proof but rejects a tampered one',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'iris-market-optional-gh-'));
+  try {
+    const missing=path.join(dir,'github-public-download-verification.json');
+    assert.equal(await validateOptionalGitHubProof(missing,expected),false);
+    await writeFile(missing,JSON.stringify({...expected,passed:true}));
+    assert.equal(await validateOptionalGitHubProof(missing,expected),true);
+    await writeFile(missing,JSON.stringify({...expected,passed:false}));
+    await assert.rejects(()=>validateOptionalGitHubProof(missing,expected),/Public download proof differs/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
 });

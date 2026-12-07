@@ -135,12 +135,19 @@ export function previousRelease(proof) {
   require(/^v\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(proof.tag??'') && /^[a-f0-9]{40}$/.test(proof.sourceCommit??''),'Previous release identity is invalid');
   return {owner,tag:proof.tag,commit:proof.sourceCommit,versionNhash:proof.versionNhash};
 }
+export async function validateOptionalGitHubProof(proofPath, expected) {
+  let raw;
+  try { raw = await readFile(proofPath, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  validatePublicProof(JSON.parse(raw), expected);
+  return true;
+}
 async function hashtree(operation,options,expected) {
   const binary=await helper();
   const work=path.join(options.assets,'hashtree');await mkdir(work,{recursive:true});
   if(operation==='hashtree-publish') {
     require(options.notes && options.previous,'Use --notes and --previous with accepted prior Hashtree proof');
-    validatePublicProof(await json(path.join(options.assets,'github-public-download-verification.json')),expected);
+    await validateOptionalGitHubProof(path.join(options.assets,'github-public-download-verification.json'),expected);
     const prior=previousRelease(await json(options.previous));
     require(prior.tag!==expected.tag,'New release must not replace the previous version');
     const env={...process.env,NOSTR_PREFER_LOCAL:'0',HTREE_PREFER_LOCAL_DAEMON:'0',HTREE_PREFER_LOCAL_RELAY:'0',HTREE_DATA_DIR:path.join(work,'publisher-data')};

@@ -59,7 +59,7 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     const failed = !busy && Boolean(remote.error);
     unresolved = !shown.length && (busy || failed || Boolean(remote.incomplete));
     ownsEmptyState = !shown.length && (unresolved || Boolean(hasMore && remote.emptyMore));
-    controls.hidden = !visible || !shown.length && !ownsEmptyState && !hasMore;
+    controls.hidden = !visible || !shown.length && !ownsEmptyState;
     button.hidden = !hasMore && !(failed && remote.retryable !== false);
     button.disabled = (busy && !localMore) || loading;
     button.textContent = button.disabled ? 'Loading…' : failed && (!shown.length || pageFeedback) ? 'Try again' : 'Load more';

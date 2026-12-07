@@ -383,13 +383,20 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
     if(!$('search').value.trim()){onSubmit?.('');stop({reset:true,unload:phase!=='idle'});onTextSearch?.('');onChange();}
     else refresh();
   });
-  $('search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); run(); } });
+  const blurSearch = () => {
+    const input = $('search');
+    if (typeof input.blur === 'function') input.blur();
+    const heading = globalThis.document?.getElementById?.('page-title');
+    if (heading && typeof heading.focus === 'function') heading.focus({ preventScroll: true });
+  };
+  $('search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); blurSearch(); run(); } });
+  $('search').addEventListener('search', () => { if ($('search').value.trim()) blurSearch(); });
   const activateBrowser=(event:Event)=>{
     if(!event.isTrusted||!globalThis.navigator?.userActivation?.isActive||showAll||!enabled()||$('ai-model').value!=='browser'||browserClient.info||preparation||closed)return;
     void prepareModel().catch(error=>{if(!closed&&enabled()){$('ai-error').textContent=error.message||'Could not prepare browser AI.';refresh();}});
   };
   $('search').addEventListener('click',activateBrowser);$('search').addEventListener('keydown',activateBrowser);
-  $('search-run').onclick = () => run();
+  $('search-run').onclick = () => { blurSearch(); return run(); };
   $('ai-model').onchange = () => {cancelTest();preferredModel=$('ai-model').value;writeSetting(AI_MODEL_STORAGE_KEY,preferredModel);preference=enabled()?'on':'off';writeSetting(AI_MODE_STORAGE_KEY,preference);stop({reset:true});};
   $('ai-threshold').onchange = () => {
     const cutoff=threshold();

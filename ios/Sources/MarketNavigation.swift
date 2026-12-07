@@ -63,9 +63,9 @@ struct MarketPageBackButton: View {
 /// Keep every listing collection at a comfortable reading width on desktop.
 var marketListingColumns: [GridItem] {
     #if os(macOS)
-    [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 20)]
+    [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 20, alignment: .top)]
     #else
-    [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+    [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), spacing: 14, alignment: .top)]
     #endif
 }
 

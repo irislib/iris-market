@@ -84,6 +84,7 @@ interface IdTags {
   'curation-status': 'span';
   'detail-content': 'div';
   'empty': 'section';
+  'empty-symbol': 'div';
   'empty-description': 'p';
   'empty-title': 'h2';
   'feed-filters': 'button';
@@ -116,7 +117,8 @@ interface IdTags {
   'map-panel': 'section';
   'map-status': 'div';
   'map-toggle': 'button';
-  'layout-toggle': 'button';
+  'view-grid': 'button';
+  'view-list': 'button';
   'map-usage': 'span';
   'mode-toggle': 'button';
   'network-status': 'span';

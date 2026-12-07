@@ -48,7 +48,12 @@ export function setupUserLocation({onChange,isPreview=false}:{onChange:()=>void;
     const root=document.createElement('div');root.className='user-location-control'
     const label=document.createElement('span');label.className='user-location-label';label.textContent='Your location'
     const choose=button('Choose area','user-location-choose');choose.onclick=()=>void chooseArea()
-    const gps=button('⌖','user-location-gps');gps.setAttribute('aria-label','Use device location');gps.title='Use device location'
+    const gps=button('','user-location-gps locate-button');gps.setAttribute('aria-label','Use device location');gps.title='Use device location'
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true')
+    const cross=document.createElementNS('http://www.w3.org/2000/svg','path');cross.setAttribute('d','M12 2v3m0 14v3M2 12h3m14 0h3');cross.setAttribute('fill','none');cross.setAttribute('stroke','currentColor');cross.setAttribute('stroke-width','1.8');cross.setAttribute('stroke-linecap','round')
+    const ring=document.createElementNS('http://www.w3.org/2000/svg','circle');ring.setAttribute('cx','12');ring.setAttribute('cy','12');ring.setAttribute('r','7');ring.setAttribute('fill','none');ring.setAttribute('stroke','currentColor');ring.setAttribute('stroke-width','1.8')
+    const dot=document.createElementNS('http://www.w3.org/2000/svg','circle');dot.setAttribute('cx','12');dot.setAttribute('cy','12');dot.setAttribute('r','3');dot.setAttribute('fill','currentColor')
+    icon.append(cross,ring,dot);gps.append(icon)
     const status=document.createElement('span');status.className='user-location-status';status.setAttribute('role','status')
     gps.onclick=async()=>{gps.disabled=true;gps.setAttribute('aria-busy','true');status.textContent='';const okay=await store.locate(true);gps.disabled=false;gps.removeAttribute('aria-busy');if(!okay&&!disposed)status.textContent='Choose an area on the map.'}
     const clear=button('Clear','user-location-clear');clear.onclick=()=>{store.clear();status.textContent=''}

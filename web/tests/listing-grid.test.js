@@ -45,11 +45,17 @@ test('a new search suppresses an older load error while results are pending',t=>
 });
 test('an unfinished literal search owns the empty state until a reply confirms the result',t=>{
   const remote={hasMore:true,loading:true,error:'Older history timed out',emptyPending:'Searching listings…',emptyError:'Search incomplete.',emptyMore:'No matches so far.'};
-  const {status,button,view}=streamingGrid(t,async()=>{},()=>remote);
-  view.update([],'anime');assert.equal(view.ownsEmptyState(),true);assert.equal(status.textContent,'Searching listings…');
+  const {status,button,controls,view}=streamingGrid(t,async()=>{},()=>remote);
+  view.update([],'anime');assert.equal(view.ownsEmptyState(),true);assert.equal(controls.hidden,false);assert.equal(status.textContent,'Searching listings…');
   remote.loading=false;view.update([],'anime');assert.equal(view.ownsEmptyState(),true);assert.equal(status.textContent,'Search incomplete.');assert.equal(button.textContent,'Try again');
   remote.error='';view.update([],'anime');assert.equal(view.ownsEmptyState(),true);assert.equal(status.textContent,'No matches so far.');assert.equal(button.textContent,'Load more');
-  remote.hasMore=false;view.update([],'anime');assert.equal(view.ownsEmptyState(),false);
+  remote.hasMore=false;view.update([],'anime');assert.equal(view.ownsEmptyState(),false);assert.equal(controls.hidden,true);
+});
+test('an empty browse feed hides pagination controls when the page empty state is active',t=>{
+  const {controls,view}=streamingGrid(t,async()=>{},()=>({hasMore:true,loading:false}));
+  view.update([],'home');
+  assert.equal(view.ownsEmptyState(),false);
+  assert.equal(controls.hidden,true);
 });
 test('the next window displays every arriving match before loading finishes',async t=>{
   let finish,requests=0;

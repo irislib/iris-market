@@ -113,7 +113,7 @@ dialog { color:var(--ink); background:var(--bg); border:1px solid var(--line); b
 
 .header-currency{justify-content:space-between}.header-currency select{width:auto;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px}
 
-.saved-view :is(.search-row,.filter-row,#feed-filters,#clear-filters){display:none}
+.saved-view :is(.search-row,.filter-row,#feed-filters,#clear-filters,#map-toggle,#refresh){display:none}
 
 /* Counts, model activity and actions share one line beneath the heading. */
 .results-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}
@@ -167,7 +167,8 @@ button[data-alternate-label]::after { content:attr(data-alternate-label); visibi
 .match-compose summary { cursor: pointer; font-weight: 600; }
 .match-compose select[hidden] { display: none; }
 .match-compose .match-other summary { font-weight: 400; color: var(--muted); }
-.match-compose input, .match-compose textarea, .match-compose select { display: block; width: 100%; margin: 8px 0; }
+.match-compose input, .match-compose textarea { display: block; width: 100%; margin: 8px 0; }
+.match-compose select { width: 100%; margin: 8px 0; }
 .match-card { overflow-wrap: anywhere; }
 .match-card p { margin: 4px 0 10px; }
 .match-card .button + .button { margin-left: 4px; }
@@ -277,3 +278,33 @@ button[data-alternate-label]::after { content:attr(data-alternate-label); visibi
 .post-place-suggestions { list-style: none; margin: -4px 0 8px; padding: 0; display: grid; gap: 2px; }
 .post-place-suggestions .text-button { text-align: left; padding: 6px 0; }
 .post-area-map { height: 220px; margin: 8px 0 14px; border-radius: 16px; overflow: hidden; background: var(--soft); }
+
+/* Cross-platform UI polish: sticky viewport footer, icon view switcher, card spacing, desktop back placement, and accessible dialogs. */
+body:not(.native-map-page) { min-height: 100dvh; display: flex; flex-direction: column; }
+body:not(.native-map-page) > .header { width: 100%; margin: 0 auto; }
+body:not(.native-map-page) > .market, body:not(.native-map-page) > .download-main { width: 100%; }
+body:not(.native-map-page) > .footer { width: 100%; margin: auto auto 0; }
+.sort select { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; font-size: 13px; font-weight: 550; min-height: 36px; }
+#page-title:focus { outline: none; }
+.view-mode-control { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.view-mode-button { width: 34px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+.view-mode-button svg { width: 17px; height: 17px; }
+.view-mode-button:hover { color: var(--ink); background: var(--hover); }
+.view-mode-button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.view-mode-button:focus-visible { outline-offset: 0; }
+.filter-chip-button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 13px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 550; white-space: nowrap; }
+.filter-chip-button:hover { background: var(--hover); }
+.listing-card > .author-button { display: flex; width: fit-content; }
+.listing-card > .translation-control:not([hidden]) { display: flex; margin-top: 2px; }
+@media(min-width:900px) { .listing-page:has(> .search-row) > .page-back { top: 92px; } }
+#filters-dialog { padding-bottom: 0; }
+#filter-form > .detail-actions { position: sticky; bottom: 0; margin: 24px -30px 0; padding: 16px 30px 24px; background: var(--bg); border-top: 1px solid var(--line); }
+.user-location-control .user-location-gps { width: 44px; height: 44px; border-radius: 12px; background: var(--soft); color: var(--muted); }
+.user-location-control .user-location-gps:hover { color: var(--ink); background: var(--hover); }
+.map-storage .map-clear-button { display: inline-flex; padding: 8px 14px; font-size: 13px; border-radius: 10px; margin: 10px 0; }
+@media(max-width:760px) {
+  .source-control { gap: 8px; max-width: none; flex-wrap: nowrap; }
+  .view-mode-button { width: 36px; height: 34px; }
+  .filter-chip-button { min-height: 38px; padding: 0 11px; font-size: 12px; }
+  #filter-form > .detail-actions { margin: 20px -30px 0; padding: 14px 30px 20px; }
+}

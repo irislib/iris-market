@@ -1,6 +1,6 @@
 import { setLoadingStatus } from './loading-status.ts';
 import {translateListingTitle} from './translation-content.ts';
-import { byId, element as domElement, formFields, setToggleLabel } from './dom.ts';
+import { byId } from './dom.ts';
 import { createViewportDiscovery } from './map/discovery.ts';
 import publishedCells from './data/map-cells.json' with { type: 'json' };
 import { mapCellSelector } from './map/geohash.ts';
@@ -19,13 +19,15 @@ export function setupMap({ getListings, getPriceLabel, getFitKey = () => '', onS
   function paintToggle() {
     const button = $('map-toggle');
     button.setAttribute('aria-pressed', String(visible));
-    setToggleLabel(button, visible, 'Map', 'Grid');
   }
   paintToggle();
-  async function open() {
-    visible = !visible;
+  async function setVisible(next: boolean) {
+    const changed = visible !== next;
+    visible = next;
     paintToggle();
-    $('map-panel').hidden = !visible; $('listings').hidden = visible; onVisibilityChange(visible);
+    $('map-panel').hidden = !visible;
+    $('listings').hidden = visible;
+    if (changed) onVisibilityChange(visible);
     discovery.setActive(visible);
     if (!visible) return;
     refresh();
@@ -36,10 +38,14 @@ export function setupMap({ getListings, getPriceLabel, getFitKey = () => '', onS
       try {
         const { createMarketMap, listingsForViewport } = await import('./map/index.ts');
         selectForViewport=listingsForViewport;
-        const map = await createMarketMap($('map-canvas'), { listings: mappable(), getPriceLabel, translateTitle:translateListingTitle, dark: darkAppearance(), cacheMiB: Number($('map-cache').value), onSelect, onViewport: value => {discovery.update(value);if(instance)refresh();}, onError: () => { setLoadingStatus($('map-status'), 'Map unavailable'); } });
+        const map = await createMarketMap($('map-canvas'), { listings: mappable(), getPriceLabel, translateTitle:translateListingTitle, dark: darkAppearance(), cacheMiB: Number($('map-cache').value), onSelect, onViewport: value => {discovery.update(value);if(instance)refresh();}, onError: () => { if (visible) setLoadingStatus($('map-status'), 'Map unavailable'); } });
         if (disposed) { await map.destroy(); return; }
-        instance = map; await instance.setDark(darkAppearance()); refresh(); await stats();
-      } catch { setLoadingStatus($('map-status'), 'Map unavailable. Close and reopen to try again.'); }
+        instance = map;
+        await instance.setDark(darkAppearance());
+        if (visible) { instance.resize(); refresh(); await stats(); }
+      } catch {
+        if (visible) setLoadingStatus($('map-status'), 'Map unavailable. Switch back to Grid or List and reopen Map to try again.');
+      }
       finally { loading = null; }
     })();
   }
@@ -66,11 +72,11 @@ export function setupMap({ getListings, getPriceLabel, getFitKey = () => '', onS
   const theme = () => instance?.setDark(darkAppearance()).catch(() => {});
   const watcher = matchMedia('(prefers-color-scheme: dark)'); watcher.addEventListener('change', theme);
   window.addEventListener('market-themechange', theme);
-  $('map-toggle').onclick = open;
+  $('map-toggle').onclick = () => { void setVisible(true); };
   $('map-cache').onchange = async () => { try { await instance?.setCacheMiB(Number($('map-cache').value)); await stats(); try { localStorage.setItem('market-map-cache', $('map-cache').value); } catch {} } catch { setLoadingStatus($('map-status'), 'Could not change map storage.'); } };
   try { const saved = localStorage.getItem('market-map-cache'); if (['64','128','256','512'].includes(saved)) $('map-cache').value = saved; } catch {}
   $('map-clear').onclick = async () => { try { await instance?.clearCache(); await stats(); } catch { setLoadingStatus($('map-status'), 'Could not clear downloaded maps.'); } };
   const interval = setInterval(() => { if (visible) stats().catch(() => {}); }, 5000);
   window.addEventListener('pagehide', () => { disposed = true; discovery.dispose(); clearInterval(interval); watcher.removeEventListener('change', theme); instance?.destroy(); });
-  return { refresh, refreshDiscovery: () => discovery.refresh() };
+  return { refresh, setVisible, isVisible: () => visible, refreshDiscovery: () => discovery.refresh() };
 }

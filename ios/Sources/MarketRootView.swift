@@ -136,7 +136,16 @@ struct MarketRootView: View {
                 Spacer()
                 VStack(spacing: 5) {
                     if hasProfile { desktopTab(.profile) }
-                    else if !store.demo { Button("Sign in") { store.requestProfileSetup() }.padding(12) }
+                    else if !store.demo {
+                        Button { store.requestProfileSetup() } label: {
+                            Label("Sign in", systemImage: "person.crop.circle.fill")
+                                .font(.system(size: 14, weight: .regular))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12).padding(.vertical, 11)
+                                .foregroundStyle(MarketTheme.muted)
+                                .contentShape(Rectangle())
+                        }.accessibilityIdentifier("desktopSignIn")
+                    }
                     desktopTab(.settings)
                 }
                 if store.demo { Text("Preview").font(.caption).foregroundStyle(MarketTheme.muted) }
@@ -360,9 +369,10 @@ struct BrowseView: View {
                             .font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
                         Spacer()
                         Button(showAllMatches ? "Show AI selected" : "Show all") {
+                            searchFocused = false
                             if showAllMatches && !store.aiSearchEnabled { aiSettings = true }
                             else { store.selectResultView(showAll: !showAllMatches) }
-                        }.accessibilityIdentifier("resultView")
+                        }.font(.subheadline).accessibilityIdentifier("resultView")
                     }
                     if homeFallback {
                         Text("Suggestions are unavailable right now, so all listings are shown.").font(.caption).foregroundStyle(MarketTheme.muted)
@@ -446,6 +456,7 @@ struct BrowseView: View {
                 }
                 if store.demo { Text("Sample listings · nothing here will be published").font(.system(size: 10)).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20) }
             }.padding(.horizontal, 23)
+                .background(Color.clear.contentShape(Rectangle()).onTapGesture { searchFocused = false })
         }.marketKeyboardDismissal()
             .onAppear { store.setBrowseVisible(true, owner: browseVisibilityID) }
             .onDisappear { store.setBrowseVisible(false, owner: browseVisibilityID) }
@@ -647,29 +658,50 @@ struct ProfileNameEntryView: View {
     private func close() { store.dismissProfileSetup(); dismiss() }
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 24) {
-                IrisMark().frame(width: 48, height: 48)
-                Text("What should we call you?").font(.system(size: 30, weight: .semibold))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Your name (optional)").font(.subheadline).foregroundStyle(MarketTheme.muted)
-                    TextField(NativeProfileNames.name(seed: store.snapshot.publicKey), text: $name)
-                    .textContentType(.nickname).submitLabel(.continue).textFieldStyle(.roundedBorder).focused($nameFocused)
-                    .accessibilityIdentifier("profileName").onSubmit { complete() }
+            ScrollView {
+                VStack(spacing: 22) {
+                    IrisMark().frame(width: 56, height: 56)
+                    Text("What should we call you?")
+                        .font(.system(size: 28, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Your name (optional)").font(.subheadline).foregroundStyle(MarketTheme.muted)
+                        TextField(NativeProfileNames.name(seed: store.snapshot.publicKey), text: $name)
+                            .textContentType(.nickname).submitLabel(.continue).textFieldStyle(.plain).focused($nameFocused)
+                            .padding(.horizontal, 16).padding(.vertical, 14)
+                            .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
+                            .accessibilityIdentifier("profileName").onSubmit { complete() }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Continue") { complete() }
+                        .buttonStyle(PrimaryButton(fullWidth: true))
+                        .disabled(store.busy || !store.ready)
+                        .accessibilityIdentifier("completeProfileName")
+                    HStack(spacing: 12) {
+                        Rectangle().fill(MarketTheme.line).frame(height: 1)
+                        Text("or").font(.footnote).foregroundStyle(MarketTheme.muted)
+                        Rectangle().fill(MarketTheme.line).frame(height: 1)
+                    }
+                    Button("Existing profile") { nameFocused = false; existingProfile = true }
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                    MarketInlineError()
                 }
-                Button("Continue") { complete() }.buttonStyle(PrimaryButton()).disabled(store.busy || !store.ready).accessibilityIdentifier("completeProfileName")
-                Button("Existing profile") { existingProfile = true }.frame(maxWidth: .infinity)
-                MarketInlineError()
-                Spacer(minLength: 0)
-            }.padding(28).padding(.top, 24).frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.paper)
-                .navigationTitle("Sign in").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() } } }
-                .sheet(isPresented: $existingProfile) { AccountSignInView().environmentObject(store) }
-                .onChange(of: store.snapshot.profileNameRequired) { required in if required != true { close() } }
-                .task {
-                    #if os(macOS)
-                    nameFocused = true
-                    #endif
-                }
+                .frame(maxWidth: 380)
+                .padding(.horizontal, 24).padding(.vertical, 36)
+                .frame(maxWidth: .infinity)
+            }
+            .background(MarketTheme.paper)
+            .marketKeyboardDismissal()
+            .navigationTitle("Sign in").marketInlineTitle()
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { nameFocused = false; close() } } }
+            .sheet(isPresented: $existingProfile) { AccountSignInView().environmentObject(store).marketSheetFrame() }
+            .onChange(of: store.snapshot.profileNameRequired) { required in if required != true { close() } }
+            .task {
+                #if os(macOS)
+                nameFocused = true
+                #endif
+            }
         }
     }
     private func complete() {

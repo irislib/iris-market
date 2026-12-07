@@ -29,6 +29,7 @@ struct InboxView: View {
     @State private var selected: InboxThread?
     @AppStorage("market.messageGrouping") private var grouping = "threads"
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     /// Threads matching the search by person name, thread title or message text.
     private var shownThreads: [InboxThread] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,7 +58,20 @@ struct InboxView: View {
                 EscrowInboxCards()
                 Picker("Group conversations", selection: $grouping) { Text("Threads").tag("threads"); Text("People").tag("people") }.pickerStyle(.segmented)
                 if !store.snapshot.conversations.isEmpty {
-                    HStack { Image(systemName: "magnifyingglass").foregroundStyle(MarketTheme.muted); TextField("Search people and messages", text: $search).textFieldStyle(.plain).accessibilityIdentifier("inboxSearch") }
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(MarketTheme.muted)
+                        TextField("Search people and messages", text: $search)
+                            .textFieldStyle(.plain)
+                            .submitLabel(.search)
+                            .focused($searchFocused)
+                            .onSubmit { searchFocused = false }
+                            .accessibilityIdentifier("inboxSearch")
+                        if !search.isEmpty {
+                            Button { search = ""; searchFocused = false } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(MarketTheme.muted)
+                            }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                        }
+                    }
                         .padding(12).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 }
                 if store.snapshot.conversations.isEmpty {
@@ -81,7 +95,7 @@ struct InboxView: View {
                     }
                 }
             }.padding(23)
-        }.foregroundStyle(MarketTheme.ink)
+        }.marketKeyboardDismissal().foregroundStyle(MarketTheme.ink)
             .marketPage(isPresented: $showInvitation) { InvitationView().marketSheetScope() }
             .marketPage(item: $selected) { thread in ConversationView(conversation: thread.conversation, context: thread.context, threadKey: thread.key).id(store.snapshot.publicKey + "|" + thread.id).marketSheetScope() }
             .onAppear { store.refreshInbox(); openPushConversation() }

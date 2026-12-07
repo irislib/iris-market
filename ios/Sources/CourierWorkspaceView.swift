@@ -7,6 +7,7 @@ struct CourierWorkspaceView: View {
     @AppStorage("market.transport.type") private var typeValue = NativeTransportType.parcel.rawValue
     @State private var area = ""
     @State private var appliedArea = ""
+    @FocusState private var areaFocused: Bool
     @State private var selected: MarketListing?
     @State private var order: TransportOrderSelection?
     @State private var serviceAreas: MarketServiceAreas?
@@ -44,8 +45,8 @@ struct CourierWorkspaceView: View {
                     } else {
                         Picker("Service type", selection: $typeValue) { ForEach(NativeTransportType.allCases) { Text($0.label).tag($0.rawValue) } }.pickerStyle(.segmented).accessibilityIdentifier("transportType")
                         HStack {
-                            TextField("City or area", text: $area).textFieldStyle(.plain).submitLabel(.search).onSubmit { appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            Button("Apply") { appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            TextField("City or area", text: $area).textFieldStyle(.plain).submitLabel(.search).focused($areaFocused).onSubmit { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            Button("Apply") { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
                         }.padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 15))
                         PlaceSearchButton(value: MarketDeliveryPlace(label: area, address: area)) { place in
                             area = place.label
@@ -70,7 +71,7 @@ struct CourierWorkspaceView: View {
                     }
                     if store.demo { Text("Preview stays offline. Sample jobs are not real work.").font(.footnote).foregroundStyle(MarketTheme.muted) }
                 }.padding(23)
-            }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Transport").marketInlineTitle()
+            }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Transport").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
                 .refreshable { store.command(["type": "refresh"]) }
                 .onAppear {

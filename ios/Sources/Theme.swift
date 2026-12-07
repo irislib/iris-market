@@ -44,9 +44,10 @@ enum MarketTheme {
 
 struct PrimaryButton: ButtonStyle {
     var dark = true
+    var fullWidth = false
     private var maximumWidth: CGFloat {
         #if os(macOS)
-        320
+        fullWidth ? .infinity : 320
         #else
         .infinity
         #endif

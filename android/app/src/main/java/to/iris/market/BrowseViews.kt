@@ -289,10 +289,10 @@ private fun BrowseViewModeControl(
         }
     }
     }
-    if(filtersSheet) ModalBottomSheet(onDismissRequest={filtersSheet=false}) {
+    if(filtersSheet) ModalBottomSheet(onDismissRequest={filtersSheet=false}, containerColor = Cream) {
         var homeEnabled by remember { mutableStateOf(ai?.optBoolean("curate_feed",true) ?: true) }
         var homePrompt by remember { mutableStateOf(ai?.optString("interests") ?: "") }
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp).testTag("listingFiltersSheet")) {
+        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp).testTag("listingFiltersSheet")) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("Filters",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f))
                 TextButton(onClick={model.saveHomeFilter(homeEnabled,homePrompt);filtersSheet=false}) { Text("Done") }

@@ -79,7 +79,7 @@ struct ProfileView: View {
             }.padding(23)
         }.marketPage(isPresented: $wallet) { WalletView().marketSheetScope() }
             .marketPage(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
-            .sheet(isPresented: $signIn) { if store.snapshot.profileNameRequired == true { ProfileNameEntryView() } else { AccountSignInView().marketSheetScope() } }
+            .sheet(isPresented: $signIn) { if store.snapshot.profileNameRequired == true { ProfileNameEntryView().marketSheetFrame() } else { AccountSignInView().marketSheetScope().marketSheetFrame() } }
             .marketPage(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             .marketPage(isPresented: $publicProfile) { AuthorProfileView(author: store.snapshot.publicKey).marketSheetScope() }
             .marketPage(isPresented: $connectionSettings) { ConnectionSettingsView(settings: store.snapshot.settings).marketSheetScope() }

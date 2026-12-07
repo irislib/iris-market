@@ -41,6 +41,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
@@ -397,6 +401,35 @@ private fun BrowseViewModeControl(
 
 @Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null) {
     val clipboard=LocalClipboardManager.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(listing.id, listing.mine) {
+        if (listing.mine) {
+            onDispose {}
+        } else {
+            model.recordListingView(listing.id)
+            var activeMs = 0L
+            var resumedAt = if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) SystemClock.elapsedRealtime() else 0L
+            val pause = {
+                if (resumedAt > 0L) {
+                    activeMs = (activeMs + (SystemClock.elapsedRealtime() - resumedAt).coerceAtLeast(0L)).coerceAtMost(45_000L)
+                    resumedAt = 0L
+                }
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> if (resumedAt == 0L) resumedAt = SystemClock.elapsedRealtime()
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> pause()
+                    else -> Unit
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                pause()
+                if (activeMs >= 4_000L) model.recordListingView(listing.id, activeMs)
+            }
+        }
+    }
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=30.dp)) {

@@ -35,6 +35,21 @@ struct ProfileView: View {
                 }
                 #endif
                 VStack(alignment: .leading, spacing: 14) {
+                    Label("Home suggestions", systemImage: "sparkles").font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Toggle("Personalize Home from your activity", isOn: Binding(get: { store.snapshot.settings.personalizeHome }, set: { value in var settings = store.snapshot.settings; settings.personalizeHome = value; store.saveSettings(settings, key: "", replaceKey: false) }))
+                        .accessibilityIdentifier("personalizeHomeToggle")
+                    let personalSummary = store.snapshot.personalHome ?? PersonalHomeSummary(stage: "insufficient-data", engaged: 0, purchases: 0, categories: 0, trainMs: 0, hasData: false)
+                    Text(personalSummary.statusText(enabled: store.snapshot.settings.personalizeHome))
+                        .font(.system(size: 12))
+                        .foregroundStyle(MarketTheme.muted)
+                        .accessibilityIdentifier("personalizeHomeStatus")
+                    if personalSummary.hasData {
+                        Button("Reset learned taste") { store.resetPersonalization() }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("resetLearnedTaste")
+                    }
+                }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23)).disabled(store.busy)
+                VStack(alignment: .leading, spacing: 14) {
                     Text("Message receipts").font(.system(size: 14, weight: .semibold))
                     Toggle("Send delivery receipts", isOn: Binding(get: { store.snapshot.settings.sendDeliveryReceipts }, set: { value in var settings = store.snapshot.settings; settings.sendDeliveryReceipts = value; store.saveSettings(settings, key: "", replaceKey: false) }))
                     Toggle("Send read receipts", isOn: Binding(get: { store.snapshot.settings.sendReadReceipts }, set: { value in var settings = store.snapshot.settings; settings.sendReadReceipts = value; store.saveSettings(settings, key: "", replaceKey: false) }))

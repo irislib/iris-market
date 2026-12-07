@@ -6,6 +6,9 @@ interface IdTags {
   'has-photos': 'input';
   'home-feed-enabled': 'input';
   'home-feed-prompt': 'textarea';
+  'home-personal-enabled': 'input';
+  'home-personal-status': 'p';
+  'home-personal-reset': 'button';
   'hidden-count': 'p';
   'restore-hidden': 'button';
   'account-backup': 'button';

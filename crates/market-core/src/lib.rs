@@ -4,6 +4,7 @@ pub mod collections;
 pub mod conversation_context;
 pub mod escrow;
 pub mod geo;
+pub mod home_linear;
 pub mod identity;
 pub mod image_proxy;
 pub mod listing;
@@ -95,8 +96,32 @@ pub(crate) struct State {
     search_plan_locked: bool,
     search_discovery: search_discovery::Discovery,
     profile_listings: Option<profile_listings::Feed>,
+    home_linear: home_linear::HomeLinearTracker,
 }
 impl State {
+    fn home_linear_scope(&self) -> String {
+        if self.demo {
+            "preview".into()
+        } else {
+            self.owner.to_hex()
+        }
+    }
+    fn persist_home_linear(&self) {
+        let scope = self.home_linear_scope();
+        let json = self.home_linear.to_json();
+        let _ = self.store.save_home_linear_json(&scope, json.as_deref());
+    }
+    fn record_home_signal(
+        &mut self,
+        listing: &Listing,
+        kind: home_linear::MarketSignalKind,
+        dwell_ms: Option<u64>,
+        now: u64,
+    ) {
+        if self.settings.personalize_home && self.home_linear.record(listing, kind, dwell_ms, now) {
+            self.persist_home_linear();
+        }
+    }
     fn can_discover_search(&self) -> bool {
         // Preview has no network worker; an empty relay list is local-only.
         !self.demo && !self.query.trim().is_empty() && !self.settings.relays.is_empty()
@@ -242,24 +267,37 @@ impl State {
                         .any(|text| literal_search::matches_single_term_search(text, &self.query))
                 });
         }
+        let mut orders = self
+            .messaging
+            .as_ref()
+            .map(messaging::Messaging::orders)
+            .unwrap_or_default();
         if self.sort == "suggested" {
-            ranking::rank(
-                &mut listings,
-                &self.profiles,
-                &self.query,
-                now,
-                self.ai_search || self.home_curation(),
-            );
+            let use_ai = self.ai_search || self.home_curation();
+            if self.settings.personalize_home && self.query.trim().is_empty() {
+                let mut changed =
+                    !self.demo && self.home_linear.ingest_orders(&orders, &listings, now);
+                let (scores, trained) = self.home_linear.scores_for(&listings, &self.profiles, now);
+                changed |= trained;
+                ranking::rank_with_personal(
+                    &mut listings,
+                    &self.profiles,
+                    &self.query,
+                    now,
+                    use_ai,
+                    (!scores.is_empty()).then_some(scores),
+                );
+                if changed {
+                    self.persist_home_linear();
+                }
+            } else {
+                ranking::rank(&mut listings, &self.profiles, &self.query, now, use_ai);
+            }
         }
         let raw_conversations = self
             .messaging
             .as_ref()
             .map(messaging::Messaging::conversations)
-            .unwrap_or_default();
-        let mut orders = self
-            .messaging
-            .as_ref()
-            .map(messaging::Messaging::orders)
             .unwrap_or_default();
         let mut people = std::collections::BTreeMap::new();
         let mut add_person = |key: &str| {
@@ -523,6 +561,7 @@ impl State {
                 profile,
                 profile_listings,
                 graph_context_loaded: self.profiles.context_loaded,
+                personal_home: Some(self.home_linear.summary()),
             },
             valid_until,
         ))
@@ -765,6 +804,17 @@ impl Market {
         if let Some(event) = local_profile {
             let _ = profiles.ingest_public(event);
         }
+        let home_linear_scope = if demo {
+            "preview".to_owned()
+        } else {
+            owner.to_hex()
+        };
+        let home_linear_stored = store.home_linear_json(&home_linear_scope).ok().flatten();
+        let home_linear = home_linear::HomeLinearTracker::load(
+            &owner.to_hex(),
+            home_linear_stored.as_deref(),
+            listing::now(),
+        );
         let mut state = State {
             show_all_results: store.show_all_results()?,
             network_only: true,
@@ -814,6 +864,7 @@ impl Market {
             search_plan_locked: false,
             search_discovery: search_discovery::Discovery::default(),
             profile_listings: None,
+            home_linear,
         };
         if demo {
             seed_preview(&mut state)?;
@@ -1164,6 +1215,13 @@ impl Market {
                     }
                 }
                 s.network_only = network_only;
+                s.home_linear.set_defer_rerank(false);
+                if !query.trim().is_empty()
+                    && s.settings.personalize_home
+                    && s.home_linear.record_search(&query, listing::now())
+                {
+                    s.persist_home_linear();
+                }
                 s.query = query;
                 s.side = side;
                 s.ai_search = ai_search;
@@ -1209,10 +1267,59 @@ impl Market {
                 if !["suggested", "newest"].contains(&sort.as_str()) {
                     bail!("Choose Suggested or Newest");
                 }
+                s.home_linear.set_defer_rerank(false);
                 s.sort = sort;
             }
-            Command::Save { id } => s.store.toggle_saved(&id)?,
-            Command::AddToBasket { id } => s.store.add_to_basket(&id, listing::now())?,
+            Command::Save { id } => {
+                s.store.toggle_saved(&id)?;
+                let now = listing::now();
+                // Keep the visible Browse order stable while toggling hearts;
+                // the learned save applies on the next filter, detail view, or reload.
+                s.home_linear.set_defer_rerank(true);
+                if s.store.is_saved(&id)? {
+                    if let Ok(event) = s.store.event(&id)
+                        && let Ok(parsed) = listing::parse(&event, now)
+                    {
+                        s.record_home_signal(
+                            &parsed,
+                            home_linear::MarketSignalKind::Save,
+                            None,
+                            now,
+                        );
+                    }
+                } else if s.home_linear.unsave(&id, now) {
+                    s.persist_home_linear();
+                }
+            }
+            Command::RecordListingView { id, dwell_ms } => {
+                let now = listing::now();
+                s.home_linear.set_defer_rerank(false);
+                if let Ok(event) = s.store.event(&id)
+                    && let Ok(parsed) = listing::parse(&event, now)
+                {
+                    s.record_home_signal(
+                        &parsed,
+                        home_linear::MarketSignalKind::Open,
+                        dwell_ms,
+                        now,
+                    );
+                }
+            }
+            Command::ResetPersonalization => {
+                s.home_linear.reset(listing::now());
+                s.persist_home_linear();
+                s.status = "Learned taste reset".into();
+            }
+            Command::AddToBasket { id } => {
+                let now = listing::now();
+                s.store.add_to_basket(&id, now)?;
+                s.home_linear.set_defer_rerank(false);
+                if let Ok(event) = s.store.event(&id)
+                    && let Ok(parsed) = listing::parse(&event, now)
+                {
+                    s.record_home_signal(&parsed, home_linear::MarketSignalKind::Basket, None, now);
+                }
+            }
             Command::SetBasketQuantity { id, quantity } => {
                 s.store.set_basket_quantity(&id, quantity)?
             }
@@ -1240,6 +1347,9 @@ impl Market {
                     .request_basket_with_fulfillment(&lines, &note, fulfillment)
                     .map_err(anyhow::Error::msg)?;
                 s.store.clear_basket_seller(&seller)?;
+                for (listing, _) in &lines {
+                    s.record_home_signal(listing, home_linear::MarketSignalKind::Order, None, now);
+                }
                 self.notify.notify_waiters();
             }
             Command::UpdateProfile { name } => {
@@ -1443,6 +1553,9 @@ impl Market {
                         .map_err(anyhow::Error::msg)?;
                 }
                 let changed_relays = s.settings.relays != settings.relays;
+                if s.settings.personalize_home != settings.personalize_home {
+                    s.home_linear.set_defer_rerank(false);
+                }
                 if s.settings.ai != settings.ai {
                     s.store.clear_relevance()?;
                 }
@@ -1742,6 +1855,12 @@ impl Market {
                 messaging
                     .finish_basket_checkout(store)
                     .map_err(anyhow::Error::msg)?;
+                s.record_home_signal(
+                    &listing,
+                    home_linear::MarketSignalKind::Order,
+                    None,
+                    listing::now(),
+                );
                 self.notify.notify_waiters();
             }
             Command::RequestDelivery {
@@ -2036,23 +2155,32 @@ impl Market {
         if s.demo {
             bail!("Leave Preview to contact someone");
         }
+        let mut enquired_listing = None;
         if let Some(listing_id) = listing_id {
             let event = s.store.event(listing_id)?;
+            let parsed = listing::parse(&event, listing::now())?;
             anyhow::ensure!(
-                listing::parse(&event, listing::now())?
-                    .external_order
-                    .is_none(),
+                parsed.external_order.is_none(),
                 "The coordinator is not the buyer or seller"
             );
             if event.pubkey != author {
                 bail!("Listing author does not match");
             }
+            enquired_listing = Some(parsed);
         }
         s.messaging
             .as_mut()
             .context("Private messaging unavailable")?
             .open_contact(&author.to_hex())
             .map_err(anyhow::Error::msg)?;
+        if let Some(parsed) = enquired_listing {
+            s.record_home_signal(
+                &parsed,
+                home_linear::MarketSignalKind::Enquiry,
+                None,
+                listing::now(),
+            );
+        }
         // The existing anonymous private pump discovers signed owner/device
         // evidence. Opening a local conversation never waits for relay replies.
         s.error = None;

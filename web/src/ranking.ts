@@ -6,7 +6,8 @@ export interface RankableListing {
 export interface RankingRelation {distance?:number|null;knownFollowerCount?:number}
 export interface RankingOptions<T extends RankableListing> {
   relationFor?:(pubkey:string)=>RankingRelation|null;query?:string;now?:number;
-  sort?:'suggested'|'social'|'newest';aiScoreFor?:(listing:T)=>number|null|undefined;location?:readonly [number,number]|null;
+  sort?:'suggested'|'social'|'newest';aiScoreFor?:(listing:T)=>number|null|undefined;
+  personalScoreFor?:(listing:T)=>number|null|undefined;location?:readonly [number,number]|null;
 }
 const DAY=86400
 const text=(value:unknown,max=2000)=>String(value??'').slice(0,max).normalize('NFKC').trim().toLowerCase()
@@ -86,7 +87,7 @@ const byBase=<T>(a:Scored<T>,b:Scored<T>)=>b.score-a.score||b.time-a.time||compa
 const byQueue=<T>(a:AuthorQueue<T>,b:AuthorQueue<T>)=>b.score-a.score||byBase(a.items[a.index],b.items[b.index])
 
 /** Public signals only. Graph proximity is evidence, not identity verification. */
-export function rankListings<T extends RankableListing>(listings:T[],{relationFor=()=>null,query='',now=Date.now()/1000,sort='suggested',aiScoreFor=()=>undefined,location}:RankingOptions<T>={}):T[]{
+export function rankListings<T extends RankableListing>(listings:T[],{relationFor=()=>null,query='',now=Date.now()/1000,sort='suggested',aiScoreFor=()=>undefined,personalScoreFor,location}:RankingOptions<T>={}):T[]{
   if(sort==='newest')return [...listings].sort((a,b)=>finite(b.createdAt)-finite(a.createdAt)||compare(a.id,b.id))
   const terms=[...new Set(words(query,500).filter(term=>!stopWords.has(term)))].slice(0,16)
   const textScore = lexicalScorer(terms)
@@ -102,7 +103,9 @@ export function rankListings<T extends RankableListing>(listings:T[],{relationFo
     const literal=textScore(listing)
     let ai:number|null|undefined;try{ai=aiScoreFor(listing)}catch{/* Inference failures must leave ordinary ranking usable. */}
     const relevance=typeof ai==='number'&&Number.isFinite(ai)&&ai>=0&&ai<=1?(terms.length?.85*ai+.15*literal:ai):literal
-    const score=(sort==='social'?8*relevance+16*graph:home?homeFeed.ranking.relevanceWeight*relevance+homeFeed.ranking.graphWeight*graph:32*relevance+graph)+freshness+nearby(listing,location)
+    let personal=0
+    if(home&&personalScoreFor){try{const p=personalScoreFor(listing);if(typeof p==='number'&&Number.isFinite(p)&&p>0)personal=Math.min(1,p)}catch{/* Personalization failures must leave ordinary ranking usable. */}}
+    const score=(sort==='social'?8*relevance+16*graph:home?homeFeed.ranking.relevanceWeight*relevance+homeFeed.ranking.graphWeight*graph+homeFeed.ranking.personalWeight*personal:32*relevance+graph)+freshness+nearby(listing,location)
     rows.push({listing,score,time,id:listing.id})
   }
   if(home){

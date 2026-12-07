@@ -135,6 +135,38 @@ data class Message(val id: String, val text: String, val mine: Boolean, val orde
 }
 data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
 data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
+data class PersonalHomeSummary(
+    val stage: String = "insufficient-data",
+    val engaged: Int = 0,
+    val purchases: Int = 0,
+    val categories: Int = 0,
+    val trainMs: Double = 0.0,
+    val hasData: Boolean = false,
+) {
+    fun statusText(enabled: Boolean): String {
+        if (!enabled) return "Off. Home uses public social connections, freshness and location."
+        if (!hasData) return "Learns locally from listings you open, save or order. Never leaves this device."
+        val noun = if (engaged == 1) "listing" else "listings"
+        return when (stage) {
+            "personalized" -> {
+                val cats = if (categories == 1) "category" else "categories"
+                "Personalized locally from $engaged $noun across $categories $cats."
+            }
+            "prior" -> "Using local taste from $engaged $noun; adapts weights further as you browse or order."
+            else -> "Recorded $engaged local $noun so far; activates after 2 opens or 1 save/order."
+        }
+    }
+    companion object {
+        fun parse(o: JSONObject) = PersonalHomeSummary(
+            stage = o.optString("stage", "insufficient-data"),
+            engaged = o.optInt("engaged", 0),
+            purchases = o.optInt("purchases", 0),
+            categories = o.optInt("categories", 0),
+            trainMs = o.optDouble("train_ms", 0.0).let { if (it.isFinite()) it else 0.0 },
+            hasData = o.optBoolean("has_data", false),
+        )
+    }
+}
 data class MarketSnapshot(
     val chatRetention:LocalChatRetention=LocalChatRetention(),
     val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val demo: Boolean = false, val status: String = "Opening your market…",
@@ -144,6 +176,7 @@ data class MarketSnapshot(
     val invite: String? = null, val inviteQr: List<List<Boolean>>? = null, val aiSearch: Boolean = false, val sort: String = "suggested",
     val orders: List<MarketOrder> = emptyList(), val liveLocationSupported: Boolean = false,
     val people: Map<String, PublicPerson> = emptyMap(), val profile: PublicProfile? = null, val graphContextLoaded: Boolean = false,
+    val personalHome: PersonalHomeSummary? = null,
     val privateMatching: String? = null,
     val profileListings: ProfileListings? = null,
     val localCuration: LocalCurationBatch? = null,
@@ -185,6 +218,7 @@ data class MarketSnapshot(
                 orders = o.optJSONArray("orders")?.let { a -> (0 until a.length()).map { MarketOrder.parse(a.getJSONObject(it)) } } ?: emptyList(),
                 people = o.optJSONObject("people")?.let { people -> people.keys().asSequence().associateWith { PublicPerson.parse(people.getJSONObject(it)) } } ?: emptyMap(),
                 profile = o.optJSONObject("profile")?.let(PublicProfile::parse), graphContextLoaded = o.optBoolean("graph_context_loaded"),
+                personalHome = o.optJSONObject("personal_home")?.let(PersonalHomeSummary::parse),
                 profileListings = o.optJSONObject("profile_listings")?.let(ProfileListings::parse),
                 searchDiscovery = o.optJSONObject("search_discovery")?.let { SearchDiscoveryStatus(it.optBoolean("loading"),it.optBoolean("has_more")) },
                 networkOnly = o.optBoolean("network_only", true),
@@ -735,7 +769,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") != "save"
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view")
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }
             try {
@@ -1065,6 +1099,15 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     fun markMessagesRead(messageIDs:List<String>,onComplete:(Boolean)->Unit) = submit(JSONObject().put("type","mark_messages_read").put("message_ids",JSONArray(messageIDs.take(256))),{onComplete(true)},{onComplete(false)})
+    fun recordListingView(listingId: String, dwellMs: Long? = null) {
+        if (listingId.isBlank()) return
+        val enabled = runCatching { JSONObject(state.value.settings).optBoolean("personalize_home", true) }.getOrDefault(true)
+        if (!enabled) return
+        val payload = JSONObject().put("type", "record_listing_view").put("id", listingId)
+        if (dwellMs != null && dwellMs >= 4_000L) payload.put("dwell_ms", dwellMs.coerceAtMost(45_000L))
+        submit(payload, null, null)
+    }
+    fun resetPersonalization() = command(JSONObject().put("type", "reset_personalization"))
     fun setActivePushContext(peerID:String?,threadID:String?) {activePushPeerID=peerID;activePushThreadID=threadID}
     fun openConversation(peer: String, onOpen: () -> Unit) {
         command(JSONObject().put("type", "contact").put("author", peer)) {

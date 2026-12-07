@@ -6,6 +6,7 @@ mod currency_initialization;
 mod escrow;
 mod friend_posts;
 mod guest_network;
+mod home_linear;
 mod identity;
 mod internet;
 mod listing_tags;

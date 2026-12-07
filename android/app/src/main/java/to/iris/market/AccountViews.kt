@@ -326,6 +326,27 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         TranslationSettings()
         NativePushToggle(model,state)
         val receiptSettings=remember(state.settings){JSONObject(state.settings)}
+        val personalizeHome = receiptSettings.optBoolean("personalize_home", true)
+        val personalSummary = state.personalHome ?: PersonalHomeSummary()
+        Text("Home suggestions", style = MaterialTheme.typography.titleMedium)
+        Row(
+            modifier = Modifier.fillMaxWidth().toggleable(value = personalizeHome, enabled = !busy, role = Role.Switch) { value ->
+                model.command(JSONObject().put("type", "set_settings").put("settings", JSONObject(state.settings).put("personalize_home", value)))
+            }.padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Personalize Home from your activity")
+                Text(personalSummary.statusText(personalizeHome), color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = personalizeHome, onCheckedChange = null)
+        }
+        if (personalSummary.hasData) {
+            OutlinedButton(enabled = !busy, onClick = { model.resetPersonalization() }) {
+                Text("Reset learned taste")
+            }
+        }
         Text("Message receipts",style=MaterialTheme.typography.titleMedium)
         listOf("send_delivery_receipts" to "Send delivery receipts","send_read_receipts" to "Send read receipts").forEach {(key,label)->
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {Text(label,Modifier.weight(1f));Switch(checked=receiptSettings.optBoolean(key,true),enabled=!busy&&!state.demo,onCheckedChange={value->model.command(JSONObject().put("type","set_settings").put("settings",JSONObject(state.settings).put(key,value)))})}

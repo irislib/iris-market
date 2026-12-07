@@ -1,6 +1,6 @@
 //! Marketplace relevance uses the same lexical/AI weights as web/src/ranking.ts.
 use crate::{literal_search::normalize, model::Listing, profiles::Profiles};
-use std::collections::{BTreeMap, BinaryHeap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 
 struct Head {
     score: f64,
@@ -110,6 +110,17 @@ fn relevance(listing: &Listing, terms: &[String], query: &str, use_ai: bool) -> 
 }
 
 pub fn rank(listings: &mut Vec<Listing>, profiles: &Profiles, query: &str, now: u64, use_ai: bool) {
+    rank_with_personal(listings, profiles, query, now, use_ai, None);
+}
+
+pub fn rank_with_personal(
+    listings: &mut Vec<Listing>,
+    profiles: &Profiles,
+    query: &str,
+    now: u64,
+    use_ai: bool,
+    personal_scores: Option<&HashMap<String, f64>>,
+) {
     let home = query.trim().is_empty();
     let weights = &crate::model::home_defaults().ranking;
     let terms = query_terms(query);
@@ -137,8 +148,18 @@ pub fn rank(listings: &mut Vec<Listing>, profiles: &Profiles, query: &str, now: 
                 * 0.5_f64.powf(now.saturating_sub(listing.created_at) as f64 / (14.0 * 86400.0));
             let relevance = relevance(&listing, &terms, query, use_ai);
             let graph = trust + known;
+            let personal = if home {
+                personal_scores
+                    .and_then(|scores| scores.get(&listing.id).copied())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map_or(0.0, |v| v.min(1.0))
+            } else {
+                0.0
+            };
             let priority = if home {
-                weights.graph_weight * graph + weights.relevance_weight * relevance
+                weights.graph_weight * graph
+                    + weights.relevance_weight * relevance
+                    + weights.personal_weight * personal
             } else {
                 graph + 32.0 * relevance
             };

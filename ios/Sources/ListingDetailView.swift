@@ -3,6 +3,7 @@ import SwiftUI
 struct ListingDetailView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let listing: MarketListing
     var onContact: (() -> Void)? = nil
     var onOrder: (() -> Void)? = nil
@@ -11,6 +12,9 @@ struct ListingDetailView: View {
     var onDesktopBack: (() -> Void)? = nil
     #endif
     @State private var expiryClockStart = Date()
+    @State private var readListingID = ""
+    @State private var readResumedAt: Date? = nil
+    @State private var readAccumulatedMs: Double = 0
     @State private var invitation = false
     @State private var showEscrow = false
     @State private var authorProfile = false
@@ -39,6 +43,29 @@ struct ListingDetailView: View {
         return parsed
     }
     private var quoteAvailable: Bool { listing.externalOrder == nil || latest != nil }
+    private func pauseReadTimer() {
+        guard let started = readResumedAt else { return }
+        readAccumulatedMs = min(45_000, readAccumulatedMs + max(0, Date().timeIntervalSince(started) * 1_000))
+        readResumedAt = nil
+    }
+    private func beginRead(for id: String) {
+        finishRead()
+        guard !id.isEmpty, !current.mine else { return }
+        readListingID = id
+        readAccumulatedMs = 0
+        readResumedAt = scenePhase == .active ? Date() : nil
+        store.recordListingView(id)
+    }
+    private func finishRead() {
+        pauseReadTimer()
+        let id = readListingID
+        let dwell = UInt64(readAccumulatedMs.rounded())
+        readListingID = ""
+        readAccumulatedMs = 0
+        if !id.isEmpty && dwell >= 4_000 {
+            store.recordListingView(id, dwellMs: dwell)
+        }
+    }
     private func closeListing() {
         #if os(macOS)
         if let onDesktopBack { onDesktopBack(); return }
@@ -133,6 +160,16 @@ struct ListingDetailView: View {
                 .navigationBarBackButtonHidden(true)
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
+                .onAppear { beginRead(for: current.id) }
+                .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(for: nextID) } }
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active {
+                        if !readListingID.isEmpty && readResumedAt == nil { readResumedAt = Date() }
+                    } else {
+                        pauseReadTimer()
+                    }
+                }
+                .onDisappear { finishRead() }
                 .task(id: current.expiresAt) {
                     guard current.externalOrder != nil, let deadline = current.expiresAt else { return }
                     let delay = Double(deadline) - Date().timeIntervalSince1970

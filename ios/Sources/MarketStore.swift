@@ -354,11 +354,12 @@ final class MarketStore: ObservableObject {
         if NativeProfileSetupGate.requiresSetup(command: value["type"] as? String ?? "", nameRequired: snapshot.profileNameRequired == true, demo: demo) {
             requestProfileSetup(); completion?(false); return
         }
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate"].contains(value["type"] as? String ?? "")
+        let cmdType = value["type"] as? String ?? ""
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = value["type"] as? String != "save"
+            let showsBusy = !["save", "record_listing_view"].contains(cmdType)
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -548,6 +549,15 @@ final class MarketStore: ObservableObject {
     }
     func archiveOrder(_ order: MarketOrder, completion: ((Bool) -> Void)? = nil) {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)
+    }
+    func recordListingView(_ listingID: String, dwellMs: UInt64? = nil) {
+        guard snapshot.settings.personalizeHome, !listingID.isEmpty else { return }
+        var payload: [String: Any] = ["type": "record_listing_view", "id": listingID]
+        if let dwellMs, dwellMs >= 4_000 { payload["dwell_ms"] = min(45_000, dwellMs) }
+        command(payload)
+    }
+    func resetPersonalization() {
+        command(["type": "reset_personalization"])
     }
     @discardableResult
     func saveSettings(_ settings: MarketSettings, key: String, replaceKey: Bool = true, expectedAIIntent: Int? = nil, completion: ((Bool) -> Void)? = nil) -> Int? {

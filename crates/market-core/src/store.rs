@@ -759,6 +759,38 @@ impl Store {
         }
         Ok(())
     }
+    pub fn is_saved(&self, coordinate: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM saved WHERE coordinate=?1)",
+            [coordinate],
+            |r| r.get(0),
+        )?)
+    }
+    pub(crate) fn home_linear_json(&self, scope: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM preferences WHERE key=?1 AND length(value)<=65536",
+                [format!("home_linear:{scope}")],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    pub(crate) fn save_home_linear_json(&self, scope: &str, json: Option<&str>) -> Result<()> {
+        let key = format!("home_linear:{scope}");
+        if let Some(value) = json
+            && value.len() <= 65536
+        {
+            self.db.execute(
+                "INSERT OR REPLACE INTO preferences VALUES (?1,?2)",
+                params![key, value],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM preferences WHERE key=?1", [key])?;
+        }
+        Ok(())
+    }
     pub fn initial_authorization(&self) -> Result<Option<Event>> {
         let raw: Option<String> = self
             .db

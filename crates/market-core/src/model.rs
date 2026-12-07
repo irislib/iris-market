@@ -186,6 +186,36 @@ pub(crate) struct HomeRanking {
     pub repeat_title_penalty: f64,
     pub author_repeat_decay: f64,
     pub author_repeat_steps: usize,
+    pub personal_weight: f64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HomePersonalSignalMap {
+    pub order: f64,
+    pub basket: f64,
+    pub enquiry: f64,
+    pub save: f64,
+    pub open: f64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HomePersonalDefaults {
+    pub version: u32,
+    pub intercept: f64,
+    pub weights: Vec<f64>,
+    pub means: Vec<f64>,
+    pub stds: Vec<f64>,
+    pub min_signals_for_prior: usize,
+    pub min_weight_for_prior: f64,
+    pub min_train_positives: usize,
+    pub min_train_negatives: usize,
+    pub ridge_lambda: f64,
+    pub half_life_days: f64,
+    pub keyword_half_life_days: f64,
+    pub search_half_life_days: f64,
+    pub revisit_discount: f64,
+    pub signal_weights: HomePersonalSignalMap,
+    pub signal_targets: HomePersonalSignalMap,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +223,7 @@ pub(crate) struct HomeDefaults {
     prompt: String,
     previous_prompt: String,
     pub ranking: HomeRanking,
+    pub personal: HomePersonalDefaults,
 }
 pub(crate) fn home_defaults() -> &'static HomeDefaults {
     static DEFAULTS: std::sync::LazyLock<HomeDefaults> = std::sync::LazyLock::new(|| {
@@ -258,12 +289,17 @@ pub struct Settings {
     pub send_delivery_receipts: bool,
     #[serde(default = "receipts_enabled")]
     pub send_read_receipts: bool,
+    #[serde(default = "personalize_home_default")]
+    pub personalize_home: bool,
     pub escrow_ui: bool,
 }
 fn currency_already_initialized() -> bool {
     true
 }
 fn receipts_enabled() -> bool {
+    true
+}
+fn personalize_home_default() -> bool {
     true
 }
 impl Default for Settings {
@@ -283,6 +319,7 @@ impl Default for Settings {
             currency_initialized: false,
             send_delivery_receipts: true,
             send_read_receipts: true,
+            personalize_home: true,
             escrow_ui: false,
         }
     }
@@ -314,6 +351,16 @@ pub struct Conversation {
     pub id: String,
     pub name: String,
     pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonalHomeSummary {
+    pub stage: String,
+    pub engaged: usize,
+    pub purchases: usize,
+    pub categories: usize,
+    pub train_ms: f64,
+    pub has_data: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -369,6 +416,8 @@ pub struct Snapshot {
     pub profile: Option<crate::profiles::Profile>,
     pub profile_listings: Option<crate::profile_listings::Page>,
     pub graph_context_loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_home: Option<PersonalHomeSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -409,6 +458,12 @@ pub enum Command {
     Save {
         id: String,
     },
+    RecordListingView {
+        id: String,
+        #[serde(default)]
+        dwell_ms: Option<u64>,
+    },
+    ResetPersonalization,
     AddToBasket {
         id: String,
     },

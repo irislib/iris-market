@@ -22,6 +22,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,7 +164,21 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             },modifier=Modifier.fillMaxWidth()) { Text("Join chat") }
             Spacer(Modifier.height(6.dp))
         }
-        if(state.conversations.isNotEmpty()) MarketField(search,{search=it},"Search people and messages")
+        if(state.conversations.isNotEmpty()) {
+            val focusManager = LocalFocusManager.current
+            val keyboardController = LocalSoftwareKeyboardController.current
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Search people and messages") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboardController?.hide() }),
+                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line, focusedBorderColor = Forest, unfocusedContainerColor = White, focusedContainerColor = White),
+            )
+        }
         LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(bottom=30.dp)) {
             if(state.escrowInvites.isNotEmpty())item { EscrowCardsView(state,model) }
             if(state.conversations.isEmpty())item { EmptyView("No conversations","Open a listing to send a private enquiry, or connect with an invitation.",Icons.Filled.Forum) }
@@ -260,9 +280,12 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ProfileView(state:MarketSnapshot,busy:Boolean,settings:()->Unit,switchMode:()->Unit,model:MarketModel,appearance:Appearance,changeAppearance:(Appearance)->Unit,openProfile:()->Unit,openTransport:()->Unit = {},openWallet:()->Unit = {}) {
     var signIn by remember {mutableStateOf(false)}
-    if(signIn) { if(state.profileNameRequired) ProfileSetupView(model,busy){signIn=false} else AccountSignInView(model,busy){signIn=false};return }
+    val context = LocalContext.current
+    var mapCacheMiB by remember(context) { mutableIntStateOf(MapStoragePreferences.cacheMiB(context)) }
+    var mapCleared by remember { mutableStateOf(false) }
     val ai=remember(state.settings){JSONObject(state.settings).optJSONObject("ai")?:JSONObject()}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=35.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(7.dp))
@@ -325,9 +348,34 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             Icon(Icons.Filled.Settings,null,tint=Forest);Spacer(Modifier.width(12.dp));Text("Settings",Modifier.weight(1f));Icon(Icons.Filled.ChevronRight,null,tint=Muted)
         }
         HorizontalDivider(color=Line)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Map storage", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                MapStoragePreferences.cacheOptions.forEach { limit ->
+                    FilterChip(
+                        selected = mapCacheMiB == limit,
+                        onClick = { mapCacheMiB = limit; mapCleared = false; MapStoragePreferences.setCacheMiB(context, limit) },
+                        label = { Text("$limit MB") },
+                        shape = CircleShape,
+                    )
+                }
+            }
+            OutlinedButton(onClick = { MapStoragePreferences.clearDownloadedMaps(); mapCleared = true }) {
+                Text("Clear downloaded maps")
+            }
+            Text(
+                if (mapCleared) "Downloaded maps cleared." else "Map files download on demand. Markers show approximate locations shared by authors.",
+                color = Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        HorizontalDivider(color=Line)
         AppUpdatesView(model.updates, state.demo)
         HorizontalDivider(color=Line)
         OutlinedButton(onClick=switchMode,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(15.dp)) { Text(if(state.demo) "Open live market" else "Open Preview") }
+    }
+    if (signIn) ModalBottomSheet(onDismissRequest = { signIn = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        if (state.profileNameRequired) ProfileSetupView(model, busy) { signIn = false } else AccountSignInView(model, busy) { signIn = false }
     }
 }
 

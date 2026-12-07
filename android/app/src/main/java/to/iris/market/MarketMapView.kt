@@ -1,15 +1,18 @@
 package to.iris.market
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.http.SslError
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebSettings
@@ -26,6 +29,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal object MapStoragePreferences {
+    val cacheOptions = listOf(64, 128, 256, 512)
+    private const val PREFS = "market-map"
+    private const val KEY_CACHE = "cache_mib"
+
+    fun cacheMiB(context: Context): Int {
+        val value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_CACHE, 512)
+        return if (value in cacheOptions) value else 512
+    }
+
+    fun setCacheMiB(context: Context, value: Int) {
+        if (value !in cacheOptions) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_CACHE, value).apply()
+    }
+
+    fun clearDownloadedMaps() {
+        runCatching { WebStorage.getInstance().deleteOrigin("https://market.iris.to") }
+    }
+}
+
+internal fun Listing.hasMapLocation(): Boolean =
+    coordinates?.let { it.size == 2 && it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 } == true ||
+        !serviceAreas.isNullOrBlank()
 
 private open class MapPageClient(private val failed: MutableState<Boolean>) : WebViewClient() {
     override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) {
@@ -80,11 +107,14 @@ private class MapBridge {
         web?.post { if(trustedMap(web?.url)) runCatching { JSONArray(data) }.getOrNull()?.takeIf { it.length()<=256 }?.let(onArea) }
     }
     var dark=false
+    var cacheMiB=512
+    var fitKey=""
     var loaded=false
     private var lastPayload=""
+    private var lastFitKey: String?=null
     @JavascriptInterface fun ready() { web?.post { if(trustedMap(web?.url)) {loaded=true;lastPayload="";send()} } }
     @JavascriptInterface fun select(id: String) { if(id.length>230) return; web?.post { if(trustedMap(web?.url)) listings.firstOrNull{it.id==id}?.let(onSelect) } }
-    fun navigated() {loaded=false;lastPayload=""}
+    fun navigated() {loaded=false;lastPayload="";lastFitKey=null}
     fun send() {
         val view=web ?: return
         if(!loaded || !trustedMap(view.url)) return
@@ -108,15 +138,19 @@ private class MapBridge {
             if (listing.price.isNotBlank()) row.put("priceLabel", listing.displayPrice.take(160))
             array.put(row)
         }
-        val script="window.marketMap?.setListings($array);window.marketMap?.setDark($dark);"
-        if(script==lastPayload) return
+        val shouldFit = lastFitKey != fitKey
+        val options = if (shouldFit) ",{fit:true}" else ""
+        val script="document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings($array$options);window.marketMap?.setDark($dark);window.marketMap?.setCacheMiB?.($cacheMiB);"
+        if(!shouldFit && script==lastPayload) return
+        lastFitKey = fitKey
         lastPayload=script;view.evaluateJavascript(script,null)
     }
 }
-@SuppressLint("SetJavaScriptEnabled")
-@Composable fun MarketMapView(listings: List<Listing>, onSelect:(Listing)->Unit, modifier: Modifier=Modifier, onArea:(JSONArray)->Unit={}) {
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable fun MarketMapView(listings: List<Listing>, onSelect:(Listing)->Unit, modifier: Modifier=Modifier, fitKey: String="", onArea:(JSONArray)->Unit={}) {
     val context=LocalContext.current
     val dark=MaterialTheme.colorScheme.background.luminance()<.5f
+    val cacheMiB=remember(context) { MapStoragePreferences.cacheMiB(context) }
     val bridge=remember { MapBridge() }
     val failed=remember { mutableStateOf(false) }
     val callback by rememberUpdatedState(onSelect)
@@ -129,6 +163,13 @@ private class MapBridge {
             settings.allowFileAccess=false;settings.allowContentAccess=false
             settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.javaScriptCanOpenWindowsAutomatically=false
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> view.parent?.requestDisallowInterceptTouchEvent(true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
             addJavascriptInterface(bridge,"MarketMapBridge")
             webViewClient=object:MapPageClient(failed) {
                 override fun onPageStarted(view:WebView?,url:String?,icon:android.graphics.Bitmap?) {super.onPageStarted(view,url,icon);bridge.navigated()}
@@ -139,10 +180,10 @@ private class MapBridge {
                     return true
                 }
             }
-            bridge.onArea={areaCallback(it)};bridge.web=this;bridge.listings=listings;bridge.dark=dark;bridge.onSelect={callback(it)}
-            loadUrl("https://market.iris.to/native-map?native=1&cache=512&theme=${if(dark) "dark" else "light"}")
+            bridge.onArea={areaCallback(it)};bridge.web=this;bridge.listings=listings;bridge.dark=dark;bridge.cacheMiB=cacheMiB;bridge.fitKey=fitKey;bridge.onSelect={callback(it)}
+            loadUrl("https://market.iris.to/native-map?native=1&cache=$cacheMiB&theme=${if(dark) "dark" else "light"}")
         }
-    },update={bridge.listings=listings;bridge.dark=dark;bridge.onSelect={callback(it)};bridge.send()})
+    },update={bridge.listings=listings;bridge.dark=dark;bridge.cacheMiB=cacheMiB;bridge.fitKey=fitKey;bridge.onSelect={callback(it)};bridge.send()})
     }
 }
 
@@ -173,6 +214,7 @@ private class ShipmentBridge {
 @Composable fun ShipmentMapView(shipment: Shipment, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val cacheMiB = remember(context) { MapStoragePreferences.cacheMiB(context) }
     val bridge = remember { ShipmentBridge() }
     val failed = remember { mutableStateOf(false) }
     DisposableEffect(bridge) {
@@ -191,7 +233,7 @@ private class ShipmentBridge {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = request?.isForMainFrame != true || !trustedShipmentMap(request.url.toString())
             }
             bridge.web = this; bridge.shipment = shipment; bridge.dark = dark
-            loadUrl("https://market.iris.to/native-map?native=1&mode=shipment&cache=512&theme=${if (dark) "dark" else "light"}")
+            loadUrl("https://market.iris.to/native-map?native=1&mode=shipment&cache=$cacheMiB&theme=${if (dark) "dark" else "light"}")
         }
     }, update = { bridge.shipment = shipment; bridge.dark = dark; bridge.send() })
     }

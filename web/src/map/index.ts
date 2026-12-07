@@ -381,9 +381,10 @@ export async function createMarketMap(container, { listings = [], dark = false, 
     reportViewport()
     return {
       viewport: () => mapViewport(map),
-      setListings(value) {
+      setListings(value, options?: { fit?: boolean }) {
         const fingerprint=items=>JSON.stringify([listingFeatures(items),...(!createOverlay?[listingAreaFeatures(items)]:[])])
         const changed = fingerprint(value) !== fingerprint(currentListings)
+        if (options?.fit) fittedListings = false
         currentListings = value; if (changed) interactions?.invalidate(); fitFirstListings(); overlay.setListings?.(value)
       },
       async setDark(value) {

@@ -283,6 +283,7 @@ struct BrowseView: View {
     @State private var aiSettings = false
     @State private var filtersPresented = false
     @State private var browseVisibilityID = UUID()
+    @FocusState private var searchFocused: Bool
     @Binding var photoFilter: Bool?
     #if os(macOS)
     var desktopSearch: DesktopMarketSearchBar? = nil
@@ -328,7 +329,7 @@ struct BrowseView: View {
                 #else
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(MarketTheme.muted)
-                    TextField("Search listings", text: $query, prompt: Text("Search listings").foregroundColor(MarketTheme.muted)).textFieldStyle(.plain).font(.system(size: 14)).submitLabel(.search).accessibilityIdentifier("marketSearch")
+                    TextField("Search listings", text: $query, prompt: Text("Search listings").foregroundColor(MarketTheme.muted)).textFieldStyle(.plain).font(.system(size: 14)).submitLabel(.search).focused($searchFocused).accessibilityIdentifier("marketSearch")
                         .onSubmit { submitSearch() }
                     if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(MarketTheme.muted) }.accessibilityLabel("Clear search") }
                 }.padding(.horizontal, 16).frame(height: 51).background(MarketTheme.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 1))
@@ -343,7 +344,7 @@ struct BrowseView: View {
                     filterChip("Selling", value: "offer", symbol: "tag.fill")
                     filterChip("Buying", value: "request", symbol: "hand.wave.fill")
                     Spacer()
-                    Button("Filters (\((wantsPhotos ? 1 : 0) + (requireMatch ? 1 : 0) + (!store.demo && networkOnly ? 1 : 0)))") { filtersPresented = true }
+                    Button("Filters (\((wantsPhotos ? 1 : 0) + (requireMatch ? 1 : 0) + (!store.demo && networkOnly ? 1 : 0)))") { searchFocused = false; filtersPresented = true }
                         .font(.subheadline).accessibilityIdentifier("listingFilters")
                 }
                 if searching {
@@ -373,21 +374,53 @@ struct BrowseView: View {
                             .font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("unreviewedListings")
                     }
                 }
-                HStack {
-                    Text(browsing ? "Listings" : "Search results").font(.system(size: 20, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                HStack(spacing: 8) {
+                    Text(browsing ? "Listings" : "Search results").font(.system(size: 20, weight: .semibold)).foregroundStyle(MarketTheme.ink).lineLimit(1)
                     Spacer()
                     Menu {
-                        Button("Relevance") { store.command(["type": "set_sort", "sort": "suggested"]) }
-                        Button("Newest") { store.command(["type": "set_sort", "sort": "newest"]) }
+                        Button("Relevance") { searchFocused = false; store.command(["type": "set_sort", "sort": "suggested"]) }
+                        Button("Newest") { searchFocused = false; store.command(["type": "set_sort", "sort": "newest"]) }
                     } label: {
-                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44)
+                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 15, weight: .semibold)).frame(width: 36, height: 36)
                     }.accessibilityLabel("Sort listings").accessibilityValue(store.snapshot.sort == "newest" ? "Newest" : "Relevance").accessibilityIdentifier("listingSort")
-                    if !showMap { ListingLayoutButton(listLayout: $listLayout) }
-                    Button(showMap ? "Listings" : "Map") { showMap.toggle() }.font(.subheadline).accessibilityLabel(showMap ? "Show listings" : "Show map").disabled(store.demo)
-                    if store.ready { Text("\(visibleListings.count) \(visibleListings.count == 1 ? "listing" : "listings")").font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
+                    BrowseViewModeControl(
+                        selected: showMap && !store.demo ? 2 : (listLayout ? 1 : 0),
+                        includeMap: true,
+                        mapEnabled: !store.demo
+                    ) { mode in
+                        searchFocused = false
+                        switch mode {
+                        case 0: showMap = false; listLayout = false
+                        case 1: showMap = false; listLayout = true
+                        case 2: if !store.demo { showMap = true }
+                        default: break
+                        }
+                    }
+                    if store.ready { Text("\(visibleListings.count)").font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
                 }.padding(.top, 2)
                 if showMap && !store.demo {
-                    MarketMapView(listings: visibleListings, onSelect: { selected = $0 }).frame(height: 440).clipShape(RoundedRectangle(cornerRadius: 20))
+                    let mappedCount = visibleListings.filter(\.hasMapLocation).count
+                    let mapFitKey = "\(store.snapshot.query)|\(store.snapshot.side)|\(networkOnly)|\(requireMatch)|\(wantsPhotos)"
+                    let mapSummary: String = {
+                        if visibleListings.isEmpty && store.snapshot.status.hasPrefix("Offline") { return "You’re offline · only saved listings are available." }
+                        if visibleListings.isEmpty && (!curationActive || homeFallback) && !searching && networkOnly { return "No listings from people in your network." }
+                        if visibleListings.isEmpty { return searching ? "" : (browsing ? "No listings yet." : "No matching listings.") }
+                        if mappedCount == 0 { return visibleListings.count == 1 ? "This listing doesn’t have a map location." : "None of these \(visibleListings.count) listings have a map location." }
+                        if mappedCount < visibleListings.count { return "\(mappedCount) of \(visibleListings.count) listings have a map location." }
+                        return "\(mappedCount) \(mappedCount == 1 ? "listing" : "listings") on map."
+                    }()
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !mapSummary.isEmpty {
+                            HStack {
+                                Text(mapSummary).font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("mapResultSummary")
+                                Spacer(minLength: 8)
+                                if visibleListings.isEmpty && (!curationActive || homeFallback) && !searching && networkOnly {
+                                    Button("Show everyone") { setNetworkOnly(false) }.font(.caption.weight(.semibold))
+                                }
+                            }
+                        }
+                        MarketMapView(listings: visibleListings, fitKey: mapFitKey, onSelect: { searchFocused = false; selected = $0 }).frame(height: 440).clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
                 } else if visibleListings.isEmpty && !store.demo && store.snapshot.status.hasPrefix("Offline") {
                     MarketEmptyState(symbol: "wifi.slash", title: "You’re offline", description: "No message servers are set up, so only saved listings are available. Add a server in Settings under Connection details.")
                 } else if visibleListings.isEmpty && (!curationActive || homeFallback) && !store.demo && networkOnly {
@@ -427,6 +460,7 @@ struct BrowseView: View {
             }
     }
     private func submitSearch() {
+        searchFocused = false
         let homeReview = store.homeFilterActive && store.localAIProgress != nil
         switch NativeAIReadiness.searchAction(intentOn: store.snapshot.settings.ai.enabled && store.snapshot.showAllResults != true, ready: store.aiSearchEnabled, busy: store.busy && !homeReview, inference: store.localAIProgress != nil && !homeReview, query: query) {
         case .wait: return
@@ -436,7 +470,7 @@ struct BrowseView: View {
         }
     }
     private func filterChip(_ label: String, value: String, symbol: String) -> some View {
-        Button { side = value; store.filter(query: store.snapshot.query, side: value, aiSearch: store.snapshot.aiSearch) } label: {
+        Button { searchFocused = false; side = value; store.filter(query: store.snapshot.query, side: value, aiSearch: store.snapshot.aiSearch) } label: {
             HStack(spacing: 6) { Image(systemName: symbol).font(.system(size: 11)); Text(label).font(.system(size: 12, weight: .medium)) }
                 .foregroundStyle(side == value ? MarketTheme.onAction : MarketTheme.ink).padding(.horizontal, 15).padding(.vertical, 11)
                 .background(side == value ? MarketTheme.action : MarketTheme.surface.opacity(0.70), in: Capsule())
@@ -500,11 +534,43 @@ private struct ListingFiltersView: View {
     }
 }
 
+private struct BrowseViewModeControl: View {
+    let selected: Int
+    var includeMap = false
+    var mapEnabled = true
+    let onSelect: (Int) -> Void
+    private var options: [(symbol: String, label: String, enabled: Bool)] {
+        var items = [("square.grid.2x2.fill", "Show as grid", true), ("list.bullet", "Show as list", true)]
+        if includeMap { items.append(("map.fill", "Show map", mapEnabled)) }
+        return items
+    }
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { index, item in
+                let active = selected == index
+                Button { onSelect(index) } label: {
+                    Image(systemName: item.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 32, height: 28)
+                        .foregroundStyle(active ? MarketTheme.onAction : MarketTheme.muted.opacity(item.enabled ? 1 : 0.35))
+                        .background(active ? MarketTheme.action : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(!item.enabled)
+                .accessibilityLabel(item.label)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(MarketTheme.line, lineWidth: 1))
+    }
+}
+
 private struct ListingLayoutButton: View {
     @Binding var listLayout: Bool
     var body: some View {
-        Button(listLayout ? "Grid" : "List") { listLayout.toggle() }
-            .font(.subheadline).accessibilityLabel(listLayout ? "Show as grid" : "Show as list")
+        BrowseViewModeControl(selected: listLayout ? 1 : 0, includeMap: false) { listLayout = $0 == 1 }
     }
 }
 

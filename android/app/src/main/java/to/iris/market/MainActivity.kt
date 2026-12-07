@@ -12,6 +12,9 @@ import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,7 +22,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -263,22 +270,60 @@ fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     var name by remember(state.publicKey) { mutableStateOf("") }
     var existingProfile by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(state.profileNameRequired) { if (!state.profileNameRequired && state.publicKey.isNotBlank()) close() }
+    fun submit() {
+        if (busy || state.publicKey.isBlank()) return
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        model.command(org.json.JSONObject().put("type","update_profile").put("name",name.trim())) { close() }
+    }
     if (existingProfile) {
         AccountSignInView(model, busy) { existingProfile = false }
     } else {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(28.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-                Text("Sign in", style=MaterialTheme.typography.titleLarge, modifier=Modifier.weight(1f))
-                TextButton(onClick=close) { Text("Cancel") }
+        Column(
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.fillMaxWidth()) {
+                Text("Sign in", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+                TextButton(onClick = { focusManager.clearFocus(); keyboardController?.hide(); close() }, modifier = Modifier.align(Alignment.CenterEnd)) { Text("Cancel") }
             }
-            IrisMark(Modifier.size(48.dp))
-            Text("What should we call you?", style=MaterialTheme.typography.headlineMedium)
-            MarketField(name, {name=it}, "Your name (optional)", hint=NativeProfileNames.name(state.publicKey))
-            Button(enabled=!busy && state.publicKey.isNotBlank(), modifier=Modifier.fillMaxWidth(), onClick={
-                model.command(org.json.JSONObject().put("type","update_profile").put("name",name.trim())) { close() }
-            }) { Text("Continue") }
-            TextButton(onClick={existingProfile=true}, modifier=Modifier.fillMaxWidth()) { Text("Existing profile") }
+            Column(
+                Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(top = 12.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                IrisMark(Modifier.size(56.dp))
+                Text("What should we call you?", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Your name (optional)") },
+                    placeholder = { Text(NativeProfileNames.name(state.publicKey)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = Line,
+                        focusedBorderColor = Forest,
+                        unfocusedContainerColor = White,
+                        focusedContainerColor = White,
+                    ),
+                )
+                Button(
+                    enabled = !busy && state.publicKey.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    onClick = ::submit,
+                ) { Text("Continue") }
+                TextButton(
+                    onClick = { focusManager.clearFocus(); keyboardController?.hide(); existingProfile = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Existing profile") }
+            }
         }
     }
 }

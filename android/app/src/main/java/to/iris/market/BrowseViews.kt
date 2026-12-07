@@ -1,19 +1,31 @@
 package to.iris.market
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -41,9 +53,60 @@ private fun rememberListLayout(): MutableState<Boolean> {
     return choice
 }
 
+@Composable
+private fun BrowseViewModeControl(
+    selected: Int,
+    includeMap: Boolean,
+    mapEnabled: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    val options = buildList {
+        add(Triple(Icons.Filled.GridView, "Show as grid", true))
+        add(Triple(Icons.AutoMirrored.Filled.ViewList, "Show as list", true))
+        if (includeMap) add(Triple(Icons.Filled.Map, "Show map", mapEnabled))
+    }
+    Surface(color = White, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Line)) {
+        Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            options.forEachIndexed { index, (icon, description, enabled) ->
+                val active = selected == index
+                Box(
+                    Modifier
+                        .size(width = 36.dp, height = 32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) Action else Color.Transparent)
+                        .semantics { contentDescription = description }
+                        .selectable(selected = active, enabled = enabled, role = Role.Tab) { onSelect(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        tint = if (active) OnInk else if (enabled) Muted else Muted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun BrowseView(state: MarketSnapshot, model: MarketModel, busy: Boolean,
     selected: (Listing) -> Unit, settings: () -> Unit, photoFilter: Boolean?, changePhotoFilter: (Boolean?) -> Unit) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+    val scrollDismissKeyboard = remember(focusManager, keyboardController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y != 0f) dismissKeyboard()
+                return Offset.Zero
+            }
+        }
+    }
     var query by remember { mutableStateOf(state.query) }
     fun editQuery(value: String) {
         if (query.isNotBlank() && value.isBlank()) model.filter("", state.side)
@@ -84,24 +147,38 @@ private fun rememberListLayout(): MutableState<Boolean> {
             }
         }
     }
+    val mappedCount = remember(visibleListings) { visibleListings.count { it.hasMapLocation() } }
+    val mapFitKey = "${state.query}|${state.side}|${state.networkOnly}|$onlyMatches|$wantsPhotos"
     SideEffect { shown.value = visibleListings }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) }) {
     LazyVerticalGrid(columns = GridCells.Fixed(if(listLayout) 1 else 2), horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(start=22.dp,end=22.dp,bottom=90.dp)) {
+        verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(start=22.dp,end=22.dp,bottom=90.dp),
+        modifier = Modifier.fillMaxSize().nestedScroll(scrollDismissKeyboard)) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column {
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Listings", style = MaterialTheme.typography.headlineMedium)
-                    Spacer(Modifier.weight(1f))
+                    Text(if (state.query.isBlank()) "Listings" else "Search results", style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Box {
-                        IconButton(onClick = { sortMenu = true }) { Icon(Icons.Filled.Sort,"Sort listings",tint=Forest) }
+                        IconButton(onClick = { dismissKeyboard(); sortMenu = true }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Sort,"Sort listings",tint=Forest) }
                         DropdownMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}) {
                             listOf("suggested" to "Relevance", "newest" to "Newest").forEach { (value,label) -> DropdownMenuItem(text={Text(label)},onClick={model.command(JSONObject().put("type","set_sort").put("sort",value));sortMenu=false}) }
                         }
                     }
-                    if(!showMap) TextButton(onClick={listLayout=!listLayout}) { Text(if(listLayout) "Grid" else "List") }
-                    TextButton(onClick={showMap=!showMap}, enabled=!state.demo) { Text(if(showMap) "Listings" else "Map") }
-                    IconButton(onClick = { model.action("refresh") }, enabled = !busy) { Icon(Icons.Filled.Refresh, "Refresh listings", tint=Forest,modifier=Modifier.size(22.dp)) }
+                    BrowseViewModeControl(
+                        selected = if (showMap && !state.demo) 2 else if (listLayout) 1 else 0,
+                        includeMap = true,
+                        mapEnabled = !state.demo,
+                        onSelect = { mode ->
+                            dismissKeyboard()
+                            when (mode) {
+                                0 -> { showMap = false; listLayout = false }
+                                1 -> { showMap = false; listLayout = true }
+                                2 -> if (!state.demo) showMap = true
+                            }
+                        },
+                    )
+                    IconButton(onClick = { dismissKeyboard(); model.action("refresh") }, enabled = !busy, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.Refresh, "Refresh listings", tint=Forest,modifier=Modifier.size(21.dp)) }
                 }
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(value = query, onValueChange = ::editQuery, placeholder = { Text("Search listings") },
@@ -109,12 +186,15 @@ private fun rememberListLayout(): MutableState<Boolean> {
                     trailingIcon = { Row(verticalAlignment = Alignment.CenterVertically) {
                         if(query.isNotBlank()) IconButton(onClick={editQuery("")},modifier=Modifier.size(36.dp)) { Icon(Icons.Filled.Close,"Clear search") }
                     } },
-                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search), keyboardActions=KeyboardActions(onSearch={when(NativeAIReadiness.searchAction(!showAll&&ai?.optBoolean("enabled")==true,aiSearch,busy,localInference,query)) {
-                        NativeAISearchAction.WAIT -> Unit
-                        NativeAISearchAction.SETTINGS -> settings()
-                        NativeAISearchAction.AI -> model.searchAI(query,state.side)
-                        NativeAISearchAction.TEXT -> model.filter(query,state.side)
-                    }}),
+                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search), keyboardActions=KeyboardActions(onSearch={
+                        dismissKeyboard()
+                        when(NativeAIReadiness.searchAction(!showAll&&ai?.optBoolean("enabled")==true,aiSearch,busy,localInference,query)) {
+                            NativeAISearchAction.WAIT -> Unit
+                            NativeAISearchAction.SETTINGS -> settings()
+                            NativeAISearchAction.AI -> model.searchAI(query,state.side)
+                            NativeAISearchAction.TEXT -> model.filter(query,state.side)
+                        }
+                    }),
                     singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line, focusedBorderColor = Forest,
                         unfocusedContainerColor = White, focusedContainerColor = White))
@@ -137,14 +217,14 @@ private fun rememberListLayout(): MutableState<Boolean> {
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                     listOf("offer" to "Selling", "request" to "Buying").forEach { (value,label) ->
-                        FilterChip(selected = state.side == value, onClick = { model.filter(state.query, value, state.aiSearch) }, label = { Text(label) },
+                        FilterChip(selected = state.side == value, onClick = { dismissKeyboard(); model.filter(state.query, value, state.aiSearch) }, label = { Text(label) },
                             leadingIcon = if (state.side == value) {{ Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }} else null,
                             shape = CircleShape, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Action,
                                 selectedLabelColor = OnInk, selectedLeadingIconColor = OnInk), border = FilterChipDefaults.filterChipBorder(
                                 enabled=true, selected=state.side==value, borderColor=Line, selectedBorderColor=Action))
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick={filtersSheet=true},modifier=Modifier.testTag("listingFilters")) {
+                    TextButton(onClick={ dismissKeyboard(); filtersSheet=true },modifier=Modifier.testTag("listingFilters")) {
                         Text("Filters (${(if(wantsPhotos) 1 else 0) + (if(canCurate && !showAll) 1 else 0) + (if(!state.demo && state.networkOnly) 1 else 0)})")
                     }
                 }
@@ -155,7 +235,7 @@ private fun rememberListLayout(): MutableState<Boolean> {
                         if(canCurate) Text(if (state.error != null) "Search paused" else if (matchCount == 0 && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "No matches yet" else "$matchCount ${if (matchCount == 1) "match" else "matches"}",
                             Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = Forest)
                         if(!canCurate) Spacer(Modifier.weight(1f))
-                        TextButton(onClick={if(showAll && !aiSearch) settings() else model.selectResultView(!showAll)}, modifier=Modifier.testTag("resultView")) {
+                        TextButton(onClick={ dismissKeyboard(); if(showAll && !aiSearch) settings() else model.selectResultView(!showAll) }, modifier=Modifier.testTag("resultView")) {
                             Text(if(showAll) "Show AI selected" else "Show all")
                         }
                     }
@@ -165,12 +245,28 @@ private fun rememberListLayout(): MutableState<Boolean> {
                 }
                 if (state.error != null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Couldn’t complete that action.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
-                    TextButton(onClick=settings) { Text("Settings") }
+                    TextButton(onClick={ dismissKeyboard(); settings() }) { Text("Settings") }
                 }
             }
         }
         if (showMap && !state.demo) item(span={GridItemSpan(maxLineSpan)}) {
-            MarketMapView(visibleListings,selected,Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(20.dp))) { cells -> model.command(JSONObject().put("type","set_map_area").put("cells",cells)) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val mapSummary = when {
+                    visibleListings.isEmpty() && state.status.startsWith("Offline") -> "You’re offline · only saved listings are available."
+                    visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly -> "No listings from people in your network."
+                    visibleListings.isEmpty() -> if (searching) "" else if (state.query.isBlank()) "No listings yet." else "No matching listings."
+                    mappedCount == 0 -> if (visibleListings.size == 1) "This listing doesn’t have a map location." else "None of these ${visibleListings.size} listings have a map location."
+                    mappedCount < visibleListings.size -> "$mappedCount of ${visibleListings.size} listings have a map location."
+                    else -> "$mappedCount ${if (mappedCount == 1) "listing" else "listings"} on map."
+                }
+                if (mapSummary.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(mapSummary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).testTag("mapResultSummary"))
+                    if (visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly) {
+                        TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false) }) { Text("Show everyone") }
+                    }
+                }
+                MarketMapView(visibleListings, { dismissKeyboard(); selected(it) }, Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(20.dp)), fitKey = mapFitKey) { cells -> model.command(JSONObject().put("type","set_map_area").put("cells",cells)) }
+            }
         }
         if (!showMap && visibleListings.isEmpty() && !state.demo && state.status.startsWith("Offline")) item(span={GridItemSpan(maxLineSpan)}) {
             EmptyView("You’re offline", "No message servers are set up, so only saved listings are available. Add a server in Settings under Connection details.", Icons.Filled.CloudOff)
@@ -183,10 +279,11 @@ private fun rememberListLayout(): MutableState<Boolean> {
                 if(canCurate && !showAll && state.error != null) "Check your AI settings, then try again." else if(searching) "New matches appear here as they arrive." else if(canCurate && !showAll && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "Load more to keep searching, or choose Show all." else if(canCurate && !showAll) "Choose Show all or change your AI settings." else if(state.query.isBlank()) "Sell something or post what you want to buy." else "Try a different search or clear the filters.",
                 Icons.Filled.Storefront)
         }
-        if(!showMap) items(visibleListings, key={it.id}) { listing -> ListingCard(listing, state.demo, {selected(listing)}, {model.save(listing.id)}, compact=listLayout) }
+        if(!showMap) items(visibleListings, key={it.id}) { listing -> ListingCard(listing, state.demo, { dismissKeyboard(); selected(listing) }, {model.save(listing.id)}, compact=listLayout) }
         if(!showMap && (state.searchDiscovery?.hasMore == true || canCurate && state.listings.any { it.externalOrder == null && it.relevanceShow == null })) item(span={GridItemSpan(maxLineSpan)}) {
             OutlinedButton(onClick=model::continueSearch,enabled=!searching&&!busy,modifier=Modifier.fillMaxWidth().height(52.dp).testTag("loadMoreListings")) { Text(if(searching) "Loading…" else "Load more", fontWeight = FontWeight.SemiBold) }
         }
+    }
     }
     if(filtersSheet) ModalBottomSheet(onDismissRequest={filtersSheet=false}) {
         var homeEnabled by remember { mutableStateOf(ai?.optBoolean("curate_feed",true) ?: true) }
@@ -287,7 +384,7 @@ private fun rememberListLayout(): MutableState<Boolean> {
             Column(Modifier.padding(top=16.dp,bottom=10.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Text("Saved listings",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f))
-                    TextButton(onClick={listLayout=!listLayout}) { Text(if(listLayout) "Grid" else "List") }
+                    BrowseViewModeControl(selected = if (listLayout) 1 else 0, includeMap = false, mapEnabled = false, onSelect = { listLayout = it == 1 })
                 }
             }
         }

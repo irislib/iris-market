@@ -8,13 +8,15 @@ import { validateServiceArea, type ServiceAreas } from './service-area.ts';
 
 interface NativeMapBridge { ready(): void; select?(id: string): void; discover?(cells: string):void }
 export interface NativeMapController {
-  setListings?(value: unknown): void;
+  setListings?(value: unknown, options?: { fit?: boolean }): void;
   setShipment?(value: unknown): boolean;
+  setCacheMiB?(value: unknown): void;
   setDark(value: boolean): void;
 }
 interface NativeRenderer {
-  setListings?(value: MapListing[]): void;
+  setListings?(value: MapListing[], options?: { fit?: boolean }): void;
   setShipment?(value: Shipment): void;
+  setCacheMiB?(value: number): Promise<unknown> | void;
   setDark(value: boolean): Promise<unknown> | void;
   destroy(): Promise<unknown> | void;
 }
@@ -87,12 +89,19 @@ export function cleanNativeListings(value: unknown): MapListing[] {
 
 /** A mode has one input surface. Private shipments cannot enter public listing layers. */
 export function createNativeMapController({ shipmentMode = false, dark = false, onError = (_error: Error) => {}, onAppearance = (_dark: boolean) => {}, now = () => Date.now() / 1000 } = {}) {
-  let renderer: NativeRenderer | null = null, closed = false, currentDark = dark;
+  let renderer: NativeRenderer | null = null, closed = false, currentDark = dark, pendingFit = false, pendingCacheMiB: number | null = null;
   let listings: MapListing[] = [], shipment: Shipment = { stops: [] };
   function setDark(value: boolean) {
     if (closed) return;
     currentDark = !!value; onAppearance(currentDark);
     if (renderer) Promise.resolve(renderer.setDark(currentDark)).catch(onError);
+  }
+  function setCacheMiB(value: unknown) {
+    if (closed) return;
+    const limit = Number(value);
+    if (![64, 128, 256, 512].includes(limit)) return;
+    pendingCacheMiB = limit;
+    if (renderer?.setCacheMiB) Promise.resolve(renderer.setCacheMiB(limit)).catch(onError);
   }
   const api: NativeMapController = Object.freeze(shipmentMode ? {
     setShipment(value: unknown) {
@@ -101,19 +110,35 @@ export function createNativeMapController({ shipmentMode = false, dark = false, 
       catch { shipment = { stops: [] }; renderer?.setShipment?.(shipment); onError(new Error('Delivery map data is invalid.')); return false; }
     }, setDark,
   } : {
-    setListings(value: unknown) { if (closed) return; listings = cleanNativeListings(value); renderer?.setListings?.(listings); }, setDark,
+    setListings(value: unknown, options?: { fit?: boolean }) {
+      if (closed) return;
+      listings = cleanNativeListings(value);
+      const fit = pendingFit || !!options?.fit;
+      if (renderer?.setListings) {
+        pendingFit = false;
+        renderer.setListings(listings, fit ? { fit: true } : undefined);
+      } else {
+        pendingFit = fit;
+      }
+    }, setCacheMiB, setDark,
   });
   return {
     api,
     async attach(value: NativeRenderer) {
       if (closed) { await value.destroy(); return; }
       renderer = value;
-      if (shipmentMode) renderer.setShipment?.(shipment); else renderer.setListings?.(listings);
+      if (shipmentMode) renderer.setShipment?.(shipment);
+      else {
+        const fit = pendingFit;
+        pendingFit = false;
+        renderer.setListings?.(listings, fit ? { fit: true } : undefined);
+        if (pendingCacheMiB !== null && renderer.setCacheMiB) await renderer.setCacheMiB(pendingCacheMiB);
+      }
       await renderer.setDark(currentDark);
     },
     async close() {
       if (closed) return;
-      closed = true; listings = []; shipment = { stops: [] };
+      closed = true; listings = []; shipment = { stops: [] }; pendingFit = false; pendingCacheMiB = null;
       if (shipmentMode) renderer?.setShipment?.(shipment);
       await renderer?.destroy(); renderer = null;
     },
@@ -152,7 +177,7 @@ export async function mountNativeMap() {
   document.title = shipmentMode ? 'Delivery map' : 'Listing map';
   $('map-status').textContent = 'Loading map…';
   const storage = document.querySelector<HTMLElement>('.map-storage');
-  if (storage) storage.hidden = shipmentMode;
+  if (storage) storage.hidden = true;
   async function stats() {
     if (!instance || disposed) return;
     const data = await instance.getStorageStats();

@@ -3,6 +3,8 @@ import SwiftUI
 struct ProfileView: View {
     @EnvironmentObject private var store: MarketStore
     @AppStorage("market.appearance") private var appearance = "system"
+    @AppStorage(MapStorageSettings.key) private var mapCacheMiB = 512
+    @State private var mapCleared = false
     @State private var aiSettings = false
     @State private var signIn = false
     @State private var publicProfile = false
@@ -44,6 +46,17 @@ struct ProfileView: View {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(MarketAppearance.allCases, id: \.rawValue) { option in Text(option.label).tag(option.rawValue) }
                     }.pickerStyle(.segmented).accessibilityIdentifier("appearancePicker")
+                }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Map storage", systemImage: "map.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Picker("Storage limit", selection: $mapCacheMiB) {
+                        ForEach(MapStorageSettings.cacheOptions, id: \.self) { limit in Text("\(limit) MB").tag(limit) }
+                    }.pickerStyle(.segmented).onChange(of: mapCacheMiB) { _ in mapCleared = false }
+                    Button("Clear downloaded maps") {
+                        MapStorageSettings.clearDownloadedMaps { mapCleared = true }
+                    }.buttonStyle(.bordered)
+                    Text(mapCleared ? "Downloaded maps cleared." : "Map files download on demand. Markers show approximate locations shared by authors.")
+                        .font(.caption).foregroundStyle(MarketTheme.muted)
                 }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
                 MarketplaceFeatureFlags()
                 MarketUpdatesView(preview: store.demo)

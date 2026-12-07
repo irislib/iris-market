@@ -9,7 +9,7 @@ const route = () => ({ stops: [
 ], location: { coordinates: [24.97, 60.18], at: 1000 } });
 function renderer() {
   const calls = [];
-  return { calls, setShipment(value) { calls.push(['shipment', structuredClone(value)]); }, setListings(value) { calls.push(['listings', structuredClone(value)]); }, async setDark(value) { calls.push(['dark', value]); }, async destroy() { calls.push(['destroy']); } };
+  return { calls, setShipment(value) { calls.push(['shipment', structuredClone(value)]); }, setListings(value, options) { calls.push(options ? ['listings', structuredClone(value), options] : ['listings', structuredClone(value)]); }, setCacheMiB(value) { calls.push(['cache', value]); }, async setDark(value) { calls.push(['dark', value]); }, async destroy() { calls.push(['destroy']); } };
 }
 
 test('native route accepts only bounded presentation fields and copies coordinates', () => {
@@ -111,6 +111,19 @@ test('native public areas are bounded validated projections, without inferred po
     assert.deepEqual(cleanNativeListings([{id:'bad',title:'Bad',serviceAreas:bad}]),[]);
     assert.deepEqual(cleanNativeListings([{id:'point',title:'Point',coordinates:[24,60],serviceAreas:bad}]),[{id:'point',title:'Point',coordinates:[24,60]}]);
   }
+});
+
+test('native listing controller preserves fit requests and validates cache limits', async () => {
+  const control = createNativeMapController(), map = renderer();
+  control.api.setListings([{ id: 'bike', title: 'City bike', coordinates: [24.94, 60.17] }], { fit: true });
+  control.api.setCacheMiB(256);
+  control.api.setCacheMiB(999);
+  await control.attach(map);
+  assert.deepEqual(map.calls[0], ['listings', [{ id: 'bike', title: 'City bike', coordinates: [24.94, 60.17] }], { fit: true }]);
+  assert.deepEqual(map.calls[1], ['cache', 256]);
+  control.api.setListings([{ id: 'bike', title: 'City bike', coordinates: [24.94, 60.17] }]);
+  assert.deepEqual(map.calls[3], ['listings', [{ id: 'bike', title: 'City bike', coordinates: [24.94, 60.17] }]]);
+  await control.close();
 });
 
 test('native area projection has a whole-message geometry budget and never enters shipment mode', async () => {

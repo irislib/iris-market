@@ -6,8 +6,8 @@ import publishedCells from './data/map-cells.json' with { type: 'json' };
 import { mapCellSelector } from './map/geohash.ts';
 const $=byId;
 export const darkAppearance = () => document.documentElement.dataset.appearance === 'dark' || (document.documentElement.dataset.appearance !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-export function setupMap({ getListings, getPriceLabel, onSelect, onVisibilityChange = () => {}, onDiscover = () => {}, isDiscoveryLimited = () => false }: {getListings:()=>any[];getPriceLabel:(listing:any)=>string|undefined;onSelect:(listing:any)=>void;onVisibilityChange?:(visible:boolean)=>void;onDiscover?:(cells:string[], observed:string[])=>void;isDiscoveryLimited?:()=>boolean}) {
-  let instance, loading, visible = false, disposed = false;
+export function setupMap({ getListings, getPriceLabel, getFitKey = () => '', onSelect, onVisibilityChange = () => {}, onDiscover = () => {}, isDiscoveryLimited = () => false }: {getListings:()=>any[];getPriceLabel:(listing:any)=>string|undefined;getFitKey?:()=>string;onSelect:(listing:any)=>void;onVisibilityChange?:(visible:boolean)=>void;onDiscover?:(cells:string[], observed:string[])=>void;isDiscoveryLimited?:()=>boolean}) {
+  let instance, loading, visible = false, disposed = false, lastFitKey: string | null = null;
   const mappable=(listings=getListings())=>listings.filter(item=>item.coordinates||item.serviceAreas);
   let selectForViewport:typeof import('./map/index.ts').listingsForViewport;
   const discovery = createViewportDiscovery(onDiscover,{regionalCover:true, observedCells:mapCellSelector(publishedCells)});
@@ -46,9 +46,22 @@ export function setupMap({ getListings, getPriceLabel, onSelect, onVisibilityCha
   function refresh() {
     if (!visible || !instance) return;
     const listings = getListings(), located = mappable(listings);
+    const fitKey = getFitKey();
+    const shouldFit = lastFitKey !== null && lastFitKey !== fitKey;
+    lastFitKey = fitKey;
     const inView=selectForViewport(located,instance.viewport());
-    instance.setListings(located.length>1000?inView:located);
-    setLoadingStatus($('map-status'), isDiscoveryLimited() ? 'Map listing limit reached for this session.' : inView.length ? `${inView.length} mapped ${inView.length===1?'listing':'listings'} in view` : 'No shared listing locations in view yet.');
+    instance.setListings(located.length>1000&&!shouldFit?inView:located, shouldFit ? { fit: true } : undefined);
+    const currentInView = shouldFit ? selectForViewport(located, instance.viewport()) : inView;
+    const status = isDiscoveryLimited()
+      ? 'Map listing limit reached for this session.'
+      : currentInView.length
+        ? `${currentInView.length} mapped ${currentInView.length===1?'listing':'listings'} in view`
+        : located.length
+          ? `${located.length} mapped ${located.length===1?'listing':'listings'} outside this view`
+          : listings.length
+            ? (listings.length === 1 ? 'This listing doesn’t have a map location.' : `None of these ${listings.length} listings have a map location.`)
+            : 'No shared listing locations in view yet.';
+    setLoadingStatus($('map-status'), status);
   }
   const theme = () => instance?.setDark(darkAppearance()).catch(() => {});
   const watcher = matchMedia('(prefers-color-scheme: dark)'); watcher.addEventListener('change', theme);

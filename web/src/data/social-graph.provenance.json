@@ -2,14 +2,14 @@
   "version": 3,
   "root": "336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b",
   "source": {
-    "package": "nostr-social-graph@4.2.1",
+    "package": "nostr-social-graph@4.3.1",
     "url": "htree://npub1yscmnnadrmvape0mvgzfx9uyl267klnhzy8znsr6ysl8wtxngpqsnx6dm0/social-graph/mobile-336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b.bin",
-    "eventId": "89416ffecfb072fbb90805def7858801b3b5770c4a5bb5cc5fd0cecebb2d2d7e",
-    "directoryHash": "18b8449d3c36d5665496137597fc0fdfae6109bdd90b2af4eaa39f8f767d30f7",
-    "sha256": "d9d11e34916b33fb8540f3a124f5968c0d67db7c45d75412a17c382f011256ca",
-    "bytes": 1416341,
-    "receiptSha256": "4c22ce2ab2b895513f5da4309cedcd161338fb297f01a0c9affd283ec63b23f7",
-    "graphCompletedAt": 1794832567
+    "eventId": "d6f84ad02cd043de7c902c6642fc060d3eb29aeb003a9454e81f4e01f5a4d3ee",
+    "directoryHash": "abb85c973af290eef1e378ba8bb2304ee2e74d417da37c871ce85ecb125949ff",
+    "sha256": "b7e1424b47b4cd27dd23878cead2169c547095adc01724b6e9ac9ce3cb972ad4",
+    "bytes": 1420546,
+    "receiptSha256": "39184eb1605a607dfe9a169bc2fe1700ceaae027a9ab8f024fef7531de7f3b00",
+    "graphCompletedAt": 1796718597
   },
   "projection": {
     "maxNodes": 21500,
@@ -18,21 +18,21 @@
     "maxEdgesPerNode": 500
   },
   "snapshot": {
-    "byteLength": 1086901,
-    "sha256": "71b90ce796900710ed97c47e92d4d478dea9d16646bb46851afe345f03813120",
-    "users": 21027,
-    "follows": 116639,
-    "mutes": 1294,
+    "byteLength": 1069699,
+    "sha256": "8007fd1037657b0d178cb3d2d9876d2066f3c98758fcaee0b3b3f0d92b8930b5",
+    "users": 21034,
+    "follows": 115800,
+    "mutes": 1264,
     "rootFollows": 3,
-    "secondDegree": 409,
+    "secondDegree": 411,
     "revisionCounts": {
       "follows": {
-        "ids": 357,
-        "complete": 239
+        "ids": 375,
+        "complete": 252
       },
       "mutes": {
-        "ids": 1414,
-        "complete": 1281
+        "ids": 1487,
+        "complete": 1337
       }
     },
     "partial": true

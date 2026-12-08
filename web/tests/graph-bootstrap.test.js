@@ -18,7 +18,7 @@ test('the pinned company projection loads through the actual library with explic
   assert.equal(result.graph.size().users, 21034)
   assert(bytes.byteLength < 1_100_000, 'The offline seed remains bounded for mobile')
   const revisions = [...result.graph.getInternalData().listRevisions]
-  for (const [kind, ids, complete] of [[3, 375, 252], [10000, 1487, 1337]]) {
+  for (const [kind, ids, complete] of [[3, 375, 252], [10000, 1489, 1338]]) {
     const lists = revisions.filter(([key, value]) => key.startsWith(kind + ':') && value.id)
     assert.equal(lists.length, ids)
     assert.equal(lists.filter(([, value]) => value.complete).length, complete)

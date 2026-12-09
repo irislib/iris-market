@@ -114,11 +114,11 @@ test('duplicate coordinates never create duplicate cards', () => {
   assert.deepEqual(view.update([{id:'a',title:'old'},{id:'a',title:'new'},{id:'b'}],'all'),[{id:'a',title:'new'},{id:'b'}]);
 });
 
-test('a short initial feed cannot pin rankings or load history until the reader scrolls', t => {
+test('visible cards stay pinned while below-viewport cards reorder, and infinite scroll continues once scrolled', t => {
   const saved = Object.fromEntries(['window','document','IntersectionObserver'].map(key => [key,Object.getOwnPropertyDescriptor(globalThis,key)]));
   t.after(() => { for (const [key,descriptor] of Object.entries(saved)) { if (descriptor) Object.defineProperty(globalThis,key,descriptor); else delete globalThis[key]; } });
   let intersect, onScroll, observations = 0, historyRequests = 0;
-  globalThis.window = {scrollY:0,addEventListener:(_,callback)=>{onScroll=callback;},removeEventListener:()=>{}};
+  globalThis.window = {scrollY:0,innerHeight:600,addEventListener:(_,callback)=>{onScroll=callback;},removeEventListener:()=>{}};
   globalThis.document = {querySelector:()=>null};
   globalThis.IntersectionObserver = class {
     constructor(callback) { intersect = callback; }
@@ -126,6 +126,7 @@ test('a short initial feed cannot pin rankings or load history until the reader 
     unobserve() {}
     disconnect() {}
   };
+  const cardHeight = 300;
   const grid = {
     children:[], setAttribute() {},
     insertBefore(node,anchor) {
@@ -133,41 +134,150 @@ test('a short initial feed cannot pin rankings or load history until the reader 
       this.children.splice(anchor ? this.children.indexOf(anchor) : this.children.length,0,node);
     },
   };
-  const button = {};
+  const button = {}, status = {}, controls = {};
   const view = setupListingGrid({
-    grid,controls:{},button,status:{},cardKey:item=>item.id,
-    makeCard:()=>{const node={dataset:{},remove(){const i=grid.children.indexOf(node);if(i>=0)grid.children.splice(i,1);}};return node;},
+    grid,controls,button,status,cardKey:item=>item.id,
+    makeCard:()=>{
+      const node={
+        dataset:{},
+        getBoundingClientRect(){
+          const index = grid.children.indexOf(node);
+          const row = Math.floor(index / 2);
+          return {top: row * cardHeight - window.scrollY, bottom: (row + 1) * cardHeight - window.scrollY, width: 300, height: cardHeight};
+        },
+        remove(){const i=grid.children.indexOf(node);if(i>=0)grid.children.splice(i,1);},
+      };
+      return node;
+    },
     olderState:()=>({hasMore:true}),loadOlder:async()=>{historyRequests++;},
   });
-  view.update(items(2),'browse');
+  // Initial 24 cards: 4 cards (rows 0-1) are inside the 600px viewport, rest are below.
+  view.update(items(24),'browse');
   intersect([{isIntersecting:true}]);
-  assert.equal(historyRequests,0);
+  assert.equal(historyRequests,0,'short or un-scrolled feed does not auto-load history');
   assert.equal(observations,0);
+  assert.equal(button.hidden,false,'load more remains available before scrolling');
+
+  // Higher-ranked items arrive while still at scrollY=0: viewport cards stay put, below-viewport cards reorder.
   const ranked = items(60).reverse();
   view.update(ranked,'browse');
-  assert.equal(grid.children[0].dataset.listingId,'59');
+  assert.deepEqual(grid.children.slice(0,4).map(n=>n.dataset.listingId),['0','1','2','3'],'visible viewport cards never reorder');
+  assert.equal(grid.children[4].dataset.listingId,'59','below-viewport cards reorder into better ranking');
   assert.equal(grid.children.length,24);
+
+  // Scrolling down pins newly revealed cards and enables continuous infinite scroll without a Load more button.
   window.scrollY=150;onScroll();
   assert.equal(observations,1);
+  assert.equal(button.hidden,true,'Load more hides while infinite scroll is active');
+  view.update(items(60),'browse');
+  assert.deepEqual(grid.children.slice(0,6).map(n=>n.dataset.listingId),['0','1','2','3','59','58'],'scrolled-into-view row stays pinned');
+  assert.equal(grid.children[6].dataset.listingId,'4','still-below-viewport cards may reorder');
+
+  // Infinite scroll continues seamlessly beyond two batches.
+  view.update(items(150),'browse');
   intersect([{isIntersecting:true}]);
   assert.equal(grid.children.length,48);
-  view.update(items(60),'browse');
-  assert.equal(grid.children[0].dataset.listingId,'59');
-  view.update(items(150),'browse');
   intersect([{isIntersecting:true}]);
   assert.equal(grid.children.length,72);
   intersect([{isIntersecting:true}]);
-  assert.equal(grid.children.length,72, 'automatic loading stops after two batches');
-  button.onclick();
-  assert.equal(grid.children.length,96);
-  intersect([{isIntersecting:true}]);
-  assert.equal(grid.children.length,96, 'Load more does not restart endless scrolling');
+  assert.equal(grid.children.length,96,'infinite scroll keeps loading past two batches');
+  assert.equal(button.hidden,true);
+
+  // Changing the view resets pagination and pinning.
   view.update(items(150),'new-search');
   assert.equal(grid.children.length,24);
+  assert.equal(grid.children[0].dataset.listingId,'0');
   window.scrollY=150;onScroll();
   intersect([{isIntersecting:true}]);
-  assert.equal(grid.children.length,48, 'a new search gets a fresh automatic allowance');
+  assert.equal(grid.children.length,48);
   view.dispose();
+});
+
+test('a sparse automatic remote batch pauses infinite scroll and surfaces Load more until new items arrive', async t => {
+  const saved = Object.fromEntries(['window','document','IntersectionObserver'].map(key => [key,Object.getOwnPropertyDescriptor(globalThis,key)]));
+  t.after(() => { for (const [key,descriptor] of Object.entries(saved)) { if (descriptor) Object.defineProperty(globalThis,key,descriptor); else delete globalThis[key]; } });
+  let intersect, onScroll, requests = 0;
+  globalThis.window = {scrollY:0,innerHeight:600,addEventListener:(_,callback)=>{onScroll=callback;},removeEventListener:()=>{}};
+  globalThis.document = {querySelector:()=>null};
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { intersect = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  const grid = {children:[], setAttribute() {}, insertBefore(node,anchor){node.remove();this.children.splice(anchor?this.children.indexOf(anchor):this.children.length,0,node);}};
+  const button = {}, controls = {}, status = {};
+  const view = setupListingGrid({
+    grid,controls,button,status,cardKey:item=>item.id,
+    makeCard:()=>{const node={dataset:{},remove(){const i=grid.children.indexOf(node);if(i>=0)grid.children.splice(i,1);}};return node;},
+    olderState:()=>({hasMore:true}),
+    loadOlder:async()=>{requests++;if(requests===2)view.update(items(26),'search');},
+  });
+  view.update(items(24),'search');
+  window.scrollY=150;onScroll();
+  assert.equal(button.hidden,true);
+  intersect([{isIntersecting:true}]);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(requests,1);
+  assert.equal(button.hidden,false,'empty automatic batch pauses auto-scroll and shows Load more');
+  assert.match(status.textContent,/No new listings/);
+  intersect([{isIntersecting:true}]);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(requests,1,'paused auto-scroll does not loop automatically');
+  await button.onclick();
+  assert.equal(requests,2);
+  assert.equal(grid.children.length,26);
+  assert.equal(button.hidden,true,'finding new items re-enables infinite scroll');
+  view.dispose();
+});
+
+test('replacing a changed card leaves sibling cards untouched in the DOM', t => {
+  let revision = 0;
+  const rows = items(4);
+  const saved = Object.getOwnPropertyDescriptor(globalThis,'window');
+  globalThis.window={scrollY:0,addEventListener(){},removeEventListener(){}};
+  const grid={children:[],setAttribute(){},insertBefore(node,anchor){node.remove();this.children.splice(anchor?this.children.indexOf(anchor):this.children.length,0,node);}};
+  const view=setupListingGrid({grid,controls:{},button:{},status:{},
+    cardKey:item=>`${item.id}:${item.id==='1'?revision:0}`,olderState:()=>({hasMore:false}),loadOlder:async()=>{},
+    makeCard:()=>({dataset:{},remove(){const i=grid.children.indexOf(this);if(i>=0)grid.children.splice(i,1);}})});
+  t.after(()=>{view.dispose();if(saved)Object.defineProperty(globalThis,'window',saved);else delete globalThis.window;});
+  view.update(rows,'browse');
+  const [n0, , n2, n3] = grid.children;
+  const insert = t.mock.method(grid, 'insertBefore');
+  revision = 1;
+  view.update(rows,'browse');
+  assert.equal(insert.mock.callCount(),1,'only the replaced card is inserted');
+  assert.equal(grid.children[0],n0);
+  assert.equal(grid.children[2],n2);
+  assert.equal(grid.children[3],n3);
+});
+
+test('hidden grid geometry never falsely pins cards below the viewport', t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis,'window');
+  globalThis.window={scrollY:0,innerHeight:600,addEventListener(){},removeEventListener(){}};
+  let hiddenByCss = false;
+  const grid={children:[],setAttribute(){},insertBefore(node,anchor){node.remove();this.children.splice(anchor?this.children.indexOf(anchor):this.children.length,0,node);}};
+  const view=setupListingGrid({grid,controls:{},button:{},status:{},cardKey:item=>item.id,olderState:()=>({hasMore:false}),loadOlder:async()=>{},
+    makeCard:()=>{
+      const node={
+        dataset:{},
+        getBoundingClientRect(){
+          if (hiddenByCss) return {top:0,bottom:0,width:0,height:0};
+          const row=Math.floor(grid.children.indexOf(node)/2);
+          return {top:row*300,bottom:(row+1)*300,width:300,height:300};
+        },
+        remove(){const i=grid.children.indexOf(node);if(i>=0)grid.children.splice(i,1);},
+      };
+      return node;
+    }});
+  t.after(()=>{view.dispose();if(saved)Object.defineProperty(globalThis,'window',saved);else delete globalThis.window;});
+  view.update(items(24),'browse');
+  view.pin(); // pins 0..3
+  hiddenByCss = true;
+  view.setVisible(false);
+  view.update(items(40).reverse(),'browse');
+  assert.deepEqual(grid.children.slice(0,4).map(n=>n.dataset.listingId),['0','1','2','3'],'previously visible cards stay pinned');
+  assert.equal(grid.children[4].dataset.listingId,'39','off-screen cards were not falsely pinned while hidden');
 });
 
 test('enabling For You immediately replaces ordinary cards with approved listings', t=>{

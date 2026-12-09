@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {window} from './support/dom.mjs';
 import {flushSync} from 'svelte';
-import {SvelteSet} from 'svelte/reactivity';
+import {SvelteMap, SvelteSet} from 'svelte/reactivity';
 import {createCard, disposeCard} from '../src/listing-card/card.ts';
 
 const copied=[];
@@ -126,6 +126,30 @@ test('card and detail hearts stay in sync and preserve the open photo', () => {
   assert.equal(detailHeart.getAttribute('aria-pressed'), 'false');
   assert.equal(detail.querySelector('img'), photo);
   assert.equal(original.getAttribute('aria-pressed'), 'true');
+  disposeCard(card);
+});
+
+test('card price and hidden menu update in place without recreating the photo element', () => {
+  const signals = new SvelteMap([['price', 0], ['hidden', 0]]);
+  let primary = '€95', isHidden = false;
+  const img = document.createElement('img');
+  const card = createCard(listing, {
+    saved: () => false, save: () => {}, toggleHidden: () => {},
+    hidden: () => { signals.get('hidden'); return isHidden; },
+    preview: () => true, href: () => '#desk',
+    price: () => { signals.get('price'); return { primary }; },
+    quote: () => undefined, photo: () => img, author: () => document.createElement('span'),
+  });
+  document.body.replaceChildren(card);
+  flushSync();
+  assert.equal(card.querySelector('.card-price').textContent, '€95');
+  assert.equal(card.querySelector('.listing-menu-panel button').textContent, 'Hide listing');
+  primary = '$104'; signals.set('price', 1); flushSync();
+  assert.equal(card.querySelector('.card-price').textContent, '$104');
+  assert.equal(card.querySelector('img'), img);
+  isHidden = true; signals.set('hidden', 1); flushSync();
+  assert.equal(card.querySelector('.listing-menu-panel button').textContent, 'Show listing');
+  assert.equal(card.querySelector('img'), img);
   disposeCard(card);
 });
 

@@ -59,8 +59,11 @@ export function refreshPeople() {
   for (const row of document.querySelectorAll<HTMLElement>('.user-row[data-person]')) paintRelationship(row);
 }
 function paintRelationship(row:HTMLElement) {
-  for (const previous of row.querySelectorAll('[data-person-relationship]')) previous.remove();
   const relation = relationshipFor(row.dataset.person);
+  const nextKey = relation?.badge && relation.distance !== null ? `${relation.badge}\0${relation.distance}\0${relation.description}` : '';
+  if ((row.dataset.personRelationshipKey || '') === nextKey) return;
+  row.dataset.personRelationshipKey = nextKey;
+  for (const previous of row.querySelectorAll('[data-person-relationship]')) previous.remove();
   if (!relation) return;
   const badge = makeRelationshipBadge(relation);
   if (badge) { badge.dataset.personRelationship = ''; row.prepend(badge); }

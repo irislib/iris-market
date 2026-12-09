@@ -410,7 +410,7 @@ export class MarketRelayClient {
       const events=await this.offlineCache.load()
       for(let i=0;i<events.length;i++){
         if(!this.running||generation!==this.cacheGeneration)return
-        try{this.acceptListing(parseEvent(events[i],{now:this.now()}))}catch{/* Cached records require fresh verification. */}
+        try{this.acceptListing(parseEvent(events[i],{now:this.now()}),false,false)}catch{/* Cached records require fresh verification. */}
         if(i%32===31)await new Promise(resolve=>setTimeout(resolve,0))
       }
     }catch{/* Offline storage is optional; live browsing remains available. */}
@@ -829,7 +829,7 @@ export class MarketRelayClient {
     this.emitStatus()
   }
 
-  acceptListing(listing: MarketListing, publishedLocally=false) {
+  acceptListing(listing: MarketListing, publishedLocally=false, emit=true) {
     // Preserve newer revisions of known coordinates even if their tags changed.
     if (!publishedLocally && listing.id !== this.targetId && !this.matchesFeed(listing) && !this.records.has(listing.id)) return
     // Keep the shared-listing slot and geographic discovery independent of a full general feed.
@@ -842,7 +842,7 @@ export class MarketRelayClient {
       else return
       capacity++
     }
-    if (applyListing(this.records, listing, capacity)) this.scheduleChange()
+    if (applyListing(this.records, listing, capacity) && emit) this.scheduleChange()
   }
 
   pagination(): MarketPagination {

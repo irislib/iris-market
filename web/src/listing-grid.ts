@@ -5,12 +5,17 @@ export class ListingWindow {
   pageSize:number; key:string|null; limit:number; ids:string[]; pinned:boolean; pinnedCount:number;
   constructor(pageSize = 24) { this.pageSize = pageSize; this.reset(); }
   reset() { this.key = null; this.limit = this.pageSize; this.ids = []; this.pinned = false; this.pinnedCount = 0; }
-  pin(count = this.ids.length) { this.pinned = true; this.pinnedCount = Math.max(this.pinnedCount,count); }
+  pin(count = this.ids.length) {
+    const next = Math.max(0, Math.min(this.ids.length, count));
+    if (next === 0 && !this.pinned) return;
+    this.pinned = true;
+    this.pinnedCount = Math.max(this.pinnedCount, next);
+  }
   more(count = this.ids.length) { this.pin(count); this.limit = Math.max(this.limit, this.ids.length + this.pageSize); }
   update<T extends {id:string;author?:string}>(items:T[], key:string, mixSellers=false) {
     if (this.key !== key) { this.reset(); this.key = key; }
     const byId = new Map(items.map(item => [item.id, item]));
-    const pinned = this.pinned ? this.ids.slice(0, mixSellers ? this.pinnedCount : this.ids.length) : [];
+    const pinned = this.pinned ? this.ids.slice(0, this.pinnedCount) : [];
     const shown:T[] = [];
     for (const id of pinned) {
       if (byId.has(id)) { shown.push(byId.get(id)); byId.delete(id); }
@@ -26,12 +31,28 @@ export class ListingWindow {
 
 export function setupListingGrid({grid, controls, button, status, makeCard, cardKey, olderState, loadOlder, onSettled = null, discardCard = (_card: HTMLElement) => {}}) {
   const windowed = new ListingWindow();
-  let items = [], viewKey, rendered = new Map(), automatic = 0, loading = false, loadGeneration = 0, disposed = false, visible = true, scrolled = false, mixSellers = false;
-  // Once scrolling starts, keep cards the reader has reached in their places.
-  function browsedCount() {
-    if (!mixSellers) return windowed.ids.length;
-    const below = Array.from(grid.children as HTMLCollectionOf<HTMLElement>).findIndex(card => card.getBoundingClientRect().top >= window.innerHeight);
-    return below < 0 ? grid.children.length : below;
+  let items = [], viewKey, rendered = new Map(), loading = false, loadGeneration = 0, disposed = false, visible = true, scrolled = false, mixSellers = false, autoPaused = false, observing = false;
+  // Keep cards already in or above the viewport in their places; cards below the fold may reorder.
+  function viewportCount() {
+    if (!visible || !grid.children.length) return 0;
+    const viewportHeight = window.innerHeight || globalThis.document?.documentElement?.clientHeight || 0;
+    const first = grid.children[0] as HTMLElement | undefined;
+    if (!first || typeof first.getBoundingClientRect !== 'function' || viewportHeight <= 0) {
+      return grid.children.length;
+    }
+    const start = Math.min(windowed.pinnedCount, grid.children.length);
+    if (start >= grid.children.length) return grid.children.length;
+    const probe = (grid.children[start] as HTMLElement).getBoundingClientRect();
+    if (probe.width === 0 && probe.height === 0) return 0;
+    if (probe.top >= viewportHeight) return start;
+    for (let i = start + 1; i < grid.children.length; i++) {
+      const rect = (grid.children[i] as HTMLElement).getBoundingClientRect();
+      if (rect.top >= viewportHeight) return i;
+    }
+    return grid.children.length;
+  }
+  function pinVisible() {
+    if (visible && windowed.ids.length && grid.children.length) windowed.pin(viewportCount());
   }
   const pagination = () => olderState?.() || {hasMore:false};
   let ownsEmptyState = false, unresolved = false;
@@ -46,12 +67,17 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     }
     for (const [index, item] of shown.entries()) {
       const key = cardKey(item), previous = rendered.get(item.id);
-      const entry = previous?.key === key ? previous : {key, node:makeCard(item)};
+      let entry;
+      if (previous?.key === key) {
+        entry = previous;
+      } else {
+        entry = {key, node:makeCard(item)};
+        if (previous) { previous.node.remove(); discardCard(previous.node); }
+      }
       entry.node.dataset.listingId = item.id;
       if (grid.children[index] !== entry.node) grid.insertBefore(entry.node, grid.children[index] || null);
       next.set(item.id, entry);
     }
-    for (const [id, entry] of rendered) if (next.get(id).node !== entry.node) { entry.node.remove(); discardCard(entry.node); }
     rendered = next;
     const remote = pagination(), localMore = shown.length < items.length;
     const hasMore = localMore || remote.hasMore;
@@ -59,25 +85,30 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     const failed = !busy && Boolean(remote.error);
     unresolved = !shown.length && (busy || failed || Boolean(remote.incomplete));
     ownsEmptyState = !shown.length && (unresolved || Boolean(hasMore && remote.emptyMore));
+    const autoScroll = Boolean(observer && scrolled && shown.length && hasMore && !autoPaused && !remote.error && !remote.paused);
     controls.hidden = !visible || !shown.length && !ownsEmptyState;
-    button.hidden = !hasMore && !(failed && remote.retryable !== false);
+    button.hidden = (!hasMore && !(failed && remote.retryable !== false)) || autoScroll;
     button.disabled = (busy && !localMore) || loading;
     button.textContent = button.disabled ? 'Loading…' : failed && (!shown.length || pageFeedback) ? 'Try again' : 'Load more';
     const count = `${shown.length} ${shown.length===1?'listing':'listings'} shown`;
-    status.textContent = busy ? shown.length ? count : remote.emptyPending || '' :
+    status.textContent = busy ? shown.length ? (autoScroll ? 'Loading more…' : count) : remote.emptyPending || '' :
       failed && (!shown.length || pageFeedback) ? remote.emptyError || 'Could not load listings.' :
       remote.incomplete || pageFeedback || (shown.length ? count : (hasMore ? remote.emptyMore : '') || '');
     grid.setAttribute('aria-busy', String(busy));
-    // Two automatic batches, then explicit loading keeps the footer reachable.
-    observer?.unobserve(controls);
-    if (scrolled && visible && hasMore && automatic < 2 && !loading && !remote.loading && !remote.error && !remote.paused && shown.length) observer?.observe(controls);
+    const shouldObserve = Boolean(autoScroll && visible && !loading && !remote.loading);
+    if (shouldObserve && !observing) { observer.observe(controls); observing = true; }
+    else if (!shouldObserve && observing) { observer.unobserve(controls); observing = false; }
   }
   async function more(manual = false) {
     if (disposed || loading || !visible) return;
-    // Once the reader chooses Load more, every further batch stays explicit.
-    if (manual) automatic = 2; else automatic++;
-    const count = browsedCount();
-    if (windowed.ids.length < items.length) { pageFeedback = ''; windowed.more(count); paint(); return; }
+    if (manual) autoPaused = false;
+    const count = viewportCount();
+    if (windowed.ids.length < items.length) {
+      pageFeedback = ''; autoPaused = false; windowed.more(count);
+      if (observing) { observer.unobserve(controls); observing = false; }
+      paint();
+      return;
+    }
     if (!pagination().hasMore && !pagination().error) return;
     // Reserve space now: verified rows and AI matches arrive before the request ends.
     const current = ++loadGeneration;
@@ -90,24 +121,25 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
         if (disposed || current !== loadGeneration) return;
         const remote = pagination();
         if (windowed.ids.some(id => !before.has(id))) break;
-        if (manual || !remote.hasMore) pageFeedback = remote.hasMore ? 'No new listings in this batch.' : 'No more listings found.';
+        if (!manual && remote.hasMore) autoPaused = true;
+        if (manual || !remote.hasMore || autoPaused) pageFeedback = remote.hasMore ? 'No new listings in this batch.' : 'No more listings found.';
         if (!remote.hasMore || remote.error || remote.paused || remote.incomplete) break;
       }
     } finally {
       if (!disposed && current === loadGeneration) {
         loading = false;
-        if (windowed.ids.some(id => !before.has(id))) pageFeedback = '';
+        if (windowed.ids.some(id => !before.has(id))) { pageFeedback = ''; autoPaused = false; }
         if (onSettled) onSettled(); else paint();
       }
     }
   }
   const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
-    if (scrolled && entries.some(entry => entry.isIntersecting) && automatic < 2 && !document.querySelector('dialog[open]')) void more();
-  }, {rootMargin:'500px 0px'}) : null;
+    if (scrolled && entries.some(entry => entry.isIntersecting) && !autoPaused && !document.querySelector('dialog[open]')) void more();
+  }, {rootMargin:'600px 0px'}) : null;
   const pinOnScroll = () => {
-    if (window.scrollY > 100) {
-      windowed.pin(browsedCount());
-      if (!scrolled) { scrolled = true; paint(); }
+    pinVisible();
+    if (window.scrollY > 0 && !scrolled) {
+      scrolled = true; paint();
     }
   };
   window.addEventListener('scroll', pinOnScroll, {passive:true});
@@ -115,15 +147,18 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
   return {
     update(next, key, mix=false) {
       if (viewKey !== key || pageFeedback && next.length > items.length) pageFeedback = '';
-      if (viewKey !== key) { loadGeneration++; loading = false; automatic = 0; scrolled = false; windowed.reset(); }
-      if (mix && scrolled && visible) windowed.pin(browsedCount());
+      if (viewKey !== key) { loadGeneration++; loading = false; autoPaused = false; scrolled = false; windowed.reset(); }
+      else {
+        if (autoPaused && next.length > items.length) autoPaused = false;
+        pinVisible();
+      }
       items=next;viewKey=key;mixSellers=mix;paint();
     },
     ownsEmptyState: () => ownsEmptyState,
     unresolved: () => unresolved,
-    pin() { windowed.pin(browsedCount()); },
-    setVisible(value) { visible = value; paint(); },
-    reset() {pageFeedback = ''; loadGeneration++; loading = false; automatic = 0; scrolled = false; windowed.reset(); },
-    dispose() { disposed = true; loadGeneration++; observer?.disconnect(); window.removeEventListener('scroll', pinOnScroll); },
+    pin() { pinVisible(); },
+    setVisible(value) { if (!value) pinVisible(); visible = value; paint(); },
+    reset() {pageFeedback = ''; loadGeneration++; loading = false; autoPaused = false; scrolled = false; windowed.reset(); },
+    dispose() { disposed = true; loadGeneration++; observing = false; observer?.disconnect(); window.removeEventListener('scroll', pinOnScroll); },
   };
 }

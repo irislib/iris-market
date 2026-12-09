@@ -20,7 +20,8 @@ test('shared user rows refresh one relationship badge and remove stale evidence'
  setupPeople({getRelays:()=>['wss://people.example'],isPreview:()=>true,relationshipFor:k=>{assert.equal(k,key);return relation},makeRelationshipBadge:r=>{const badge=new Element('span');badge.setAttribute('aria-label',r.description);return badge}});
  const row=createUserRow(key,{onClick(){}});roots.push(row);
  assert.equal(row.querySelectorAll('[data-person-relationship]').length,1);
- const previous=row.children[0];relation={...relation,distance:2,description:'Followed by one known person'};refreshPeople();
+ const previous=row.children[0];refreshPeople();assert.equal(row.children[0],previous,'unchanged relationship badge stays attached');
+ relation={...relation,distance:2,description:'Followed by one known person'};refreshPeople();
  assert.equal(row.querySelectorAll('[data-person-relationship]').length,1);assert.notEqual(row.children[0],previous);assert.equal(row.children[0].attributes.get('aria-label'),relation.description);
  relation=undefined;refreshPeople();assert.equal(row.querySelectorAll('[data-person-relationship]').length,0);assert.equal(row.children.length,2);
  resetPeople();roots.length=0;

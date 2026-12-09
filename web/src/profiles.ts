@@ -348,6 +348,16 @@ export function watchListingNetwork(root: string, relays: readonly string[], onC
       const distance = store.rankingBootstrap?.graph.getFollowDistance(author)
       return distance < 1000 ? distance : null
     },
+    rankRelationFor(author: string): { distance: number | null; knownFollowerCount: number } | null {
+      const observed = signed.getFollowDistance(author)
+      if (observed < 1000) return { distance: observed, knownFollowerCount: signed.followedByFriends(author).size }
+      if (root !== DEFAULT_SOCIAL_GRAPH_ROOT || store.follows.get(root)?.follows === null) return null
+      const graph = store.rankingBootstrap?.graph
+      if (!graph) return null
+      const distance = graph.getFollowDistance(author)
+      if (distance >= 1000) return null
+      return { distance, knownFollowerCount: graph.followedByFriends(author).size }
+    },
     close() { store.onFollows.delete(update) },
   }
 }

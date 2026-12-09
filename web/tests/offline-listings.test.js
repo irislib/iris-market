@@ -152,3 +152,16 @@ test('closing the feed starts persisting a pending sold revision before the debo
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(backend.rows.get(validate(sold).id).id,sold.id)
 })
+
+test('offline restoration emits the full cached inventory in one batch after loading',async()=>{
+  const batch=Array.from({length:70},(_,i)=>signed({id:`item-${String(i).padStart(2,'0')}`,at:now-100+i}))
+  const emissions=[]
+  const client=new MarketRelayClient({
+    relays:[],indexQuery:null,now:()=>now,
+    onChange:rows=>{if(rows.length)emissions.push(rows.length)},
+    offlineCache:{load:async()=>batch,save(){},flush:async()=>{}},
+  }).start()
+  await new Promise(resolve=>setTimeout(resolve,80))
+  assert.deepEqual(emissions,[70])
+  client.close()
+})

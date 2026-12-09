@@ -235,8 +235,11 @@ test('the default feed can use its discovery snapshot while every relay is silen
     bootstrapLoader:discoveryBootstrap([[DEFAULT_SOCIAL_GRAPH_ROOT,keys[1]],[keys[1],keys[2]]])})
   await arrived.promise
   assert.equal(network.distance(keys[2]), 2)
+  assert.deepEqual(network.rankRelationFor(keys[2]), { distance: 2, knownFollowerCount: 1 })
   assert.equal(network.distance(keys[3]), null)
+  assert.equal(network.rankRelationFor(keys[3]), null)
   assert.equal(personal.distance(keys[2]), null)
+  assert.equal(personal.rankRelationFor(keys[2]), null)
   stop.abort()
   await assert.rejects(loading, {name:'AbortError'})
   network.close()

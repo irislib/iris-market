@@ -1,4 +1,4 @@
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { setLoadingStatus } from './loading-status.ts';
 import {quoteAmount} from './bitcoin-orders.ts';
 import {createBitcoinOrderFeed} from './bitcoin-order-feed.ts';
@@ -96,6 +96,8 @@ const load=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fa
 const persist=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value))}catch{toast('Storage is unavailable')}};
 const savedData=load('market-saved-'+(preview?'preview':'live'),[]);
 const saved=new SvelteSet((Array.isArray(savedData)?savedData:[]).filter(x=>typeof x==='string').slice(0,1000));
+const cardSignals=new SvelteMap<'price'|'hidden',number>([['price',0],['hidden',0]]);
+function bumpCardSignal(kind:'price'|'hidden'){cardSignals.set(kind,(cardSignals.get(kind)||0)+1);}
 type FeedAudience = 'network' | 'following' | 'everyone';
 let feedAudience: FeedAudience = 'network';
 /** Set by the Orders nav button: open the tab holding unread updates instead of always Purchases. */
@@ -111,7 +113,7 @@ const stopListingMenus=installListingMenus();
 window.addEventListener('pagehide',stopListingMenus);
 function photosOnly(){return wantsPhotos(photoFilter,{preview,saved:savedOnly,map:mapVisible,query:aiFilter?.enabled()?aiFilter.query?.()||'':submittedTextQuery,side,location:locationFilter,shipsTo,tags:feedTags,authors:feedAuthors,network:feedAudience==='following'});}
 function refreshHiddenCount(){$('hidden-count').textContent=hiddenListings.count()?`${hiddenListings.count()} hidden`:'No hidden listings';$('restore-hidden').disabled=!hiddenListings.count();}
-function toggleHidden(listing){try{gridUI.pin();if(hiddenListings.has(listing.id)){hiddenListings.show(listing.id);toast('Listing restored');}else{hiddenListings.hide(listing.id);homeLinear.recordHide(activeViewer(),listing);toast('Listing hidden');}render();refreshProfileListings();refreshHiddenCount();}catch(error){toast(error.message||'Could not save this preference.');}}
+function toggleHidden(listing){try{gridUI.pin();if(hiddenListings.has(listing.id)){hiddenListings.show(listing.id);toast('Listing restored');}else{hiddenListings.hide(listing.id);homeLinear.recordHide(activeViewer(),listing);toast('Listing hidden');}bumpCardSignal('hidden');render();refreshProfileListings();refreshHiddenCount();}catch(error){toast(error.message||'Could not save this preference.');}}
 let nearbyFilter:NearbyPoint|null=null;
 const locationInputs=setupLocationInputs({shipsTo:$('ships-to'),shipsButton:$('ships-to-locate'),location:$('location'),nearButton:$('location-locate'),error:$('filter-error'),dialog:$('filters-dialog')});
 let shippingResolver=createShippingResolver({query:(filters,options)=>getPublicRuntime(relays).query(filters,options)}),shippingRequest,shippingBusy=false,shippingFingerprint='';
@@ -208,7 +210,7 @@ function save(l) {
 }
 function photo(l,className?:string){return createStaticImage(l.imageUrl,{width:className==='detail-art'?900:480,className,alt:l.title||'Listing photo',fallback:art(l)});}
 function internalLink(link,href,onClick){link.href=routeHref(href);link.onclick=event=>{if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onClick();};}
-const cardContext:CardContext={saved:id=>saved.has(id),hidden:id=>hiddenListings.has(id),preview:()=>preview,href:l=>routeHref(listingURL(l.id,location.href)),open:l=>openDetail(l),save,toggleHidden,quote:bitcoinQuote,price:priceFor,photo:l=>photo(l),author:authorButton};
+const cardContext:CardContext={saved:id=>saved.has(id),hidden:id=>{cardSignals.get('hidden');return hiddenListings.has(id);},preview:()=>preview,href:l=>routeHref(listingURL(l.id,location.href)),open:l=>openDetail(l),save,toggleHidden,quote:bitcoinQuote,price:l=>{cardSignals.get('price');return priceFor(l);},photo:l=>photo(l),author:authorButton};
 function card(l){return createCard(l,cardContext);}
 function authorButton(l){return createUserRow(l.author,{className:'author-button',onClick:()=>profiles.open(l.author)});}
 function routeHref(href){const url=new URL(href);const hash=locationHash(locationFilter);if(hash&&['home','search'].includes(parseMarketRoute(url.href).type))url.searchParams.set('g',hash);if(preview)url.searchParams.set('preview','1');if(['127.0.0.1','localhost'].includes(location.hostname)&&params.has('test-relay'))url.searchParams.set('test-relay',params.get('test-relay'));return url.href;}
@@ -247,7 +249,7 @@ if(!savedOnly&&(literalQuery||nearbyFilter||place||shipsTo))result=result.filter
   &&(nearbyFilter?listingMatchesNearby(l,nearbyFilter):cell?mapVisible||l.originalTags?.some(t=>t[0]==='g'&&t.length===2&&decodeGeohash(t[1])?.geohash.startsWith(cell)):(l.location||'').toLowerCase().includes(place))
   &&(!shipsTo||matchesShippingDestination(shippingResolver.forListing(l),shipsTo)));
 if(!savedOnly&&$('sort').value==='price')result=sortByPrice(result,{preferredCurrency,rates:rateService?.snapshot()});
-if(!savedOnly&&$('sort').value!=='price'){const relationFor=(key:string)=>graphContext?.rankRelationFor(key)||graphContext?.relationFor(key);const isHomeFeed=currentRoute.type==='home'&&$('sort').value==='suggested'&&!query;if(isHomeFeed){const ownerOrders=accountUI?.state().orders;if(ownerOrders?.length)homeLinear.syncOrders(activeViewer(),ownerOrders,listings);homeLinear.sync({viewerPubkey:activeViewer(),visible:!mapVisible&&!document.hidden,listings:result,relationFor});}const personalScores=isHomeFeed?homeLinear.scores(activeViewer(),result,relationFor):undefined;result=rankListings(result,{sort:$('sort').value as 'suggested'|'social'|'newest',query,aiScoreFor:listing=>aiFilter?.scoreFor(listing),personalScoreFor:personalScores?.size?listing=>personalScores.get(listing.id):undefined,location:nearbyFilter||userLocation?.point(),relationFor});}aiCandidates=savedOnly?[]:result.filter(l=>!l.externalOrder);structuredOrderCount=savedOnly?0:result.length-aiCandidates.length;if(!savedOnly)result=result.filter(l=>l.externalOrder||!aiFilter||aiFilter.isVisible(l));visibleResult=result;const forYou=!!aiFilter?.homeActive()&&!aiFilter.showingAll();if(['home','search','saved'].includes(currentRoute.type))gridUI.update(result,JSON.stringify([preview,savedOnly,side,query,place,nearbyFilter,shipsTo,$('sort').value,feedTags,feedAuthors,feedAudience,contextKey,aiFilter?.enabled(),forYou,photosOnly(),homeLinear.enabled(),homeLinear.resetCount()]),forYou&&currentRoute.type==='home'&&$('sort').value==='suggested');mapUI?.refresh();$('saved-count').textContent=String(saved.size);$('page-title').textContent=savedOnly?'Saved listings':query?'Search results':forYou?'For you':'Listings';$('result-count').textContent=!result.length&&currentRoute.type==='search'&&gridUI.unresolved()?'':result.length+' '+(result.length===1?'listing':'listings');
+if(!savedOnly&&$('sort').value!=='price'){const relationFor=(key:string)=>graphContext?.rankRelationFor(key)||graphContext?.relationFor(key)||listingNetwork?.rankRelationFor(key);const isHomeFeed=currentRoute.type==='home'&&$('sort').value==='suggested'&&!query;if(isHomeFeed){const ownerOrders=accountUI?.state().orders;if(ownerOrders?.length)homeLinear.syncOrders(activeViewer(),ownerOrders,listings);homeLinear.sync({viewerPubkey:activeViewer(),visible:!mapVisible&&!document.hidden,listings:result,relationFor});}const personalScores=isHomeFeed?homeLinear.scores(activeViewer(),result,relationFor):undefined;result=rankListings(result,{sort:$('sort').value as 'suggested'|'social'|'newest',query,aiScoreFor:listing=>aiFilter?.scoreFor(listing),personalScoreFor:personalScores?.size?listing=>personalScores.get(listing.id):undefined,location:nearbyFilter||userLocation?.point(),relationFor});}aiCandidates=savedOnly?[]:result.filter(l=>!l.externalOrder);structuredOrderCount=savedOnly?0:result.length-aiCandidates.length;if(!savedOnly)result=result.filter(l=>l.externalOrder||!aiFilter||aiFilter.isVisible(l));visibleResult=result;const forYou=!!aiFilter?.homeActive()&&!aiFilter.showingAll();const homeFeedPref=aiFilter?.homeFeed();if(['home','search','saved'].includes(currentRoute.type))gridUI.update(result,JSON.stringify([preview,savedOnly,side,query,place,nearbyFilter,shipsTo,$('sort').value,feedTags,feedAuthors,feedAudience,contextKey,Boolean(aiFilter?.showingAll()),currentRoute.type==='search'?aiSelected:false,homeFeedPref?.enabled??false,homeFeedPref?.prompt??'',photosOnly(),homeLinear.enabled(),homeLinear.resetCount()]),forYou&&currentRoute.type==='home'&&$('sort').value==='suggested');mapUI?.refresh();$('saved-count').textContent=String(saved.size);$('page-title').textContent=savedOnly?'Saved listings':query?'Search results':forYou?'For you':'Listings';$('result-count').textContent=!result.length&&currentRoute.type==='search'&&gridUI.unresolved()?'':result.length+' '+(result.length===1?'listing':'listings');
 const orderSearch=currentRoute.type==='search'&&matchesLiteralSearch('bitcoin btc sats satoshis',query);
 const orderState=bitcoinOrders.state(),notice=$('order-status');
 notice.hidden=!orderSearch||orders.some(l=>l.side===side)||orderState==='ready'||preview;
@@ -391,14 +393,14 @@ async function loadGraph(){
   graphAbort?.abort();graphContext=null;graphLoading=true;graphAbort=new AbortController();
   $('graph-context').textContent=contextKey===DEFAULT_SOCIAL_GRAPH_ROOT?'Sirius Business network':nameFor(contextKey)+' network';
   if(preview){setLoadingStatus($('curation-status'),'Preview · social data stays offline');return;}
-  if(routeReady)render();
+  if(routeReady){render();refreshPeople();}
   setLoadingStatus($('curation-status'),'Loading public connections…',true);
   const active=graphAbort;
-  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');render();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}finally{if(active===graphAbort){graphLoading=false;render();}}
+  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');render();refreshPeople();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}finally{if(active===graphAbort){graphLoading=false;render();}}
 }
 const curatedGrid=()=>aiFilter?.enabled()&&(aiFilter.query()||aiFilter.homeActive())&&!aiFilter.showingAll();
 const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),button:$('load-more'),status:$('grid-progress'),onSettled:render,makeCard:card,discardCard:disposeCard,
-  cardKey:l=>JSON.stringify([l.eventId||l.id,priceFor(l).primary,hiddenListings.has(l.id),graphContext?.relationFor(l.author),readImageSettings()]),
+  cardKey:l=>JSON.stringify([l.eventId||l.id,readImageSettings()]),
   olderState:()=>{
     const route=currentRoute, searching=route.type==='search';
     const pending={hasMore:false,loading:true,emptyPending:'Searching listings…'};
@@ -426,7 +428,7 @@ const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),
       else await client?.loadOlder();
     }catch{/* The feed keeps its retry state. */}finally{render()}
   }});
-refreshHiddenCount();$('restore-hidden').onclick=()=>{try{hiddenListings.clear();refreshHiddenCount();render();refreshProfileListings();toast('Listings restored');}catch{toast('Could not save this preference.');}};
+refreshHiddenCount();$('restore-hidden').onclick=()=>{try{hiddenListings.clear();bumpCardSignal('hidden');refreshHiddenCount();render();refreshProfileListings();toast('Listings restored');}catch{toast('Could not save this preference.');}};
 $('your-location-settings').before(translationSettings());
 const imageSettings=readImageSettings();$('image-proxy-enabled').checked=imageSettings.useProxy;$('image-proxy-url').value=imageSettings.url;
 $('image-settings-form').onsubmit=e=>{e.preventDefault();try{saveImageSettings({...readImageSettings(),useProxy:$('image-proxy-enabled').checked,url:$('image-proxy-url').value});$('image-settings-error').textContent='';refreshPeople();render();if(focusedListing)openDetail(focusedListing,false);toast('Image settings saved')}catch(error){$('image-settings-error').textContent=error.message}};
@@ -437,7 +439,7 @@ function renderProfileListings(pubkey,host){
   button.type='button';controls.append(button,status);host.replaceChildren(grid,empty,controls);
   let feed,disposed=false,rows=listings.filter(l=>l.author===pubkey);
   const update=()=>{if(disposed)return;const visible=rows.filter(l=>!hiddenListings.has(l.id));empty.hidden=visible.length>0;view.update(visible,pubkey)};
-  const view=setupListingGrid({grid,controls,button,status,makeCard:card,discardCard:disposeCard,cardKey:l=>JSON.stringify([l.eventId||l.id,priceFor(l).primary,hiddenListings.has(l.id)]),olderState:()=>feed?.pagination()||{hasMore:false},loadOlder:()=>feed?.loadOlder()});
+  const view=setupListingGrid({grid,controls,button,status,makeCard:card,discardCard:disposeCard,cardKey:l=>JSON.stringify([l.eventId||l.id,readImageSettings()]),olderState:()=>feed?.pagination()||{hasMore:false},loadOlder:()=>feed?.loadOlder()});
   update();refreshProfileListings=update;
   if(!preview){
     const records=new Map<string,MarketListing>([...(client?.records?.entries()||[])].filter(([,l])=>l.author===pubkey));
@@ -504,13 +506,14 @@ for (const selector of currencySelectors) {
     preferredCurrency = selector.value;
     for (const other of currencySelectors) other.value = preferredCurrency;
     persist('market-currency', preferredCurrency);
+    bumpCardSignal('price');
     render();
     walletUI?.refreshDisplay();
     ordersUI?.refresh(accountUI.state());
     if (focusedListing) openDetail(focusedListing, false);
   };
 }
-if(!preview)rateService=setupRates({getRelays:()=>relays,onChange:()=>{render();walletUI?.refreshDisplay();if(focusedListing)openDetail(focusedListing,false)}});
+if(!preview)rateService=setupRates({getRelays:()=>relays,onChange:()=>{bumpCardSignal('price');render();walletUI?.refreshDisplay();if(focusedListing)openDetail(focusedListing,false)}});
 window.addEventListener('online',()=>{void rateService?.refresh()});
 history.scrollRestoration='manual';
 window.addEventListener('popstate',()=>{

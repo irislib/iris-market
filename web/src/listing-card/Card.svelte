@@ -8,6 +8,8 @@
 
   let {listing: l, ctx}: {listing: any; ctx: CardContext} = $props()
   const saved = $derived(ctx.saved(l.id))
+  const hidden = $derived(ctx.hidden(l.id))
+  const priceInfo = $derived(ctx.price(l))
   const href = ctx.href(l)
   const bitcoin = !!l.externalOrder || l.escrow?.trade === 'bitcoin_fiat'
   let title = $state(l.title)
@@ -44,9 +46,9 @@
   </div>
   <div class="card-title-row">
     <a class="card-title" {href} onclick={follow}>{l.title}</a>
-    <span hidden use:place={() => listingMenu(l.title, ctx.hidden(l.id), () => ctx.toggleHidden(l))}></span>
+    {#key hidden}<span hidden use:place={() => listingMenu(l.title, hidden, () => ctx.toggleHidden(l))}></span>{/key}
   </div>
-  <Price quote={ctx.quote(l)} info={ctx.price(l)} className="card-price" />
+  <Price quote={ctx.quote(l)} info={priceInfo} className="card-price" />
   <p class="card-location">{l.externalOrder?.methods || l.location || (l.geohash ? 'On the map' : 'Anywhere')}</p>
   {#if !ctx.preview() && l.author && !l.externalOrder}
     <span hidden use:place={() => ctx.author(l)}></span>

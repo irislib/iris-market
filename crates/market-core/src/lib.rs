@@ -30,6 +30,7 @@ mod search_plan;
 pub mod service_area;
 pub mod store;
 pub mod uploads;
+pub mod variations;
 #[cfg(feature = "cashu-wallet")]
 pub mod wallet;
 
@@ -37,6 +38,7 @@ use anyhow::{Context, Result, bail, ensure};
 use model::*;
 use nostr::{Keys, SecretKey};
 use std::{
+    collections::VecDeque,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -96,6 +98,8 @@ pub(crate) struct State {
     search_plan_locked: bool,
     search_discovery: search_discovery::Discovery,
     profile_listings: Option<profile_listings::Feed>,
+    variations: Option<variations::Session>,
+    fetched_variation_groups: VecDeque<String>,
     home_linear: home_linear::HomeLinearTracker,
 }
 impl State {
@@ -230,6 +234,19 @@ impl State {
                     .map(|l| (l.clone(), quantity))
             })
             .collect();
+        let mut orders = self
+            .messaging
+            .as_ref()
+            .map(messaging::Messaging::orders)
+            .unwrap_or_default();
+        let mut home_linear_changed = false;
+        if self.sort == "suggested"
+            && self.settings.personalize_home
+            && self.query.trim().is_empty()
+            && !self.demo
+        {
+            home_linear_changed = self.home_linear.ingest_orders(&orders, &listings, now);
+        }
         let query = self.query.to_lowercase();
         // Snapshots repeat for every update. Normalize the search once and
         // each listing's text only when the search or that text changes.
@@ -244,19 +261,22 @@ impl State {
                 && (self.ai_search && l.external_order.is_none()
                     || phrase.is_empty()
                     || l.search_text_cache.literal(l, &self.query, || {
+                        let specs: Vec<&str> = l.specs.iter().map(|s| s.value.as_str()).collect();
                         literal_search::matches_normalized(
                             &literal_search::normalize(&format!(
-                                "{} {} {} {} {}",
+                                "{} {} {} {} {} {}",
                                 l.title,
                                 l.description,
                                 l.location,
                                 l.category,
-                                l.tags.join(" ")
+                                l.tags.join(" "),
+                                specs.join(" ")
                             )),
                             &phrase,
                         )
                     }))
         });
+        listings = variations::collapse(listings);
         for listing in &mut listings {
             listing.direct_match = self.ai_search
                 && listing.search_text_cache.direct(listing, &self.query, || {
@@ -264,21 +284,15 @@ impl State {
                         .chain(std::iter::once(&listing.description))
                         .chain(std::iter::once(&listing.category))
                         .chain(listing.tags.iter())
+                        .chain(listing.specs.iter().map(|s| &s.value))
                         .any(|text| literal_search::matches_single_term_search(text, &self.query))
                 });
         }
-        let mut orders = self
-            .messaging
-            .as_ref()
-            .map(messaging::Messaging::orders)
-            .unwrap_or_default();
         if self.sort == "suggested" {
             let use_ai = self.ai_search || self.home_curation();
             if self.settings.personalize_home && self.query.trim().is_empty() {
-                let mut changed =
-                    !self.demo && self.home_linear.ingest_orders(&orders, &listings, now);
                 let (scores, trained) = self.home_linear.scores_for(&listings, &self.profiles, now);
-                changed |= trained;
+                let changed = home_linear_changed || trained;
                 ranking::rank_with_personal(
                     &mut listings,
                     &self.profiles,
@@ -331,6 +345,9 @@ impl State {
                     add_person(courier);
                 }
             }
+        }
+        if let Some(session) = &self.variations {
+            add_person(&session.author);
         }
         let signer = image_proxy::ProxySigner::new(&self.settings.image_proxy);
         for listing in listings
@@ -404,6 +421,22 @@ impl State {
                 )
             })
             .transpose()?;
+        let listing_variations = self
+            .variations
+            .as_ref()
+            .and_then(|session| {
+                session
+                    .snapshot(
+                        &self.store,
+                        &owner_hex,
+                        &signer,
+                        &self.rates,
+                        &self.settings.currency,
+                        now,
+                    )
+                    .transpose()
+            })
+            .transpose()?;
         // Keep all results in the snapshot: UI can offer a curated view without making hidden items inaccessible.
         let valid_until = [
             Some(now.saturating_add(60)),
@@ -432,6 +465,14 @@ impl State {
                             .chain(saved_listings.iter())
                             .find(|listing| listing.id == item.id)
                             .and_then(|listing| listing.image_url.clone())
+                    })
+                    .or_else(|| {
+                        self.store
+                            .event(&item.id)
+                            .ok()
+                            .and_then(|event| listing::parse(&event, now).ok())
+                            .and_then(|listing| listing.image_url)
+                            .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
             // A basket shows its total when every item shares a currency.
@@ -560,6 +601,7 @@ impl State {
                 handoff_pass: None,
                 profile,
                 profile_listings,
+                listing_variations,
                 graph_context_loaded: self.profiles.context_loaded,
                 personal_home: Some(self.home_linear.summary()),
             },
@@ -864,6 +906,8 @@ impl Market {
             search_plan_locked: false,
             search_discovery: search_discovery::Discovery::default(),
             profile_listings: None,
+            variations: None,
+            fetched_variation_groups: VecDeque::new(),
             home_linear,
         };
         if demo {
@@ -1150,6 +1194,19 @@ impl Market {
                     s.profile_request += 1;
                     s.revision += 1;
                 }
+                return Ok(());
+            }
+            Command::LoadVariations { id } => {
+                let runtime = self.runtime.lock().unwrap();
+                return variations::start(
+                    runtime.as_ref().context("App has closed")?,
+                    self.state.clone(),
+                    &id,
+                );
+            }
+            Command::CloseVariations { id } => {
+                let mut s = self.state.lock().unwrap();
+                variations::close(&mut s, id.as_deref());
                 return Ok(());
             }
             Command::LoadContext => return self.load_profile(None),
@@ -1583,6 +1640,10 @@ impl Market {
                     if let Some(feed) = s.profile_listings.take() {
                         feed.cancel();
                     }
+                    if let Some(session) = s.variations.take() {
+                        session.cancel();
+                    }
+                    s.fetched_variation_groups.clear();
                     s.profiles = profiles::Profiles::from_public_cache(s.public_cache.clone());
                     let owner = s.owner.to_hex();
                     s.profiles.set_viewer(owner);
@@ -1942,7 +2003,9 @@ impl Market {
             | Command::LoadProfileFollowers { .. }
             | Command::CancelProfileFollowers { .. }
             | Command::LoadMoreProfileListings { .. }
-            | Command::CloseProfile { .. } => {
+            | Command::CloseProfile { .. }
+            | Command::LoadVariations { .. }
+            | Command::CloseVariations { .. } => {
                 unreachable!()
             }
             Command::Curate { .. } | Command::CheckAi { .. } => unreachable!(),
@@ -2474,6 +2537,9 @@ impl Market {
         self.notify.notify_waiters();
         if let Some(feed) = self.state.lock().unwrap().profile_listings.as_ref() {
             feed.cancel();
+        }
+        if let Some(session) = self.state.lock().unwrap().variations.as_ref() {
+            session.cancel();
         }
         if let Some(runtime) = self.runtime.lock().unwrap().take() {
             runtime.shutdown_background();

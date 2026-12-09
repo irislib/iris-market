@@ -355,11 +355,11 @@ final class MarketStore: ObservableObject {
             requestProfileSetup(); completion?(false); return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view"].contains(cmdType)
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "record_listing_view"].contains(cmdType)
+            let showsBusy = !["save", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -555,6 +555,14 @@ final class MarketStore: ObservableObject {
         var payload: [String: Any] = ["type": "record_listing_view", "id": listingID]
         if let dwellMs, dwellMs >= 4_000 { payload["dwell_ms"] = min(45_000, dwellMs) }
         command(payload)
+    }
+    func loadVariations(_ listingID: String) {
+        guard !listingID.isEmpty else { return }
+        command(["type": "load_variations", "id": listingID])
+    }
+    func closeVariations(_ listingID: String) {
+        guard !listingID.isEmpty else { return }
+        command(["type": "close_variations", "id": listingID])
     }
     func resetPersonalization() {
         command(["type": "reset_personalization"])

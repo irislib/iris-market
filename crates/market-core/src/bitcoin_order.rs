@@ -130,6 +130,9 @@ pub fn parse(event: &Event, id: &str) -> Result<Listing> {
         relevance: None,
         direct_match: false,
         coordinates: None,
+        is_variable: false,
+        variation_of: None,
+        specs: Vec::new(),
     })
 }
 

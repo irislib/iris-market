@@ -21,13 +21,28 @@ struct ListingDetailView: View {
     private enum Checkout: String, Identifiable { case direct, escrow; var id: Self { self } }
     @State private var checkout: Checkout?
     @State private var orderRequested = false
+    @State private var selectedVariation: MarketListing? = nil
+    private var activeID: String { selectedVariation?.id ?? listing.id }
     private var latest: MarketListing? {
-        store.snapshot.listings.first { $0.id == listing.id }
-            ?? store.snapshot.savedListings?.first { $0.id == listing.id }
-            ?? store.snapshot.profileListings?.listings.first { $0.id == listing.id }
-            ?? store.snapshot.profileListings?.collections?.lazy.flatMap(\.members).compactMap(\.listing).first { $0.id == listing.id }
+        store.snapshot.listings.first { $0.id == activeID }
+            ?? store.snapshot.savedListings?.first { $0.id == activeID }
+            ?? store.snapshot.listingVariations?.listing(for: activeID)
+            ?? store.snapshot.profileListings?.listings.first { $0.id == activeID }
+            ?? store.snapshot.profileListings?.collections?.lazy.flatMap(\.members).compactMap(\.listing).first { $0.id == activeID }
     }
-    private var current: MarketListing { latest ?? listing }
+    private var current: MarketListing { latest ?? selectedVariation ?? listing }
+    private var activeVariations: MarketListingVariations? {
+        guard let group = current.variationGroupID,
+              let variations = store.snapshot.listingVariations,
+              variations.groupId == group,
+              !variations.choices.isEmpty else { return nil }
+        return variations
+    }
+    private func selectVariation(_ target: MarketListing) {
+        guard target.id != current.id else { return }
+        selectedVariation = target
+        store.loadVariations(target.id)
+    }
     private var formattedDescription: AttributedString {
         guard current.externalOrder == nil else { return AttributedString(current.description) }
         guard var parsed = try? AttributedString(markdown: current.description, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
@@ -98,6 +113,9 @@ struct ListingDetailView: View {
                         VStack(alignment: .leading, spacing: 23) {
                             Text(fields[0]).font(.system(size: 32, weight: .medium)).tracking(-0.7).foregroundStyle(MarketTheme.ink)
                             HStack { Text(current.formattedPrice).font(.system(size: 28, weight: .semibold)); Spacer(); Label(current.placeLabel, systemImage: "mappin.circle.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }.foregroundStyle(MarketTheme.ink)
+                            if let variations = activeVariations {
+                                ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
+                            }
                             if !store.demo && current.offersOrderEscrow {
                                 Button { checkout = .escrow } label: { Label("Buy with escrow", systemImage: "lock.shield.fill") }
                                     .buttonStyle(.bordered).disabled(store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyWithEscrow")
@@ -160,7 +178,18 @@ struct ListingDetailView: View {
                 .navigationBarBackButtonHidden(true)
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
-                .onAppear { beginRead(for: current.id) }
+                .onAppear {
+                    beginRead(for: current.id)
+                    if current.variationGroupID != nil { store.loadVariations(current.id) }
+                }
+                .onChange(of: listing.id) { nextID in
+                    selectedVariation = nil
+                    if listing.variationGroupID != nil {
+                        store.loadVariations(nextID)
+                    } else if let groupID = store.snapshot.listingVariations?.groupId {
+                        store.closeVariations(groupID)
+                    }
+                }
                 .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(for: nextID) } }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
@@ -169,7 +198,10 @@ struct ListingDetailView: View {
                         pauseReadTimer()
                     }
                 }
-                .onDisappear { finishRead() }
+                .onDisappear {
+                    finishRead()
+                    if let groupID = current.variationGroupID { store.closeVariations(groupID) }
+                }
                 .task(id: current.expiresAt) {
                     guard current.externalOrder != nil, let deadline = current.expiresAt else { return }
                     let delay = Double(deadline) - Date().timeIntervalSince1970
@@ -181,6 +213,94 @@ struct ListingDetailView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { closeListing() } }; ToolbarItem(placement: .confirmationAction) { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") } }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
                 .marketPage(item: $checkout, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { choice in OrderReviewView(listing: current, preferEscrow: choice == .escrow) { orderRequested = true }.marketSheetScope() }
+        }
+    }
+}
+
+private struct ListingVariationsView: View {
+    let variations: MarketListingVariations
+    let current: MarketListing
+    let onSelect: (MarketListing) -> Void
+
+    private func isAxisSelected(_ axis: MarketVariationAxis, _ option: MarketVariationAxisOption) -> Bool {
+        if current.id == variations.activeId { return option.selected }
+        return current.specs?.first { $0.name == axis.name }?.value == option.value
+    }
+
+    @ViewBuilder private func chip(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? MarketTheme.onAction : MarketTheme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(selected ? MarketTheme.action : MarketTheme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(selected ? MarketTheme.action : MarketTheme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !variations.axes.isEmpty {
+                ForEach(variations.axes) { axis in
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(axis.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(MarketTheme.muted)
+                        VariationChipFlow(spacing: 8) {
+                            ForEach(axis.options) { option in
+                                chip(label: option.value, selected: isAxisSelected(axis, option)) {
+                                    if let target = variations.listing(for: option.listingId) {
+                                        onSelect(target)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Options")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MarketTheme.muted)
+                    VariationChipFlow(spacing: 8) {
+                        ForEach(variations.choices) { choice in
+                            chip(label: choice.label, selected: choice.listing.id == current.id) {
+                                onSelect(choice.listing)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("listingVariations")
+    }
+}
+
+private struct VariationChipFlow: Layout {
+    var spacing: CGFloat = 8
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (CGSize, [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, used: CGFloat = 0
+        var positions: [CGPoint] = []
+        for view in subviews {
+            let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            positions.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            used = max(used, x - spacing)
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: used, height: y + rowHeight), positions)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? 320).0
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let positions = arrange(subviews, width: bounds.width).1
+        for (view, point) in zip(subviews, positions) {
+            view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: ProposedViewSize(width: bounds.width, height: nil))
         }
     }
 }

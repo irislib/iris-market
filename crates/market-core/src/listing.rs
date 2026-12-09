@@ -311,13 +311,16 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
     if !["active", "sold"].contains(&status.as_str()) {
         bail!("Unknown listing status");
     }
+    let author_hex = event.pubkey.to_hex();
+    let parsed_variation =
+        crate::variations::parse_tags(event.kind.as_u16(), &author_hex, &identifier, &event.tags);
     Ok(Listing {
         event_id: event.id.to_hex(),
         search_text_cache: Default::default(),
         id: coordinate(event.pubkey, &identifier, draft.escrow),
         escrow: draft.escrow,
         external_order: None,
-        author: event.pubkey.to_hex(),
+        author: author_hex,
         title: draft.title,
         description: draft.description,
         side: draft.side,
@@ -357,6 +360,9 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
                 .and_then(|v| crate::geo::decode(v))
                 .or_else(|| location_hash(&draft.location).and_then(|v| crate::geo::decode(&v)))
         },
+        is_variable: parsed_variation.is_variable,
+        variation_of: parsed_variation.variation_of,
+        specs: parsed_variation.specs,
     })
 }
 

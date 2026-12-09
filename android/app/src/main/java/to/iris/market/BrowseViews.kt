@@ -399,9 +399,19 @@ private fun BrowseViewModeControl(
     }
 }
 
-@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null, variations: ListingVariations? = null, onSelectVariation: ((Listing) -> Unit)? = null) {
     val clipboard=LocalClipboardManager.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(listing.id) {
+        if (listing.variationGroupId != null) model.loadVariations(listing.id)
+    }
+    DisposableEffect(listing.variationGroupId) {
+        val groupId = listing.variationGroupId
+        onDispose {
+            if (groupId != null) model.closeVariations(groupId)
+        }
+    }
     DisposableEffect(listing.id, listing.mine) {
         if (listing.mine) {
             onDispose {}
@@ -441,6 +451,9 @@ private fun BrowseViewModeControl(
         Spacer(Modifier.height(8.dp));Text(reading.text.first(),style=MaterialTheme.typography.headlineMedium)
         TranslationControl(reading)
         Spacer(Modifier.height(9.dp));Text(listing.displayPrice,fontSize=29.sp,fontWeight=FontWeight.SemiBold)
+        if (variations != null && variations.choices.isNotEmpty() && onSelectVariation != null) {
+            ListingVariationsSection(variations, listing, onSelectVariation)
+        }
         listing.escrow?.bitcoinTerms?.let { Text(it,color=Muted,style=MaterialTheme.typography.bodySmall) }
         if(listing.placeLabel.isNotBlank()) Row(Modifier.padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(Icons.Filled.LocationOn,null,Modifier.size(17.dp),tint=Muted);Spacer(Modifier.width(5.dp));Text(listing.placeLabel,color=Muted)
@@ -489,6 +502,90 @@ private fun BrowseViewModeControl(
         if(!listing.mine && !demo && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))
             OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange escrow")}
         if(listing.mine && !demo && listing.externalOrder==null) TextButton(enabled=!busy,onClick={model.command(JSONObject().put("type","close").put("id",listing.id))}) { Text("Close listing") }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ListingVariationsSection(
+    variations: ListingVariations,
+    current: Listing,
+    onSelect: (Listing) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 14.dp).testTag("listingVariations"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val chipColors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = Action,
+            selectedLabelColor = OnInk,
+        )
+        val chipBorder = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = false,
+            borderColor = Line,
+            selectedBorderColor = Action,
+        )
+        if (variations.axes.isNotEmpty()) {
+            variations.axes.forEach { axis ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        axis.name,
+                        color = Muted,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        axis.options.forEach { option ->
+                            val selected = if (current.id == variations.activeId) {
+                                option.selected
+                            } else {
+                                current.specs.firstOrNull { it.name == axis.name }?.value == option.value
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    variations.listingFor(option.listingId)?.let { target ->
+                                        if (target.id != current.id) onSelect(target)
+                                    }
+                                },
+                                label = { Text(option.value) },
+                                shape = CircleShape,
+                                colors = chipColors,
+                                border = chipBorder,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Options",
+                    color = Muted,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    variations.choices.forEach { choice ->
+                        FilterChip(
+                            selected = choice.listing.id == current.id,
+                            onClick = { if (choice.listing.id != current.id) onSelect(choice.listing) },
+                            label = { Text(choice.label) },
+                            shape = CircleShape,
+                            colors = chipColors,
+                            border = chipBorder,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

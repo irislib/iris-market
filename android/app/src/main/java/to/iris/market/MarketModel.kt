@@ -31,14 +31,60 @@ import to.iris.market.core.SignerApproval
 import to.iris.market.core.registerRemoteIdentityDevice
 import to.iris.market.core.registerIdentityDevice
 
+data class ListingSpec(val name: String, val value: String)
+data class VariationChoice(val listing: Listing, val label: String)
+data class VariationAxisOption(val value: String, val listingId: String, val selected: Boolean)
+data class VariationAxis(val name: String, val options: List<VariationAxisOption>)
+data class ListingVariations(
+    val activeId: String,
+    val groupId: String,
+    val loading: Boolean,
+    val choices: List<VariationChoice>,
+    val axes: List<VariationAxis>,
+) {
+    fun listingFor(id: String): Listing? = choices.firstOrNull { it.listing.id == id }?.listing
+    companion object {
+        fun parse(o: JSONObject): ListingVariations {
+            val rawChoices = o.optJSONArray("choices") ?: JSONArray()
+            val choices = (0 until minOf(rawChoices.length(), 128)).mapNotNull { i ->
+                val item = rawChoices.optJSONObject(i) ?: return@mapNotNull null
+                val listing = item.optJSONObject("listing")?.let(Listing::parse) ?: return@mapNotNull null
+                VariationChoice(listing, item.optString("label", listing.title))
+            }
+            val rawAxes = o.optJSONArray("axes") ?: JSONArray()
+            val axes = (0 until minOf(rawAxes.length(), 8)).mapNotNull { i ->
+                val axis = rawAxes.optJSONObject(i) ?: return@mapNotNull null
+                val name = axis.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val rawOptions = axis.optJSONArray("options") ?: JSONArray()
+                val options = (0 until minOf(rawOptions.length(), 64)).mapNotNull { j ->
+                    val opt = rawOptions.optJSONObject(j) ?: return@mapNotNull null
+                    val value = opt.optString("value").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val listingId = opt.optString("listing_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    VariationAxisOption(value, listingId, opt.optBoolean("selected"))
+                }
+                if (options.isEmpty()) null else VariationAxis(name, options)
+            }
+            return ListingVariations(
+                activeId = o.optString("active_id"),
+                groupId = o.optString("group_id"),
+                loading = o.optBoolean("loading"),
+                choices = choices,
+                axes = axes,
+            )
+        }
+    }
+}
+
 data class Listing(
     val id: String, val author: String, val title: String, val description: String, val side: String,
     val price: String, val currency: String, val location: String, val category: String,
     val imageUrl: String?, val saved: Boolean, val mine: Boolean, val status: String,
     val delivery: String, val relevance: String?, val relevanceShow: Boolean?, val coordinates: List<Double>? = null,
     val serviceAreas: String? = null, val priceDisplay: PriceDisplay? = null, val expiresAt: Long? = null, val tags: List<String> = emptyList(), val createdAt: Long = 0, val directMatch: Boolean = false, val relevanceScore: Double? = null, val relevanceUnavailable: Boolean = false, val escrow: EscrowOffer? = null,
-    val eventId: String = "", val externalOrder: ExternalBitcoinOrder? = null
+    val eventId: String = "", val externalOrder: ExternalBitcoinOrder? = null,
+    val isVariable: Boolean = false, val variationOf: String? = null, val specs: List<ListingSpec> = emptyList()
 ) {
+    val variationGroupId: String? get() = variationOf ?: if (isVariable) id else null
     val isBitcoinOffer: Boolean get() = externalOrder != null || escrow?.trade == "bitcoin_fiat"
     val isTransport: Boolean get() = category.trim().equals("transport", ignoreCase = true) || NativeTransportType.classify(tags) != null
     val isGoodsOffer: Boolean get() = side == "offer" && !isBitcoinOffer && !isTransport &&
@@ -86,7 +132,17 @@ data class Listing(
             eventId = l.optional("event_id").orEmpty(), externalOrder = l.optJSONObject("external_order")?.let { q ->
                 val amounts = q.getJSONArray("amounts")
                 ExternalBitcoinOrder(q.getString("platform"), List(amounts.length()) { amounts.getString(it) }, q.getString("methods"), q.getString("link"))
-            })
+            },
+            isVariable = l.optBoolean("is_variable"),
+            variationOf = l.optional("variation_of"),
+            specs = l.optJSONArray("specs")?.let { a ->
+                (0 until minOf(a.length(), 16)).mapNotNull { i ->
+                    val s = a.optJSONObject(i) ?: return@mapNotNull null
+                    val name = s.optString("name").trim()
+                    val value = s.optString("value").trim()
+                    if (name.isNotEmpty() && value.isNotEmpty()) ListingSpec(name, value) else null
+                }
+            } ?: emptyList())
     }
 
 }
@@ -179,6 +235,7 @@ data class MarketSnapshot(
     val personalHome: PersonalHomeSummary? = null,
     val privateMatching: String? = null,
     val profileListings: ProfileListings? = null,
+    val listingVariations: ListingVariations? = null,
     val localCuration: LocalCurationBatch? = null,
     val searchDiscovery: SearchDiscoveryStatus? = null,
     val networkOnly: Boolean = true,
@@ -220,6 +277,7 @@ data class MarketSnapshot(
                 profile = o.optJSONObject("profile")?.let(PublicProfile::parse), graphContextLoaded = o.optBoolean("graph_context_loaded"),
                 personalHome = o.optJSONObject("personal_home")?.let(PersonalHomeSummary::parse),
                 profileListings = o.optJSONObject("profile_listings")?.let(ProfileListings::parse),
+                listingVariations = o.optJSONObject("listing_variations")?.let(ListingVariations::parse),
                 searchDiscovery = o.optJSONObject("search_discovery")?.let { SearchDiscoveryStatus(it.optBoolean("loading"),it.optBoolean("has_more")) },
                 networkOnly = o.optBoolean("network_only", true),
                 showAllResults = o.optBoolean("show_all_results"),
@@ -769,7 +827,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view")
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations")
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }
             try {
@@ -1106,6 +1164,14 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val payload = JSONObject().put("type", "record_listing_view").put("id", listingId)
         if (dwellMs != null && dwellMs >= 4_000L) payload.put("dwell_ms", dwellMs.coerceAtMost(45_000L))
         submit(payload, null, null)
+    }
+    fun loadVariations(listingId: String) {
+        if (listingId.isBlank()) return
+        submit(JSONObject().put("type", "load_variations").put("id", listingId), null, {})
+    }
+    fun closeVariations(listingId: String) {
+        if (listingId.isBlank()) return
+        submit(JSONObject().put("type", "close_variations").put("id", listingId), null, {})
     }
     fun resetPersonalization() = command(JSONObject().put("type", "reset_personalization"))
     fun setActivePushContext(peerID:String?,threadID:String?) {activePushPeerID=peerID;activePushThreadID=threadID}

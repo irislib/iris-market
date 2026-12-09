@@ -28,6 +28,7 @@ struct MarketSnapshot: Decodable {
     var people: [String: MarketPerson] = [:]
     var profile: PublicMarketProfile?
     var profileListings: ProfileListingPage?
+    var listingVariations: MarketListingVariations? = nil
     var localCuration: LocalCurationBatch?
     var graphContextLoaded = false
     var personalHome: PersonalHomeSummary? = nil
@@ -152,6 +153,10 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     let displayPrice: MarketDisplayPrice?
     let relevance: Relevance?
     var directMatch: Bool? = nil
+    var isVariable: Bool? = nil
+    var variationOf: String? = nil
+    var specs: [MarketListingSpec]? = nil
+    var variationGroupID: String? { variationOf ?? (isVariable == true ? id : nil) }
     var matchesSearch: Bool { externalOrder != nil || relevance?.show == true }
     struct Relevance: Decodable, Hashable { let show: Bool; let reason: String; var score: Double? = nil; var unavailable: Bool? = nil }
     var localSearchRevision: String {
@@ -169,6 +174,23 @@ struct MarketListing: Decodable, Identifiable, Hashable {
         guard let amount = displayPrice?.amount ?? Double(price), amount.isFinite else { return "\(price) \(currency)" }
         if amount == 0 { return "Free" }
         return (displayPrice ?? MarketDisplayPrice(amount: amount, currency: currency, approximate: false, source: nil, updatedAt: nil, stale: false)).formatted
+    }
+}
+
+struct MarketVariationChoice: Decodable, Hashable, Identifiable {
+    let listing: MarketListing
+    let label: String
+    var id: String { listing.id }
+}
+
+struct MarketListingVariations: Decodable, Hashable {
+    let activeId: String
+    let groupId: String
+    let loading: Bool
+    let choices: [MarketVariationChoice]
+    let axes: [MarketVariationAxis]
+    func listing(for id: String) -> MarketListing? {
+        choices.first { $0.listing.id == id }?.listing
     }
 }
 

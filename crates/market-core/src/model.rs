@@ -29,6 +29,7 @@ impl SearchTextCache {
             &listing.category,
             &listing.tags,
             &listing.location,
+            &listing.specs,
         )
             .hash(&mut hash);
         let key = (hash.finish(), query.to_owned());
@@ -160,6 +161,16 @@ pub struct Listing {
     pub direct_match: bool,
     #[serde(default)]
     pub coordinates: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_variable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specs: Vec<crate::variations::ListingSpec>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Listing {
@@ -415,6 +426,8 @@ pub struct Snapshot {
     pub invite_qr: Option<Vec<Vec<bool>>>,
     pub profile: Option<crate::profiles::Profile>,
     pub profile_listings: Option<crate::profile_listings::Page>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing_variations: Option<crate::variations::ListingVariations>,
     pub graph_context_loaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_home: Option<PersonalHomeSummary>,
@@ -514,6 +527,13 @@ pub enum Command {
     },
     CloseProfile {
         author: String,
+    },
+    LoadVariations {
+        id: String,
+    },
+    CloseVariations {
+        #[serde(default)]
+        id: Option<String>,
     },
     SetSettings {
         settings: Settings,

@@ -87,7 +87,8 @@ impl Feed {
         currency: &str,
         now: u64,
     ) -> Result<Page> {
-        let mut listings = store.listings_for_author(owner, &self.author, now)?;
+        let mut listings =
+            crate::variations::collapse(store.listings_for_author(owner, &self.author, now)?);
         let more_cached = listings.len() > self.limit;
         listings.truncate(self.limit);
         let mut collections = store.profile_collections(

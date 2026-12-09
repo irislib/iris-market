@@ -210,6 +210,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     selected?.let { original ->
         val latest = state.listings.firstOrNull { it.id == original.id }
             ?: state.savedListings?.firstOrNull { it.id == original.id }
+            ?: state.listingVariations?.listingFor(original.id)
             ?: state.profileListings?.listings?.firstOrNull { it.id == original.id }
             ?: state.profileListings?.collections?.asSequence()?.flatMap { it.members.asSequence() }?.firstOrNull { it.id == original.id && it.listing != null }?.listing
         val listing = latest ?: original
@@ -220,8 +221,9 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
             }
             selected = null
         }
+        val variations = state.listingVariations?.takeIf { it.groupId == listing.variationGroupId && it.choices.isNotEmpty() }
         ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, inbox={ selected = null; tab = 2 }, viewBasket={ selected = null; tab = 3 })
+            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, inbox={ selected = null; tab = 2 }, viewBasket={ selected = null; tab = 3 })
         }
     }
     profileAuthor?.let { author ->

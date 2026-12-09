@@ -11,6 +11,7 @@ import { HistoryCursor, relaySource, SOURCE_PRIORITY_RELAY, type NostrVerifiedEv
 import { SeenTags, observedMarketTags, TAG_LIMITS, type SearchTagExpansion } from './seen-tags.ts'
 import {publicListingCache,type PublicListingCache} from './offline-listings.ts'
 import {parseServiceAreas} from './service-area.ts'
+import {parseVariationTags} from './listing-variations.ts'
 import { DEFAULT_RELAYS } from './public-relays.ts'
 
 export { DEFAULT_RELAYS } from './public-relays.ts'
@@ -90,11 +91,13 @@ export function parseEvent(input: NostrEvent, { now = seconds() } = {}) {
   if(quote.expiration!=null)expiration=Math.min(quote.expiration,expiration??Infinity);
   const status = quote.status ?? singleton(event, 'status') ?? 'active'
   if (status !== 'active' && status !== 'sold') fail('Invalid listing status')
+  const variation = parseVariationTags(event.kind, event.pubkey, identifier, event.tags)
   return Object.freeze({
     rawEvent: event, escrow:quote.escrow, id: (event.kind===BITCOIN_KIND?"38383:":"")+`${event.pubkey}:${identifier}`, eventId: event.id, author: event.pubkey,
     identifier, title, description: event.content, price, currency, location,
     geohash: geo?.geohash ?? null, coordinates: exactPoint ? Object.freeze(exactPoint) : geo?.coordinates ?? null, locationBounds: geo?.bounds ?? null,
     serviceAreas: parseServiceAreas(event.tags),
+    isVariable: variation.isVariable, variationOf: variation.variationOf, specs: variation.specs,
     category, tags: Object.freeze(tags), originalTags: event.tags, imageUrl, side, createdAt: event.created_at, expiration, status,
   })
 }

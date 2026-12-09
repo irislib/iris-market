@@ -365,7 +365,7 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
       const releaseMsg=failedOrCancelled||current!==generation||controller.signal.aborted?'Local filter stopped.':undefined;
       for(const worker of extraWorkers)worker.dispose(releaseMsg);
       releaseModel();if(runController===controller)runController=null;
-      if (current === generation) { if(homeRun)homeSettled=true;phase='idle';waitingCandidates=false;$('ai-progress').textContent='';refresh();onChange(); }
+      if (current === generation) { if(homeRun&&(reviewedCount(candidates())>0||matchCount()>0))homeSettled=true;phase='idle';waitingCandidates=false;$('ai-progress').textContent='';refresh();onChange(); }
     }
   }
   $('search-mode').onclick = () => {
@@ -410,8 +410,8 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
     writeSetting('market-result-view',showAll?'all':'ai');
     if(showAll){$('ai-error').textContent='';stop({unload:false});return;}
     homeStopped=false;
+    if(!testBusy&&(submittedQuery||homeRequested()))return run({continuation:true,homeRun:!submittedQuery});
     refresh();onChange();
-    if(submittedQuery||homeRequested())return run({continuation:true,homeRun:!submittedQuery});
   };
   window.addEventListener('pagehide', () => {cancelTest();testObserver?.disconnect();closed=true;generation++;runController?.abort();runController=null;activeRun=null;sourceEpoch++;prepareGeneration++;wakeCandidates?.();client.dispose();browserClient.dispose();});
   const testSnapshot=()=>JSON.stringify([$('ai-model').value,$('ai-threshold').value,$('ai-test-query').value,$('ai-test-title').value,$('ai-test-description').value]);

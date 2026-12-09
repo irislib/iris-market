@@ -896,6 +896,26 @@ test('Home keeps unreviewed listings on screen until its first run has finished'
   assert.deepEqual(rows.filter(ui.isVisible).map(row=>row.id),['wanted']);
 });
 
+test('switching from Show all to Show AI selected enters searching before rendering and empty Home pass stays unsettled',async()=>{
+  let release;const held=new Promise(resolve=>{release=resolve;});
+  const phases=[];
+  const client={info:{model:'deberta'},dispose(){},async classify(){await held;return {score:.9};}};
+  let harness;
+  harness=fixture({rows:[],client,homeFeed:{enabled:true,prompt:'Useful things'},onRender:()=>{if(harness)phases.push(harness.ui.searching());}});
+  // An empty initial Home pass with 0 candidates must not mark Home settled and hide arriving listings.
+  await harness.ui.submit('');
+  const arriving={id:'bike',title:'City bike'};
+  harness.setRows([arriving]);
+  assert.equal(harness.ui.isVisible(arriving),true);
+  // Toggling from Show all back to AI selected starts searching before onChange renders.
+  setView(harness.field,'all');
+  phases.length=0;
+  const resuming=setView(harness.field,'ai');
+  assert.equal(phases[0],true,'first render after switching to AI selected is already searching');
+  release();await resuming;
+  harness.field('search-mode').value='text';harness.ui.stop();
+});
+
 test('work-stealing keeps fast workers busy while another worker reviews a slow listing, and prioritization orders review',async()=>{
   let releaseSlow;const slowHeld=new Promise(resolve=>{releaseSlow=resolve;});
   const rows=Array.from({length:12},(_,i)=>({id:String(i),eventId:'ev-'+i,title:i===11?'Target violin':'Item '+i}));

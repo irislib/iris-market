@@ -7,6 +7,7 @@
   import {relativeExpiry} from '../expiry.ts'
   import {courierListingType} from '../transport-type.ts'
   import {offersGoodsEscrow} from '../orders.ts'
+  import {listingVariationAxes} from '../listing-variations.ts'
   import {place} from '../svelte/place.ts'
   import {heroImage} from './hero.ts'
   import Share from './Share.svelte'
@@ -14,7 +15,7 @@
 
   let {listing, options}: {listing: ListingPresentation; options: ListingPageOptions} = $props()
   const saved = $derived(options.saved ?? false)
-  const {onSave = () => {}, onBuy = () => {}, onBuyWithEscrow, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, priceNode, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
+  const {onSave = () => {}, onBuy = () => {}, onBuyWithEscrow, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
 
   const hero = heroImage(listing, {draftPreview, localImage})
   let showingOriginal = $state(false)
@@ -32,6 +33,7 @@
   const context = listing.externalOrder ? listing.externalOrder.platform : bitcoin ? (listing.side === 'request' ? 'Buying bitcoin' : 'Selling bitcoin') : draftPreview ? `${listing.side === 'request' ? 'Buying' : 'Selling'} · ${category}` : listing.side === 'request' ? `Buying${transport ? ` · ${category}` : ''}` : category
   const author = !draftPreview && !isPreview && listing.author && !listing.externalOrder ? authorRow(listing) : null
 
+  const variationAxes = variations.length && listing.id && listing.author ? listingVariationAxes(listing as ListingPresentation & {id:string;author:string}, variations as readonly {listing:ListingPresentation & {id:string;author:string};label:string}[]) : []
   const added = listingPublishedAt(listing)
   const hasAdded = !draftPreview && added !== undefined
   const expiry = relativeExpiry(listing.expiration)
@@ -91,6 +93,29 @@
     {#if author}<span hidden use:place={() => author}></span>{/if}
     {#if hasAdded || expiry !== null}
       <p class="listing-dates small muted">{#if hasAdded}<time datetime={addedAt.toISOString()} title={addedAt.toLocaleString()}>{`Added ${dateLabel(addedAt)}`}</time>{/if}{#if hasAdded && expiry !== null}{' · '}{/if}{#if expiry !== null}<time datetime={new Date(listing.expiration * 1000).toISOString()}>{expiry}</time>{/if}</p>
+    {/if}
+    {#if !draftPreview && variations.length && onSelectVariation}
+      {#if variationAxes.length}
+        {#each variationAxes as axis (axis.name)}
+          <div class="detail-variants" role="group" aria-label={axis.name}>
+            <span class="detail-variants-label small muted">{axis.name}</span>
+            <div class="detail-variants-list">
+              {#each axis.options as option (option.value)}
+                <button type="button" class="variant-chip" aria-pressed={option.selected} onclick={() => onSelectVariation(option.listing)}>{option.value}</button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      {:else}
+        <div class="detail-variants" role="group" aria-label="Options">
+          <span class="detail-variants-label small muted">Options</span>
+          <div class="detail-variants-list">
+            {#each variations as option (option.listing.id)}
+              <button type="button" class="variant-chip" aria-pressed={option.listing.id === listing.id} onclick={() => onSelectVariation(option.listing)}>{option.label}</button>
+            {/each}
+          </div>
+        </div>
+      {/if}
     {/if}
     {#if draftPreview}
       <span hidden use:place={() => description}></span>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setupTheme } from '../src/theme.ts';
-import { setupHeaderMenu, setupHeaderIdentity } from '../src/menu.ts';
+import { setupHeaderMenu, setupHeaderIdentity, setupStickyHeader } from '../src/menu.ts';
 
 class Element extends EventTarget {
   constructor() { super(); this.children=[]; this.dataset={}; this.attributes=new Map(); this.hidden=false; this.classes=new Set(); this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name)}; }
@@ -104,4 +104,48 @@ test('visitor and locked states restore Sign in plus the ellipsis without a stal
 test('opening a visitor menu skips hidden profile and listings actions',()=>{
   const f=fixture();const hidden=new Element();hidden.hidden=true;f.panel.children.unshift(hidden);hidden.parent=f.panel;
   emit(f.trigger,'click');assert.equal(f.document.activeElement,f.settings);f.close();
+});
+
+test('sliding sticky header hides on scroll down, reveals on scroll up, and shows back-to-top when scrolled down',()=>{
+  const header=new Element(),menu=new Element(),topButton=new Element(),mapPanel=new Element();
+  header.offsetHeight=92;menu.hidden=true;topButton.hidden=true;mapPanel.hidden=true;
+  const document=new EventTarget();
+  document.documentElement={scrollHeight:4000};
+  document.getElementById=id=>({'header-menu':menu,'scroll-top':topButton,'map-panel':mapPanel}[id]??null);
+  document.querySelector=selector=>selector==='body > .header'?header:null;
+  const scrolls=[];
+  const window=new EventTarget();
+  window.scrollY=0;window.innerHeight=800;
+  window.matchMedia=()=>({matches:false});
+  window.scrollTo=options=>scrolls.push(options);
+  Object.assign(globalThis,{document,window});
+  const sticky=setupStickyHeader();
+  assert.equal(header.classes.has('header-stuck'),false);
+  assert.equal(header.classes.has('header-hidden'),false);
+  assert.equal(topButton.hidden,true);
+  // Scrolling down past the header slides it away; past 600px reveals Back to top.
+  window.scrollY=300;emit(window,'scroll');
+  assert.equal(header.classes.has('header-stuck'),true);
+  assert.equal(header.classes.has('header-hidden'),true);
+  assert.equal(topButton.hidden,true);
+  window.scrollY=750;emit(window,'scroll');
+  assert.equal(topButton.hidden,false);
+  // Scrolling up reveals the sticky header again.
+  window.scrollY=720;emit(window,'scroll');
+  assert.equal(header.classes.has('header-hidden'),false);
+  // Open menu prevents hiding while scrolling down.
+  menu.hidden=false;window.scrollY=900;emit(window,'scroll');
+  assert.equal(header.classes.has('header-hidden'),false);
+  menu.hidden=true;
+  // Open map hides Back to top.
+  mapPanel.hidden=false;sticky.sync();assert.equal(topButton.hidden,true);
+  mapPanel.hidden=true;sticky.sync();assert.equal(topButton.hidden,false);
+  // Clicking Back to top smoothly returns to y=0.
+  emit(topButton,'click');
+  assert.deepEqual(scrolls,[{top:0,behavior:'smooth'}]);
+  window.scrollY=0;emit(window,'scroll');
+  assert.equal(header.classes.has('header-stuck'),false);
+  assert.equal(header.classes.has('header-hidden'),false);
+  assert.equal(topButton.hidden,true);
+  sticky.destroy();
 });

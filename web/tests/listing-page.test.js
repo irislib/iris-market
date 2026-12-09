@@ -160,3 +160,18 @@ test('available goods offers expose escrow alongside Buy, including before sign-
   for(const extra of [{isPreview:true},{owner:item.author},{draftPreview:true}])assert(!find(render(item,{...action,...extra}),'Buy with escrow'));
   for(const patch of [{side:'request'},{status:'sold'},{expiration:1},{escrow:undefined},{category:'transport'}])assert(!find(render({...item,...patch},action),'Buy with escrow'));
 });
+
+test('variable listings display option chips and select the chosen variation',()=>{
+  const small={...listing,id:'hoodie-s',title:'Hoodie - S'};
+  const large={...listing,id:'hoodie-l',title:'Hoodie - L'};
+  let selected;
+  const root=render(small,{
+    variations:[{listing:small,label:'S / Black'},{listing:large,label:'L / Black'}],
+    onSelectVariation:value=>{selected=value;},
+  });
+  const sButton=find(root,'S / Black'),lButton=find(root,'L / Black');
+  assert.equal(sButton.getAttribute('aria-pressed'),'true');
+  assert.equal(lButton.getAttribute('aria-pressed'),'false');
+  lButton.click();
+  assert.equal(selected,large);
+});

@@ -80,3 +80,64 @@ export function setupHeaderIdentity({ createAvatar, createUserName, onProfile }:
   }
   return { render };
 }
+
+/** Sliding sticky header (hides scrolling down, reveals scrolling up) + compact back-to-top control. */
+export function setupStickyHeader() {
+  const header = document.querySelector<HTMLElement>('body > .header');
+  const menu = document.getElementById('header-menu');
+  const topButton = document.getElementById('scroll-top') as HTMLButtonElement | null;
+  if (!header && !topButton) return { sync() {}, destroy() {} };
+  let lastY = Math.max(0, window.scrollY || 0);
+  let anchorY = lastY;
+  let hidden = false;
+
+  function reducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function apply() {
+    const y = Math.max(0, window.scrollY || 0);
+    const headerHeight = header?.offsetHeight || 92;
+    const menuOpen = Boolean(menu && !menu.hidden);
+    const stuck = y > 8;
+    const docHeight = document.documentElement?.scrollHeight || 0;
+    const atBottom = docHeight > 0 && y + (window.innerHeight || 0) >= docHeight - 4;
+    if (y <= headerHeight || menuOpen) {
+      hidden = false;
+      anchorY = y;
+    } else if (!atBottom) {
+      const movingDown = y > lastY;
+      const movingUp = y < lastY;
+      if ((movingDown && lastY < anchorY) || (movingUp && lastY > anchorY)) anchorY = lastY;
+      if (y - anchorY > 12) { hidden = true; anchorY = y; }
+      else if (anchorY - y > 8) { hidden = false; anchorY = y; }
+    }
+    lastY = y;
+    header?.classList.toggle('header-stuck', stuck);
+    header?.classList.toggle('header-hidden', hidden);
+    if (topButton) {
+      const mapPanel = document.getElementById('map-panel');
+      const mapOpen = Boolean(mapPanel && !mapPanel.hidden);
+      const modalOpen = Boolean(document.querySelector?.('dialog[open]'));
+      topButton.hidden = y <= 600 || mapOpen || modalOpen;
+    }
+  }
+
+  const onTopClick = () => {
+    window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
+  };
+  window.addEventListener('scroll', apply, { passive: true });
+  topButton?.addEventListener('click', onTopClick);
+  apply();
+  return {
+    sync() {
+      const y = Math.max(0, window.scrollY || 0);
+      if (y <= (header?.offsetHeight || 92)) { hidden = false; anchorY = y; lastY = y; }
+      apply();
+    },
+    destroy() {
+      window.removeEventListener('scroll', apply);
+      topButton?.removeEventListener('click', onTopClick);
+    },
+  };
+}

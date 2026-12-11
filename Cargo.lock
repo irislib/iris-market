@@ -1914,9 +1914,9 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iris-chat-protocol"
-version = "0.3.21"
+version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c343c5b790b5b052c3e176bb071c3d313ede42dd1fb4c925b57bc93e01e70876"
+checksum = "0df9e6037f116563763b8bd9dc12116f71f1f4786ca59aead9190a1b21dfe805"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2271,9 +2271,9 @@ dependencies = [
 
 [[package]]
 name = "nostr-double-ratchet"
-version = "0.0.180"
+version = "0.0.182"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85fcc91c8dcd5b1855f646ff056bd006ac71f2147f7d5decfa96f725fa64dc25"
+checksum = "8de1aa3689fc3dea488c126122bb67b0cfedd6375d2f23a3b49801e2faee4b75"
 dependencies = [
  "base64 0.22.1",
  "hex",

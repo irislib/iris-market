@@ -4,13 +4,17 @@ import { setupTheme } from '../src/theme.ts';
 import { setupHeaderMenu, setupHeaderIdentity, setupStickyHeader } from '../src/menu.ts';
 
 class Element extends EventTarget {
-  constructor() { super(); this.children=[]; this.dataset={}; this.attributes=new Map(); this.hidden=false; this.classes=new Set(); this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name)}; }
+  constructor() { super(); this.children=[]; this.dataset={}; this.attributes=new Map(); this.hidden=false; this.classes=new Set(); this.style={props:new Map(),setProperty(name,value){this.props.set(name,value);}}; this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name)}; }
   append(...children) { for (const child of children) { child.parent=this; this.children.push(child); } }
   get childNodes() { return this.children; }
   replaceChildren(...children) { this.children=[]; this.append(...children); }
   contains(child) { return child===this || this.children.some(node=>node.contains(child)); }
   setAttribute(name,value) { this.attributes.set(name,String(value)); }
+  getAttribute(name) { return this.attributes.get(name)??null; }
+  removeAttribute(name) { this.attributes.delete(name); }
   focus() { document.activeElement=this; emit(document,'focusin',{target:this}); }
+  blur() { if (document.activeElement===this) document.activeElement=null; emit(this,'focusout',{target:this}); this.parent?.dispatchEvent(new Event('focusout')); }
+  click() { this.onclick?.(new Event('click')); }
   closest(selector) {
     if (selector==='[data-menu-dismiss]' && this.dismiss) return this;
     if (selector==='[role="radiogroup"]' && this.group) return this;
@@ -148,4 +152,148 @@ test('sliding sticky header hides on scroll down, reveals on scroll up, and show
   assert.equal(header.classes.has('header-hidden'),false);
   assert.equal(topButton.hidden,true);
   sticky.destroy();
+});
+
+function stickySearchFixture({ stacked = false, headerHeight = 92, searchTop = 112, searchHeight = 60, canSearch = () => true } = {}) {
+  const header = new Element(), menu = new Element(), topButton = new Element(), mapPanel = new Element();
+  const headerForm = new Element(), headerInput = new Element(), headerRun = new Element();
+  const mainSearchRow = new Element(), mainInput = new Element(), mainRun = new Element();
+  header.offsetHeight = headerHeight;
+  headerForm.offsetHeight = 56;
+  headerForm.hidden = true;
+  headerForm.append(headerInput, headerRun);
+  headerInput.value = ''; headerInput.placeholder = 'Search listings';
+  mainInput.value = ''; mainInput.placeholder = 'Describe what you’re looking for';
+  mainRun.disabled = false;
+  menu.hidden = true; topButton.hidden = true; mapPanel.hidden = true;
+  let routeSearchHeight = searchHeight;
+  const window = new EventTarget();
+  window.scrollY = 0; window.innerHeight = 800;
+  window.matchMedia = query => ({ matches: stacked && query.includes('max-width') });
+  window.scrollTo = () => {};
+  mainSearchRow.getBoundingClientRect = () => ({
+    top: searchTop - window.scrollY,
+    bottom: routeSearchHeight > 0 ? searchTop + routeSearchHeight - window.scrollY : 0,
+    height: routeSearchHeight,
+  });
+  const document = new EventTarget();
+  document.activeElement = null;
+  document.documentElement = { scrollHeight: 4000 };
+  document.getElementById = id => ({
+    'header-menu': menu,
+    'scroll-top': topButton,
+    'map-panel': mapPanel,
+    'header-search-form': headerForm,
+    'header-search': headerInput,
+    'header-search-run': headerRun,
+    'search': mainInput,
+    'search-run': mainRun,
+  }[id] ?? null);
+  document.querySelector = selector => selector === 'body > .header' ? header : selector === '.search-row' ? mainSearchRow : null;
+  Object.assign(globalThis, { document, window });
+  const sticky = setupStickyHeader({ canSearch });
+  return {
+    header, headerForm, headerInput, headerRun, mainInput, mainRun, mainSearchRow, document, window, sticky,
+    setSearchHeight(h) { routeSearchHeight = h; },
+  };
+}
+
+test('upscroll topbar shows synced search after hero search scrolls off, hides when hero returns, and submits cleanly', async () => {
+  let allowSearch = true;
+  const f = stickySearchFixture({ canSearch: () => allowSearch });
+  // Hidden at top of page and synced with main search placeholder.
+  assert.equal(f.headerForm.hidden, true);
+  assert.equal(f.header.classes.has('header-with-search'), false);
+  assert.equal(f.headerInput.placeholder, 'Describe what you’re looking for');
+
+  // Scrolling down past the header hides the topbar without flashing header search first.
+  f.window.scrollY = 80; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), false);
+  assert.equal(f.headerForm.hidden, true);
+  f.window.scrollY = 120; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), true);
+  assert.equal(f.headerForm.hidden, true);
+
+  // Scrolling further down and then scrolling up reveals the topbar WITH search.
+  f.window.scrollY = 600; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, true);
+  f.window.scrollY = 560; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), false);
+  assert.equal(f.header.classes.has('header-with-search'), true);
+  assert.equal(f.headerForm.hidden, false);
+
+  // Typing in header search syncs to #search and dispatches input; submitting runs #search-run.
+  const mainInputs = [];
+  let submitted = 0;
+  f.mainInput.addEventListener('input', () => mainInputs.push(f.mainInput.value));
+  f.mainRun.onclick = () => { submitted++; };
+  f.headerInput.focus();
+  f.headerInput.value = 'espresso';
+  emit(f.headerInput, 'input');
+  assert.equal(f.mainInput.value, 'espresso');
+  assert.deepEqual(mainInputs, ['espresso']);
+
+  // While focused in header search, scrolling down does not hide the topbar.
+  f.window.scrollY = 700; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), false);
+  assert.equal(f.headerForm.hidden, false);
+
+  const submitEvent = emit(f.headerForm, 'submit');
+  assert.equal(submitEvent.defaultPrevented, true);
+  assert.equal(submitted, 1);
+  assert.equal(f.document.activeElement, null);
+
+  // Typing in main search syncs back to header search.
+  f.mainInput.value = 'grinder';
+  emit(f.mainInput, 'input');
+  assert.equal(f.headerInput.value, 'grinder');
+
+  // Scrolling back up until hero .search-row emerges hides header search (no duplicate bar).
+  f.window.scrollY = 120; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, false);
+  f.window.scrollY = 50; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, true);
+  assert.equal(f.header.classes.has('header-with-search'), false);
+
+  // Leaving search-capable routes immediately hides header search via sync().
+  f.window.scrollY = 500; emit(f.window, 'scroll');
+  f.window.scrollY = 460; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, false);
+  allowSearch = false;
+  f.sticky.sync();
+  assert.equal(f.headerForm.hidden, true);
+  assert.equal(f.header.classes.has('header-with-search'), false);
+  f.sticky.destroy();
+});
+
+test('stacked mobile upscroll search sets backdrop height, hands off cleanly at top, and works on mobile listing pages', async () => {
+  const f = stickySearchFixture({ stacked: true, headerHeight: 138, searchTop: 146, searchHeight: 52 });
+  f.window.scrollY = 400; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), true);
+  assert.equal(f.headerForm.hidden, true);
+
+  // Upscroll reveals attached search row and publishes its height for the unified backdrop.
+  f.window.scrollY = 360; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), false);
+  assert.equal(f.headerForm.hidden, false);
+  assert.equal(f.header.style.props.get('--header-search-height'), '56px');
+
+  // On mobile, hero search stays covered behind the attached topbar until y <= 8, then hands off seamlessly.
+  f.window.scrollY = 40; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, false);
+  f.window.scrollY = 4; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, true);
+
+  // Mobile listing page has no rendered .search-row (height 0), yet still gets search in the upscroll topbar.
+  f.setSearchHeight(0);
+  f.sticky.sync();
+  assert.equal(f.headerForm.hidden, true);
+  f.window.scrollY = 400; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), true);
+  f.window.scrollY = 360; emit(f.window, 'scroll');
+  assert.equal(f.header.classes.has('header-hidden'), false);
+  assert.equal(f.headerForm.hidden, false);
+  f.window.scrollY = 0; emit(f.window, 'scroll');
+  assert.equal(f.headerForm.hidden, true);
+  f.sticky.destroy();
 });

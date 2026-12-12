@@ -81,28 +81,67 @@ export function setupHeaderIdentity({ createAvatar, createUserName, onProfile }:
   return { render };
 }
 
+interface StickyHeaderOptions {
+  /** Whether search is relevant on the current route (e.g. Home, Search, Listing). */
+  canSearch?: () => boolean;
+}
 /** Sliding sticky header (hides scrolling down, reveals scrolling up) + compact back-to-top control. */
-export function setupStickyHeader() {
+export function setupStickyHeader(options: StickyHeaderOptions = {}) {
   const header = document.querySelector<HTMLElement>('body > .header');
   const menu = document.getElementById('header-menu');
   const topButton = document.getElementById('scroll-top') as HTMLButtonElement | null;
-  if (!header && !topButton) return { sync() {}, destroy() {} };
+  const headerSearchForm = document.getElementById('header-search-form') as HTMLFormElement | null;
+  const headerSearchInput = document.getElementById('header-search') as HTMLInputElement | null;
+  const headerSearchRun = document.getElementById('header-search-run') as HTMLButtonElement | null;
+  const mainSearchInput = document.getElementById('search') as HTMLInputElement | null;
+  const mainSearchRun = document.getElementById('search-run') as HTMLButtonElement | null;
+  const mainSearchRow = document.querySelector<HTMLElement>('.search-row');
+  if (!header && !topButton) return { sync() {}, syncSearch() {}, destroy() {} };
   let lastY = Math.max(0, window.scrollY || 0);
   let anchorY = lastY;
   let hidden = false;
+  let searchVisible = false;
+  let destroyed = false;
 
   function reducedMotion() {
     return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
+  function isStackedSearch() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1260px)').matches;
+  }
+
+  function syncSearch() {
+    if (headerSearchInput && mainSearchInput) {
+      if (document.activeElement !== headerSearchInput && headerSearchInput.value !== mainSearchInput.value) {
+        headerSearchInput.value = mainSearchInput.value;
+      }
+      if (mainSearchInput.placeholder && headerSearchInput.placeholder !== mainSearchInput.placeholder) {
+        headerSearchInput.placeholder = mainSearchInput.placeholder;
+      }
+    }
+    if (headerSearchRun && mainSearchRun) {
+      headerSearchRun.disabled = Boolean(mainSearchRun.disabled);
+      const busy = mainSearchRun.getAttribute?.('aria-busy');
+      if (busy != null) headerSearchRun.setAttribute('aria-busy', busy);
+      else headerSearchRun.removeAttribute?.('aria-busy');
+    }
+  }
+
   function apply() {
+    if (destroyed) return;
     const y = Math.max(0, window.scrollY || 0);
     const headerHeight = header?.offsetHeight || 92;
     const menuOpen = Boolean(menu && !menu.hidden);
+    const searchFocused = Boolean(
+      headerSearchForm && !headerSearchForm.hidden && document.activeElement &&
+      headerSearchForm.contains(document.activeElement)
+    );
     const stuck = y > 8;
     const docHeight = document.documentElement?.scrollHeight || 0;
     const atBottom = docHeight > 0 && y + (window.innerHeight || 0) >= docHeight - 4;
-    if (y <= headerHeight || menuOpen) {
+    const wasHidden = hidden;
+    if (y <= headerHeight || menuOpen || searchFocused) {
       hidden = false;
       anchorY = y;
     } else if (!atBottom) {
@@ -113,7 +152,42 @@ export function setupStickyHeader() {
       else if (anchorY - y > 8) { hidden = false; anchorY = y; }
     }
     lastY = y;
+
+    const routeAllowsSearch = options.canSearch ? options.canSearch() : Boolean(mainSearchRow);
+    const stacked = isStackedSearch();
+    const searchRect = mainSearchRow && typeof mainSearchRow.getBoundingClientRect === 'function'
+      ? mainSearchRow.getBoundingClientRect()
+      : null;
+    const mainSearchRendered = Boolean(searchRect && searchRect.height > 0);
+    const attachedHeight = stacked
+      ? ((!headerSearchForm?.hidden && headerSearchForm?.offsetHeight) || 56)
+      : 0;
+    const coveredBottom = headerHeight + attachedHeight;
+
+    if (!headerSearchForm || !routeAllowsSearch) {
+      searchVisible = false;
+    } else if (searchFocused) {
+      searchVisible = true;
+    } else if (mainSearchRendered) {
+      const heroClearedViewport = searchRect!.bottom <= 0;
+      const heroCovered = stuck && searchRect!.bottom <= coveredBottom;
+      if (searchVisible) searchVisible = heroCovered;
+      else searchVisible = !hidden && (heroClearedViewport || (wasHidden && heroCovered));
+    } else {
+      if (searchVisible) searchVisible = stuck;
+      else searchVisible = !hidden && wasHidden && stuck;
+    }
+
     header?.classList.toggle('header-stuck', stuck);
+    header?.classList.toggle('header-with-search', searchVisible);
+    if (headerSearchForm) {
+      if (searchVisible) syncSearch();
+      headerSearchForm.hidden = !searchVisible;
+      if (searchVisible && stacked && header?.style?.setProperty) {
+        const searchHeight = headerSearchForm.offsetHeight;
+        if (searchHeight > 0) header.style.setProperty('--header-search-height', `${searchHeight}px`);
+      }
+    }
     header?.classList.toggle('header-hidden', hidden);
     if (topButton) {
       const mapPanel = document.getElementById('map-panel');
@@ -126,18 +200,67 @@ export function setupStickyHeader() {
   const onTopClick = () => {
     window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
   };
+  const onHeaderInput = () => {
+    if (!headerSearchInput || !mainSearchInput) return;
+    if (mainSearchInput.value !== headerSearchInput.value) {
+      mainSearchInput.value = headerSearchInput.value;
+      mainSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+  const onMainInput = () => {
+    if (!headerSearchInput || !mainSearchInput) return;
+    if (headerSearchInput.value !== mainSearchInput.value) {
+      headerSearchInput.value = mainSearchInput.value;
+    }
+  };
+  const onHeaderSubmit = (event: Event) => {
+    event.preventDefault();
+    if (headerSearchInput && mainSearchInput) mainSearchInput.value = headerSearchInput.value;
+    if (headerSearchInput && typeof headerSearchInput.blur === 'function') headerSearchInput.blur();
+    if (mainSearchRun && !mainSearchRun.disabled) {
+      if (typeof mainSearchRun.click === 'function') mainSearchRun.click();
+      else mainSearchRun.onclick?.(event as PointerEvent);
+    }
+  };
+  const onHeaderFocusOut = () => {
+    queueMicrotask(apply);
+  };
+
   window.addEventListener('scroll', apply, { passive: true });
+  window.addEventListener('resize', apply, { passive: true });
   topButton?.addEventListener('click', onTopClick);
+  headerSearchInput?.addEventListener('input', onHeaderInput);
+  mainSearchInput?.addEventListener('input', onMainInput);
+  headerSearchForm?.addEventListener('submit', onHeaderSubmit);
+  headerSearchForm?.addEventListener('focusout', onHeaderFocusOut);
+  syncSearch();
   apply();
   return {
+    syncSearch,
     sync() {
+      syncSearch();
       const y = Math.max(0, window.scrollY || 0);
-      if (y <= (header?.offsetHeight || 92)) { hidden = false; anchorY = y; lastY = y; }
+      const routeAllowsSearch = options.canSearch ? options.canSearch() : Boolean(mainSearchRow);
+      if (!routeAllowsSearch) searchVisible = false;
+      if (y <= (header?.offsetHeight || 92)) {
+        hidden = false; anchorY = y; lastY = y;
+        const searchFocused = Boolean(
+          headerSearchForm && !headerSearchForm.hidden && document.activeElement &&
+          headerSearchForm.contains(document.activeElement)
+        );
+        if (!searchFocused) searchVisible = false;
+      }
       apply();
     },
     destroy() {
+      destroyed = true;
       window.removeEventListener('scroll', apply);
+      window.removeEventListener('resize', apply);
       topButton?.removeEventListener('click', onTopClick);
+      headerSearchInput?.removeEventListener('input', onHeaderInput);
+      mainSearchInput?.removeEventListener('input', onMainInput);
+      headerSearchForm?.removeEventListener('submit', onHeaderSubmit);
+      headerSearchForm?.removeEventListener('focusout', onHeaderFocusOut);
     },
   };
 }

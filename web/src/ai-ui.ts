@@ -64,10 +64,13 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
     $('ai-stop').hidden = !busy;
     $('ai-model').disabled = busy;
     $('ai-threshold').disabled = ['qwen35','browser'].includes($('ai-model').value);
+    const headerSearch = globalThis.document?.getElementById?.('header-search') as HTMLInputElement | null;
+    const headerRun = globalThis.document?.getElementById?.('header-search-run') as HTMLButtonElement | null;
     $('search-run').disabled = phase==='loading'||testBusy;
     $('ai-test-run').disabled=busy||testBusy;$('ai-test-run').textContent=testBusy?'Testing…':'Test';$('ai-test-run').setAttribute('aria-busy',String(testBusy));$('ai-test-cancel').hidden=!testBusy;
     $('search-run').textContent = 'Search';
     $('search-run').setAttribute('aria-busy',String(phase==='loading'));
+    if (headerRun) { headerRun.disabled = phase==='loading'||testBusy; headerRun.setAttribute('aria-busy',String(phase==='loading')); }
     const preparing=!!preparation||phase==='loading';
     $('search-mode').setAttribute('aria-busy',String(preparing));
     setToggleLabel($('search-mode'), active, 'Enable local AI', 'Disable local AI');
@@ -77,8 +80,13 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
     }
     $('ai-progress').hidden=busy||!$('ai-progress').textContent;
     $('ai-options').hidden=!active||($('ai-progress').hidden&&!$('ai-error').textContent);
+    const placeholder = active ? 'Describe what you’re looking for' : 'Search listings';
     if(active)$('search').setAttribute('aria-describedby','ai-progress');else $('search').removeAttribute('aria-describedby');
-    $('search').placeholder = active ? 'Describe what you’re looking for' : 'Search listings';
+    $('search').placeholder = placeholder;
+    if (headerSearch) {
+      if (active) headerSearch.setAttribute('aria-describedby','ai-progress');else headerSearch.removeAttribute('aria-describedby');
+      headerSearch.placeholder = placeholder;
+    }
     wakeCandidates?.();
     scheduleHome();
   };
@@ -386,6 +394,8 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
   const blurSearch = () => {
     const input = $('search');
     if (typeof input.blur === 'function') input.blur();
+    const headerInput = globalThis.document?.getElementById?.('header-search') as HTMLInputElement | null;
+    if (headerInput && typeof headerInput.blur === 'function') headerInput.blur();
     const heading = globalThis.document?.getElementById?.('page-title');
     if (heading && typeof heading.focus === 'function') heading.focus({ preventScroll: true });
   };
@@ -396,6 +406,8 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
     void prepareModel().catch(error=>{if(!closed&&enabled()){$('ai-error').textContent=error.message||'Could not prepare browser AI.';refresh();}});
   };
   $('search').addEventListener('click',activateBrowser);$('search').addEventListener('keydown',activateBrowser);
+  const headerSearchEl = globalThis.document?.getElementById?.('header-search');
+  headerSearchEl?.addEventListener('click',activateBrowser);headerSearchEl?.addEventListener('keydown',activateBrowser);
   $('search-run').onclick = () => { blurSearch(); return run(); };
   $('ai-model').onchange = () => {cancelTest();preferredModel=$('ai-model').value;writeSetting(AI_MODEL_STORAGE_KEY,preferredModel);preference=enabled()?'on':'off';writeSetting(AI_MODE_STORAGE_KEY,preference);stop({reset:true});};
   $('ai-threshold').onchange = () => {
@@ -478,5 +490,5 @@ export function setupAI({ getCandidates, getOrderCount=()=>0, onChange, onTextSe
   const planTags=(query:string,tags:readonly string[],signal?:AbortSignal)=>{const epoch=generation;return planBrowserTags(query,tags,{info:enabled()&&$('ai-model').value==='browser'?browserClient.info:null,signal,isCurrent:()=>!closed&&generation===epoch&&enabled()&&$('ai-model').value==='browser'&&submittedQuery===query});};
   function viewChanged(){const visible=isHomeVisible();if(!visible&&homeContext&&!homeStopped){stop({unload:false,finishCurrent:true});paused=false;}if(visible&&!homeWasVisible)homeStopped=false;homeWasVisible=visible;refresh();}
   document.addEventListener?.('visibilitychange',viewChanged);
-  return { ready,planTags,topicPlanning:()=>$('ai-model').value==='deberta',canPlanTags:()=>runtime()===browserClient&&!!browserClient.info,enabled,homeActive,showingAll:()=>showAll,viewChanged,submit:(query:string)=>{$('search').value=query;return run();},homeFeed:()=>({...home}),setHomeFeed:(value:HomeFeedPreferences)=>{home=homeFeedPreferences(value);if(submittedQuery){refresh();onChange();}else stop({reset:true,unload:false});},query:()=>submittedQuery, searching:()=>phase!=='idle',loadMore:()=>run({continuation:true,homeRun:homeActive()}), pagination, scoreFor, isVisible: listing => !enabled() || showAll || !curationActive() || !submittedQuery&&homeActive()&&!homeSettled || matches(listing), refresh, stop: () => stop({reset:true}) };
+  return { ready,planTags,topicPlanning:()=>$('ai-model').value==='deberta',canPlanTags:()=>runtime()===browserClient&&!!browserClient.info,enabled,homeActive,showingAll:()=>showAll,viewChanged,submit:(query:string)=>{$('search').value=query;const headerInput=globalThis.document?.getElementById?.('header-search') as HTMLInputElement|null;if(headerInput)headerInput.value=query;return run();},homeFeed:()=>({...home}),setHomeFeed:(value:HomeFeedPreferences)=>{home=homeFeedPreferences(value);if(submittedQuery){refresh();onChange();}else stop({reset:true,unload:false});},query:()=>submittedQuery, searching:()=>phase!=='idle',loadMore:()=>run({continuation:true,homeRun:homeActive()}), pagination, scoreFor, isVisible: listing => !enabled() || showAll || !curationActive() || !submittedQuery&&homeActive()&&!homeSettled || matches(listing), refresh, stop: () => stop({reset:true}) };
 }

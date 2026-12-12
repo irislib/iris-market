@@ -96,6 +96,9 @@ interface IdTags {
   'graph-context': 'button';
   'grid-pagination': 'div';
   'grid-progress': 'span';
+  'header-search': 'input';
+  'header-search-form': 'form';
+  'header-search-run': 'button';
   'image-proxy-enabled': 'input';
   'image-proxy-url': 'input';
   'image-settings-error': 'p';

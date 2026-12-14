@@ -1013,6 +1013,41 @@ impl Messaging {
         })
     }
 
+    /// Return how long background private loops should sleep before checking
+    /// timed protocol retries or message/order expiry, or `None` when fully idle.
+    pub(crate) fn next_retry_delay(&self) -> Option<std::time::Duration> {
+        let at = now();
+        if self.engine.has_pending_retry_work()
+            || !self.state.pending_invites.is_empty()
+            || self.has_control_work()
+            || self.state.orders.jobs.iter().any(|job| !job.handed)
+        {
+            return Some(std::time::Duration::from_secs(5));
+        }
+        if self.state.matches.expired(at)
+            || self.history_due(at)
+            || self.state.pending_contact_messages.values().any(|queued| {
+                queued.expires_at.is_some_and(|deadline| deadline <= at)
+                    || PublicKey::from_hex(&queued.peer_id)
+                        .is_ok_and(|peer| self.contact_recipient_ready(peer))
+            })
+        {
+            return Some(std::time::Duration::from_secs(1));
+        }
+        let next_contact_expiry = self
+            .state
+            .pending_contact_messages
+            .values()
+            .filter_map(|queued| queued.expires_at)
+            .filter(|&deadline| deadline > at)
+            .min();
+        [self.next_expiry(at), next_contact_expiry]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|deadline| std::time::Duration::from_secs(deadline.saturating_sub(at).max(1)))
+    }
+
     fn contact_recipient_ready(&self, peer: PublicKey) -> bool {
         self.contact_ready_with_snapshot(peer, &self.engine.session_manager_snapshot())
     }

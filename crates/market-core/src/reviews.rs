@@ -593,7 +593,7 @@ impl crate::Market {
         s.store.queue_event(&event)?;
         s.store.save_review_events(&cache_key, &events)?;
         s.revision += 1;
-        self.notify.notify_one();
+        self.notify.notify_waiters();
         drop(s);
         self.reviews(target, false, false)
     }

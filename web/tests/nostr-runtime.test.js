@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
-import { createPublicRuntime, publicIndexSource, rejectPublicSigning, publicWorkerConfig, getPublicRuntime, closePublicRuntimes } from '../src/nostr-runtime.ts';
+import { createPublicRuntime, publicIndexSource, rejectPublicSigning, publicWorkerConfig, getPublicRuntime, closePublicRuntimes, PUBLIC_KINDS } from '../src/nostr-runtime.ts';
+import { startPublicFips } from '../src/public-fips.ts';
 import { SocialGraph } from 'nostr-social-graph';
 import { GRAPH_BOOTSTRAP } from '../src/graph-bootstrap.ts';
 import { DEFAULT_RELAYS, validateRelays } from '../src/market.ts';
@@ -22,6 +23,8 @@ function fixture(options={}) {
       publishEvent:async()=>({accepted:false,remoteAccepted:false,queued:true,sources:[]}),
       ingestEvents:async events=>{client.imported=events},
       setNostrSource:async source=>{client.source=source},
+      setNamedNostrSource:async(id,source)=>{client.namedSources??=new Map();if(source)client.namedSources.set(id,source);else client.namedSources.delete(id)},
+      setP2PProvider:provider=>{client.p2pProvider=provider},
       close:async()=>{client.closed++},
     };clients.push(client);return client;
   };
@@ -276,4 +279,77 @@ test('closing the actual relay client during pending initialization cancels prom
 test('public runtime admits signed product recommendations',async()=>{
  const recommendation=event(31555,'Useful item'),{runtime}=fixture({query:async()=>({...completion,events:[recommendation]})});
  try{const result=await runtime.query([{kinds:[31555],'#a':['30402:'+recommendation.pubkey+':item']}]);assert.equal(result.events[0].id,recommendation.id);}finally{runtime.close();}
+});
+
+test('named public sources and P2P provider survive worker crash recovery and block private records',async()=>{
+  const {runtime,clients}=fixture(),own=event(),privateEvent=event(1059);
+  const p2p={fetch:async()=>null,listPeerIds:()=>['peer-a']};
+  runtime.setP2PProvider(p2p);
+  await runtime.setNamedSource('fips',{id:'fips',query:async()=>({events:[{event:own,source:{kind:'fips-endpoint',id:'peer-a'},priority:200},{event:privateEvent,source:{kind:'fips-endpoint',id:'peer-a'},priority:200}],complete:true})});
+  assert.equal(clients[0].p2pProvider,p2p);
+  const filtered=await clients[0].namedSources.get('fips').query([{kinds:[0]}]);
+  assert.deepEqual(filtered.events.map(item=>item.event.id),[own.id]);
+  await assert.rejects(clients[0].namedSources.get('fips').query([{kinds:[1059]}]),/Only public/);
+  clients[0].failed();
+  await until(()=>clients[1]?.namedSources?.has('fips'));
+  assert.equal(clients[1].p2pProvider,p2p);
+  for(const name of ['s2','s3','s4'])await runtime.setNamedSource(name,{id:name});
+  await assert.rejects(runtime.setNamedSource('s5',{id:'s5'}),/Too many/);
+  await runtime.setNamedSource('fips',null);
+  assert.equal(clients[1].namedSources.has('fips'),false);
+  runtime.close();
+});
+
+test('optional browser FIPS provider uses ephemeral keys, respects custom relay seed policy, and observes roots',async()=>{
+  const store={get:async()=>null,has:async()=>false,put:async()=>false,delete:async()=>false};
+  assert.equal(await startPublicFips({relays:[],allowedKinds:[...PUBLIC_KINDS],localStore:store,supportsFips:()=>true}),null);
+  assert.equal(await startPublicFips({relays:DEFAULT_RELAYS,allowedKinds:[...PUBLIC_KINDS],localStore:store,supportsFips:()=>false}),null);
+
+  const configs=[],observed=[],hints=[];
+  let rootHandler,closedSub=false,stoppedCount=0;
+  const createProvider=async config=>{
+    configs.push(config);
+    return {
+      fetch:async()=>null,
+      listPeerIds:()=>['peer-1'],
+      observePeerHint:id=>hints.push(id),
+      nostrSource:{
+        id:'fips',
+        subscribe:(filters,handler)=>{if(filters[0].kinds?.includes(30064))rootHandler=handler;return{close(){closedSub=true}}},
+      },
+      stop:async()=>{stoppedCount++},
+    };
+  };
+
+  const defaultHandle=await startPublicFips({
+    relays:DEFAULT_RELAYS,
+    allowedKinds:[...PUBLIC_KINDS],
+    localStore:store,
+    observeRootEvent:ev=>{observed.push(ev.id);return true},
+    supportsFips:()=>true,
+    createProvider,
+  });
+  assert.ok(defaultHandle);
+  assert.equal(configs[0].websocketSeedUrls,undefined,'Default public relays may use shipped FIPS seeds');
+  assert.equal(configs[0].deviceSecretKey.byteLength,32);
+  assert.equal(configs[0].skipLocalCacheWrite,true);
+  assert.equal(configs[0].allowedKinds.includes(1059),false);
+  const rootEvent=event(30064,'');
+  rootHandler({event:rootEvent,source:{kind:'fips-endpoint',id:'peer-1'}});
+  assert.deepEqual(observed,[rootEvent.id]);
+  assert.deepEqual(hints,['peer-1']);
+  await defaultHandle.stop();
+  assert.equal(closedSub,true);
+  assert.equal(stoppedCount,1);
+
+  const customHandle=await startPublicFips({
+    relays:['wss://custom.example'],
+    allowedKinds:[...PUBLIC_KINDS],
+    localStore:store,
+    supportsFips:()=>true,
+    createProvider,
+  });
+  assert.deepEqual(configs[1].websocketSeedUrls,[],'Custom relays must not contact shipped FIPS seeds');
+  assert.notDeepEqual(configs[0].deviceSecretKey,configs[1].deviceSecretKey,'Each session uses a fresh ephemeral key');
+  await customHandle.stop();
 });

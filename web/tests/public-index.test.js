@@ -110,3 +110,40 @@ test('shipping resolver follows a signed collection through the real shared-work
     assert.equal(result.byListing.get(item.id).options[0].eventId,shipping.id);
   }finally{await runtime.close();bridge.close();serveClose()}
 })
+
+test('observed P2P nostr-event-index roots query verified P2P blocks without relays and reject corrupt blocks',async()=>{
+  const peerKey=generateSecretKey(),peerAuthor=getPublicKey(peerKey)
+  const peerSign=(kind,tags=[],created_at=now-10,content='')=>finalizeEvent({kind,tags,created_at,content},peerKey)
+  const peerListing=peerSign(30402,[['d','bike'],['title','Peer Bicycle']],now-8)
+  const peerStore=new MemoryStore(),peerRoot=await new NostrEventStore(peerStore).build(null,[peerListing])
+  const peerPointer=peerSign(30064,[['d','nostr-event-index'],['l','hashtree'],['hash',toHex(peerRoot.hash)],...(peerRoot.key?[['key',toHex(peerRoot.key)]]:[])])
+  const wrongName=peerSign(30064,[['d','other-tree'],['l','hashtree'],['hash',toHex(peerRoot.hash)]])
+  const privateRoot=peerSign(30064,[['d','nostr-event-index'],['l','hashtree'],['hash',toHex(peerRoot.hash)],['selfEncryptedKey','secret']])
+  const emptyLocal=new MemoryStore()
+  let p2pCalls=0
+  const index=createPublicIndex({
+    store:emptyLocal,
+    refs:[ref],
+    now:()=>now,
+    queryRoots:async()=>({events:[]}),
+    p2pFetch:async hashHex=>{
+      p2pCalls++
+      const hash=new Uint8Array(hashHex.match(/../g).map(b=>parseInt(b,16)))
+      return await peerStore.get(hash)
+    },
+  })
+  assert.equal(index.observeRootEvent(wrongName),false)
+  assert.equal(index.observeRootEvent(privateRoot),false)
+  assert.equal(index.observeRootEvent({...peerPointer,content:'tampered'}),false)
+  assert.equal(index.observeRootEvent(peerPointer),true)
+  assert.equal(index.listRoots().length,1)
+  const found=await index.query([{kinds:[30402],authors:[peerAuthor]}],{deadline:Date.now()+1500})
+  assert.deepEqual(found.events.map(item=>item.event.id),[peerListing.id])
+  assert.equal(found.complete,false,'Configured archive root is absent so completeness stays honest')
+  assert(p2pCalls>0)
+
+  // Tampered P2P bytes failing sha256 must never be trusted.
+  index.setP2PFetch(async()=>new Uint8Array([1,2,3,4]))
+  const tampered=await index.query([{kinds:[30402],authors:[peerAuthor]}],{deadline:Date.now()+1500})
+  assert.deepEqual(tampered.events,[])
+})

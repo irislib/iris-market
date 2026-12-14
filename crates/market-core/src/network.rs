@@ -3,14 +3,80 @@ use anyhow::{Result, bail};
 use nostr::{Filter, JsonUtil, Kind, Timestamp};
 use nostr_pubsub::{EventBus, NostrEventSubscriber, QueryOptions};
 use nostr_pubsub_relay::RelayEventBus;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::{
+    sync::{Notify, Semaphore, mpsc},
+    time::Instant,
+};
+
+const OUTBOUND_LEASE_TTL: Duration = Duration::from_secs(8);
+const PUBLIC_OUTBOX_BATCH: usize = 16;
+const PRIVATE_OUTBOX_MAX_CONCURRENT: usize = 8;
+
+#[derive(Clone, Copy)]
+struct RetryState {
+    attempts: u32,
+    next_at: Instant,
+}
+
+fn retry_backoff(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(3);
+    Duration::from_secs(10u64.saturating_mul(1u64 << shift).min(60))
+}
+
+struct CancelSignal {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl CancelSignal {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Default)]
+struct WakeProbe {
+    #[cfg(test)]
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl WakeProbe {
+    fn record(&self) {
+        #[cfg(test)]
+        if let Some(counter) = &self.counter {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    fn counting(counter: Arc<AtomicUsize>) -> Self {
+        Self {
+            counter: Some(counter),
+        }
+    }
+}
 
 pub fn validate_relays(relays: &[String]) -> Result<()> {
     if relays.len() > 8 {
@@ -33,15 +99,25 @@ pub fn validate_relays(relays: &[String]) -> Result<()> {
 }
 
 pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: Arc<AtomicBool>) {
-    tokio::spawn(run_outbox(state.clone(), stopped.clone(), false));
+    tokio::spawn(run_public_outbox(
+        state.clone(),
+        notify.clone(),
+        stopped.clone(),
+    ));
     while !stopped.load(Ordering::Acquire) {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
         let relays = { state.lock().unwrap().settings.relays.clone() };
         if relays.is_empty() {
             state
                 .lock()
                 .unwrap()
                 .set_status("Offline · saved listings available");
-            notify.notified().await;
+            notified.await;
             continue;
         }
         let bus = match RelayEventBus::new(relays.clone(), Duration::from_secs(5)).await {
@@ -51,7 +127,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                     .lock()
                     .unwrap()
                     .set_status("Could not connect · retrying");
-                tokio::select! { _=notify.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(15))=>{} }
+                tokio::select! { _ = &mut notified => {}, _ = tokio::time::sleep(Duration::from_secs(15)) => {} }
                 continue;
             }
         };
@@ -78,7 +154,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             Err(_) => {
                 bus.client().shutdown().await;
                 state.lock().unwrap().set_status("Offline · reconnecting");
-                tokio::select! { _=notify.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(10))=>{} }
+                tokio::select! { _ = &mut notified => {}, _ = tokio::time::sleep(Duration::from_secs(10)) => {} }
                 continue;
             }
         };
@@ -103,6 +179,9 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         let mut buying_request = 0;
         let mut queried_cells = Vec::new();
         loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if stopped.load(Ordering::Acquire) {
                 break;
             }
@@ -223,7 +302,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             if changed {
                 continue;
             }
-            tokio::select! { _=notify.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(20))=>{} }
+            tokio::select! { _ = &mut notified => {}, _ = tokio::time::sleep(Duration::from_secs(20)) => {} }
         }
         drop(subscription);
         bus.client().shutdown().await;
@@ -318,95 +397,165 @@ pub(crate) async fn run_private(
     notify: Arc<Notify>,
     stopped: Arc<AtomicBool>,
 ) {
+    let private_outbox_notify = Arc::new(Notify::new());
+    tokio::spawn(run_private_outbox(
+        state.clone(),
+        notify.clone(),
+        private_outbox_notify.clone(),
+        stopped.clone(),
+    ));
+    run_private_inner(
+        state,
+        notify,
+        stopped,
+        private_outbox_notify,
+        WakeProbe::default(),
+    )
+    .await;
+}
+
+async fn run_private_inner(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+    private_outbox_notify: Arc<Notify>,
+    wake_count: WakeProbe,
+) {
     use nostr_pubsub::NostrEventSubscription;
-    use std::collections::{HashMap, HashSet};
-    tokio::spawn(run_outbox(state.clone(), stopped.clone(), true));
     let mut connections: HashMap<String, (RelayEventBus, Box<dyn NostrEventSubscription>)> =
         HashMap::new();
     let mut previous_relays = Vec::new();
+    let mut reconnect_backoff_secs = 0u64;
     while !stopped.load(Ordering::Acquire) {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
         // A generated local identity is still a visitor until explicit setup.
         // Preserve its journal, but create no private subscriptions or sends.
         if state.lock().unwrap().profile_name_required {
             for (_, (bus, _sub)) in connections.drain() {
                 bus.client().shutdown().await;
             }
-            tokio::select! { _=notify.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(5))=>{} }
+            reconnect_backoff_secs = 0;
+            notified.await;
             continue;
         }
-        let (relays, scopes) = {
+        let (relays, scopes, retry_delay, outbound_added) = {
             let mut s = state.lock().unwrap();
             let relays = s.settings.relays.clone();
             if let Some(m) = s.messaging.as_mut() {
+                let before: HashSet<_> = m.pending_outbound().into_iter().map(|e| e.id).collect();
                 if m.retry().is_err() {
                     // The protocol adapter preserves its journal on failure.
                     // Surface this below without including any private payload.
                 }
-                (relays, m.subscriptions())
+                let after = m.pending_outbound();
+                let outbound_added = after.iter().any(|e| !before.contains(&e.id));
+                (
+                    relays,
+                    m.subscriptions(),
+                    m.next_retry_delay(),
+                    outbound_added,
+                )
             } else {
-                return;
+                break;
             }
         };
+        if outbound_added {
+            private_outbox_notify.notify_one();
+        }
         if relays != previous_relays {
             for (_, (bus, _sub)) in connections.drain() {
                 bus.client().shutdown().await;
             }
             previous_relays = relays.clone();
+            reconnect_backoff_secs = 0;
         }
-        if !relays.is_empty() {
-            let wanted: HashSet<_> = scopes.iter().map(|s| s.scope.clone()).collect();
-            let retired: Vec<_> = connections
-                .keys()
-                .filter(|key| !wanted.contains(*key))
-                .cloned()
-                .collect();
-            for key in retired {
-                if let Some((bus, _sub)) = connections.remove(&key) {
+        if relays.is_empty() {
+            reconnect_backoff_secs = 0;
+            notified.await;
+            continue;
+        }
+        let wanted: HashSet<_> = scopes.iter().map(|s| s.scope.clone()).collect();
+        let retired: Vec<_> = connections
+            .keys()
+            .filter(|key| !wanted.contains(*key))
+            .cloned()
+            .collect();
+        for key in retired {
+            if let Some((bus, _sub)) = connections.remove(&key) {
+                bus.client().shutdown().await;
+            }
+        }
+        for scope in scopes {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            if connections.contains_key(&scope.scope) {
+                continue;
+            }
+            let Ok(bus) = RelayEventBus::new(relays.clone(), Duration::from_secs(4)).await else {
+                continue;
+            };
+            let receiver = state.clone();
+            let wake = notify.clone();
+            let subscription = bus
+                .subscribe(
+                    vec![scope.filter],
+                    Arc::new(move |q| {
+                        let mut s = receiver.lock().unwrap();
+                        if q.event.as_event().kind == Kind::Metadata {
+                            if s.profiles.ingest(q.event.as_event().clone()).is_ok() {
+                                s.revision += 1;
+                            }
+                        } else if let Some(m) = s.messaging.as_mut()
+                            && m.receive(q.event.as_event()).is_ok()
+                        {
+                            s.revision += 1;
+                            wake.notify_waiters();
+                        }
+                    }),
+                )
+                .await;
+            match subscription {
+                Ok(sub) => {
+                    connections.insert(scope.scope, (bus, sub));
+                }
+                Err(_) => {
                     bus.client().shutdown().await;
                 }
             }
-            for scope in scopes {
-                if stopped.load(Ordering::Acquire) {
-                    break;
-                }
-                if connections.contains_key(&scope.scope) {
-                    continue;
-                }
-                let Ok(bus) = RelayEventBus::new(relays.clone(), Duration::from_secs(4)).await
-                else {
-                    continue;
-                };
-                let receiver = state.clone();
-                let wake = notify.clone();
-                let subscription = bus
-                    .subscribe(
-                        vec![scope.filter],
-                        Arc::new(move |q| {
-                            let mut s = receiver.lock().unwrap();
-                            if q.event.as_event().kind == Kind::Metadata {
-                                if s.profiles.ingest(q.event.as_event().clone()).is_ok() {
-                                    s.revision += 1;
-                                }
-                            } else if let Some(m) = s.messaging.as_mut()
-                                && m.receive(q.event.as_event()).is_ok()
-                            {
-                                s.revision += 1;
-                                wake.notify_waiters();
-                            }
-                        }),
-                    )
-                    .await;
-                match subscription {
-                    Ok(sub) => {
-                        connections.insert(scope.scope, (bus, sub));
-                    }
-                    Err(_) => {
-                        bus.client().shutdown().await;
-                    }
-                }
-            }
         }
-        tokio::select! {_=notify.notified()=>{},_=tokio::time::sleep(Duration::from_secs(5))=>{}}
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let reconnect_delay = if connections.len() < wanted.len() {
+            reconnect_backoff_secs = if reconnect_backoff_secs == 0 {
+                5
+            } else {
+                (reconnect_backoff_secs * 2).min(60)
+            };
+            Some(Duration::from_secs(reconnect_backoff_secs))
+        } else {
+            reconnect_backoff_secs = 0;
+            None
+        };
+        let sleep_delay = match (reconnect_delay, retry_delay) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(delay) = sleep_delay {
+            tokio::select! {
+                _ = &mut notified => { reconnect_backoff_secs = 0; }
+                _ = tokio::time::sleep(delay) => {}
+            }
+        } else {
+            notified.await;
+        }
     }
     for (_, (bus, _sub)) in connections {
         bus.client().shutdown().await;
@@ -415,129 +564,473 @@ pub(crate) async fn run_private(
 
 // Durable queues are drained independently of discovery and browsing. Dispatch
 // queues EVENT locally; relay OK notifications are background bookkeeping only.
-struct OutboundLease {
-    id: nostr::EventId,
-    sender: RelayEventBus,
+// Public outbound events reuse one bounded RelayEventBus pool. Private outbound
+// events stay strictly isolated on fresh, send-only anonymous connections.
+struct PublicSender {
+    relays: Vec<String>,
+    bus: RelayEventBus,
     responses: tokio::sync::broadcast::Receiver<nostr_sdk::RelayPoolNotification>,
-    expires: tokio::time::Instant,
+    in_flight: HashMap<nostr::EventId, Instant>,
 }
 
-async fn run_outbox(state: Arc<Mutex<State>>, stopped: Arc<AtomicBool>, private: bool) {
-    use std::collections::{HashMap, HashSet, VecDeque};
-    let mut leases: VecDeque<OutboundLease> = VecDeque::new();
-    let mut retry_at = HashMap::new();
+async fn run_public_outbox(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+) {
+    run_public_outbox_inner(state, notify, stopped, WakeProbe::default()).await;
+}
+
+async fn run_public_outbox_inner(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+    wake_count: WakeProbe,
+) {
+    let mut sender: Option<PublicSender> = None;
+    let mut retry_state: HashMap<nostr::EventId, RetryState> = HashMap::new();
     let mut previous_relays = Vec::new();
+    let mut accepted_ids: Vec<nostr::EventId> = Vec::new();
+    let mut sender_broken = false;
+    let mut connect_retry_at: Option<Instant> = None;
+
     while !stopped.load(Ordering::Acquire) {
-        let (relays, mut pending) = {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
+
+        if let Some(active) = sender.as_mut()
+            && drain_acceptances(&mut active.responses, &active.in_flight, &mut accepted_ids)
+        {
+            sender_broken = true;
+        }
+
+        let (relays, profile_name_required, mut pending) = {
             let mut s = state.lock().unwrap();
+            for id in accepted_ids.drain(..) {
+                if s.store.acknowledge(&id.to_hex()).is_ok() {
+                    s.revision += 1;
+                }
+                retry_state.remove(&id);
+                if let Some(active) = sender.as_mut() {
+                    active.in_flight.remove(&id);
+                }
+            }
             let relays = s.settings.relays.clone();
-            let pending = if s.profile_name_required {
+            let profile_name_required = s.profile_name_required;
+            let pending = if profile_name_required || relays.is_empty() {
                 Vec::new()
-            } else if private {
-                s.messaging
-                    .as_mut()
-                    .map(|m| {
-                        let _ = m.retry();
-                        m.pending_outbound()
-                    })
-                    .unwrap_or_default()
             } else {
                 s.store.pending().unwrap_or_default()
             };
-            (relays, pending)
+            (relays, profile_name_required, pending)
         };
-        let queued = pending.iter().map(|event| event.id).collect::<HashSet<_>>();
-        retry_at.retain(|id, _| queued.contains(id));
-        // Poll responses only; dispatch never awaits a response or connection.
-        let mut retained = VecDeque::new();
-        while let Some(mut lease) = leases.pop_front() {
-            let accepted = poll_acceptance(&mut lease.responses, lease.id);
-            if accepted {
-                let mut s = state.lock().unwrap();
-                let acknowledged = if private {
-                    s.messaging
-                        .as_mut()
-                        .is_some_and(|m| m.acknowledge_published(&lease.id.to_hex()).is_ok())
-                } else {
-                    s.store.acknowledge(&lease.id.to_hex()).is_ok()
-                };
-                if acknowledged {
-                    s.revision += 1;
-                }
-            }
-            if accepted
-                || !queued.contains(&lease.id)
-                || relays != previous_relays
-                || lease.expires <= tokio::time::Instant::now()
-            {
-                lease.sender.client().shutdown().await;
-            } else {
-                retained.push_back(lease);
-            }
+
+        if relays != previous_relays {
+            retry_state.clear();
+            connect_retry_at = None;
+            previous_relays = relays.clone();
         }
-        leases = retained;
-        previous_relays = relays.clone();
-        let active = leases.iter().map(|lease| lease.id).collect::<HashSet<_>>();
+
+        let queued: HashSet<_> = pending.iter().map(|event| event.id).collect();
+        retry_state.retain(|id, _| queued.contains(id));
+
+        let drop_sender = sender.as_ref().is_some_and(|active| {
+            sender_broken
+                || active.relays != relays
+                || profile_name_required
+                || relays.is_empty()
+                || pending.is_empty()
+        });
+        if drop_sender {
+            if let Some(old) = sender.take() {
+                old.bus.client().shutdown().await;
+            }
+            sender_broken = false;
+        }
+
+        let now = Instant::now();
+        if let Some(active) = sender.as_mut() {
+            active
+                .in_flight
+                .retain(|id, expires| queued.contains(id) && *expires > now);
+        }
+
+        if relays.is_empty() || profile_name_required || pending.is_empty() {
+            connect_retry_at = None;
+            notified.await;
+            continue;
+        }
+
         // New work precedes retries; silent relays cannot starve the tail.
-        pending.sort_by_key(|event| retry_at.get(&event.id).copied());
-        let mut dispatched = 0;
-        for event in pending {
-            if relays.is_empty() || dispatched == 2 || stopped.load(Ordering::Acquire) {
-                break;
-            }
-            if active.contains(&event.id)
-                || retry_at
-                    .get(&event.id)
-                    .is_some_and(|at| *at > tokio::time::Instant::now())
-            {
-                continue;
-            }
-            let id = event.id;
-            retry_at.insert(id, tokio::time::Instant::now() + Duration::from_secs(10));
-            // Two attempts per 500ms and fixed 8s leases bound connection use
-            // independently of responses. The cap is an extra resource guard,
-            // never a gate: new work evicts the oldest lease, retaining its journal.
-            if leases.len() == 64
-                && let Some(oldest) = leases.pop_front()
-            {
-                oldest.sender.client().shutdown().await;
-            }
-            if let Ok(sender) = RelayEventBus::new(relays.clone(), Duration::from_secs(4)).await {
-                let responses = sender.client().notifications();
-                let allowed = {
-                    let s = state.lock().unwrap();
-                    !s.profile_name_required
-                        && if private {
-                            s.messaging.as_ref().is_some_and(|m| {
-                                m.pending_outbound().iter().any(|event| event.id == id)
-                            })
-                        } else {
-                            true
-                        }
-                };
-                if allowed && enqueue_outbound(&sender, &event).await {
-                    leases.push_back(OutboundLease {
-                        id,
-                        sender,
-                        responses,
-                        expires: tokio::time::Instant::now() + Duration::from_secs(8),
-                    });
-                } else {
-                    sender.client().shutdown().await;
+        pending.sort_by_key(|event| retry_state.get(&event.id).map(|r| (r.attempts, r.next_at)));
+
+        let ready_indices: Vec<usize> = pending
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| {
+                let in_flight = sender
+                    .as_ref()
+                    .is_some_and(|active| active.in_flight.contains_key(&event.id));
+                !in_flight
+                    && retry_state
+                        .get(&event.id)
+                        .is_none_or(|retry| retry.next_at <= now)
+            })
+            .map(|(index, _)| index)
+            .collect();
+
+        let mut has_more_ready = false;
+        if !ready_indices.is_empty() && connect_retry_at.is_none_or(|at| at <= now) {
+            connect_retry_at = None;
+            if sender.is_none() {
+                match RelayEventBus::new(relays.clone(), Duration::from_secs(4)).await {
+                    Ok(bus) => {
+                        let responses = bus.client().notifications();
+                        sender = Some(PublicSender {
+                            relays: relays.clone(),
+                            bus,
+                            responses,
+                            in_flight: HashMap::new(),
+                        });
+                    }
+                    Err(_) => {
+                        connect_retry_at = Some(Instant::now() + Duration::from_secs(10));
+                    }
                 }
             }
-            dispatched += 1;
+            if let Some(active) = sender.as_mut() {
+                let dispatch_count = ready_indices.len().min(PUBLIC_OUTBOX_BATCH);
+                has_more_ready = ready_indices.len() > dispatch_count;
+                for &index in &ready_indices[..dispatch_count] {
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let event = &pending[index];
+                    let id = event.id;
+                    let attempt = retry_state
+                        .get(&id)
+                        .map_or(1, |r| r.attempts.saturating_add(1));
+                    let sent_at = Instant::now();
+                    retry_state.insert(
+                        id,
+                        RetryState {
+                            attempts: attempt,
+                            next_at: sent_at + retry_backoff(attempt),
+                        },
+                    );
+                    if enqueue_outbound(&active.bus, event).await {
+                        active.in_flight.insert(id, sent_at + OUTBOUND_LEASE_TTL);
+                    }
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        if has_more_ready {
+            tokio::task::yield_now().await;
+            continue;
+        }
+
+        let mut next_deadline = connect_retry_at;
+        if let Some(active) = sender.as_ref() {
+            for &expires in active.in_flight.values() {
+                next_deadline = Some(next_deadline.map_or(expires, |d| d.min(expires)));
+            }
+        }
+        for event in &pending {
+            let in_flight = sender
+                .as_ref()
+                .is_some_and(|active| active.in_flight.contains_key(&event.id));
+            if !in_flight && let Some(retry) = retry_state.get(&event.id) {
+                next_deadline = Some(next_deadline.map_or(retry.next_at, |d| d.min(retry.next_at)));
+            }
+        }
+
+        if let Some(active) = sender.as_mut()
+            && !active.in_flight.is_empty()
+        {
+            let deadline = next_deadline.unwrap_or_else(|| Instant::now() + OUTBOUND_LEASE_TTL);
+            let PublicSender {
+                responses,
+                in_flight,
+                ..
+            } = active;
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+                accepted = wait_for_any_acceptance(responses, in_flight) => {
+                    match accepted {
+                        Some(id) => accepted_ids.push(id),
+                        None => sender_broken = true,
+                    }
+                }
+            }
+        } else if let Some(deadline) = next_deadline {
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+        } else {
+            notified.await;
+        }
     }
-    for lease in leases {
-        lease.sender.client().shutdown().await;
+
+    if let Some(active) = sender {
+        active.bus.client().shutdown().await;
     }
 }
 
-fn poll_acceptance(
+async fn run_private_outbox(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    local_notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+) {
+    run_private_outbox_inner(state, notify, local_notify, stopped, WakeProbe::default()).await;
+}
+
+async fn run_private_outbox_inner(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    local_notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+    wake_count: WakeProbe,
+) {
+    let semaphore = Arc::new(Semaphore::new(PRIVATE_OUTBOX_MAX_CONCURRENT));
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(nostr::EventId, bool, u64)>();
+    let mut in_flight: HashMap<nostr::EventId, u64> = HashMap::new();
+    let mut retry_state: HashMap<nostr::EventId, RetryState> = HashMap::new();
+    let mut previous_relays = Vec::new();
+    let mut generation = 0u64;
+    let mut generation_cancel = Arc::new(CancelSignal::new());
+    let mut completed: Vec<(nostr::EventId, bool, u64)> = Vec::new();
+
+    while !stopped.load(Ordering::Acquire) {
+        let notified = notify.notified();
+        let local_notified = local_notify.notified();
+        tokio::pin!(notified);
+        tokio::pin!(local_notified);
+        notified.as_mut().enable();
+        local_notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
+
+        while let Ok(item) = done_rx.try_recv() {
+            completed.push(item);
+        }
+
+        let (has_messaging, relays, profile_name_required, mut pending) = {
+            let mut s = state.lock().unwrap();
+            for (id, accepted, task_gen) in completed.drain(..) {
+                if in_flight.get(&id) == Some(&task_gen) {
+                    in_flight.remove(&id);
+                }
+                if accepted {
+                    if s.messaging
+                        .as_mut()
+                        .is_some_and(|m| m.acknowledge_published(&id.to_hex()).is_ok())
+                    {
+                        s.revision += 1;
+                    }
+                    retry_state.remove(&id);
+                }
+            }
+            let relays = s.settings.relays.clone();
+            let profile_name_required = s.profile_name_required;
+            let Some(messaging) = s.messaging.as_mut() else {
+                break;
+            };
+            let pending = if profile_name_required || relays.is_empty() {
+                Vec::new()
+            } else {
+                let _ = messaging.retry();
+                messaging.pending_outbound()
+            };
+            (true, relays, profile_name_required, pending)
+        };
+        if !has_messaging {
+            break;
+        }
+
+        let relays_changed = relays != previous_relays;
+        if relays_changed || profile_name_required || relays.is_empty() {
+            if !in_flight.is_empty() {
+                generation = generation.wrapping_add(1);
+                generation_cancel.cancel();
+                generation_cancel = Arc::new(CancelSignal::new());
+            }
+            if relays_changed {
+                retry_state.clear();
+                previous_relays = relays.clone();
+            }
+        }
+
+        let queued: HashSet<_> = pending.iter().map(|event| event.id).collect();
+        retry_state.retain(|id, _| queued.contains(id));
+
+        if !relays.is_empty() && !profile_name_required && !pending.is_empty() {
+            let now = Instant::now();
+            // New work precedes retries; silent relays cannot starve the tail.
+            pending
+                .sort_by_key(|event| retry_state.get(&event.id).map(|r| (r.attempts, r.next_at)));
+            for event in &pending {
+                if stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                if in_flight.contains_key(&event.id)
+                    || retry_state
+                        .get(&event.id)
+                        .is_some_and(|retry| retry.next_at > now)
+                {
+                    continue;
+                }
+                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                    break;
+                };
+                let id = event.id;
+                let attempt = retry_state
+                    .get(&id)
+                    .map_or(1, |r| r.attempts.saturating_add(1));
+                retry_state.insert(
+                    id,
+                    RetryState {
+                        attempts: attempt,
+                        next_at: Instant::now() + retry_backoff(attempt),
+                    },
+                );
+                let task_gen = generation;
+                in_flight.insert(id, task_gen);
+                let state = state.clone();
+                let relays = relays.clone();
+                let event = event.clone();
+                let cancel = generation_cancel.clone();
+                let stopped = stopped.clone();
+                let done_tx = done_tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let accepted =
+                        publish_private_isolated(&state, relays, &event, &cancel, &stopped).await;
+                    let _ = done_tx.send((id, accepted, task_gen));
+                });
+            }
+        }
+
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+
+        let mut next_retry: Option<Instant> = None;
+        if !relays.is_empty() && !profile_name_required {
+            for event in &pending {
+                if !in_flight.contains_key(&event.id)
+                    && let Some(retry) = retry_state.get(&event.id)
+                {
+                    next_retry = Some(next_retry.map_or(retry.next_at, |d| d.min(retry.next_at)));
+                }
+            }
+        }
+
+        if !in_flight.is_empty() {
+            if let Some(wake_at) = next_retry {
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = &mut local_notified => {}
+                    _ = tokio::time::sleep_until(wake_at) => {}
+                    Some(item) = done_rx.recv() => { completed.push(item); }
+                }
+            } else {
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = &mut local_notified => {}
+                    Some(item) = done_rx.recv() => { completed.push(item); }
+                }
+            }
+        } else if let Some(wake_at) = next_retry {
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = &mut local_notified => {}
+                _ = tokio::time::sleep_until(wake_at) => {}
+            }
+        } else {
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = &mut local_notified => {}
+            }
+        }
+    }
+
+    generation_cancel.cancel();
+    if !in_flight.is_empty() {
+        let drain_deadline = Instant::now() + Duration::from_secs(2);
+        while !in_flight.is_empty() {
+            match tokio::time::timeout_at(drain_deadline, done_rx.recv()).await {
+                Ok(Some((id, _, task_gen))) => {
+                    if in_flight.get(&id) == Some(&task_gen) {
+                        in_flight.remove(&id);
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+/// Every private outbound event uses a fresh, send-only anonymous RelayEventBus,
+/// strictly isolated from public connections and receive scopes.
+async fn publish_private_isolated(
+    state: &Arc<Mutex<State>>,
+    relays: Vec<String>,
+    event: &nostr::Event,
+    cancel: &CancelSignal,
+    stopped: &AtomicBool,
+) -> bool {
+    let cancelled = cancel.notify.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
+    if stopped.load(Ordering::Acquire) || cancel.is_cancelled() {
+        return false;
+    }
+    let sender = tokio::select! {
+        _ = &mut cancelled => return false,
+        bus = RelayEventBus::new(relays, Duration::from_secs(4)) => match bus {
+            Ok(bus) => bus,
+            Err(_) => return false,
+        }
+    };
+    let mut responses = sender.client().notifications();
+    let id = event.id;
+    let allowed = !stopped.load(Ordering::Acquire) && !cancel.is_cancelled() && {
+        let s = state.lock().unwrap();
+        !s.profile_name_required
+            && s.messaging
+                .as_ref()
+                .is_some_and(|m| m.pending_outbound().iter().any(|queued| queued.id == id))
+    };
+    let accepted = if allowed && enqueue_outbound(&sender, event).await {
+        tokio::select! {
+            _ = &mut cancelled => false,
+            ok = observe_acceptance(&mut responses, id, OUTBOUND_LEASE_TTL) => ok,
+        }
+    } else {
+        false
+    };
+    sender.client().shutdown().await;
+    accepted
+}
+
+fn drain_acceptances(
     responses: &mut tokio::sync::broadcast::Receiver<nostr_sdk::RelayPoolNotification>,
-    id: nostr::EventId,
+    in_flight: &HashMap<nostr::EventId, Instant>,
+    accepted: &mut Vec<nostr::EventId>,
 ) -> bool {
     loop {
         match responses.try_recv() {
@@ -549,11 +1042,31 @@ fn poll_acceptance(
                         ..
                     },
                 ..
-            }) if event_id == id => return true,
-            Err(
-                tokio::sync::broadcast::error::TryRecvError::Empty
-                | tokio::sync::broadcast::error::TryRecvError::Closed,
-            ) => return false,
+            }) if in_flight.contains_key(&event_id) => accepted.push(event_id),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return false,
+            Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return true,
+            _ => {}
+        }
+    }
+}
+
+async fn wait_for_any_acceptance(
+    responses: &mut tokio::sync::broadcast::Receiver<nostr_sdk::RelayPoolNotification>,
+    in_flight: &HashMap<nostr::EventId, Instant>,
+) -> Option<nostr::EventId> {
+    loop {
+        match responses.recv().await {
+            Ok(nostr_sdk::RelayPoolNotification::Message {
+                message:
+                    nostr::RelayMessage::Ok {
+                        event_id,
+                        status: true,
+                        ..
+                    },
+                ..
+            }) if in_flight.contains_key(&event_id) => return Some(event_id),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             _ => {}
         }
     }
@@ -570,7 +1083,6 @@ async fn enqueue_outbound(sender: &RelayEventBus, event: &nostr::Event) -> bool 
         .is_ok_and(|output| !output.success.is_empty())
 }
 
-#[cfg(test)]
 async fn observe_acceptance(
     responses: &mut tokio::sync::broadcast::Receiver<nostr_sdk::RelayPoolNotification>,
     id: nostr::EventId,
@@ -820,5 +1332,242 @@ mod private_publish_tests {
     async fn private_publish_does_not_acknowledge_rejection_or_silence() {
         assert!(!publish_with(Some(false)).await);
         assert!(!publish_with(None).await);
+    }
+
+    #[tokio::test]
+    async fn idle_and_empty_relay_loops_do_not_spin_and_wake_immediately_on_notify() {
+        use crate::Market;
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Keys::generate();
+        let state = Market::test_state(dir.path(), &keys, Vec::new()).unwrap();
+        let notify = Arc::new(Notify::new());
+        let local_notify = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+
+        let public_wakes = Arc::new(AtomicUsize::new(0));
+        let private_outbox_wakes = Arc::new(AtomicUsize::new(0));
+        let private_wakes = Arc::new(AtomicUsize::new(0));
+
+        let public_task = tokio::spawn(run_public_outbox_inner(
+            state.clone(),
+            notify.clone(),
+            stopped.clone(),
+            WakeProbe::counting(public_wakes.clone()),
+        ));
+        let private_outbox_task = tokio::spawn(run_private_outbox_inner(
+            state.clone(),
+            notify.clone(),
+            local_notify.clone(),
+            stopped.clone(),
+            WakeProbe::counting(private_outbox_wakes.clone()),
+        ));
+        let private_task = tokio::spawn(run_private_inner(
+            state.clone(),
+            notify.clone(),
+            stopped.clone(),
+            local_notify.clone(),
+            WakeProbe::counting(private_wakes.clone()),
+        ));
+
+        // 1. With relays.is_empty(), all loops check once and sleep on Notify with zero spin.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(public_wakes.load(Ordering::Acquire), 1);
+        assert_eq!(private_outbox_wakes.load(Ordering::Acquire), 1);
+        assert_eq!(private_wakes.load(Ordering::Acquire), 1);
+
+        // Start a local accepting relay that tracks connection IDs per received event.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let event_connections: Arc<Mutex<HashMap<String, usize>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let event_conns_server = event_connections.clone();
+        let total_connections = Arc::new(AtomicUsize::new(0));
+        let total_conns_server = total_connections.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let conn_id = total_conns_server.fetch_add(1, Ordering::AcqRel) + 1;
+                let seen = event_conns_server.clone();
+                tokio::spawn(async move {
+                    let Ok(mut socket) = accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(message)) = socket.next().await {
+                        match message {
+                            Message::Text(text) => {
+                                let frame: Value = serde_json::from_str(&text).unwrap();
+                                if frame[0] == "EVENT" {
+                                    let id = frame[1]["id"].as_str().unwrap().to_string();
+                                    seen.lock().unwrap().insert(id.clone(), conn_id);
+                                    let _ = socket
+                                        .send(Message::Text(
+                                            json!(["OK", id, true, ""]).to_string().into(),
+                                        ))
+                                        .await;
+                                } else if frame[0] == "REQ" {
+                                    let sub_id = frame[1].as_str().unwrap().to_string();
+                                    let _ = socket
+                                        .send(Message::Text(
+                                            json!(["EOSE", sub_id]).to_string().into(),
+                                        ))
+                                        .await;
+                                }
+                            }
+                            Message::Ping(bytes) => {
+                                let _ = socket.send(Message::Pong(bytes)).await;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+
+        // 2. Configure relay and wake; once idle with empty outboxes, loops do not spin.
+        {
+            let mut s = state.lock().unwrap();
+            s.settings.relays = vec![url.clone()];
+        }
+        notify.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let idle_public = public_wakes.load(Ordering::Acquire);
+        let idle_private_outbox = private_outbox_wakes.load(Ordering::Acquire);
+        let idle_private = private_wakes.load(Ordering::Acquire);
+        assert!(idle_public >= 2);
+        assert!(idle_private_outbox >= 2);
+        assert!(idle_private >= 2);
+
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(
+            public_wakes.load(Ordering::Acquire),
+            idle_public,
+            "Idle public outbox must not poll"
+        );
+        assert_eq!(
+            private_outbox_wakes.load(Ordering::Acquire),
+            idle_private_outbox,
+            "Idle private outbox must not poll"
+        );
+        assert_eq!(
+            private_wakes.load(Ordering::Acquire),
+            idle_private,
+            "Idle private scope loop must not poll"
+        );
+
+        // 3. Enqueue 6 public events + Notify: wakes immediately (<400ms) and reuses ONE connection.
+        let public_ids: Vec<String> = {
+            let s = state.lock().unwrap();
+            (0..6)
+                .map(|index| {
+                    let event =
+                        EventBuilder::new(Kind::TextNote, format!("public batch item {index}"))
+                            .sign_with_keys(&keys)
+                            .unwrap();
+                    s.store.queue_event(&event).unwrap();
+                    event.id.to_hex()
+                })
+                .collect()
+        };
+        let started = Instant::now();
+        notify.notify_waiters();
+        let deadline = Instant::now() + Duration::from_millis(450);
+        loop {
+            let remaining = state.lock().unwrap().store.pending().unwrap().len();
+            if remaining == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Public outbox did not wake immediately on Notify (elapsed {:?}, remaining {remaining})",
+                started.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let used_public_conns: HashSet<usize> = {
+            let map = event_connections.lock().unwrap();
+            public_ids
+                .iter()
+                .map(|id| *map.get(id).expect("public event received by relay"))
+                .collect()
+        };
+        assert_eq!(
+            used_public_conns.len(),
+            1,
+            "Public outbox should reuse one RelayEventBus pool instead of opening per-event pools"
+        );
+
+        // After draining, public outbox stays idle without spinning.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let post_public = public_wakes.load(Ordering::Acquire);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(public_wakes.load(Ordering::Acquire), post_public);
+
+        // 4. Enqueue private outbound events + Notify: wakes immediately and isolates each event
+        // onto its own fresh send-only connection distinct from public and other private sends.
+        let peer_dir = tempfile::tempdir().unwrap();
+        let peer_keys = Keys::generate();
+        let peer_id = peer_keys.public_key().to_hex();
+        let peer_messaging = crate::messaging::Messaging::open(peer_dir.path(), peer_keys).unwrap();
+        let invite_url = peer_messaging.invite().unwrap();
+        let private_ids: Vec<String> = {
+            let mut s = state.lock().unwrap();
+            let m = s.messaging.as_mut().unwrap();
+            assert!(m.accept_invite_locally(&invite_url).unwrap());
+            m.send(&peer_id, "first isolated private note").unwrap();
+            m.send(&peer_id, "second isolated private note").unwrap();
+            m.pending_outbound()
+                .into_iter()
+                .map(|e| e.id.to_hex())
+                .collect()
+        };
+        assert!(
+            private_ids.len() >= 2,
+            "Expected multiple queued private envelopes"
+        );
+        let private_started = Instant::now();
+        notify.notify_waiters();
+        let private_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = state
+                .lock()
+                .unwrap()
+                .messaging
+                .as_ref()
+                .unwrap()
+                .pending_outbound()
+                .len();
+            if remaining == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < private_deadline,
+                "Private outbox did not wake and flush on Notify (elapsed {:?}, remaining {remaining})",
+                private_started.elapsed()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let used_private_conns: Vec<usize> = {
+            let map = event_connections.lock().unwrap();
+            private_ids
+                .iter()
+                .map(|id| *map.get(id).expect("private event received by relay"))
+                .collect()
+        };
+        let unique_private_conns: HashSet<usize> = used_private_conns.iter().copied().collect();
+        assert_eq!(
+            unique_private_conns.len(),
+            private_ids.len(),
+            "Each private outbound event must use its own isolated anonymous connection"
+        );
+        assert!(
+            unique_private_conns.is_disjoint(&used_public_conns),
+            "Private outbound connections must never share the public outbox connection"
+        );
+
+        stopped.store(true, Ordering::Release);
+        notify.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(2), public_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), private_outbox_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), private_task).await;
+        server.abort();
     }
 }

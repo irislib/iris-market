@@ -777,6 +777,90 @@ impl Market {
         demo: bool,
     ) -> Result<Self> {
         store::protect_dir(data_dir)?;
+        let state = Self::build_state(
+            data_dir,
+            private_data_dir,
+            owner,
+            owner_keys,
+            device_keys,
+            authorization,
+            demo,
+        )?;
+        let state = Arc::new(Mutex::new(state));
+        let notify = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        if !demo {
+            runtime.spawn(rates::run(state.clone(), stopped.clone()));
+            runtime.spawn(network::run(state.clone(), notify.clone(), stopped.clone()));
+            runtime.spawn(public_reconcile::run(
+                state.clone(),
+                notify.clone(),
+                stopped.clone(),
+            ));
+            runtime.spawn(search_discovery::run(
+                state.clone(),
+                notify.clone(),
+                stopped.clone(),
+            ));
+            runtime.spawn(merchant_notice::deliver_pending(
+                state.clone(),
+                stopped.clone(),
+                notify.clone(),
+            ));
+            runtime.spawn(network::run_private(
+                state.clone(),
+                notify.clone(),
+                stopped.clone(),
+            ));
+        }
+        if !demo {
+            Self::spawn_profiles(&runtime, state.clone(), None);
+        }
+        Ok(Self {
+            state,
+            runtime: Mutex::new(Some(runtime)),
+            notify,
+            stopped,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_state(
+        data_dir: &Path,
+        keys: &Keys,
+        relays: Vec<String>,
+    ) -> Result<Arc<Mutex<State>>> {
+        let store = store::Store::open(&data_dir.join("market.sqlite"))?;
+        store.save_settings(&Settings {
+            relays,
+            ..Default::default()
+        })?;
+        drop(store);
+        let state = Self::build_state(
+            data_dir,
+            data_dir,
+            keys.public_key(),
+            Some(keys.clone()),
+            keys.clone(),
+            None,
+            false,
+        )?;
+        Ok(Arc::new(Mutex::new(state)))
+    }
+
+    fn build_state(
+        data_dir: &Path,
+        private_data_dir: &Path,
+        owner: nostr::PublicKey,
+        owner_keys: Option<Keys>,
+        device_keys: Keys,
+        authorization: Option<nostr::Event>,
+        demo: bool,
+    ) -> Result<State> {
         if owner_keys
             .as_ref()
             .is_some_and(|keys| keys.public_key() != owner)
@@ -913,46 +997,7 @@ impl Market {
         if demo {
             seed_preview(&mut state)?;
         }
-        let state = Arc::new(Mutex::new(state));
-        let notify = Arc::new(Notify::new());
-        let stopped = Arc::new(AtomicBool::new(false));
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
-        if !demo {
-            runtime.spawn(rates::run(state.clone(), stopped.clone()));
-            runtime.spawn(network::run(state.clone(), notify.clone(), stopped.clone()));
-            runtime.spawn(public_reconcile::run(
-                state.clone(),
-                notify.clone(),
-                stopped.clone(),
-            ));
-            runtime.spawn(search_discovery::run(
-                state.clone(),
-                notify.clone(),
-                stopped.clone(),
-            ));
-            runtime.spawn(merchant_notice::deliver_pending(
-                state.clone(),
-                stopped.clone(),
-                notify.clone(),
-            ));
-            runtime.spawn(network::run_private(
-                state.clone(),
-                notify.clone(),
-                stopped.clone(),
-            ));
-        }
-        if !demo {
-            Self::spawn_profiles(&runtime, state.clone(), None);
-        }
-        Ok(Self {
-            state,
-            runtime: Mutex::new(Some(runtime)),
-            notify,
-            stopped,
-        })
+        Ok(state)
     }
     /// Keep origin-to-listing links and private posting rules out of ordinary snapshots.
     pub fn attach_remote_signer(
@@ -1570,7 +1615,7 @@ impl Market {
                 );
 
                 s.store.ingest(&event, listing::now(), true)?;
-                self.notify.notify_one();
+                self.notify.notify_waiters();
             }
             Command::Refresh => {
                 if !s.demo {
@@ -1634,7 +1679,7 @@ impl Market {
                 let has_query = s.can_discover_search();
                 s.search_discovery.restart(generation, has_query);
                 s.status = "Settings saved".into();
-                self.notify.notify_one();
+                self.notify.notify_waiters();
                 if changed_relays {
                     Self::cancel_followers(&mut s);
                     if let Some(feed) = s.profile_listings.take() {
@@ -1702,6 +1747,7 @@ impl Market {
                     .context("Private storage unavailable")?
                     .set_retention(policy)
                     .map_err(anyhow::Error::msg)?;
+                self.notify.notify_waiters();
             }
             Command::SetChatTimer { peer_id, seconds } => {
                 anyhow::ensure!(
@@ -1958,6 +2004,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .verify_pickup_receipt(&order_id, &receipt)
                     .map_err(anyhow::Error::msg)?;
+                self.notify.notify_waiters();
             }
             Command::VerifyOrderHandoff {
                 order_id,
@@ -1969,6 +2016,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .verify_order_handoff(&order_id, kind, &pass)
                     .map_err(anyhow::Error::msg)?;
+                self.notify.notify_waiters();
             }
             Command::SendOrderPaymentToken { order_id, token } => {
                 s.messaging
@@ -2030,6 +2078,7 @@ impl Market {
         let keys = s.owner_keys.clone().context("Profile signer unavailable")?;
         let relays = s.settings.relays.clone();
         let state = self.state.clone();
+        let notify = self.notify.clone();
         let stopped = self.stopped.clone();
         s.approving_chat_device = true;
         s.error = None;
@@ -2060,10 +2109,15 @@ impl Market {
                     .ingest_authorization(&proof)
                     .map_err(anyhow::Error::msg)
             });
+            let succeeded = result.is_ok();
             if let Err(error) = result {
                 s.error = Some(error.to_string());
             }
             s.revision += 1;
+            drop(s);
+            if succeeded {
+                notify.notify_waiters();
+            }
         });
         Ok(())
     }

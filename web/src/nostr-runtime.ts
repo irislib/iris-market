@@ -1,20 +1,24 @@
 import { matchFilters, type Event, type Filter, type VerifiedEvent } from 'nostr-tools';
 import type { RuntimeCompletion, RuntimeEventInfo, RuntimePublishResult, RuntimeQueryOptions, RuntimeQueryResult, RuntimeSource, RuntimeSubscription, RuntimeSubscriptionHandlers } from 'nostr-pubsub';
+import type { WorkerP2PProvider } from '@hashtree/worker';
 import { assetUrl } from './asset-url.ts';
-import { createPublicIndex } from './public-index.ts';
+import { createPublicIndex, localPublicBlockStore } from './public-index.ts';
+import { startPublicFips, type PublicFipsHandle } from './public-fips.ts';
 import { BITCOIN_KIND, readEscrowOffer } from './escrow-offer.ts';
 import { GRAPH_BOOTSTRAP } from './graph-bootstrap.ts';
 import { usesDefaultPublicRelays } from './public-relays.ts';
 import { verifyCleanEvent } from './verified-event.ts';
 
 /** This runtime contains PUBLIC market data only. NDR uses its own private transport. */
-const PUBLIC_KINDS = new Set([0, 3, 5, 7368, 30402, 38383, 30405, 30406, 31555, 30064, 30078]);
+export const PUBLIC_KINDS = new Set([0, 3, 5, 7368, 30402, 38383, 30405, 30406, 31555, 30064, 30078]);
 export interface PublicEventRuntime {
   query(filters: Filter[], options?: RuntimeQueryOptions): Promise<RuntimeQueryResult>;
   subscribe(filters: Filter[], handlers: RuntimeSubscriptionHandlers): RuntimeSubscription;
   publish(event: Event): Promise<RuntimePublishResult>;
   ingest(events: Event[]): Promise<void>;
   setSources(sources: RuntimeSource[]): Promise<void>;
+  setNamedSource?(sourceId: string, source: RuntimeSource | null): Promise<void>;
+  setP2PProvider?(provider: WorkerP2PProvider | null): void;
   close(): void | Promise<void>;
 }
 export interface PublicWorkerClient {
@@ -24,6 +28,8 @@ export interface PublicWorkerClient {
   publishEvent(event: Event): Promise<RuntimePublishResult>;
   ingestEvents(events: Event[]): Promise<void>;
   setNostrSource(source: RuntimeSource | null): Promise<void>;
+  setNamedNostrSource?(sourceId: string, source: RuntimeSource | null): Promise<void>;
+  setP2PProvider?(provider: WorkerP2PProvider | null): void;
   close(): Promise<void>;
 }
 interface RuntimeOptions {
@@ -122,6 +128,8 @@ export async function createPublicWorkerClient(relays: readonly string[], failed
     subscribeEvents:(filters,handlers)=>client.subscribeEvents(filters,handlers),publishEvent:event=>client.publishEvent(event),
     ingestEvents:events=>client.ingestEvents(events),
     setNostrSource:source=>client.setNostrSource(source),
+    setNamedNostrSource:(sourceId,source)=>client.setNamedNostrSource(sourceId,source),
+    setP2PProvider:provider=>client.setP2PProvider(provider),
     close(){
       if(closing)return closing;
       disposed=true;
@@ -149,6 +157,8 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
   let client: PublicWorkerClient | null = null, initializing:PublicWorkerClient|null=null, starting: Promise<PublicWorkerClient> | null = null;
   let closed = false, generation = 0, retries = 0, restart: ReturnType<typeof setTimeout> | null = null,closing:Promise<void>|undefined;
   let source: RuntimeSource | null = null;
+  const namedSources = new Map<string, RuntimeSource>();
+  let p2pProvider: WorkerP2PProvider | null = null;
   const subscriptions = new Set<{filters:Filter[];handlers:RuntimeSubscriptionHandlers;handle?:RuntimeSubscription}>();
   const queries = new Set<AbortController>();
 
@@ -185,7 +195,9 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
       finally{if(initializing===next)initializing=null;}
       if(closed || version!==generation) { await next.close().catch(()=>{}); throw cancelled(); }
       client=next;
+      if(p2pProvider) next.setP2PProvider?.(p2pProvider);
       if(source) await next.setNostrSource(source);
+      for(const [id,named] of namedSources) await next.setNamedNostrSource?.(id,named);
       for(const entry of subscriptions) bind(entry,next);
       return next;
     })();
@@ -230,13 +242,31 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
       await (await ready()).ingestEvents(events as Event[]);
     },
     async setSources(sources) {
-      // RelayWorkerClient has one source port; a mesh provider can aggregate peers.
+      // RelayWorkerClient has one default source port; named sources attach beside it.
       if(!Array.isArray(sources)||sources.length>1) throw new Error('Choose one public peer provider.');
       source=sources[0]?publicIndexSource(sources[0]):null;
       if(client)await client.setNostrSource(source);else await ready();
     },
+    async setNamedSource(sourceId, nextSource) {
+      if(typeof sourceId!=='string'||!sourceId||sourceId.length>128) throw new Error('Invalid public peer provider.');
+      if(nextSource===null) {
+        namedSources.delete(sourceId);
+        if(client) await client.setNamedNostrSource?.(sourceId, null);
+        return;
+      }
+      if(!namedSources.has(sourceId)&&namedSources.size>=4) throw new Error('Too many public peer providers.');
+      const sanitized=publicIndexSource(nextSource);
+      namedSources.set(sourceId, sanitized);
+      if(client) await client.setNamedNostrSource?.(sourceId, sanitized);
+      else await ready();
+    },
+    setP2PProvider(provider) {
+      p2pProvider=provider;
+      client?.setP2PProvider?.(provider);
+    },
     close() {
       if(closing) return closing;closed=true;generation++;clearTimeout(restart);
+      p2pProvider=null;namedSources.clear();
       for(const query of queries) query.abort();
       for(const entry of subscriptions) entry.handle?.close();subscriptions.clear();
       closing=Promise.all([(client??initializing)?.close().catch(()=>{}),starting?.catch(()=>{})]).then(()=>{});
@@ -247,11 +277,14 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
 
 const shared = new Map<string,PublicEventRuntime>();
 const indexes = new Map<string,ReturnType<typeof createPublicIndex>>();
+const fipsHandles = new Map<string,Promise<PublicFipsHandle | null>>();
 let closingPublicRuntimes:Promise<void>=Promise.resolve();
 
 /** Relay settings changed: terminate old workers and their pending bootstrap requests. */
 export function closePublicRuntimes() {
-  closingPublicRuntimes=Promise.all([closingPublicRuntimes,...[...shared.values()].map(runtime=>runtime.close())]).then(()=>{});
+  const stops=[...fipsHandles.values()].map(pending=>pending.then(handle=>handle?.stop()).catch(()=>{}));
+  fipsHandles.clear();
+  closingPublicRuntimes=Promise.all([closingPublicRuntimes,...stops,...[...shared.values()].map(runtime=>runtime.close())]).then(()=>{});
   shared.clear();indexes.clear();
   return closingPublicRuntimes;
 }
@@ -265,6 +298,26 @@ export function getPublicRuntime(relays: readonly string[]): PublicEventRuntime 
     const owner=runtime;
     const index=createPublicIndex({queryRoots:(filters,options)=>owner.query(filters,{...options,relays:normalized})});
     indexes.set(key,index);void owner.setSources([index.source]).catch(()=>{});
+    if(normalized.length>0&&typeof WebSocket!=='undefined'&&typeof RTCPeerConnection!=='undefined') {
+      const fipsTask=(async()=>{
+        await previous;
+        if(shared.get(key)!==owner)return null;
+        const localStore=await localPublicBlockStore();
+        const handle=await startPublicFips({
+          relays:normalized,
+          allowedKinds:[...PUBLIC_KINDS],
+          localStore,
+          observeRootEvent:event=>index.observeRootEvent(event),
+        });
+        if(!handle)return null;
+        if(shared.get(key)!==owner){await handle.stop().catch(()=>{});return null;}
+        owner.setP2PProvider?.(handle.provider);
+        index.setP2PFetch((hashHex,signal)=>handle.provider.fetch(hashHex,undefined,undefined,signal));
+        await owner.setNamedSource?.('fips',handle.nostrSource).catch(()=>{});
+        return handle;
+      })().catch(()=>null);
+      fipsHandles.set(key,fipsTask);
+    }
   }
   return runtime;
 }

@@ -1,6 +1,6 @@
 import { HashtreeNostrEventReader } from '@hashtree/nostr-pubsub'
 import { parseHashtreeRootEvent } from '@hashtree/nostr'
-import type { CID, Store } from '@hashtree/core'
+import { sha256, toHex, type CID, type Hash, type Store } from '@hashtree/core'
 import { decode } from 'nostr-tools/nip19'
 import type { Event, Filter } from 'nostr-tools'
 import type { RuntimeSource, RuntimeQueryOptions } from 'nostr-pubsub'
@@ -16,8 +16,11 @@ export const DEFAULT_PUBLIC_INDEX_REFS = Object.freeze([
 const INDEX_KINDS = new Set([0, 3, 5, 7368, 30402, 38383, 30405, 30406, 31555])
 const ROOT_KINDS = [30064, 30078]
 const MAX_QUERY_BYTES = 16 * 1024 * 1024
+const MAX_P2P_BLOCK_BYTES = 4 * 1024 * 1024
+const MAX_OBSERVED_ROOTS = 8
 type RootQuery = (filters: Filter[], options?: RuntimeQueryOptions) => Promise<{events:Event[]}>
-interface IndexOptions { queryRoots: RootQuery; store?: Store; refs?: readonly string[]; now?: () => number }
+export type P2PBlockFetcher = (hashHex: string, signal?: AbortSignal) => Promise<Uint8Array | null>
+interface IndexOptions { queryRoots: RootQuery; store?: Store; refs?: readonly string[]; now?: () => number; p2pFetch?: P2PBlockFetcher | null }
 interface RootRecord { event: Event; cid: CID }
 const cancelled = () => new DOMException('Public index request cancelled', 'AbortError')
 
@@ -30,28 +33,90 @@ function newer(a:Event,b?:Event) { return !b||a.created_at>b.created_at||(a.crea
 
 let cache:MapBlockCache|null=null
 /** Same public block database and quota as maps; it contains no profile secrets. */
-async function defaultStore():Promise<Store> {
+async function ensureCache():Promise<MapBlockCache> {
   let mib=DEFAULT_CACHE_MIB
   try { const saved=Number(localStorage.getItem('market-map-cache'));if(CACHE_OPTIONS.includes(saved))mib=saved } catch {}
   if(!cache)cache=new MapBlockCache({cacheMiB:mib})
   else if(cache.maxBytes!==mib*1024*1024)await cache.setCacheMiB(mib)
-  const current=cache
+  return cache
+}
+async function defaultStore():Promise<Store> {
+  const current=await ensureCache()
   return {get:hash=>current.get(hash),has:hash=>current.store.has(hash),put:async()=>{throw new Error('Public index is read-only')},delete:async()=>false}
+}
+/** Local-only public block store for inbound P2P serving; never proxies CDN fetches. */
+export async function localPublicBlockStore():Promise<Store> {
+  const current=await ensureCache()
+  return {
+    async get(hash:Hash){
+      await current.ready
+      const local=await current.store.get(hash)
+      if(!local||local.byteLength>MAX_P2P_BLOCK_BYTES)return null
+      return toHex(await sha256(local))===toHex(hash)?local:null
+    },
+    has:hash=>current.store.has(hash),
+    put:async()=>false,
+    delete:async()=>false,
+  }
 }
 
 /** One source shared by the worker and the listing reducer. No second relay pool. */
-export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_REFS,now=()=>Math.floor(Date.now()/1000)}:IndexOptions) {
+export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_REFS,now=()=>Math.floor(Date.now()/1000),p2pFetch:initialP2PFetch=null}:IndexOptions) {
   if(!Array.isArray(refs)||!refs.length||refs.length>4)throw new Error('Choose one to four public indexes')
-  const selected=[...new Set(refs)].map(reference),roots=new Map<string,RootRecord>()
+  const selected=[...new Set(refs)].map(reference),roots=new Map<string,RootRecord>(),observed=new Map<string,RootRecord>()
   const pending=new Map<string,Promise<void>>(),refreshed=new Map<string,number>()
+  let p2pFetch:P2PBlockFetcher|null=initialP2PFetch
+
+  function parseRoot(input:Event) {
+    const event=verifyCleanEvent(input,16384)
+    if(!event||!ROOT_KINDS.includes(event.kind)||event.created_at>now()+300)return null
+    const parsed=parseHashtreeRootEvent(event)
+    if(parsed?.visibility!=='public'||event.tags.filter(tag=>tag[0]==='d').length!==1||event.tags.filter(tag=>tag[0]==='hash').length!==1)return null
+    return {event,parsed}
+  }
   function admit(ref:ReturnType<typeof reference>,events:Event[]) {
     for(const input of events.slice(0,32))try {
-      const event=verifyCleanEvent(input,16384)
-      if(!event||!ROOT_KINDS.includes(event.kind)||event.pubkey!==ref.author||event.created_at>now()+300)continue
-      const parsed=parseHashtreeRootEvent(event)
-      if(parsed?.visibility==='public'&&parsed.treeName===ref.name&&event.tags.filter(tag=>tag[0]==='d').length===1&&event.tags.filter(tag=>tag[0]==='hash').length===1&&newer(event,roots.get(ref.ref)?.event))roots.set(ref.ref,{event,cid:parsed.rootCid})
+      const checked=parseRoot(input)
+      if(checked&&checked.event.pubkey===ref.author&&checked.parsed.treeName===ref.name&&newer(checked.event,roots.get(ref.ref)?.event)) {
+        roots.set(ref.ref,{event:checked.event,cid:checked.parsed.rootCid})
+      }
     }catch{/* A malformed pointer cannot replace a verified root. */}
   }
+  /** Passively admit a signed public `nostr-event-index` root event (e.g. from P2P FIPS peers). */
+  function observeRootEvent(input:Event):boolean {
+    try {
+      const checked=parseRoot(input)
+      if(!checked)return false
+      const {event,parsed}=checked
+      const configured=selected.find(ref=>ref.author===event.pubkey&&ref.name===parsed.treeName)
+      if(configured) {
+        if(!newer(event,roots.get(configured.ref)?.event))return false
+        roots.set(configured.ref,{event,cid:parsed.rootCid})
+        return true
+      }
+      if(parsed.treeName!=='nostr-event-index')return false
+      const partitionId=`${event.pubkey}/${parsed.treeName}`
+      if(!newer(event,observed.get(partitionId)?.event))return false
+      observed.set(partitionId,{event,cid:parsed.rootCid})
+      while(observed.size>MAX_OBSERVED_ROOTS) {
+        let oldestKey:string|undefined,oldestTime=Infinity
+        for(const [key,record] of observed)if(record.event.created_at<oldestTime){oldestTime=record.event.created_at;oldestKey=key}
+        if(!oldestKey)break
+        observed.delete(oldestKey)
+      }
+      return true
+    }catch{return false}
+  }
+  function listRoots() {
+    const entries:Array<{partitionId:string;root:CID;event:Event}>=[]
+    for(const ref of selected) {
+      const record=roots.get(ref.ref)
+      if(record)entries.push({partitionId:ref.ref,root:record.cid,event:record.event})
+    }
+    for(const [partitionId,record] of observed)entries.push({partitionId,root:record.cid,event:record.event})
+    return entries
+  }
+  function setP2PFetch(fetcher:P2PBlockFetcher|null) { p2pFetch=fetcher }
   function refresh(ref:ReturnType<typeof reference>,deadline:number) {
     let task=pending.get(ref.ref)
     if(task)return task
@@ -64,6 +129,15 @@ export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_RE
       if(!roots.has(ref.ref))await live
     })().catch(()=>{}).finally(()=>pending.delete(ref.ref))
     pending.set(ref.ref,task);return task
+  }
+  async function readVerifiedP2P(hash:Hash,signal?:AbortSignal):Promise<Uint8Array|null> {
+    if(!p2pFetch||signal?.aborted)return null
+    const expected=toHex(hash)
+    try {
+      const candidate=await p2pFetch(expected,signal)
+      if(!candidate||candidate.byteLength>MAX_P2P_BLOCK_BYTES)return null
+      return toHex(await sha256(candidate))===expected?candidate:null
+    }catch(error){if(signal?.aborted)throw cancelled();return null}
   }
   async function query(filters:Filter[],options:RuntimeQueryOptions={}) {
     if(options.signal?.aborted)throw cancelled()
@@ -79,22 +153,29 @@ export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_RE
       void Promise.all(work).then(done)
     })])
     if(options.signal?.aborted)throw cancelled()
-    const entries=selected.flatMap(ref=>{const record=roots.get(ref.ref);return record?[{partitionId:ref.ref,root:record.cid}]:[]})
+    const entries=listRoots().map(({partitionId,root})=>({partitionId,root}))
     if(!entries.length)return{events:[],complete:false}
     const backing=store??await defaultStore();let bytes=0,blocks=0
     const bounded:Store={...backing,get:async hash=>{
       if(options.signal?.aborted)throw cancelled()
       if(++blocks>2048)throw new Error('Public index read exceeded its block budget')
-      const value=await backing.get(hash);bytes+=value?.byteLength??0
+      let value:Uint8Array|null=null
+      if(p2pFetch&&!await backing.has(hash)) {
+        value=await readVerifiedP2P(hash,options.signal)
+        if(!value)try{value=await backing.get(hash)}catch{value=null}
+      }else{
+        value=await backing.get(hash)
+      }
+      bytes+=value?.byteLength??0
       if(bytes>MAX_QUERY_BYTES)throw new Error('Public index read exceeded its byte budget')
       return value
     },has:hash=>backing.has(hash),put:async()=>{throw new Error('Public index is read-only')},delete:async()=>false}
     const reader=new HashtreeNostrEventReader({store:bounded,roots:entries,sourceId:'iris-market-public-index',maxConcurrentPartitions:1})
     const result=await reader.query(filters,{signal:options.signal,deadline,limit:Math.min(1024,options.limit??1024)})
-    return {...result,complete:result.complete&&entries.length===selected.length}
+    return {...result,complete:result.complete&&selected.every(ref=>roots.has(ref.ref))}
   }
   // The worker's MessagePort bridge advertises subscribe for every source.
   // Supply an idle live stream so its historical query is still attached.
   const source:RuntimeSource={id:'iris-market-public-index',query,subscribe:()=>({close(){}})}
-  return {source,query}
+  return {source,query,observeRootEvent,listRoots,setP2PFetch}
 }

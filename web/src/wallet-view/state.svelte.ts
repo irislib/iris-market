@@ -1,43 +1,96 @@
 import {element} from '../dom.ts'
-import {DEFAULT_SUPPORTED_MINTS, configuredLocalTestMint, isTestMint, mintUnitLabel} from '../wallet/mints.ts'
+import {createVault, indexedDbVaultBackend} from '../messaging/vault.ts'
+import {DEFAULT_SUPPORTED_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintUnitLabel} from '../wallet/mints.ts'
 import {lightningPresentation} from '../wallet/lightning-presentation.ts'
 import {formatPaymentNote} from '../cashu-content.ts'
 import type {OrderView} from '../orders.ts'
 import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
+import {
+  handleSharedWalletEmbedMessage,
+  isSharedWalletEnabled,
+  resolveMarketTheme,
+  sharedWallet as defaultSharedWallet,
+  type SharedWalletAppHelper,
+  type SharedWalletSnapshot,
+  type SharedWalletTokenPreview,
+} from '../shared-wallet.ts'
 
 type WalletSnapshot = Partial<ReturnType<ReturnType<typeof createCashuWallet>['state']>>
 type HistoryItem = WalletSnapshot['history'][number]
+
+interface PendingSharedOrderToken {
+  mint: string
+  amount: string
+  fee: string
+  token: string
+  createdAt: number
+}
 
 export interface WalletOptions {
   isPreview: () => boolean
   formatEstimate?: (amount: string) => string
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
+  sharedWallet?: SharedWalletAppHelper | null
+  hasLegacyLocalVault?: () => Promise<boolean>
 }
 
 const escrowLabels = {funding: 'Escrow deposit', payout: 'Escrow payout', refund: 'Escrow refund'}
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
+const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
+const MAX_PENDING_ORDER_TOKENS = 32
 export const sats = (value, mint = '') => new Intl.NumberFormat().format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
 export const mintName = url => { try { return new URL(url).hostname } catch { return 'Mint' } }
 
+function normalizeMintUrl(value: string): string {
+  return value.trim().replace(/\/+$/, '')
+}
+
+function validateSharedMintUrl(value: string, developerMint?: string): string {
+  let url: URL
+  try { url = new URL(value) } catch { throw new Error('This mint address is invalid.') }
+  const normalized = url.href.replace(/\/+$/, '')
+  const allowedLocal = Boolean(developerMint && localTestMint(developerMint) === normalized)
+  if ((url.protocol !== 'https:' && !allowedLocal) || url.username || url.password || url.search || url.hash) {
+    throw new Error('This mint is not supported by this wallet.')
+  }
+  return normalized
+}
+
+async function detectLegacyLocalVault(): Promise<boolean> {
+  if (typeof globalThis.indexedDB === 'undefined') return false
+  try {
+    const status = await createVault({backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu')}).status()
+    return status.exists
+  } catch {
+    return false
+  }
+}
+
 /**
- * Wallet screen state. The client snapshot and flow bookkeeping are plain fields read
- * through `version`, bumped by render() exactly where the old DOM code re-rendered;
- * fields the old code changed directly on the DOM are reactive.
+ * Wallet screen state. On `market.iris.to` (or `?irisWallet=1`), uses the shared
+ * `wallet.iris.to` embed and `/bridge` RPCs while preserving a seamless fallback to
+ * the local Cashu wallet for standalone/offline origins, legacy local funds, and
+ * 2-of-3 P2PK Cashu escrow.
  */
 export class WalletView {
   readonly dialog: Surface
   readonly options: WalletOptions
   readonly developerMint = configuredLocalTestMint()
   readonly supportedMints = this.developerMint ? [...DEFAULT_SUPPORTED_MINTS, this.developerMint] : DEFAULT_SUPPORTED_MINTS
+  readonly sharedHelper: SharedWalletAppHelper | null
 
   version = $state(0)
   errorText = $state('')
   statusNote = $state('')
   previewNotice = $state(false)
+  showLegacyLocal = $state(false)
+  legacyLocalExists = $state(false)
+  sharedTheme = $state<'dark' | 'light'>(resolveMarketTheme())
+  embedUrl = $state('')
   enableIntro = $state('Send and receive bitcoin with Cashu.')
   enableMint = $state('')
   enableReadOnly = $state(false)
@@ -72,6 +125,10 @@ export class WalletView {
   client: any
   wallet: WalletSnapshot = {status: 'disabled', mints: [], history: [], pending: [], invoices: []}
   busy = false
+  private sharedSnapshot: SharedWalletSnapshot | null = null
+  private sharedReceivePreview: SharedWalletTokenPreview | null = null
+  private pendingOrderTokens = new Map<string, PendingSharedOrderToken>()
+  private legacyChecked = false
   private loading: Promise<void> | null = null
   private paymentOrder: OrderView | undefined
   private paymentQuote: any
@@ -91,27 +148,117 @@ export class WalletView {
   constructor(dialog: Surface, options: WalletOptions) {
     this.dialog = dialog
     this.options = options
+    this.sharedHelper = options.sharedWallet !== undefined
+      ? options.sharedWallet
+      : (options.loadClient === undefined && isSharedWalletEnabled() ? defaultSharedWallet : null)
+    if (this.sharedHelper) {
+      this.loadPendingOrderTokens()
+    }
+  }
+
+  get useShared(): boolean {
+    return Boolean(this.sharedHelper && !this.showLegacyLocal)
+  }
+
+  get sharedOrigin(): string {
+    return this.sharedHelper?.origin ?? ''
+  }
+
+  get sharedManageUrl(): string {
+    return this.sharedHelper?.getManageUrl() ?? ''
   }
 
   preferred(amount: string, mint: string) { return !isTestMint(mint) && this.options.formatEstimate?.(amount) || sats(amount, mint) }
   reviewedAmount(amount: string, mint: string) { const primary = this.preferred(amount, mint), exact = sats(amount, mint); return primary === exact ? exact : primary + ' (' + exact + ')' }
   error(cause) { this.errorText = cause?.message || String(cause) }
 
+  private getPendingStorage(): Storage | null {
+    try {
+      const storage = typeof window !== 'undefined' ? window.localStorage : (typeof localStorage !== 'undefined' ? localStorage : null)
+      return storage && typeof storage.getItem === 'function' ? storage : null
+    } catch {
+      return null
+    }
+  }
+
+  private loadPendingOrderTokens() {
+    try {
+      const storage = this.getPendingStorage()
+      const raw = storage ? storage.getItem(PENDING_ORDER_TOKENS_KEY) : null
+      if (!raw) return
+      const parsed = JSON.parse(raw) as Record<string, PendingSharedOrderToken>
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      for (const [key, entry] of Object.entries(parsed)) {
+        if (entry && typeof entry.token === 'string' && typeof entry.mint === 'string' && typeof entry.amount === 'string') {
+          this.pendingOrderTokens.set(key, entry)
+        }
+      }
+    } catch {
+      // Fall back to in-memory map when storage is unavailable.
+    }
+  }
+
+  private persistPendingOrderTokens() {
+    try {
+      const storage = this.getPendingStorage()
+      if (!storage) return
+      if (!this.pendingOrderTokens.size) {
+        storage.removeItem(PENDING_ORDER_TOKENS_KEY)
+        return
+      }
+      const entries = [...this.pendingOrderTokens.entries()]
+        .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0))
+        .slice(0, MAX_PENDING_ORDER_TOKENS)
+      this.pendingOrderTokens = new Map(entries)
+      storage.setItem(PENDING_ORDER_TOKENS_KEY, JSON.stringify(Object.fromEntries(entries)))
+    } catch {
+      // Keep in-memory copy when storage is unavailable.
+    }
+  }
+
+  private getPendingOrderToken(id: string): PendingSharedOrderToken | undefined {
+    return this.pendingOrderTokens.get(id)
+  }
+
+  private setPendingOrderToken(id: string, record: PendingSharedOrderToken) {
+    this.pendingOrderTokens.set(id, record)
+    this.persistPendingOrderTokens()
+  }
+
+  private clearPendingOrderToken(id: string) {
+    if (!this.pendingOrderTokens.delete(id)) return
+    this.persistPendingOrderTokens()
+  }
+
   private currentInvoice() {
     return this.wallet.status === 'ready' ? this.wallet.invoices?.find(item => item.id === this.invoiceId) : undefined
+  }
+
+  private sharedMintBalance(mintUrl: string): number | null {
+    const snap = this.sharedSnapshot
+    if (!snap) return null
+    const target = normalizeMintUrl(mintUrl)
+    const found = snap.balances.find(item => normalizeMintUrl(item.mintUrl) === target)
+    return found ? found.spendableBits : 0
   }
 
   /** What the screen shows for the current snapshot. */
   view = $derived.by(() => {
     // Before the first render the screen shows its static markup, with no estimate.
     const rendered = this.version > 0
+    const shared = this.useShared
     const state = this.wallet, client = this.client, onShare = this.options.onShareMessage
-    const ready = state.status === 'ready', locked = state.status === 'locked'
-    const converted = rendered && !isTestMint(state.selectedMint || '') ? this.options.formatEstimate?.(state.balance || '0') || '' : ''
+    const ready = !shared && state.status === 'ready', locked = !shared && state.status === 'locked'
+    const converted = rendered && !shared && !isTestMint(state.selectedMint || '') ? this.options.formatEstimate?.(state.balance || '0') || '' : ''
     const order = this.paymentOrder, payment = order?.payment
-    const existing = payment && state.history?.find(item => item.id === 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount)
+    const operationId = payment ? 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount : ''
+    const existingLocal = !shared && payment && state.history?.find(item => item.id === operationId)
+    const existingShared = shared && payment ? this.getPendingOrderToken(operationId) : undefined
+    const sharedMintAvail = shared && payment ? this.sharedMintBalance(payment.mint) : null
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
     return {
+      shared,
+      hasShared: Boolean(this.sharedHelper),
       ready, locked, rendered,
       passwordHidden: rendered && !state.password,
       balance: converted || sats(state.balance, state.selectedMint),
@@ -121,12 +268,24 @@ export class WalletView {
         title: order.items[0].title,
         amount: this.preferred(payment.amount, payment.mint),
         mint: mintName(payment.mint) + (isTestMint(payment.mint) ? ' · Test money' : ''),
-        fee: existing ? 'Fee ' + this.reviewedAmount(existing.fee, payment.mint) : this.paymentQuote ? 'Fee up to ' + this.reviewedAmount(this.paymentQuote.fee, payment.mint) : '',
-        action: existing ? 'Retry sending payment' : this.paymentQuote ? 'Pay ' + this.preferred(payment.amount, payment.mint) : 'Review payment',
+        fee: shared
+          ? (existingShared
+            ? (existingShared.fee && existingShared.fee !== '0' ? 'Fee ' + this.reviewedAmount(existingShared.fee, payment.mint) : 'Ready to retry delivery')
+            : sharedMintAvail !== null
+              ? 'Available at ' + mintName(payment.mint) + ': ' + this.reviewedAmount(String(sharedMintAvail), payment.mint)
+              : '')
+          : (existingLocal
+            ? 'Fee ' + this.reviewedAmount(existingLocal.fee, payment.mint)
+            : this.paymentQuote ? 'Fee up to ' + this.reviewedAmount(this.paymentQuote.fee, payment.mint) : ''),
+        action: shared
+          ? (existingShared ? 'Retry sending payment' : 'Pay ' + this.preferred(payment.amount, payment.mint))
+          : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? 'Pay ' + this.preferred(payment.amount, payment.mint) : 'Review payment'),
       } : undefined,
       mints: (state.mints || []).map(mint => ({url: mint.url, label: mintName(mint.url) + (isTestMint(mint.url) ? ' · Test money' : '') + (mint.supported === false ? ' · Unavailable' : '')})),
       selectedMint: state.selectedMint || '',
-      status: state.reviewRequired ? 'Refresh to check this restored wallet before spending.' : state.busy || this.busy ? 'Working…' : '',
+      status: shared
+        ? (this.busy ? 'Working…' : '')
+        : (state.reviewRequired ? 'Refresh to check this restored wallet before spending.' : state.busy || this.busy ? 'Working…' : ''),
       pending: (state.pending || []).map(item => ({
         item, label: (item.escrow ? escrowLabels[item.escrow] + ' · ' : '') + amountOf(item) + ' · Pending',
         reclaim: !item.escrow && item.canReclaim,
@@ -142,12 +301,22 @@ export class WalletView {
       })),
       invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + item.state})),
       invoice: this.currentInvoice(),
-      disabled: this.busy || !!state.busy,
+      disabled: this.busy || (!shared && !!state.busy),
     }
   })
 
   /** Re-read the snapshot and apply the side effects the old render() had. */
   render() {
+    if (this.useShared) {
+      this.previewNotice = false
+      this.statusNote = ''
+      if (!this.embedUrl && this.sharedHelper) {
+        this.sharedTheme = resolveMarketTheme()
+        this.embedUrl = this.sharedHelper.getEmbedUrl({theme: this.sharedTheme})
+      }
+      this.version++
+      return
+    }
     const state = this.wallet, ready = state.status === 'ready'
     this.enableIntro = isTestMint(this.enableMint) ? 'Receive test money with Cashu. No bitcoin value.' : 'Send and receive bitcoin with Cashu.'
     if (!ready) {
@@ -192,6 +361,56 @@ export class WalletView {
     try { await this.loading } catch (cause) { this.loading = null; this.error(cause) }
   }
 
+  private async checkLegacyLocalVault() {
+    if (this.legacyChecked) return
+    this.legacyChecked = true
+    const detector = this.options.hasLegacyLocalVault ?? detectLegacyLocalVault
+    try {
+      this.legacyLocalExists = await detector()
+    } catch {
+      this.legacyLocalExists = false
+    }
+  }
+
+  async refreshSharedSnapshot() {
+    if (!this.sharedHelper) return
+    try {
+      const walletId = this.sharedHelper.getSelectedWalletId()
+      this.sharedSnapshot = await this.sharedHelper.getClient().getSnapshot(walletId)
+      this.version++
+    } catch {
+      // Embedded wallet iframe still displays live state; keep snapshot optional.
+    }
+  }
+
+  handleEmbedMessage(event: MessageEvent) {
+    if (!this.sharedHelper) return
+    const nextWalletId = handleSharedWalletEmbedMessage(event, this.sharedHelper)
+    if (nextWalletId && this.dialog.open && (this.paymentOrder || this.receiveShown)) {
+      void this.refreshSharedSnapshot()
+    }
+  }
+
+  syncTheme(): 'dark' | 'light' {
+    const next = resolveMarketTheme()
+    this.sharedTheme = next
+    return next
+  }
+
+  async switchToLegacyLocal() {
+    this.showLegacyLocal = true
+    this.errorText = ''
+    await this.load()
+    this.render()
+  }
+
+  switchToShared() {
+    if (!this.sharedHelper) return
+    this.showLegacyLocal = false
+    this.errorText = ''
+    this.render()
+  }
+
   showToken(result, revision = this.walletRevision) {
     if (!this.dialog.open || this.wallet.status !== 'ready' || revision !== this.walletRevision) return
     const token = typeof result === 'string' ? result : result?.token
@@ -208,15 +427,53 @@ export class WalletView {
   async open() {
     if (!this.dialog.open) this.dialog.showModal()
     if (this.options.isPreview()) { this.previewNotice = true; this.statusNote = PREVIEW_NOTICE; return }
+    if (this.useShared) {
+      this.sharedTheme = resolveMarketTheme()
+      if (!this.embedUrl && this.sharedHelper) {
+        this.embedUrl = this.sharedHelper.getEmbedUrl({theme: this.sharedTheme})
+      }
+      this.render()
+      void this.checkLegacyLocalVault()
+      if (this.paymentOrder) void this.refreshSharedSnapshot()
+      return
+    }
     await this.load(); this.render()
+  }
+
+  private async inspectSharedToken(token: string, revision: number) {
+    const shared = this.sharedHelper
+    if (!shared) return
+    await this.run(async () => {
+      const preview = await shared.getClient().inspectToken(token, shared.getSelectedWalletId())
+      if (!this.dialog.open || revision !== this.walletRevision || this.receiveToken !== token) return
+      validateSharedMintUrl(preview.mintUrl, this.developerMint)
+      this.sharedReceivePreview = preview
+      const amountText = preview.amountBits !== undefined
+        ? this.reviewedAmount(String(preview.amountBits), preview.mintUrl)
+        : 'Cashu token'
+      const mintLabel = mintName(preview.mintUrl) + (isTestMint(preview.mintUrl) ? ' · Test money' : '')
+      this.receiveSummary = 'Receive ' + amountText + ' · ' + mintLabel
+        + (preview.trusted ? '' : ' · Untrusted mint')
+      this.receiveConfirmHidden = false
+      this.receiveConfirmLabel = preview.trusted ? 'Receive token' : 'Trust mint and receive'
+      this.receivePreviewShown = true
+    })
   }
 
   async openToken(token: string, onReceived?: () => void) {
     this.walletRevision++; this.receivedDone = onReceived; this.paymentOrder = undefined; this.paymentQuote = undefined
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     if (typeof token !== 'string' || token.length > 16000 || !/^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(token)) throw new Error('This Cashu token is invalid.')
-    this.pendingToken = token
     const revision = this.walletRevision
+    if (this.useShared) {
+      this.receiveText = token; this.receiveToken = token; this.sharedReceivePreview = null
+      this.receivePreviewShown = false; this.receiveShown = true; this.errorText = ''
+      await this.open()
+      if (revision !== this.walletRevision || !this.dialog.open) return
+      await this.inspectSharedToken(token, revision)
+      return
+    }
+    this.pendingToken = token
     await this.open(); if (revision !== this.walletRevision || !this.dialog.open) return
     const {getTokenMetadata} = await import('@cashu/cashu-ts')
     const mint = getTokenMetadata(token).mint.replace(/\/+$/, '')
@@ -225,9 +482,15 @@ export class WalletView {
     this.render()
   }
 
+  dismissSharedReceive() {
+    this.receiveToken = ''; this.receiveText = ''; this.sharedReceivePreview = null
+    this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined; this.errorText = ''
+  }
+
   async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void) {
     if (order.escrowTradeId || !order.payment || order.payment.status !== 'requested') return
     this.walletRevision++; this.paymentOrder = order; this.paymentQuote = undefined; this.paymentSend = send; this.paymentDone = onDone; this.receivedDone = undefined
+    this.receiveShown = false; this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false
     const revision = this.walletRevision
     await this.open(); if (revision !== this.walletRevision || !this.dialog.open) return
     this.enableMint = order.payment.mint; this.render()
@@ -236,6 +499,47 @@ export class WalletView {
   backToOrder() { const done = this.paymentDone; this.dialog.hide(); done?.() }
 
   payCurrentOrder() {
+    if (this.useShared) {
+      return this.run(async () => {
+        const shared = this.sharedHelper, order = this.paymentOrder, payment = order?.payment, send = this.paymentSend, done = this.paymentDone, revision = this.walletRevision
+        const active = () => this.dialog.open && revision === this.walletRevision && this.paymentOrder === order && this.useShared
+        if (!shared || !payment || !send || !active()) return
+        const mintUrl = validateSharedMintUrl(payment.mint, this.developerMint)
+        const operationId = 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount
+        let saved = this.getPendingOrderToken(operationId)
+        if (saved) {
+          if (normalizeMintUrl(saved.mint) !== mintUrl || saved.amount !== payment.amount) {
+            throw new Error('Saved payment does not match this order.')
+          }
+        } else {
+          const amountBits = Number(payment.amount)
+          if (!Number.isSafeInteger(amountBits) || amountBits < 1) {
+            throw new Error('Enter a valid amount of sats.')
+          }
+          const result = await shared.getClient().sendToken({
+            walletId: shared.getSelectedWalletId(),
+            mintUrl,
+            amountBits,
+            memo: order.items[0]?.title ? 'Iris Market: ' + order.items[0].title : undefined,
+            purpose: 'interactive',
+          })
+          saved = {
+            mint: mintUrl,
+            amount: payment.amount,
+            fee: String(result.feeBits ?? 0),
+            token: result.token,
+            createdAt: Date.now(),
+          }
+          this.setPendingOrderToken(operationId, saved)
+        }
+        if (!active()) return
+        await send(saved.token)
+        this.clearPendingOrderToken(operationId)
+        void this.refreshSharedSnapshot()
+        if (!active()) return
+        this.paymentOrder = undefined; this.paymentQuote = undefined; this.dialog.hide(); done?.()
+      })
+    }
     return this.run(async () => {
       const client = this.client, order = this.paymentOrder, payment = order?.payment, send = this.paymentSend, done = this.paymentDone, revision = this.walletRevision
       const active = () => this.dialog.open && revision === this.walletRevision && this.paymentOrder === order && this.wallet.status === 'ready'
@@ -277,7 +581,8 @@ export class WalletView {
     this.reclaimQuote = undefined; this.reclaimShown = false; this.walletRevision++
     this.paymentQuote = undefined; this.paymentOrder = undefined; this.paymentSend = undefined; this.paymentDone = undefined; this.receivedDone = undefined
     this.pendingToken = ''; this.receiveText = ''; this.payInvoice = ''; this.tokenText = ''; this.tokenShown = false
-    this.receiveToken = ''; this.receiveQuote = this.sendQuote = null
+    this.receiveToken = ''; this.receiveQuote = this.sendQuote = null; this.sharedReceivePreview = null
+    this.receiveShown = false; this.receivePreviewShown = false
   }
 
   enable() { return this.run(async () => { await this.client.enable({mintUrl: this.enableMint.trim()}); this.wallet = this.client.state(); this.render() }) }
@@ -329,6 +634,19 @@ export class WalletView {
   }
 
   confirmReceive() {
+    if (this.useShared) {
+      return this.run(async () => {
+        const shared = this.sharedHelper, revision = this.walletRevision, token = this.receiveToken, preview = this.sharedReceivePreview, done = this.receivedDone
+        const active = () => this.dialog.open && revision === this.walletRevision && this.useShared && this.receiveToken === token
+        if (!shared || !preview || !token || !active()) throw new Error('Review a token first.')
+        await shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId())
+        void this.refreshSharedSnapshot()
+        if (!active()) return
+        this.receiveToken = ''; this.sharedReceivePreview = null; this.receiveText = ''; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
+        if (done) { this.dialog.hide(); done() }
+        else this.statusNote = 'Token received'
+      })
+    }
     return this.run(async () => {
       const client = this.client, revision = this.walletRevision, token = this.receiveToken, quote = this.receiveQuote, done = this.receivedDone
       const active = () => this.dialog.open && revision === this.walletRevision && this.wallet.status === 'ready' && this.receiveText.trim() === token
@@ -429,6 +747,7 @@ export class WalletView {
 
   /** Background check of an open invoice; called every few seconds. */
   poll() {
+    if (this.useShared) return
     if (!this.dialog.open || this.busy || this.polling || this.wallet.status !== 'ready' || !this.invoiceId) return
     const invoice = this.wallet.invoices?.find(item => item.id === this.invoiceId)
     if (invoice?.expiresAt && invoice.expiresAt < Date.now() / 1000) { this.render(); return }
@@ -437,10 +756,93 @@ export class WalletView {
     void this.client.checkInvoice(this.invoiceId).catch(cause => this.error(cause)).finally(() => { this.polling = false })
   }
 
+  private async sweepLocalEscrowToShared(mintUrl: string) {
+    const shared = this.sharedHelper
+    if (!shared || !this.client) return
+    try {
+      const normalized = normalizeMintUrl(mintUrl)
+      const state = this.client.state()
+      const localMint = state.mints?.find(m => normalizeMintUrl(m.url) === normalized)
+      const avail = BigInt(localMint?.balance || '0')
+      if (avail <= 0n) return
+      await this.client.selectMint(normalized)
+      let sendAmount = avail
+      let quote
+      try {
+        quote = await this.client.previewSend(sendAmount.toString())
+      } catch {
+        // Account for mint swap fees when sweeping the full balance.
+        const feeGuess = BigInt(Math.max(1, Math.ceil(Number(avail) * 0.01)))
+        if (avail <= feeGuess) return
+        sendAmount = avail - feeGuess
+        quote = await this.client.previewSend(sendAmount.toString())
+      }
+      const sent = await this.client.send({amount: quote.amount, maxFee: quote.fee})
+      await shared.getClient().receiveToken(sent.token, true, shared.getSelectedWalletId())
+      void this.refreshSharedSnapshot()
+    } catch {
+      this.legacyLocalExists = true
+    }
+  }
+
   async escrow(request: EscrowAction) {
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     await this.load()
+    const shared = this.sharedHelper
+    if (shared && this.client && this.client.state().status === 'disabled') {
+      const mintUrl = request.terms?.mint && this.supportedMints.includes(request.terms.mint)
+        ? request.terms.mint
+        : this.supportedMints[0]
+      await this.client.enable({mintUrl})
+      this.wallet = this.client.state()
+    }
     if (!this.client || this.client.state().status !== 'ready') throw new Error('Open Wallet and enable or unlock it to use escrow.')
+
+    if (shared && request.terms?.mint) {
+      const mintUrl = normalizeMintUrl(request.terms.mint)
+      if (request.op === 'preview_fund') {
+        try {
+          return await this.client.escrow(request)
+        } catch (localErr) {
+          const snapshot = await shared.getClient().getSnapshot(shared.getSelectedWalletId())
+          const avail = snapshot.balances.find(b => normalizeMintUrl(b.mintUrl) === mintUrl)?.spendableBits ?? 0
+          if (avail < request.terms.sats) throw localErr
+          const estFee = Math.min(Math.max(2, Math.ceil(request.terms.sats * 0.01)), avail - request.terms.sats)
+          return {amount: request.terms.sats, fee: estFee, max_total: request.terms.sats + estFee}
+        }
+      }
+      if (request.op === 'fund') {
+        const state = this.client.state()
+        const existingFund = state.history?.find(item => item.id === 'escrow-fund-' + request.trade_id)
+        const localMint = state.mints?.find(m => normalizeMintUrl(m.url) === mintUrl)
+        const localAvail = Number(localMint?.balance || '0')
+        const needed = request.terms.sats + (Number.isSafeInteger(request.max_fee) ? request.max_fee : 0)
+        if (!existingFund && localAvail < needed) {
+          const shortfall = needed - localAvail
+          const pulled = await shared.getClient().sendToken({
+            walletId: shared.getSelectedWalletId(),
+            mintUrl,
+            amountBits: shortfall,
+            memo: 'Iris Market escrow funding',
+            purpose: 'interactive',
+          })
+          if (!state.mints?.some(m => normalizeMintUrl(m.url) === mintUrl)) {
+            await this.client.addMint(mintUrl)
+          }
+          await this.client.receive(pulled.token)
+          this.legacyLocalExists = true
+        }
+        const funded = await this.client.escrow(request)
+        void this.sweepLocalEscrowToShared(mintUrl)
+        return funded
+      }
+      if (request.op === 'complete') {
+        const completed = await this.client.escrow(request)
+        await this.sweepLocalEscrowToShared(mintUrl)
+        return completed
+      }
+    }
+
     return this.client.escrow(request)
   }
 }

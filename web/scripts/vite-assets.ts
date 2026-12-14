@@ -39,7 +39,7 @@ async function writeNotices(dest: string, moduleIds: Iterable<string>, includeRu
     const files = (await readdir(folder, { withFileTypes: true }))
       .filter(file => file.isFile() && /^(licen[sc]e|copying|notice)(?:[.-]|$)/i.test(file.name))
       .map(file => file.name).sort();
-    if (!files.length && !['pmtiles','nostr-double-ratchet','@fips/tcp','qrcode-generator','@iris/identity'].includes(info.name) && !info.name.startsWith('onnxruntime-')) {
+    if (!files.length && !['pmtiles','nostr-double-ratchet','@fips/tcp','qrcode-generator','@iris/identity','@iris/wallet'].includes(info.name) && !info.name.startsWith('onnxruntime-')) {
       throw new Error(`Missing bundled dependency license: ${info.name}@${info.version}`);
     }
     const texts = await Promise.all(files.map(file => readFile(resolve(folder, file), 'utf8')));
@@ -52,7 +52,7 @@ async function writeNotices(dest: string, moduleIds: Iterable<string>, includeRu
     // qrcode-generator 2.0.4 omits its root license; source 83b7e8fe3fddd3b0368dbafd6ce56995bd25e3c8.
     if (info.name === 'qrcode-generator') texts.push(await readFile(resolve(root, 'licenses/QRCODE-GENERATOR-LICENSE.txt'), 'utf8'));
     if (info.name === 'pmtiles') texts.push(await readFile(resolve(root, 'licenses/PMTILES-LICENSE.txt'), 'utf8'));
-    if (info.name === '@iris/identity') texts.push(await readFile(resolve(root, 'src/shared/iris-kit/LICENSE.txt'), 'utf8'));
+    if (info.name === '@iris/identity' || info.name === '@iris/wallet') texts.push(await readFile(resolve(root, 'src/shared/iris-kit/LICENSE.txt'), 'utf8'));
     notices.push(`${info.name}@${info.version} (${info.license ?? 'see license below'})\n${texts.join('\n\n') || 'Covered by the ONNX Runtime notices below.'}`);
   }
   if (includeRuntime) for (const file of ['ONNX-RUNTIME-LICENSE.txt', 'ONNX-RUNTIME-ThirdPartyNotices.txt']) {
@@ -99,7 +99,7 @@ function assetHeaders(downloads: boolean, routeScript?: string, dev = false) {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self)',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; frame-src 'self' https://login.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; frame-src 'self' https://login.iris.to https://wallet.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
   };
 }
 

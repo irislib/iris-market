@@ -31,6 +31,7 @@
     "@hashtree/worker": "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.78/hashtree-worker-0.4.46.tgz",
     "@huggingface/transformers": "4.3.2",
     "@iris/identity": "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.31/iris-identity-0.6.0.tgz",
+    "@iris/wallet": "https://github.com/mmalmi/iris-kit/releases/download/runtime-v0.2.44/iris-wallet-0.1.1.tgz",
     "@noble/hashes": "2.0.1",
     "jsqr": "1.4.0",
     "maplibre-gl": "6.15.0",

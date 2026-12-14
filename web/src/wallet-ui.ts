@@ -2,6 +2,7 @@ import { flushSync, mount } from 'svelte';
 import { createSurface } from './surface.ts';
 import type { OrderView } from './orders.ts';
 import type { EscrowAction } from './wallet/escrow.ts';
+import { destroySharedWalletClient } from './shared-wallet.ts';
 import Wallet from './wallet-view/Wallet.svelte';
 import { WalletView, type WalletOptions } from './wallet-view/state.svelte.ts';
 
@@ -15,7 +16,7 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
   const synced=async<T>(work:Promise<T>)=>{try{return await work}finally{flushSync()}};
   const open=()=>synced(wallet.open());
   const timer=setInterval(()=>wallet.poll(),5000);
-  window.addEventListener('pagehide',()=>{clearInterval(timer);wallet.client?.destroy();});
+  window.addEventListener('pagehide',()=>{clearInterval(timer);wallet.client?.destroy();if(options.sharedWallet===undefined)destroySharedWalletClient();});
   document.getElementById('wallet-tab').onclick=()=>void open();
   return {
     open,

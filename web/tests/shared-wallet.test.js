@@ -228,7 +228,7 @@ function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOve
   };
 }
 
-test('shared wallet opens wallet.iris.to/embed, hides legacy toggle for fresh users, and handles wallet-selected messages', async (t) => {
+test('shared wallet opens wallet.iris.to/embed.html, hides legacy toggle for fresh users, and handles wallet-selected messages', async (t) => {
   document.documentElement.dataset.appearance = 'dark';
   const { ui, helper, field, page } = sharedFixture(t, { legacyExists: false });
   await ui.open();
@@ -236,7 +236,7 @@ test('shared wallet opens wallet.iris.to/embed, hides legacy toggle for fresh us
 
   const iframe = page.querySelector('iframe[data-testid="wallet-embed-frame"]');
   assert.ok(iframe, 'expected embedded shared wallet iframe');
-  assert.equal(iframe.getAttribute('src'), 'https://wallet.iris.to/embed?theme=dark');
+  assert.equal(iframe.getAttribute('src'), 'https://wallet.iris.to/embed.html?theme=dark');
   assert.equal(field('wallet-legacy-toggle'), null);
   assert.equal(field('wallet-open-external').getAttribute('href'), 'https://wallet.iris.to/');
 
@@ -361,7 +361,7 @@ test('setupWallet defaults to shared wallet automatically on https://market.iris
   await settle();
   const iframe = page.querySelector('iframe[data-testid="wallet-embed-frame"]');
   assert.ok(iframe, 'expected market.iris.to to default to embedded wallet.iris.to');
-  assert.match(iframe.getAttribute('src') || '', /^https:\/\/wallet\.iris\.to\/embed\?theme=(dark|light)$/);
+  assert.match(iframe.getAttribute('src') || '', /^https:\/\/wallet\.iris\.to\/embed\.html\?theme=(dark|light)$/);
 });
 
 test('Market CSP allows framing wallet.iris.to alongside login.iris.to', async () => {

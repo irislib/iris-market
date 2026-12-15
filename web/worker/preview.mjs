@@ -576,6 +576,74 @@ export async function rewriteMarketPreviewHtml(
   return new Response(html, { status: meta.status ?? response.status, headers });
 }
 
+const BASE_SECURITY_HEADERS = [
+  ['X-Content-Type-Options', 'nosniff'],
+  ['X-Frame-Options', 'DENY'],
+  ['Referrer-Policy', 'no-referrer'],
+  ['Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)'],
+];
+
+const CSP_CONNECT_ORIGINS = [
+  'https://temp.iris.to',
+  'https://relay.ditto.pub',
+  'https://vault.iris.to',
+  'https://relay.damus.io',
+  'https://relay.snort.social',
+  'https://relay.primal.net',
+  'https://nos.lol',
+  'https://mint.coinos.io',
+  'https://testnut.cashu.space',
+  'https://upload.iris.to',
+  'https://api.coinbase.com',
+  'https://cdn.iris.to',
+  'https://huggingface.co',
+  'https://*.huggingface.co',
+  'https://*.hf.co',
+  'https://*.xethub.hf.co',
+].join(' ');
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+let cachedScriptHash = null; // { etag, hash }
+
+async function extractInlineScriptHash(html, etag) {
+  if (etag && cachedScriptHash && cachedScriptHash.etag === etag) {
+    return cachedScriptHash.hash;
+  }
+  const match = html.match(/<script>([\s\S]*?)<\/script>/i);
+  if (!match?.[1]) return '';
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(match[1])));
+  const hash = ` 'sha256-${bytesToBase64(digest)}'`;
+  if (etag) cachedScriptHash = { etag, hash };
+  return hash;
+}
+
+function buildMarketCsp(scriptHash) {
+  return `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${scriptHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' wss: ${CSP_CONNECT_ORIGINS}; frame-src 'self' https://login.iris.to https://wallet.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+}
+
+async function withMarketSecurityHeaders(response, htmlForHash = null) {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of BASE_SECURITY_HEADERS) {
+    if (!headers.has(name)) headers.set(name, value);
+  }
+  if (!headers.has('Content-Security-Policy')) {
+    const etag = response.headers.get('etag') || '';
+    const html = htmlForHash ?? (await response.clone().text());
+    const scriptHash = await extractInlineScriptHash(html, etag);
+    headers.set('Content-Security-Policy', buildMarketCsp(scriptHash));
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function cacheKeyFor(url, route) {
   if (route.kind === 'profile') return `${url.origin}/${npubEncode(route.pubkey)}`;
   return canonicalListingUrl(route).replace(MARKET_ORIGIN, url.origin);
@@ -592,7 +660,12 @@ export default {
       : null;
 
     if (!route || isInteractiveBrowserNavigation(request.headers)) {
-      return env.ASSETS.fetch(request);
+      const assetResponse = await env.ASSETS.fetch(request);
+      const contentType = assetResponse.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) {
+        return withMarketSecurityHeaders(assetResponse);
+      }
+      return assetResponse;
     }
 
     const finalize = (response) =>
@@ -611,7 +684,7 @@ export default {
       }
     }
 
-    const [shell, meta] = await Promise.all([
+    const [rawShell, meta] = await Promise.all([
       env.ASSETS.fetch(new Request(`${url.origin}/`, { method: 'GET' })),
       resolveMarketLinkPreview(route, {
         ...(env?.PREVIEW_API_ORIGIN ? { apiOrigin: env.PREVIEW_API_ORIGIN } : {}),
@@ -619,8 +692,9 @@ export default {
       }),
     ]);
 
+    const shellWithHeaders = await withMarketSecurityHeaders(rawShell);
     const cacheControl = `public, max-age=${meta.cacheMaxAge}, stale-while-revalidate=600`;
-    const rendered = await rewriteMarketPreviewHtml(shell, meta, {
+    const rendered = await rewriteMarketPreviewHtml(shellWithHeaders, meta, {
       cacheControl,
       HTMLRewriterImpl: htmlRewriter,
     });

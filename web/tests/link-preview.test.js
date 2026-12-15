@@ -196,14 +196,14 @@ test('worker skips api.iris.to for interactive browsers, caches crawler response
     },
     ASSETS: {
       fetch() {
-        return new Response('<html><head><title>Iris Market</title></head><body></body></html>', {
+        return new Response('<html><head><script>window.__boot=1;</script><title>Iris Market</title></head><body></body></html>', {
           headers: { 'content-type': 'text/html' },
         });
       },
     },
   };
 
-  // Interactive browser skips API completely
+  // Interactive browser skips API completely and receives full security headers + CSP hash
   const browserRes = await worker.fetch(
     new Request(`https://market.iris.to/${npub}`, {
       headers: { 'sec-fetch-mode': 'navigate', 'user-agent': 'Mozilla/5.0 Chrome/134.0.0.0' },
@@ -212,8 +212,10 @@ test('worker skips api.iris.to for interactive browsers, caches crawler response
   );
   assert.equal(browserRes.status, 200);
   assert.equal(apiCalls, 0);
+  assert.equal(browserRes.headers.get('x-frame-options'), 'DENY');
+  assert.match(browserRes.headers.get('content-security-policy') || '', /'sha256-[A-Za-z0-9+/=]+'/);
 
-  // Crawler hits API once and caches
+  // Crawler hits API once, receives security headers + CSP hash, and caches
   const waits = [];
   const crawlerRes = await worker.fetch(
     new Request(`https://market.iris.to/${npub}`, { headers: { 'user-agent': 'Discordbot/2.0' } }),
@@ -223,6 +225,8 @@ test('worker skips api.iris.to for interactive browsers, caches crawler response
   await Promise.all(waits);
   assert.equal(crawlerRes.status, 200);
   assert.equal(renderedTitle, 'Seller One · Iris Market');
+  assert.equal(crawlerRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(crawlerRes.headers.get('content-security-policy') || '', /'sha256-[A-Za-z0-9+/=]+'/);
   assert.equal(apiCalls, 1);
 
   const cachedRes = await worker.fetch(

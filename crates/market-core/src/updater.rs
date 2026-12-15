@@ -21,6 +21,8 @@ use nostr_pubsub::InMemoryEventBus;
 use nostr_pubsub_relay::RelayEventBus;
 use serde::Serialize;
 
+pub const HAPS_UPDATE_REF: &str =
+    "haps://npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/iris-market";
 pub const UPDATE_REF: &str = "htree://npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/releases%2Firis-market/latest";
 pub const CURRENT_VERSION: &str = match option_env!("MARKET_RELEASE_VERSION") {
     Some(version) => version,
@@ -290,8 +292,10 @@ impl Updater {
 
     async fn check_async(&self) -> Result<UpdateCheck> {
         fs::create_dir_all(&self.directory)?;
-        let reference = UpdateRef::parse(UPDATE_REF)?;
-        let cache_path = self.directory.join("announcement.json");
+        let haps_reference = UpdateRef::parse(HAPS_UPDATE_REF)?;
+        let legacy_reference = UpdateRef::parse(UPDATE_REF)?;
+        let haps_cache_path = self.directory.join("haps-announcement.json");
+        let legacy_cache_path = self.directory.join("announcement.json");
         // Serialize watermark writers across processes without touching the profile.
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -301,8 +305,10 @@ impl Updater {
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| Plain(CHECK_BUSY))?;
         // A damaged file proves nothing, so it cannot hold back newer roots;
         // start as a fresh install would. The next check replaces it.
-        let cache =
-            load_cache(&cache_path, &reference).or_else(|_| UpdateEventCache::new(&reference))?;
+        let haps_cache = load_cache(&haps_cache_path, &haps_reference)
+            .or_else(|_| UpdateEventCache::new(&haps_reference))?;
+        let legacy_cache = load_cache(&legacy_cache_path, &legacy_reference)
+            .or_else(|_| UpdateEventCache::new(&legacy_reference))?;
         let bus = RelayEventBus::new(
             [
                 "wss://temp.iris.to",
@@ -315,26 +321,43 @@ impl Updater {
         let result = async {
             let updater =
                 build_secure_pubsub_blossom_updater(Arc::new(bus.clone()), config()).await?;
-            for event in cache.resolver_events() {
+            for event in haps_cache
+                .resolver_events()
+                .into_iter()
+                .chain(legacy_cache.resolver_events())
+            {
                 updater.resolver().ingest_event(event).await?;
             }
             let checked = tokio::time::timeout(
                 Duration::from_secs(35),
-                updater.check(UpdateCheckOptions {
-                    reference: reference.clone(),
-                    current_version: self.current_version.clone(),
-                    target: UpdateTarget::new(current_target()),
-                    ..Default::default()
-                }),
+                updater.check_with_fallback(
+                    UpdateCheckOptions {
+                        reference: haps_reference.clone(),
+                        current_version: self.current_version.clone(),
+                        target: UpdateTarget::new(current_target()),
+                        ..Default::default()
+                    },
+                    UpdateCheckOptions {
+                        reference: legacy_reference.clone(),
+                        current_version: self.current_version.clone(),
+                        target: UpdateTarget::new(current_target()),
+                        ..Default::default()
+                    },
+                ),
             )
             .await;
             // Keep newer signed roots even when their manifest cannot be downloaded.
-            if let Some(event) = updater
-                .resolver()
-                .latest_event(&reference.resolver_key())
-                .await?
-            {
-                write_downloaded_asset(&cache_path, event.as_json().as_bytes())?;
+            for (path, reference) in [
+                (&haps_cache_path, &haps_reference),
+                (&legacy_cache_path, &legacy_reference),
+            ] {
+                if let Some(event) = updater
+                    .resolver()
+                    .latest_event(&reference.resolver_key())
+                    .await?
+                {
+                    write_downloaded_asset(path, event.as_json().as_bytes())?;
+                }
             }
             let mut check = checked.context("Update check timed out")??;
             check.asset = Some(select_asset(&check.manifest, current_target(), self.app)?);

@@ -199,13 +199,18 @@ export function parseMarketPreviewRoute(pathname) {
   return null;
 }
 
-export function buildDefaultMarketPreviewMeta({ status = 200, robots = 'noindex', cacheMaxAge = 120 } = {}) {
+export function buildDefaultMarketPreviewMeta({
+  status = 200,
+  robots = '',
+  canonical = '',
+  cacheMaxAge = 120,
+} = {}) {
   return {
     siteName: DEFAULT_MARKET_TITLE,
     title: DEFAULT_MARKET_TITLE,
     description: DEFAULT_MARKET_DESCRIPTION,
-    canonical: `${MARKET_ORIGIN}/`,
-    ogUrl: `${MARKET_ORIGIN}/`,
+    canonical,
+    ogUrl: canonical || `${MARKET_ORIGIN}/`,
     ogType: 'website',
     robots,
     image: DEFAULT_MARKET_IMAGE,
@@ -344,7 +349,8 @@ export async function resolveMarketLinkPreview(
       `${origin}/v1/addr/${route.eventKind}/${route.pubkey}/${encodeURIComponent(route.dTag)}`,
       { fetchImpl, timeoutMs, signal },
     );
-    if (!data || data.allowed !== true) return buildDefaultMarketPreviewMeta();
+    if (!data) return buildDefaultMarketPreviewMeta({ cacheMaxAge: 15 });
+    if (data.allowed !== true) return buildDefaultMarketPreviewMeta();
 
     const event = verifyCandidateEvent(data.event, {
       expectedKind: route.eventKind,
@@ -407,7 +413,8 @@ export async function resolveMarketLinkPreview(
     `${origin}/v1/author/${route.pubkey}/events?kind=${LISTING_KIND}&limit=24`,
     { fetchImpl, timeoutMs, signal },
   );
-  if (!data || data.allowed !== true) return buildDefaultMarketPreviewMeta();
+  if (!data) return buildDefaultMarketPreviewMeta({ cacheMaxAge: 15 });
+  if (data.allowed !== true) return buildDefaultMarketPreviewMeta();
 
   const profileEv = verifyCandidateEvent(data.profile, {
     expectedKind: 0,
@@ -526,9 +533,13 @@ export async function rewriteMarketPreviewHtml(
     })
     .on('link[href]', {
       element(el) {
-        if (el.getAttribute('rel') === 'canonical' && meta.canonical) {
-          seen.add('link:canonical');
-          el.setAttribute('href', meta.canonical);
+        if (el.getAttribute('rel') === 'canonical') {
+          if (meta.canonical) {
+            seen.add('link:canonical');
+            el.setAttribute('href', meta.canonical);
+          } else {
+            el.remove();
+          }
         }
       },
     })

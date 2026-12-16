@@ -120,13 +120,14 @@ test('resolveMarketLinkPreview formats active listings, rejects sold/expired/den
   assert.equal(meta.robots, 'index, follow');
   assert.ok(meta.image.startsWith('https://imgproxy.iris.to/'));
 
-  // Sold listing falls back to default noindex meta
+  // Sold listing falls back to generic card without emitting noindex
   const soldMeta = await resolveMarketLinkPreview(
     { kind: 'listing', eventKind: 30402, pubkey: pk, dTag: 'old-bike' },
     { fetchImpl: fakeFetch, now: () => nowMs },
   );
   assert.equal(soldMeta.title, DEFAULT_MARKET_TITLE);
-  assert.equal(soldMeta.robots, 'noindex');
+  assert.equal(soldMeta.robots, '');
+  assert.equal(soldMeta.canonical, '');
 
   // Seller profile
   const profMeta = await resolveMarketLinkPreview(
@@ -138,14 +139,15 @@ test('resolveMarketLinkPreview formats active listings, rejects sold/expired/den
   assert.equal(profMeta.ogType, 'profile');
   assert.ok(profMeta.image.startsWith('https://imgproxy.iris.to/'));
 
-  // Denied author
+  // Denied author falls back to generic card without blocking search indexing
   const denied = await resolveMarketLinkPreview(
     { kind: 'profile', pubkey: '1'.repeat(64) },
     { fetchImpl: fakeFetch, now: () => nowMs },
   );
   assert.equal(denied.title, DEFAULT_MARKET_TITLE);
   assert.equal(denied.image, DEFAULT_MARKET_IMAGE);
-  assert.equal(denied.robots, 'noindex');
+  assert.equal(denied.robots, '');
+  assert.equal(denied.canonical, '');
 
   // Forged signature rejected
   const forged = await resolveMarketLinkPreview(
@@ -160,7 +162,8 @@ test('resolveMarketLinkPreview formats active listings, rejects sold/expired/den
     },
   );
   assert.equal(forged.title, DEFAULT_MARKET_TITLE);
-  assert.equal(forged.robots, 'noindex');
+  assert.equal(forged.robots, '');
+  assert.equal(forged.canonical, '');
 });
 
 test('worker skips api.iris.to for interactive browsers, caches crawler responses, and scopes wrangler run_worker_first', async () => {

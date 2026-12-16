@@ -55,7 +55,7 @@ uuid.workspace = true
 unicode-normalization = "=0.1.26"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
-hashtree-updater = { version = "=0.3.12", features = ["secure-nostr-blossom"] }
+hashtree-updater = { version = "=0.3.13", features = ["secure-nostr-blossom"] }
 
 [dev-dependencies]
 tempfile.workspace = true

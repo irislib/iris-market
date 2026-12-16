@@ -108,7 +108,7 @@ export async function signImgProxyUrl(rawUrl, { width = 1200, height = 0, square
   const w = Math.max(1, Math.min(1600, Math.round(width)));
   const h = height ? Math.max(1, Math.min(1600, Math.round(height))) : 0;
   const resize = square && h > 0 ? `rs:fill:${w}:${h}` : `rs:fit:${w}:${h}`;
-  const path = `/${resize}/${urlSafeBase64(textEncoder.encode(safe))}`;
+  const path = `/${resize}/${urlSafeBase64(textEncoder.encode(safe))}.jpg`;
 
   try {
     if (!cachedImgProxySalt) cachedImgProxySalt = hexToBytes(IMGPROXY_SALT_HEX);

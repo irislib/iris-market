@@ -27,13 +27,16 @@ document.body.innerHTML = '<button id="account-button">Sign in</button><button i
 
 const { setupAccount } = await import('../src/account-ui.ts');
 const { setupPeople } = await import('../src/people.ts');
+const { profileLabel } = await import('../src/profiles.ts');
 const {
   isSharedLoginEnabled,
   readSharedLoginSelection,
+  SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS,
   setSharedLoginClientFactoryForTests,
   sharedLogin,
 } = await import('../src/shared-login.ts');
 const { RemoteSigner } = await import('../src/messaging/remote-signer.ts');
+const { canExportRemoteSignerSessionToSharedLogin } = await import('../src/messaging/client.ts');
 
 setupPeople({ getRelays: () => [], isPreview: () => true });
 
@@ -185,6 +188,27 @@ function createFakeSharedClient(initialAccounts = []) {
       activePubkey = null;
       updatedAt = Math.max(updatedAt + 1, Date.now());
       return buildSession();
+    },
+    async setActiveAccount(pubkey) {
+      calls.push(['setActiveAccount', pubkey.toLowerCase()]);
+      status = 'active';
+      activePubkey = pubkey.toLowerCase();
+      updatedAt = Math.max(updatedAt + 1, Date.now());
+      return buildSession();
+    },
+    async removeAccount(pubkey) {
+      const normalized = pubkey.toLowerCase();
+      calls.push(['removeAccount', normalized]);
+      const index = records.findIndex((r) => r.account.pubkey === normalized);
+      if (index === -1) return { removed: false, session: buildSession() };
+      records.splice(index, 1);
+      if (activePubkey === normalized) {
+        const fallback = records.at(-1)?.account.pubkey ?? null;
+        activePubkey = fallback;
+        status = fallback ? 'active' : 'signed_out';
+        updatedAt = Math.max(updatedAt + 1, Date.now());
+      }
+      return { removed: true, session: buildSession() };
     },
     async getPublicKey(expected) {
       const found = records.find((r) => r.account.pubkey === expected.toLowerCase());
@@ -394,11 +418,71 @@ test('controller delegates create, key login, extension login, and lock sign-out
   assert.equal(fakeClient.calls.some(([name]) => name === 'importNsec'), true);
   assert.deepEqual(keyRun.calls.at(-1), ['loginWithShared', importedPk, false]);
 
-  // 2. Lock triggers sharedLogin.signOut() and notifies login.iris.to.
+  // 2. Lock on a shared account triggers sharedLogin.signOut(), notifies login.iris.to,
+  // and surfaces saved shared accounts so the user can sign right back in with one click.
   surface.querySelector('#account-lock').click();
   await settle();
   assert.equal(keyRun.calls.some(([name]) => name === 'lock'), true);
   assert.equal(fakeClient.calls.some(([name]) => name === 'signOut'), true);
+  assert.deepEqual(readSharedLoginSelection(), { kind: 'signed_out' });
+  const sharedButtons = [...surface.querySelectorAll('.shared-account-login')];
+  assert.equal(sharedButtons.length, 1);
+  assert.equal(sharedButtons[0].dataset.sharedPubkey, importedPk);
+  assert.equal(sharedButtons[0].textContent, `Continue as ${profileLabel(importedPk)}`);
+  sharedButtons[0].click();
+  await settle();
+  assert.equal(keyRun.api.state().status, 'ready');
+  assert.equal(keyRun.api.state().ownerPubkey, importedPk);
+  assert.equal(fakeClient.calls.some(([name, pk]) => name === 'setActiveAccount' && pk === importedPk), true);
+
+  // 2b. Removing a shared account from the picker or active profile requires confirmation and calls sharedLogin.removeAccount.
+  const previousConfirm = globalThis.confirm;
+  let confirmCalls = 0;
+  let confirmResult = false;
+  globalThis.confirm = () => { confirmCalls++; return confirmResult; };
+  try {
+    surface.querySelector('#account-shared-remove').click();
+    await settle();
+    assert.equal(confirmCalls, 1);
+    assert.equal(fakeClient.calls.some(([name]) => name === 'removeAccount'), false);
+    assert.equal(keyRun.api.state().status, 'ready');
+
+    confirmResult = true;
+    const signOutsBeforeRemove = fakeClient.calls.filter(([name]) => name === 'signOut').length;
+    surface.querySelector('#account-shared-remove').click();
+    await settle();
+    assert.equal(confirmCalls, 2);
+    assert.equal(fakeClient.calls.some(([name, pk]) => name === 'removeAccount' && pk === importedPk), true);
+    assert.equal(keyRun.api.state().status, 'locked');
+    assert.equal(fakeClient.calls.filter(([name]) => name === 'signOut').length, signOutsBeforeRemove);
+
+    // Picker remove button removes another saved shared account after confirmation.
+    const pickerSk = generateSecretKey();
+    const pickerPk = getPublicKey(pickerSk);
+    fakeClient.addAccount({ sk: pickerSk }, Date.now() + 1_000);
+    keyRun.api.showAccount();
+    await settle();
+    const pickerRemove = surface.querySelector(`.shared-account-remove[data-shared-remove="${pickerPk}"]`);
+    assert.ok(pickerRemove);
+    pickerRemove.click();
+    await settle();
+    assert.equal(fakeClient.calls.some(([name, pk]) => name === 'removeAccount' && pk === pickerPk), true);
+    assert.equal(surface.querySelector(`.shared-account-login[data-shared-pubkey="${pickerPk}"]`), null);
+  } finally {
+    globalThis.confirm = previousConfirm;
+  }
+
+  // 2c. Locking a local account uses localOnly signOut and does NOT globally sign out login.iris.to.
+  const localPk = getPublicKey(generateSecretKey());
+  const localRun = setup({ ...base, status: 'ready', mode: 'local', ownerPubkey: localPk, canSign: true, canSend: true });
+  await localRun.api.restored;
+  await settle();
+  localRun.api.showAccount();
+  const signOutsBeforeLocalLock = fakeClient.calls.filter(([name]) => name === 'signOut').length;
+  accountSurface().querySelector('#account-lock').click();
+  await settle();
+  assert.equal(localRun.calls.some(([name]) => name === 'lock'), true);
+  assert.equal(fakeClient.calls.filter(([name]) => name === 'signOut').length, signOutsBeforeLocalLock);
   assert.deepEqual(readSharedLoginSelection(), { kind: 'signed_out' });
 
   // 3. Extension login registers extension account in shared login and activates via loginWithShared.
@@ -490,4 +574,95 @@ test('RemoteSigner exports secret-free bunker session before close and returns n
 
   signer.close();
   assert.equal(signer.exportRemoteSignerSession(ownerPubkey), null);
+});
+
+test('startup handles fallback activation when a passwordless shared vault auto-unlocked with a deleted account', async (t) => {
+  storage.clear();
+  const aliceSk = generateSecretKey();
+  const alicePk = getPublicKey(aliceSk);
+  const bobSk = generateSecretKey();
+  const bobPk = getPublicKey(bobSk);
+  // Alice was previously selected, then removed from login.iris.to while Bob remains active.
+  sharedLogin.writeSelection({ kind: 'shared', pubkey: alicePk, name: 'Alice' });
+  const fakeClient = createFakeSharedClient([{ sk: bobSk, name: 'Bob' }]);
+  setSharedLoginClientFactoryForTests(() => fakeClient);
+  t.after(() => {
+    setSharedLoginClientFactoryForTests(null);
+    storage.clear();
+  });
+
+  // 1. Auto-unlocked deleted shared account locks and activates fallback account Bob.
+  const run = setup({ ...base, status: 'ready', mode: 'shared', ownerPubkey: alicePk, canSign: true, canSend: true });
+  await run.api.restored;
+  await settle();
+  assert.equal(run.calls.some(([name]) => name === 'lock'), true);
+  assert.equal(run.calls.some(([name, pk]) => name === 'loginWithShared' && pk === bobPk), true);
+  assert.equal(run.api.state().status, 'ready');
+  assert.equal(run.api.state().ownerPubkey, bobPk);
+
+  // 2. If switching fails because Alice's vault is saved on disk, Market stays safely locked (not stuck on deleted Alice).
+  sharedLogin.writeSelection({ kind: 'shared', pubkey: alicePk, name: 'Alice' });
+  for (const node of [...page().children]) node.remove();
+  document.getElementById('preferences-dialog').replaceChildren();
+  const fake = fakeMessaging({ ...base, status: 'ready', mode: 'shared', ownerPubkey: alicePk, canSign: true, canSend: true });
+  fake.messaging.loginWithShared = async () => {
+    throw new Error('A different profile is saved on this device.');
+  };
+  const guarded = setupAccount({
+    getRelays: () => [],
+    isPreview: () => false,
+    accountPage: page(),
+    messagePage: page(),
+    createMessaging: fake.factory,
+  });
+  await guarded.restored;
+  await settle();
+  assert.equal(fake.calls.some(([name]) => name === 'lock'), true);
+  assert.equal(guarded.state().status, 'locked');
+});
+
+test('backup URL uses getSharedLoginOrigin() and restricted Market-only remote signer permissions are not exported', async (t) => {
+  storage.clear();
+  const aliceSk = generateSecretKey();
+  const alicePk = getPublicKey(aliceSk);
+  const aliceNpub = nip19.npubEncode(alicePk);
+  const previousLocation = window.location;
+  const htreeOrigin = `http://market.${aliceNpub}.iris.localhost:8080`;
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { origin: htreeOrigin, href: `${htreeOrigin}/` },
+  });
+  t.after(() => {
+    Object.defineProperty(window, 'location', { configurable: true, value: previousLocation });
+    setSharedLoginClientFactoryForTests(null);
+    storage.clear();
+  });
+
+  const fakeClient = createFakeSharedClient([{ sk: aliceSk, name: 'Alice' }]);
+  setSharedLoginClientFactoryForTests(() => fakeClient);
+
+  const run = setup({ ...base, status: 'ready', mode: 'shared', ownerPubkey: alicePk, canSign: true, canSend: true });
+  await run.api.restored;
+  await settle();
+  run.api.showAccount();
+  const backupLink = accountSurface().querySelector('#account-shared-backup');
+  assert.ok(backupLink);
+  assert.equal(
+    backupLink.getAttribute('href'),
+    `http://login.${aliceNpub}.iris.localhost:8080/#backup=${encodeURIComponent(aliceNpub)}`,
+  );
+
+  // Market-only NIP-46 permissions must not be exported to login.iris.to.
+  assert.equal(canExportRemoteSignerSessionToSharedLogin(['sign_event:37368']), false);
+  assert.equal(
+    canExportRemoteSignerSessionToSharedLogin([
+      'sign_event:0', 'sign_event:3', 'sign_event:30402', 'sign_event:38383',
+      'sign_event:30405', 'sign_event:30406', 'sign_event:7368', 'sign_event:31555', 'sign_event:24242',
+    ]),
+    false,
+  );
+  assert.equal(
+    canExportRemoteSignerSessionToSharedLogin(SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS.split(',')),
+    true,
+  );
 });

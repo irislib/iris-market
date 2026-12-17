@@ -28,7 +28,7 @@ import type { Vault } from './vault.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
-import { isSharedLoginEnabled, sharedLogin } from '../shared-login.ts';
+import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
 export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
@@ -42,6 +42,14 @@ type PublicationContext=NostrPublishContext&{recipientDeviceOwnerPubkey?:string;
 class PendingRelayAcceptance extends Error {}
 
 const HEX = /^[a-f0-9]{64}$/;
+const REQUIRED_SHARED_REMOTE_PERMISSIONS = SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS.split(',');
+
+/** Only export a NIP-46 bunker session to login.iris.to when it carries full shared-login permissions. */
+export function canExportRemoteSignerSessionToSharedLogin(permissions?: readonly string[]): boolean {
+  if (!permissions?.length) return false;
+  const granted = new Set(permissions);
+  return REQUIRED_SHARED_REMOTE_PERMISSIONS.every(permission => granted.has(permission));
+}
 const DEVICE_PREFIX = 'v1/device-manager/';
 const now = () => Math.floor(Date.now() / 1000);
 function publicAccountEvent(event:VerifiedEvent):boolean {
@@ -611,7 +619,9 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
           onPrepared:async({event,deviceSecret})=>{check(attempt);account={...account,deviceSecret:Array.from(deviceSecret),proof:event};await vault.put('market/account',account);},
         });
         result.deviceSecret.fill(0);check(attempt);account.installed=true;await vault.put('market/account',account);
-        const remoteSession = !enrollmentRemote?.linkInfo && isSharedLoginEnabled()
+        const remoteSession = !enrollmentRemote?.linkInfo
+          && isSharedLoginEnabled()
+          && canExportRemoteSignerSessionToSharedLogin(enrollmentRemote?.permissions)
           ? enrollmentRemote?.exportRemoteSignerSession(account.owner)
           : null;
         enrollmentRemote?.close();enrollmentRemote=undefined;
@@ -914,7 +924,10 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         postingRemote?.close(); postingTransport?.close();
         postingRemote = remote; postingTransport = channel;
         signer = draft => remote.signEvent(draft); notify();
-        const remoteSession = isSharedLoginEnabled() ? remote.exportRemoteSignerSession(owner) : null;
+        const remoteSession = isSharedLoginEnabled()
+          && canExportRemoteSignerSessionToSharedLogin(remote.permissions)
+          ? remote.exportRemoteSignerSession(owner)
+          : null;
         if (remoteSession) {
           void sharedLogin.importRemoteSigner(remoteSession, { timeoutMs: 3_500 })
             .then(() => {

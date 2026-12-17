@@ -56,6 +56,9 @@ export function setupAccount(options:AccountOptions) {
         currentPubkey,
         timeoutMs: 3_500,
       });
+      if (resolution.action !== 'keep' || !resolution.unavailable) {
+        c.setSharedAccounts(resolution.accounts);
+      }
       if (resolution.action === 'sign_out') {
         if (c.state.status === 'ready' && c.state.mode === 'shared') {
           await messaging.lock();
@@ -63,13 +66,36 @@ export function setupAccount(options:AccountOptions) {
         }
         return;
       }
-      if (resolution.action === 'activate' && c.state.status === 'signed-out') {
-        c.state = await messaging.loginWithShared({
-          pubkey: resolution.account.pubkey,
-          name: resolution.account.name,
-          persistSelection: false,
-        }) as AccountState;
-        c.renderAccount();
+      if (resolution.action === 'activate') {
+        if (c.state.status === 'signed-out') {
+          c.state = await messaging.loginWithShared({
+            pubkey: resolution.account.pubkey,
+            name: resolution.account.name,
+            persistSelection: false,
+          }) as AccountState;
+          c.renderAccount();
+        } else if (
+          c.state.status === 'ready'
+          && c.state.mode === 'shared'
+          && c.state.ownerPubkey !== resolution.account.pubkey
+          && (
+            resolution.reason === 'fallback'
+            || !resolution.accounts.some(account => account.pubkey === c.state.ownerPubkey)
+          )
+        ) {
+          await messaging.lock();
+          c.renderAccount();
+          try {
+            c.state = await messaging.loginWithShared({
+              pubkey: resolution.account.pubkey,
+              name: resolution.account.name,
+              persistSelection: false,
+            }) as AccountState;
+            c.renderAccount();
+          } catch {
+            // Existing local vault belongs to a different account; remain safely locked.
+          }
+        }
       }
     } catch {
       // Bridge blocked, offline, or slow: keep guest browsing or restored session usable.

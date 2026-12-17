@@ -17,8 +17,8 @@ import {createMessaging} from '../messaging/client.ts'
 import {personFor, warmProfiles, resetPeople} from '../people.ts'
 import qrcode from 'qrcode-generator'
 import {normalizePublicKey} from '../social.ts'
-import {cacheProfileMetadata} from '../profiles.ts'
-import {getSharedLoginBackupUrl, getSharedLoginClient, isSharedLoginEnabled, sharedLogin} from '../shared-login.ts'
+import {cacheProfileMetadata, profileLabel} from '../profiles.ts'
+import {getSharedLoginBackupUrl, getSharedLoginClient, getSharedLoginOrigin, isSharedLoginEnabled, sharedLogin, type SharedLoginAccount} from '../shared-login.ts'
 
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
 export interface AccountOptions {
@@ -38,6 +38,7 @@ export type AccountView = {
   heading: string; headingHidden: boolean; existing: boolean; signingOnly: boolean; busy: boolean
   loginHidden: boolean; unlockHidden: boolean; passwordHidden: boolean; readyHidden: boolean; openInviteHidden: boolean
   backupHidden: boolean; backupUrl?: string; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
+  sharedAccounts: Array<{pubkey: string; label: string; name?: string}>
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean
 }
@@ -51,7 +52,7 @@ const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, guest: fals
 
 // Matches the markup before the first render point.
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
-  passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, postingSignerHidden: true, canSign: false, devices: [],
+  passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, postingSignerHidden: true, canSign: false, sharedAccounts: [], devices: [],
   retentionDisabled: false, retentionText: 'Message retention', receipts: {delivered: true, seen: true}, receiptsDisabled: false}
 const profileCopy = (value: unknown) => String(value).replace(/\baccounts\b/gi, 'profiles').replace(/\baccount\b/gi, 'profile')
 
@@ -63,6 +64,7 @@ export class AccountController {
   inboxView = $state.raw<InboxView>(emptyInbox())
   accountError = $state('')
   accountStatus = $state('')
+  sharedAccounts = $state.raw<SharedLoginAccount[]>([])
   connect = $state({hidden: true, link: '', href: undefined as string | undefined, label: 'Open signer'})
   receiptError = $state('')
   chatError = $state('')
@@ -198,8 +200,9 @@ export class AccountController {
       loginHidden: ready && !this.signingOnly || locked && !state.needsLogin,
       unlockHidden: !locked || !!state.needsLogin, passwordHidden: !state.password,
       readyHidden: !ready || this.signingOnly, openInviteHidden: !this.pendingInvite,
-      backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey)) : undefined, postingSignerHidden: !!state.canSign,
+      backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey), getSharedLoginOrigin()) : undefined, postingSignerHidden: !!state.canSign,
       owner: state.ownerPubkey, displayName: state.displayName, canSign: !!state.canSign,
+      sharedAccounts: this.sharedAccounts.map(account => ({pubkey: account.pubkey, name: account.name, label: account.name?.trim() || profileLabel(account.pubkey)})),
       devices: state.devices.map((device, index) => ({pubkey: device.pubkey, label: device.current ? 'This device' : `Linked device ${index + 1}`, revocable: !device.current && !!state.canSign})),
       retentionDisabled: this.preview || !(ready || state.status === 'signed-out' && !!guestNotices),
       retentionText: 'Message retention · ' + retentionLabel(ready ? state.retention ?? follow : this.guestPolicy),
@@ -271,11 +274,29 @@ export class AccountController {
   /** Rendered rows may act only while their render is current. */
   active(revision: number) { return this.inbox.open && revision === this.inboxRevision && this.state.status === 'ready' }
 
+  setSharedAccounts(accounts: readonly SharedLoginAccount[]) {
+    this.sharedAccounts = [...accounts]
+    this.renderAccount()
+  }
+  async refreshSharedAccounts() {
+    if (!isSharedLoginEnabled()) {
+      if (this.sharedAccounts.length) { this.sharedAccounts = []; this.renderAccount() }
+      return
+    }
+    try {
+      const session = await sharedLogin.getSession({ timeoutMs: 3_500 })
+      this.sharedAccounts = session.accounts
+      this.renderAccount()
+    } catch {
+      // Bridge blocked, offline, or slow; keep current list.
+    }
+  }
   showAccount({posting = false} = {}) {
     if (this.preview) this.accountError = 'Switch to the live market to sign in.'
     this.signingOnly = false
     if (!this.busy) this.loginView = 'new'
     this.renderAccount(); flushNow(); this.account.showModal()
+    if (!this.preview && this.state.status !== 'ready') void this.refreshSharedAccounts()
     if (!this.accountView.existing) this.nameInput?.focus()
     if (posting && this.state.status === 'ready' && !this.state.canSign) this.accountStatus = 'Connect a signer to post.'
     flushNow()
@@ -396,11 +417,41 @@ export class AccountController {
   openInvite() { return this.withBusy(async () => { const peer = await this.messaging.acceptInvite(this.pendingInvite); this.pendingInvite = null; this.account.hide(); await this.openChat(peer) }).catch(() => {}) }
   openInboxFromAccount() { this.account.hide(); void this.showInbox() }
   openOwnProfile() { this.account.hide(); this.options.onProfile(this.state.ownerPubkey) }
+  useSharedAccount(pubkey: string, name?: string) {
+    return this.login(async () => {
+      const trimmedName = name?.trim() || undefined
+      await this.messaging.loginWithShared({ pubkey, name: trimmedName, persistSelection: false })
+      if (isSharedLoginEnabled()) {
+        await sharedLogin.selectSharedAccount(pubkey, {
+          ...(trimmedName ? { name: trimmedName } : {}),
+          syncGlobal: true,
+        })
+      }
+    })
+  }
+  removeSharedAccount(pubkey: string, label?: string) {
+    const name = label?.trim() || profileLabel(pubkey)
+    const confirmFn = globalThis.confirm
+    if (typeof confirmFn === 'function' && !confirmFn(`Remove ${name} from Iris Login? Make sure you have backed up your secret key first.`)) {
+      return Promise.resolve()
+    }
+    return this.withBusy(async () => {
+      const removed = await sharedLogin.removeAccount(pubkey)
+      if (!removed) throw new Error('Could not remove this profile from Iris Login.')
+      this.sharedAccounts = this.sharedAccounts.filter(account => account.pubkey !== pubkey)
+      if (this.state.status === 'ready' && this.state.mode === 'shared' && this.state.ownerPubkey === pubkey) {
+        await this.messaging.lock()
+        await sharedLogin.signOut({ localOnly: true })
+      }
+    }).catch(() => {})
+  }
   lock() {
+    const wasShared = this.state.mode === 'shared'
     return this.login(async () => {
       await this.messaging.lock()
       if (isSharedLoginEnabled()) {
-        await sharedLogin.signOut()
+        await sharedLogin.signOut({ localOnly: !wasShared })
+        await this.refreshSharedAccounts()
       }
     })
   }

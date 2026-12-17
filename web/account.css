@@ -39,3 +39,4 @@
 .account-dialog.app-page:has(#account-login:not([hidden])) h2{margin:0 0 18px;text-align:center}
 .account-dialog.app-page:has(#account-login:not([hidden])) #account-error{text-align:center}
 #account-existing-back{display:block;width:100%;margin:22px 0 0;padding:16px 0 4px;border-top:1px solid var(--line);text-align:center}
+.shared-account-list{display:grid;gap:8px;margin-bottom:14px}.shared-account-row{display:flex;align-items:center;gap:8px}.shared-account-row>.button{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.shared-account-row>.text-button{margin:0;flex:none}

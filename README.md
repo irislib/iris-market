@@ -62,7 +62,7 @@ cargo install iris-market --version 0.1.5 --locked
 
 ### Browser and download site
 
-Requires Node.js 22+ (`.nvmrc` pins `26.12.0`).
+Requires Node.js 22+ (`.nvmrc` pins `26.15.1`).
 
 ```sh
 cd web

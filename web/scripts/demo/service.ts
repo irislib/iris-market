@@ -17,6 +17,8 @@ if(command==='stop'){ctl(['bootout',service]);console.log('Demo stopped; its sta
 if(command==='start'){ctl(['bootstrap',`gui/${uid}`,plist]);console.log('Demo started.');process.exit(0);}
 if(command==='restart'){ctl(['kill','SIGTERM',service]);console.log('Restart requested; launchd will start the service again.');process.exit(0);}
 if(command!=='install')throw new Error('Use install, status, start, stop or restart.');
+const [major,minor,patch]=process.versions.node.split('.').map(Number);
+if(major===26&&(minor<15||(minor===15&&patch===0)))throw new Error('Upgrade Node.js 26 to 26.15.1 or later before installing the demo.');
 const commit=execFileSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).trim();
 if(execFileSync('git',['status','--porcelain'],{cwd:repo,encoding:'utf8'}).trim())throw new Error('Commit the accepted source before installing its service.');
 const mintSource=publicMode?undefined:process.env.MARKET_DEMO_MINT_BINARY,mintSHA=publicMode?undefined:process.env.MARKET_DEMO_MINT_SHA256;
@@ -43,7 +45,7 @@ const mintBinary=join(version,'cdk-spilman-test-mintd');
 if(!publicMode){await copyFile(mintSource!,mintBinary);await chmod(mintBinary,0o700);if(createHash('sha256').update(await readFile(mintBinary)).digest('hex')!==mintSHA)throw new Error('Installed local mint digest changed.');}
 const values={...(publicMode?{}:{MARKET_DEMO_MINT_BINARY:mintBinary,MARKET_DEMO_MINT_SHA256:mintSHA!}),MARKET_DEMO_PORT:process.env.MARKET_DEMO_PORT??(publicMode?'4194':'4193'),MARKET_DEMO_RELAY_PORT:process.env.MARKET_DEMO_RELAY_PORT??'4789',MARKET_DEMO_MODEL:model,MARKET_DEMO_MODEL_DIGEST:installed.digest,MARKET_DEMO_ASSETS:assets,MARKET_DEMO_BOOT_FILE:join(version,'boot.js'),MARKET_DEMO_STATE_DIR:state,MARKET_DEMO_SECRET_FILE:key,MARKET_DEMO_MANAGE_OLLAMA:'1',PATH:'/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'};
 if(publicMode){delete values.MARKET_DEMO_RELAY_PORT;delete values.MARKET_DEMO_ASSETS;delete values.MARKET_DEMO_BOOT_FILE;}
-const node=await stat('/opt/homebrew/bin/node').then(()=>'/opt/homebrew/bin/node',()=>process.execPath);
+const node=process.execPath;
 const xml=`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>${escape(join(version,'service-runner.py'))}</string><string>${escape(node)}</string><string>${escape(bundle)}</string></array><key>WorkingDirectory</key><string>${escape(version)}</string><key>EnvironmentVariables</key><dict>${Object.entries(values).map(([k,v])=>`<key>${k}</key><string>${escape(v)}</string>`).join('')}</dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>20</integer><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>${escape(join(root,'logs','service.log'))}</string><key>StandardErrorPath</key><string>${escape(join(root,'logs','error.log'))}</string></dict></plist>`;
 await writeFile(join(version,'installed.json'),JSON.stringify({...(publicMode?{}:{mintSHA256:mintSHA}),commit,mode:publicMode?'public':'local',nodeVersion:process.version,model,digest:installed.digest,bundleSHA256:createHash('sha256').update(await readFile(bundle)).digest('hex'),installedAt:new Date().toISOString()},null,2)+'\n',{mode:0o600});
 // An explicit reinstall replaces only this named service, retaining old versions/state.

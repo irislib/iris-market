@@ -140,7 +140,8 @@ try {
   assert.equal(merchantReceipt.state,'confirmed');
   await waitFor(()=>[carrierView(),app.state().orders.find(o=>o.id===goods.id)].every(o=>o?.pickupReceipt?.state==='confirmed'));
   assert.equal(carrierView().pickupReceipt.confirmedAt,merchantReceipt.confirmedAt);
-  assert.equal(carrierView().status,'accepted');
+  // Collecting the parcel starts the trip.
+  await waitFor(()=>carrierView().status==='in-transit');
   assert(!JSON.stringify(carrier.state().orders).includes(goods.id));
   assert(!JSON.stringify(carrier.state().conversations).includes('Private parcel'));
   assert(!JSON.stringify(frames).includes(collectorPass.split(':').at(-1)));

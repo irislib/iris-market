@@ -82,7 +82,8 @@ try {
   await waitFor(()=>view().pickupReceipt?.state==='awaiting-confirmation');
   await seller.confirmOrderPickup(order.id);
   assert.equal(view().pickupReceipt.state,'confirmed');
-  assert.equal(view().status,'accepted');
+  // The buyer collected it, so nothing is left to deliver.
+  assert.equal(view().status,'delivered');
   const timer=setTimeout(()=>child.kill('SIGTERM'),45000);
   try {assert.equal(await finished,0,'Native buyer did not receive the signed receipt')}
   finally {clearTimeout(timer)}

@@ -68,7 +68,7 @@ struct MarketQRScanner: View {
     enum Kind {
         case token, invoice, handoff(String, receipt: Bool)
         var name: String {
-            switch self { case .token: return "token"; case .invoice: return "invoice"; case .handoff(let name, _): return name }
+            switch self { case .token: return "payment code"; case .invoice: return "invoice"; case .handoff(let name, _): return name }
         }
         var isHandoff: Bool { if case .handoff = self { return true }; return false }
         func input(_ value: String) -> String? {

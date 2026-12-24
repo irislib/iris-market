@@ -3,27 +3,41 @@ import SwiftUI
 struct PrivateDeliveryPlaceField: View {
     @Binding var place: MarketDeliveryPlace
     @FocusState private var typing: Bool
+    /// What the field said when the map point was chosen.
+    @State private var named: String?
     /// An address wraps on screen but is one line, so return means done.
     private func type(_ text: String) {
         if text.contains(where: \.isNewline) { typing = false }
         let address = String(text.filter { !$0.isNewline }.prefix(500))
-        if address != place.address { place.address = address; place.coordinates = nil }
+        guard address != place.address else { return }
+        // A flat number or a door code describes the chosen point. A different address needs a new one.
+        if let point = place.coordinates {
+            let chosen = named ?? place.address
+            let same = chosen == marketPointName(point) || MarketDeliveryPlace.address(address, continues: chosen)
+            if address.isEmpty || !same { place.coordinates = nil; named = nil } else { named = chosen }
+        }
+        place.address = address
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(place.label).font(.headline)
             TextField("Address or meeting point", text: Binding(get: { place.address }, set: type), axis: .vertical).focused($typing).submitLabel(.done).lineLimit(1...4).textContentType(.fullStreetAddress).marketField()
                 .accessibilityIdentifier("deliveryPlaceAddress." + place.label.lowercased())
-            PlaceSearchButton(value: place) { place = $0 }
-            if place.coordinates != nil { Text("Map point selected").font(.caption).foregroundStyle(MarketTheme.muted) }
+            if place.coordinates != nil { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
+            let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            PlaceSearchButton(value: place, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { place = $0; named = $0.address }
+            if missing { Text("Then everyone in the order can follow the delivery.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
 
+/// Names a map point that has no address yet.
+func marketPointName(_ point: [Double]) -> String { point.count == 2 ? String(format: "%.4f, %.4f", point[1], point[0]) : "" }
 
 /// A searchable place draft. Manual text stays editable; only an explicit map selection is applied.
 struct PlaceSearchButton: View {
     var value: MarketDeliveryPlace?
+    var title = "Search places"
     let onSelect: (MarketDeliveryPlace) -> Void
     @State private var choosing = false
     @State private var draft: MarketDeliveryPlace?
@@ -32,13 +46,13 @@ struct PlaceSearchButton: View {
             draft = value ?? MarketDeliveryPlace(label: "Meeting point")
             choosing = true
         } label: {
-            Label("Search places", systemImage: "magnifyingglass")
+            Label(title, systemImage: "magnifyingglass")
         }
         .accessibilityHint("Search for a town, address, or meeting point, then choose it on the map.")
         .marketPage(isPresented: $choosing, onDismiss: {
             // A map point alone is enough: name it by its coordinates when no address was typed.
             guard var draft, MarketShipment.validCoordinates(draft.coordinates) || !draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            if draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let point = draft.coordinates, point.count == 2 { draft.address = String(format: "%.4f, %.4f", point[1], point[0]) }
+            if draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let point = draft.coordinates { draft.address = marketPointName(point) }
             onSelect(draft)
         }) { PrivatePlaceMapEditor(place: $draft).marketSheetScope() }
     }

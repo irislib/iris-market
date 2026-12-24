@@ -20,6 +20,9 @@ struct OrdersView: View {
     @EnvironmentObject private var store: MarketStore
     @State private var section = MarketOrderList.purchases
     @State private var offerService = false
+    @State private var published: MarketListing?
+    @State private var newService: MarketListing?
+    @State private var askForBackup = false
     @State private var earning: OrderSelection?
     private var jobsAvailable: Bool {
         // Someone who only buys or sells never sees this list. Settings offers the service.
@@ -73,6 +76,7 @@ struct OrdersView: View {
                         Button { earning = OrderSelection(id: "service") } label: { Label("Offer deliveries", systemImage: "bicycle") }.accessibilityIdentifier("offerDeliveries")
                     }.font(.system(size: 14, weight: .semibold)).buttonStyle(.bordered)
                 }
+                if [.purchases, .sales, .deliveries].contains(section) && askForBackup && !store.snapshot.orders.isEmpty { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
                 // A few orders need no history tools.
                 if historySection && sectionOrders.count > 5 {
                     HStack {
@@ -97,14 +101,17 @@ struct OrdersView: View {
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(orders) { order in
-                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order) }.buttonStyle(.plain)
+                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order, person: store.snapshot.people[order.other(store.snapshot.publicKey)]?.name ?? "") }.buttonStyle(.plain)
                         }
                     }
                 }
             }.padding(23)
         }.foregroundStyle(MarketTheme.ink)
             .onChange(of: jobsAvailable) { available in if !available && section == .escrow { section = .purchases } }
+            .onChange(of: store.snapshot.publicKey) { _ in askForBackup = store.asksForBackup }
+            .onChange(of: store.ready) { _ in askForBackup = store.asksForBackup }
             .onAppear {
+                askForBackup = store.asksForBackup
                 // Open on what waits for this person, or else on the latest activity.
                 let owner = store.snapshot.publicKey
                 // A waiting basket keeps Purchases open.
@@ -113,7 +120,8 @@ struct OrdersView: View {
                 guard section == .purchases, let latest = store.snapshot.orders.filter({ !$0.archived }).max(by: { ($0.waitsForMe ? 1 : 0, $0.updatedAt) < ($1.waitsForMe ? 1 : 0, $1.updatedAt) }) else { return }
                 if let list = [MarketOrderList.purchases, .sales, .deliveries].first(where: { $0.contains(latest, owner: owner) }) { section = list }
             }
-            .marketPage(isPresented: $offerService) { NewListingView(providerService: true).marketListingEditorSheetScope() }
+            .marketPage(isPresented: $offerService, onDismiss: { newService = published; published = nil }) { NewListingView(providerService: true, onPublished: { published = $0 }).marketListingEditorSheetScope() }
+            .marketPage(item: $newService) { ListingDetailView(listing: $0).marketSheetScope() }
             .marketPage(item: $earning) { value in CourierWorkspaceView(section: value.id).marketSheetScope() }
             .marketPage(item: selection) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
             .marketPage(isPresented: Binding(get: { basketSeller != nil }, set: { if !$0 { basketSeller = nil } }), onDismiss: {
@@ -173,7 +181,8 @@ struct BasketCheckoutView: View {
     let onRequested: (String) -> Void
     @State private var note = ""
     @State private var fulfillment: MarketFulfillment? = .merchantDelivery
-    @State private var deliverTo = MarketDeliveryPlace(label: "Delivery address · optional")
+    @State private var deliverTo = MarketDeliveryPlace(label: "Delivery address")
+    @State private var addressMissing = false
     @StateObject private var payment = OrderPaymentChoice()
     @State private var escrowReview: BasketEscrowReview?
     @State private var createdOrderID: String?
@@ -190,10 +199,10 @@ struct BasketCheckoutView: View {
                 VStack(alignment: .leading, spacing: 23) {
                     if let group {
                         let goods = group.items.allSatisfy { $0.listing.hasGoodsFulfillment }
-                        Text("\(group.count) items").font(.system(size: 30, weight: .medium))
+                        Text(group.items.count == 1 ? group.items[0].listing.title : "\(group.count) items").font(.system(size: 30, weight: .medium))
                         if let total = group.total { Text(total.formatted).font(.system(size: 26, weight: .semibold)) }
                         UserRow(person: store.snapshot.people[seller] ?? .unnamed(seller), subtitle: "Seller")
-                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo) }
+                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing) }
                         TextField("Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
                             .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                         VStack(spacing: 10) {
@@ -219,6 +228,8 @@ struct BasketCheckoutView: View {
                         OrderPaymentTiming(protected: single != nil && payment.protected)
                         MarketInlineError()
                         Button(single != nil && payment.choosesProvider ? "Choose escrow provider" : "Send order request") {
+                            addressMissing = goods && fulfillment == .merchantDelivery && address(goods) == nil
+                            guard !addressMissing else { return }
                             if let line = single, payment.protected {
                                 let review = checkout(line, goods: goods)
                                 store.whenNamed { store.startEscrowCheckout { if payment.choosesProvider { escrowReview = BasketEscrowReview(id: line.id, checkout: review) } else { payment.send(line.id, review) } } }
@@ -229,10 +240,11 @@ struct BasketCheckoutView: View {
                                 onRequested(id); dismiss()
                             }
                         }.buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || payment.sending != nil || !store.snapshot.canSign).accessibilityIdentifier("requestBasketOrder")
-                        OrderPaymentSender(choice: payment) { onRequested($0); dismiss() }
-                    } else {
+                    } else if payment.sending == nil {
                         MarketEmptyState(symbol: "basket.fill", title: "Basket is empty", description: "Add listings from this seller to order them together.")
                     }
+                    // Ordering empties the basket, so this stays outside of it until the request is sent.
+                    OrderPaymentSender(choice: payment) { onRequested($0); dismiss() }
                 }.padding(24)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
                 .marketPage(item: $escrowReview, onDismiss: {
@@ -247,6 +259,8 @@ struct BasketCheckoutView: View {
 
 private struct OrderRow: View {
     let order: MarketOrder
+    /// Who the order is with, so two orders for the same thing can be told apart.
+    let person: String
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 15) {
@@ -260,12 +274,12 @@ private struct OrderRow: View {
                 if !order.items.isEmpty { Text(order.formattedTotal).font(.system(size: 16, weight: .medium)) }
             }
             HStack {
-                Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month()).foregroundStyle(MarketTheme.muted)
+                Text([person, Date(timeIntervalSince1970: Double(order.createdAt)).formatted(.dateTime.day().month())].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
                 Spacer()
                 Text(order.statusLabel)
             }.font(.system(size: 12))
-            if order.deliveryRequest != nil, order.openStep != nil, let from = order.shipment.stops.first?.address, let to = order.shipment.stops.last?.address, !from.isEmpty, !to.isEmpty {
-                Text("\(from) → \(to)").font(.system(size: 13)).foregroundStyle(MarketTheme.ink).multilineTextAlignment(.leading).lineLimit(2)
+            if let trip = order.trip {
+                Text(trip).font(.system(size: 13)).foregroundStyle(MarketTheme.ink).multilineTextAlignment(.leading).lineLimit(2)
             }
             if let step = order.openStep {
                 Label(step.title, systemImage: step.yours ? "arrow.right.circle.fill" : "clock.fill").font(.system(size: 13, weight: step.yours ? .semibold : .regular))
@@ -280,6 +294,8 @@ private struct FulfillmentPicker: View {
     @Binding var selection: MarketFulfillment?
     @EnvironmentObject private var store: MarketStore
     @Binding var deliverTo: MarketDeliveryPlace
+    /// The buyer tried to order without the address the seller needs.
+    let missing: Bool
     var body: some View {
         Picker("Delivery or pickup", selection: $selection) {
             ForEach(MarketFulfillment.allCases, id: \.self) { option in Text(option.checkoutLabel).tag(Optional(option)) }
@@ -290,6 +306,9 @@ private struct FulfillmentPicker: View {
                 guard deliverTo.address.isEmpty, let place = store.snapshot.used?.delivery else { return }
                 deliverTo.address = place.address; deliverTo.coordinates = place.coordinates
             }
+        }
+        if selection == .merchantDelivery && missing && deliverTo.named("Delivery") == nil {
+            Text("Add your delivery address, or choose another way to get your order.").font(.system(size: 13)).foregroundStyle(.red).accessibilityIdentifier("deliveryAddressMissing")
         }
         if let note = selection?.checkoutNote { Text(note).font(.caption).foregroundStyle(MarketTheme.muted) }
     }
@@ -305,7 +324,8 @@ struct OrderReviewView: View {
     @State private var pickup = MarketDeliveryPlace(label: "Pickup")
     @State private var destination = MarketDeliveryPlace(label: "Destination")
     @State private var requestError: String?
-    @State private var deliverTo = MarketDeliveryPlace(label: "Delivery address · optional")
+    @State private var deliverTo = MarketDeliveryPlace(label: "Delivery address")
+    @State private var addressMissing = false
     @StateObject private var payment = OrderPaymentChoice()
     @State private var checkout: EscrowCheckout?
     @State private var createdOrderID: String?
@@ -335,7 +355,7 @@ struct OrderReviewView: View {
                     TextField("Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
                         .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                     if listing.isTransportService { PrivateDeliveryPlaceField(place: $pickup); PrivateDeliveryPlaceField(place: $destination) }
-                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo) }
+                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
                     if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity) }
                     OrderPaymentTiming(protected: protected)
@@ -346,6 +366,8 @@ struct OrderReviewView: View {
                             let choice = listing.hasGoodsFulfillment ? fulfillment : nil
                             let address = choice == .merchantDelivery ? deliverTo.named("Delivery") : nil
                             if let delivery { _ = try delivery.projection() }
+                            addressMissing = choice == .merchantDelivery && address == nil
+                            guard !addressMissing else { return }
                             requestError = nil
                             let orderNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
                             if protected {

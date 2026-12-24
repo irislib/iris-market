@@ -104,6 +104,7 @@ struct OrderDetailView: View {
                 HStack { Text(order.statusLabel).fontWeight(.semibold); Spacer(); Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month()).foregroundStyle(MarketTheme.muted) }.font(.system(size: 13))
             }
             prices(order)
+            if mapFirst(order) { live(order) }
             let step = step(order, held: held)
             if let step { stepCard(step, order: order) }
             if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) }
@@ -156,6 +157,10 @@ struct OrderDetailView: View {
         guard order.deliveryRequest != nil, order.seller == owner, ["accepted", "in-transit"].contains(order.status), order.shipment.stops.map(\.id) == ["pickup", "destination"] else { return nil }
         return order.shipment.stops[order.status == "accepted" ? 0 : 1]
     }
+    /// Whoever brings the order themselves shares the way next to their next step.
+    private func sharesInStep(_ order: MarketOrder) -> Bool {
+        store.snapshot.liveLocationSupported && order.shareTo != nil && (leg(order) != nil || order.shipment.stops.isEmpty)
+    }
     /// A protected payment shows its own step; collecting and delivering are this page's.
     private func step(_ order: MarketOrder, held: Bool) -> MarketNextStep? {
         let covered = order.escrowTradeId != nil && (order.nextStep?.protected == true || held && order.status != "in-transit")
@@ -182,22 +187,39 @@ struct OrderDetailView: View {
         }
         buttons(order, other: false)
         if !store.demo && !(order.held ?? false) && (order.scansPickup || !order.currentHandoffs.isEmpty) { OrderHandoffActions(order: order).id(order.id) }
-        if leg(order) != nil && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
+        if sharesInStep(order) { OrderLocationSharing(order: order, active: !sheetOpen) }
     }
+    /// The map leads the page once someone is moving, also while the next position is awaited.
+    /// The map comes first while someone is on the way, and for a trip someone is asked to take.
+    private func mapFirst(_ order: MarketOrder) -> Bool { order.live != nil && (order.live?.map.location != nil || ["requested", "in-transit"].contains(order.status)) }
+    @ViewBuilder private func live(_ order: MarketOrder) -> some View {
+        if let live = order.live {
+            VStack(alignment: .leading, spacing: 12) {
+                if let title = live.title {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.system(size: 26, weight: .semibold)).accessibilityIdentifier("orderLiveArrival")
+                        let planned = order.shipment.eta.flatMap { $0 > Int64(Date().timeIntervalSince1970) ? "Planned for " + Date(timeIntervalSince1970: Double($0)).formatted(date: .omitted, time: .shortened) : nil }
+                        Text([live.detail.map { $0 + " · Estimated from the distance" }, planned].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                    }
+                }
+                ShipmentMapView(route: live.map).frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 20))
+            }
+        }
+    }
+    /// The time the seller or carrier set. A live position says more.
     @ViewBuilder private func arrival(_ order: MarketOrder) -> some View {
-        TimelineView(.periodic(from: .now, by: 15)) { context in
-            if let estimate = marketArrivalEstimate(eta: order.shipment.eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)), let eta = order.shipment.eta {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Estimated arrival").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
-                    Text(estimate).font(.system(size: 28, weight: .semibold))
-                    Text(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened)).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+        if order.live?.title == nil {
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                if let estimate = marketArrivalEstimate(eta: order.shipment.eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)), let eta = order.shipment.eta {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Estimated arrival").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
+                        Text(estimate).font(.system(size: 28, weight: .semibold))
+                        Text(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened)).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                    }
                 }
             }
         }
-        if order.shipment.hasMap {
-            ShipmentMapView(shipment: order.shipment).frame(height: 250).clipShape(RoundedRectangle(cornerRadius: 20))
-            if order.shipment.stops.count > 1 { Text("Stops joined directly; not driving directions.").font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
-        }
+        if !mapFirst(order) { live(order) }
     }
     private func place(_ title: String, _ address: String, _ coordinates: [Double]?, directions: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -228,7 +250,7 @@ struct OrderDetailView: View {
         if seller && open && !booked && leg(order) == nil && address == nil && !(order.actions ?? []).contains(where: { $0.id == "pickup-address" }) {
             Button(order.shipment.stops.isEmpty && order.shipment.trackingUrl == nil ? "Add delivery details or tracking" : "Edit route") { editingRoute = true }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("editOrderDelivery")
         }
-        if leg(order) == nil && address == nil && !order.isPickup && open && !order.shipment.stops.isEmpty && order.handlesDelivery(owner) && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
+        if order.shareTo != nil && !sharesInStep(order) && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
     }
     private func orderPayment(_ payment: MarketOrderPayment, order: MarketOrder) -> some View {
         let amount = UInt64(payment.amount) ?? 0, rate = store.snapshot.satsDisplayPrice

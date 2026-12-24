@@ -1,0 +1,37 @@
+import Foundation
+
+@main struct WalletWordsChecks {
+    static func main() {
+        func entry(_ kind: String, _ status: String = "complete") -> WalletWords.Entry { WalletWords.entry(kind: kind, status: status) }
+        precondition(entry("top_up") == .init(title: "Added", direction: 1))
+        precondition(entry("top_up", "pending").direction == 0 && entry("top_up", "pending").note != nil)
+        precondition(entry("top_up", "expired").title == "Not added")
+        precondition(entry("token_send") == .init(title: "Sent", direction: -1))
+        precondition(entry("token_send", "pending").note == "Payment code not used yet")
+        precondition(entry("token_send", "reclaimed") == .init(title: "Taken back"))
+        precondition(entry("token_receive") == .init(title: "Received", direction: 1))
+        precondition(entry("lightning_payment") == .init(title: "Sent", direction: -1))
+        precondition(entry("escrow_funded") == .init(title: "Locked for an order", direction: -1))
+        precondition(entry("escrow_received") == .init(title: "Order money received", direction: 1))
+        precondition(entry("something_new") == .init(title: "Payment"))
+        precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
+        precondition(entry("token_receive", "something_new") == .init(title: "Payment"))
+
+        let coinos = WalletWords.Money(mint: "https://mint.coinos.io", sats: 200, test: false)
+        let other = WalletWords.Money(mint: "https://other.example", sats: 900, test: false)
+        let test = WalletWords.Money(mint: "https://testnut.cashu.space", sats: 5000, test: true)
+        precondition(WalletWords.totals([coinos, test, other]) == (1100, 5000))
+        precondition(WalletWords.totals([test]) == (0, 5000) && WalletWords.totals([]) == (0, 0))
+        precondition(WalletWords.totals([coinos, .init(mint: "x", sats: .max, test: false)]).real == .max)
+        precondition(WalletWords.sources([test, coinos, other], test: false) == [other, coinos])
+        precondition(WalletWords.sources([test, coinos, other], test: true) == [other, coinos, test])
+        precondition(WalletWords.payer([other, coinos], chosen: coinos.mint) == coinos.mint)
+        precondition(WalletWords.payer([other], chosen: coinos.mint) == other.mint)
+        precondition(WalletWords.payer([], chosen: coinos.mint) == coinos.mint)
+
+        precondition(WalletWords.plain("12 sats reclaimed into this wallet.") == "You took back 12 sats.")
+        precondition(WalletWords.plain(WalletWords.received) == "Money received.")
+        precondition(WalletWords.plain("Something else.") == "Something else.")
+        print("Wallet wording checks passed.")
+    }
+}

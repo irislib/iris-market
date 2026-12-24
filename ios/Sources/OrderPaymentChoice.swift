@@ -25,6 +25,7 @@ struct OrderPaymentChoiceView: View {
     @ObservedObject var choice: OrderPaymentChoice
     let listing: MarketListing
     let quantity: Int
+    @State private var about = false
     /// The total in sats, when the price or today's rate gives one.
     private var sats: UInt64? { store.sats(listing, quantity: quantity) }
     private var suggested: EscrowDefault? {
@@ -39,6 +40,10 @@ struct OrderPaymentChoiceView: View {
             if choice.protected, let suggested {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(choice.otherProvider ? "You choose the provider next." : suggested.notice).font(.caption).foregroundStyle(MarketTheme.muted)
+                    if !choice.otherProvider {
+                        Button("About \(suggested.name)") { about = true }.font(.system(size: 13, weight: .semibold))
+                            .marketPage(isPresented: $about) { AuthorProfileView(author: suggested.profile).marketSheetScope() }
+                    }
                     Button(choice.otherProvider ? "Use \(suggested.name)" : "Use another escrow provider") { choice.otherProvider.toggle() }.font(.system(size: 13, weight: .semibold))
                     if !choice.otherProvider, let sats, !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(listing.currency.uppercased()) {
                         Text("You will lock \(sats.formatted()) sats at today’s rate.").font(.caption).foregroundStyle(MarketTheme.muted)

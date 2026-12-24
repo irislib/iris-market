@@ -1,0 +1,63 @@
+import SwiftUI
+
+/// Whether this person has saved their profile's key, remembered on this device only.
+enum ProfileBackupReminder {
+    private static func key(_ owner: String) -> String { "market.profileBackup." + owner }
+    /// Asks again a week after "Later", and never once it is saved.
+    static func due(_ owner: String, now: Double = Date().timeIntervalSince1970) -> Bool { now >= UserDefaults.standard.double(forKey: key(owner)) }
+    static func later(_ owner: String) { UserDefaults.standard.set(Date().timeIntervalSince1970 + 7 * 86_400, forKey: key(owner)) }
+    static func saved(_ owner: String) { UserDefaults.standard.set(Double.greatestFiniteMagnitude, forKey: key(owner)) }
+}
+
+/// Saves the only way back into a profile that no company can reset.
+struct ProfileBackupView: View {
+    @EnvironmentObject private var store: MarketStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+    @State private var error: String?
+    var body: some View {
+        MarketNavigationContainer {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(MarketTheme.green)
+                    Text("This key is the only way back into your profile on another device. Nobody can reset it for you.").font(.system(size: 17)).fixedSize(horizontal: false, vertical: true)
+                    Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    Button(copied ? "Copied. Copy again" : "Copy backup key") { copy() }.buttonStyle(PrimaryButton(dark: !copied, fullWidth: true)).accessibilityIdentifier("copyProfileBackup")
+                    if copied {
+                        Text("Paste it somewhere safe now. It leaves the clipboard in two minutes.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        Button("I saved it") { ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss() }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("profileBackupSaved")
+                    }
+                    if let error { Text(error).foregroundStyle(.red) }
+                    Text("Money in your wallet has its own backup. Find it in Wallet.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+            }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink)
+                .navigationTitle("Back up your profile").marketInlineTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { dismiss() } } }
+        }
+    }
+    private func copy() {
+        do {
+            guard let key = try store.profileBackupKey() else { error = "This profile’s key is kept by your signer or another device."; return }
+            MarketPlatform.copyPaymentToClipboard(key); copied = true; error = nil
+        } catch { self.error = marketErrorMessage(error) }
+    }
+}
+
+/// Shown with the orders of someone who has not saved their key yet.
+struct ProfileBackupReminderCard: View {
+    @EnvironmentObject private var store: MarketStore
+    /// The person backed up, or put it off.
+    let answered: () -> Void
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Don’t lose your profile", systemImage: "key.fill").font(.system(size: 16, weight: .semibold))
+            Text("Your orders and reviews belong to it, and nobody can reset it for you.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
+                Button("Later") { ProfileBackupReminder.later(store.snapshot.publicKey); answered() }.buttonStyle(PrimaryButton(dark: false))
+            }
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+            .marketPage(isPresented: $open, onDismiss: answered) { ProfileBackupView().marketSheetScope() }
+    }
+}

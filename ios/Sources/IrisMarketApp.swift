@@ -26,11 +26,18 @@ struct IrisMarketApp: App {
                         #if os(macOS)
                         MarketUpdateModel.shared.checkIfDue(preview: store.demo)
                         #endif
-                    } else { store.stopPolling() }
+                    } else {
+                        #if os(macOS)
+                        store.rest()
+                        #else
+                        if store.locationShare.order == nil { store.stopPolling() } else { store.rest() }
+                        #endif
+                    }
                 }
                 #if os(macOS)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.startPolling() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in store.stopPolling() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in store.rest() }
+                .onChange(of: store.snapshot.waitingForMe) { NSApplication.shared.dockTile.badgeLabel = $0 > 0 ? String($0) : nil }
                 .task { MarketUpdateModel.shared.checkIfDue(preview: store.demo) }
                 #endif
         }

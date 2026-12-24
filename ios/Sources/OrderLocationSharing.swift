@@ -1,76 +1,112 @@
 import SwiftUI
 import CoreLocation
 
-/// No background mode: explicit foreground samples are discarded when the order view closes.
-@MainActor private final class OrderLocationSession: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published var sharing = false
-    @Published var error: String?
+/// Shares this phone's position with the people in one order, only after the person taps the button.
+/// Goes on while they use a map app, always with the system's location indicator. Ends on Stop, when the order is done, or after an hour.
+@MainActor final class LocationShare: NSObject, ObservableObject, CLLocationManagerDelegate {
+    /// The order whose people can follow this phone now.
+    @Published private(set) var order: String?
+    /// Why sharing for `failed` did not start or go on.
+    @Published private(set) var error: String?
+    private(set) var failed: String?
+    private weak var store: MarketStore?
     private var manager: CLLocationManager?
-    private var expiry: Timer?
-    private var wanted = false
-    private var lastSample = Date.distantPast
-    var publish: (([Double]) -> Void)?
-    var cleared: (() -> Void)?
-    func start() {
-        guard !sharing else { return }
-        error = nil; wanted = true
-        if manager == nil { manager = CLLocationManager(); manager?.delegate = self; manager?.desiredAccuracy = kCLLocationAccuracyHundredMeters; manager?.distanceFilter = 10 }
-        guard CLLocationManager.locationServicesEnabled(), let manager else { fail("Turn on location services to share your position."); return }
+    /// Waits for the system's permission question.
+    private var wanted: MarketOrder?
+    private var owner = "", stop = ""
+    private var ends = Date.distantPast, sentAt = Date.distantPast
+    private var latest: (point: [Double], at: Date)?
+    private var clock: Timer?
+
+    func start(_ target: MarketOrder, in store: MarketStore) {
+        guard order != target.id else { return }
+        end(); self.store = store; error = nil
+        if manager == nil {
+            manager = CLLocationManager(); manager?.delegate = self; manager?.desiredAccuracy = kCLLocationAccuracyNearestTenMeters; manager?.distanceFilter = 10
+            #if os(iOS)
+            manager?.allowsBackgroundLocationUpdates = true; manager?.showsBackgroundLocationIndicator = true
+            manager?.pausesLocationUpdatesAutomatically = false; manager?.activityType = .otherNavigation
+            #endif
+        }
+        guard CLLocationManager.locationServicesEnabled(), let manager else { fail(target.id, "Turn on location services to share your position."); return }
         switch manager.authorizationStatus {
-        case .notDetermined: manager.requestWhenInUseAuthorization()
-        case .authorizedAlways, .authorizedWhenInUse: begin()
-        default: fail("Allow location access in system settings to share your position.")
+        case .notDetermined: wanted = target; manager.requestWhenInUseAuthorization()
+        case .authorizedAlways, .authorizedWhenInUse: begin(target)
+        default: fail(target.id, "Allow location access in system settings to share your position.")
         }
     }
-    private func begin() {
-        guard wanted, !sharing else { return }; sharing = true; lastSample = .distantPast; manager?.startUpdatingLocation()
-        expiry?.invalidate(); expiry = Timer.scheduledTimer(withTimeInterval: 3600, repeats: false) { [weak self] _ in Task { @MainActor in self?.stop() } }
+    private func begin(_ target: MarketOrder) {
+        guard let store, let next = target.shareTo else { return }
+        wanted = nil; owner = store.snapshot.publicKey; stop = next; sentAt = .distantPast; latest = nil
+        ends = Date().addingTimeInterval(3600); order = target.id; manager?.startUpdatingLocation()
+        clock = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in Task { @MainActor in self?.follow() } }
     }
-    func stop(publishClear: Bool = true) {
-        let wasSharing = sharing; wanted = false; sharing = false; manager?.stopUpdatingLocation(); expiry?.invalidate(); expiry = nil
-        if wasSharing && publishClear { cleared?() }
+    func end(_ problem: String? = nil) {
+        let id = order
+        clock?.invalidate(); clock = nil; manager?.stopUpdatingLocation(); wanted = nil; latest = nil; order = nil
+        if let id { failed = id; error = problem; if current(id)?.terminal == false { store?.updateOrder(id, patch: ["location": NSNull()]) } }
     }
-    /// The next position is sent at once for the new stop.
-    func next() { lastSample = .distantPast }
-    func fail(_ text: String) { stop(); error = text }
+    private func fail(_ id: String, _ text: String) { end(); failed = id; error = text }
+    private func current(_ id: String) -> MarketOrder? { store?.snapshot.publicKey == owner ? store?.snapshot.orders.first { $0.id == id } : nil }
+    /// Goes on to the next stop, so the customer can follow the whole trip, and ends with the order.
+    private func follow() {
+        guard let order else { return }
+        guard Date() < ends, let next = current(order)?.shareTo else { end(); return }
+        if next != stop { stop = next; sentAt = .distantPast }
+        // Movement is all the phone reports. Someone waiting at a counter is still there, but not for ever when the signal is gone.
+        if let latest, Date().timeIntervalSince(latest.at) < 600, Date().timeIntervalSince(sentAt) >= 30 { send(latest.point) }
+    }
+    private func send(_ point: [Double]) {
+        guard let order else { return }
+        sentAt = Date()
+        store?.updateOrder(order, patch: ["location": ["coordinates": point, "stopId": stop]]) { [weak self] sent in
+            guard let self, !sent, self.order == order else { return }
+            self.end(self.current(order)?.shareTo == nil ? nil : "Location sharing stopped. Try again.")
+        }
+    }
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let authorization = manager.authorizationStatus
-        Task { @MainActor in guard self.wanted else { return }; switch authorization { case .authorizedAlways, .authorizedWhenInUse: self.begin(); case .denied, .restricted: self.fail("Location access was not granted."); default: break } }
+        Task { @MainActor in
+            switch authorization {
+            case .notDetermined: break
+            case .authorizedAlways, .authorizedWhenInUse: if let wanted = self.wanted { self.begin(wanted) }
+            default: if let id = self.wanted?.id ?? self.order { self.fail(id, "Allow location access in system settings to share your position.") }
+            }
+        }
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
         Task { @MainActor in
-            guard self.sharing, Date().timeIntervalSince(self.lastSample) >= 15, location.timestamp.timeIntervalSinceNow <= 0, location.timestamp.timeIntervalSinceNow > -120, location.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(location.coordinate) else { return }
-            self.lastSample = Date(); self.publish?([location.coordinate.longitude, location.coordinate.latitude])
+            guard self.order != nil, location.timestamp.timeIntervalSinceNow <= 0, location.timestamp.timeIntervalSinceNow > -120, location.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(location.coordinate) else { return }
+            let point = [location.coordinate.longitude, location.coordinate.latitude]
+            self.latest = (point, Date())
+            if Date().timeIntervalSince(self.sentAt) >= 15 { self.send(point) }
         }
     }
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { Task { @MainActor in self.fail("Could not get your position. Try sharing again.") } }
+    /// A tunnel or a lift is no reason to stop.
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in if let id = self.order, self.latest == nil { self.fail(id, "Could not get your position. Try sharing again.") } }
+    }
 }
 
 struct OrderLocationSharing: View {
     @EnvironmentObject private var store: MarketStore
-    @Environment(\.scenePhase) private var phase
-    @StateObject private var session = OrderLocationSession()
-    @State private var stopID = ""
     let order: MarketOrder
     var active = true
-    private var eligible: [MarketShipmentStop] { order.shipment.stops.filter { $0.status != "completed" && (order.seller == store.snapshot.publicKey || $0.courierPubkey == store.snapshot.publicKey) } }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button { if session.sharing { session.stop() } else if phase == .active && active { configure(); session.start() } } label: { Label(session.sharing ? "Stop sharing location" : "Share live location", systemImage: session.sharing ? "location.slash.fill" : "location.fill") }.disabled(eligible.isEmpty || !active || store.demo)
-            Text(session.sharing ? "Shared privately while this order stays open. Stops after one hour." : "Your position is shared only after you choose to start.").font(.caption).foregroundStyle(MarketTheme.muted)
-            if let error = session.error { Text(error).font(.caption).foregroundStyle(.red) }
+    var body: some View { Control(share: store.locationShare, order: order, active: active) }
+
+    private struct Control: View {
+        @EnvironmentObject private var store: MarketStore
+        @ObservedObject var share: LocationShare
+        let order: MarketOrder
+        let active: Bool
+        private var sharing: Bool { share.order == order.id }
+        var body: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                Button { if sharing { share.end() } else { share.start(order, in: store) } } label: { Label(sharing ? "Stop sharing location" : "Share live location", systemImage: sharing ? "location.slash.fill" : "location.fill") }.disabled(order.shareTo == nil || !active || store.demo)
+                Text(sharing ? "Sharing until the order arrives, for up to one hour. You can use other apps meanwhile." : order.deliveryRequest?.collection != nil ? "Only the sender and the receiver can see it." : "Shared privately with the people in this order.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                if let error = share.error, share.failed == order.id { Text(error).font(.caption).foregroundStyle(.red) }
+            }
         }
-        .onAppear { stopID = eligible.first?.id ?? ""; configure() }
-        .onDisappear { session.stop(publishClear: !order.terminal) }
-        .onChange(of: phase) { value in if value != .active { session.stop() } }
-        .onChange(of: active) { value in if !value { session.stop() } }
-        .onChange(of: order) { value in if value.terminal || eligible.isEmpty { session.stop(publishClear: !value.terminal) }; if !eligible.contains(where: { $0.id == stopID }) { stopID = eligible.first?.id ?? "" }; configure() } // Goes on to the next stop, so the customer can follow the whole trip.
-        .onChange(of: stopID) { _ in session.next(); configure() }
-    }
-    private func configure() {
-        let id = order.id, stop = stopID, targetStore = store
-        session.publish = { [weak current = session] coordinates in targetStore.updateOrder(id, patch: ["location": ["coordinates": coordinates, "stopId": stop]]) { success in if !success { current?.fail("Location sharing stopped. Reopen the order to try again.") } } }
-        session.cleared = { targetStore.updateOrder(id, patch: ["location": NSNull()]) }
     }
 }

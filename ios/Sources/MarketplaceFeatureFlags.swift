@@ -3,6 +3,8 @@ import SwiftUI
 struct MarketplaceFeatureFlags: View {
     @EnvironmentObject private var store: MarketStore
     @State private var offeringEscrow = false
+    @State private var published: MarketListing?
+    @State private var selected: MarketListing?
     private func toggle(_ key: WritableKeyPath<MarketSettings, Bool>) -> Binding<Bool> {
         Binding(get: { store.snapshot.settings[keyPath: key] }, set: { enabled in
             var settings = store.snapshot.settings
@@ -20,6 +22,7 @@ struct MarketplaceFeatureFlags: View {
                 Button("Offer escrow services") { offeringEscrow = true }.font(.system(size: 14, weight: .semibold)).accessibilityIdentifier("offerEscrowServices")
             }
         }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
-            .marketPage(isPresented: $offeringEscrow) { NewListingView(providerService: true).marketListingEditorSheetScope() }
+            .marketPage(isPresented: $offeringEscrow, onDismiss: { selected = published; published = nil }) { NewListingView(providerService: true, onPublished: { published = $0 }).marketListingEditorSheetScope() }
+            .marketPage(item: $selected) { ListingDetailView(listing: $0).marketSheetScope() }
     }
 }

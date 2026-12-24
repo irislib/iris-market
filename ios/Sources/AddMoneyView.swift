@@ -6,7 +6,7 @@ struct MoneyNeeded: Identifiable, Equatable {
     var id: String { mint + "\n" + String(sats) }
 }
 
-/// Adds what one payment needs, notices when it arrives and goes back to that payment.
+/// Adds what one payment needs, notices when it arrives and goes back to that payment. Zero sats: any amount, for the wallet itself.
 struct AddMoneyView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
@@ -34,11 +34,11 @@ struct AddMoneyView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     if arrived {
                         Label("Money added", systemImage: "checkmark.circle.fill").font(.title2.weight(.semibold)).foregroundStyle(MarketTheme.green)
-                        Text("Your payment is next.").foregroundStyle(MarketTheme.muted)
+                        if needed.sats > 0 { Text("Your payment is next.").foregroundStyle(MarketTheme.muted) }
                     } else if let invoice = wallet.invoice { pay(invoice) }
                     else { choose }
                     if let error = wallet.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-                    if wallet.opened && !arrived {
+                    if wallet.opened && !arrived && needed.sats > 0 {
                         Button("Other ways to add money") { wallet.clear(); fullWallet = true }.font(.system(size: 14, weight: .semibold)).disabled(wallet.busy)
                     }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
@@ -53,7 +53,7 @@ struct AddMoneyView: View {
             guard opened else { return }
             let have = balance?.amount ?? 0
             // Money may have come in another way while the whole wallet was open.
-            if let start, have >= start + needed.sats { dismiss() } else if start == nil { start = have; amount = String(needed.sats) }
+            if let start, have >= start + needed.sats { dismiss() } else if start == nil { start = have; amount = needed.sats > 0 ? String(needed.sats) : "" }
         }
         .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
         .onChange(of: arrived) { value in if value { Task { try? await Task.sleep(nanoseconds: 1_200_000_000); dismiss() } } }
@@ -71,8 +71,8 @@ struct AddMoneyView: View {
     }
     @ViewBuilder private var choose: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(value.map(money) ?? " ").font(.system(size: 34, weight: .semibold))
-            Text("What your payment and its fee still need.").foregroundStyle(MarketTheme.muted)
+            Text(value.map(money) ?? (needed.sats > 0 ? " " : "How much?")).font(.system(size: 34, weight: .semibold))
+            Text(needed.sats > 0 ? "What your payment and its fee still need." : "Choose how much to add to your wallet.").foregroundStyle(MarketTheme.muted)
         }
         VStack(alignment: .leading, spacing: 8) {
             Text(isTest ? "Amount in test sats" : "Amount in sats").font(.subheadline).foregroundStyle(MarketTheme.muted)

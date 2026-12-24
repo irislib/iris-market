@@ -33,6 +33,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -49,7 +53,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Use your location once to choose a service area when you tap the location button.</string>
+	<string>Choose places near you, or let the people in an order follow your delivery, when you tap a location button.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to an AI provider or message server on your local network when you choose one.</string>
 	<key>NSAppTransportSecurity</key>

@@ -11,6 +11,9 @@ struct ProfileView: View {
     @State private var connectionSettings = false
     @State private var transport = false
     @State private var wallet = false
+    @State private var backup = false
+    /// This device holds the profile's own key.
+    @State private var canBackUp = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 25) {
@@ -19,6 +22,10 @@ struct ProfileView: View {
                     // A profile already exists here; this opens setup for a fresh one or switches to another key.
                     profileRow(store.snapshot.profileNameRequired == true ? "Set up profile" : "Use another profile", symbol: "person.crop.circle.badge.checkmark") { signIn = true }.disabled(store.demo)
                     Divider().padding(.leading, 61)
+                    if canBackUp {
+                        profileRow("Back up your profile", subtitle: "The only way back in if you lose this device", symbol: "key.fill") { backup = true }.accessibilityIdentifier("profileBackupRow")
+                        Divider().padding(.leading, 61)
+                    }
                     profileRow("Wallet", subtitle: "Pay, get paid and add money", symbol: "wallet.pass.fill") { wallet = true }.accessibilityIdentifier("walletSettingsRow")
                     Divider().padding(.leading, 61)
                     profileRow("Transport", subtitle: "Find work, manage jobs and offer your service", symbol: "car.fill") { transport = true }.accessibilityIdentifier("transportWorkspace")
@@ -78,12 +85,15 @@ struct ProfileView: View {
                 if store.demo { Label("Preview mode uses sample listings and stays offline.", systemImage: "eye").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
             }.padding(23)
         }.marketPage(isPresented: $wallet) { WalletView().marketSheetScope() }
+            .onAppear { checkBackup() }.onChange(of: store.snapshot.publicKey) { _ in checkBackup() }
+            .marketPage(isPresented: $backup) { ProfileBackupView().marketSheetScope() }
             .marketPage(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
             .sheet(isPresented: $signIn) { if store.snapshot.profileNameRequired == true { ProfileNameEntryView().marketSheetFrame() } else { AccountSignInView().marketSheetScope().marketSheetFrame() } }
             .marketPage(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             .marketPage(isPresented: $publicProfile) { AuthorProfileView(author: store.snapshot.publicKey).marketSheetScope() }
             .marketPage(isPresented: $connectionSettings) { ConnectionSettingsView(settings: store.snapshot.settings).marketSheetScope() }
     }
+    private func checkBackup() { canBackUp = (try? store.profileBackupKey()) != nil }
     private func profileRow(_ title: String, subtitle: String? = nil, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 13) {

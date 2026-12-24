@@ -3,12 +3,12 @@ import WebKit
 
 /// Separate private-route renderer. It has no listing discovery or account/signing bridge.
 struct ShipmentMapView: View {
-    let shipment: MarketShipment
+    let route: MarketLiveMap
     @State private var unavailable = false
     @State private var retry = 0
     var body: some View {
         ZStack {
-            ShipmentMapContent(shipment: shipment, retry: retry, onFailure: { unavailable = true })
+            ShipmentMapContent(route: route, retry: retry, onFailure: { unavailable = true })
                 .opacity(unavailable ? 0 : 1).allowsHitTesting(!unavailable).accessibilityHidden(unavailable)
             if unavailable { MarketMapUnavailable { unavailable = false; retry += 1 } }
         }
@@ -16,7 +16,7 @@ struct ShipmentMapView: View {
 }
 
 private struct ShipmentMapContent: MarketMapRepresentable {
-    let shipment: MarketShipment
+    let route: MarketLiveMap
     let retry: Int
     let onFailure: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -46,12 +46,12 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         return web
     }
     private func update(_ coordinator: Coordinator) {
-        coordinator.shipment = shipment; coordinator.dark = scheme == .dark; coordinator.onFailure = onFailure
+        coordinator.route = route; coordinator.dark = scheme == .dark; coordinator.onFailure = onFailure
         coordinator.load(retry: retry); coordinator.send()
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var web: WKWebView?
-        var shipment: MarketShipment?
+        var route: MarketLiveMap?
         var dark = false
         var onFailure: (() -> Void)?
         private var lastRetry = -1
@@ -69,8 +69,8 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         }
         func send() {
             guard !closed, ready, let web, trusted(web.url) else { return }
-            let route = shipment?.mapProjection() ?? ["stops": []]
-            guard let data = try? JSONSerialization.data(withJSONObject: route, options: [.sortedKeys]), let json = String(data: data, encoding: .utf8) else { return }
+            let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+            guard let data = try? encoder.encode(route ?? MarketLiveMap(stops: [])), let json = String(data: data, encoding: .utf8) else { return }
             let script = "window.marketMap?.setShipment(\(json));window.marketMap?.setDark(\(dark ? "true" : "false"));"
             guard script != lastPayload else { return }
             lastPayload = script; web.evaluateJavaScript(script, completionHandler: nil)
@@ -97,7 +97,7 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
         func close(_ view: WKWebView) {
-            closed = true; ready = false; shipment = nil; lastPayload = ""; onFailure = nil
+            closed = true; ready = false; route = nil; lastPayload = ""; onFailure = nil
             view.stopLoading(); view.configuration.userContentController.removeScriptMessageHandler(forName: "marketMap")
             view.navigationDelegate = nil; view.loadHTMLString("", baseURL: nil); web = nil
         }

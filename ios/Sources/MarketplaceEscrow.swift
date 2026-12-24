@@ -207,8 +207,15 @@ struct EscrowOrderRequest: View {
 struct EscrowBackground: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.scenePhase) private var phase
+    private var awake: Bool {
+        #if os(macOS)
+        phase != .background
+        #else
+        phase == .active
+        #endif
+    }
     var body: some View {
-        if phase == .active && store.escrowPages == 0 && !store.unattendedTrades.isEmpty {
+        if awake && store.escrowPages == 0 && !store.unattendedTrades.isEmpty {
             EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: nil, tradeID: nil, checkout: nil, mode: .background, revision: store.escrowRevision)
                 .id(store.snapshot.publicKey).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -278,6 +285,7 @@ private struct EscrowWeb {
         weak var web: WKWebView?
         var revision: UInt64?
         let wallet = EscrowWalletSession()
+        private var restarted = Date.distantPast
         let index = Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"escrow")
         init(store: MarketStore, owner: String, listing: String?, trade: String?, checkout: EscrowCheckout?, mode: EscrowMode, events: EscrowEvents) {
             self.store = store; self.owner = owner; self.listing = listing; self.trade = trade
@@ -297,6 +305,8 @@ private struct EscrowWeb {
         func begin() -> WKWebView {
             let config=WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
+            // A payment must not stop halfway because another window covers this one.
+            if #available(iOS 17.0, macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
             config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"escrow")
             let view=EscrowPageView(frame:.zero,configuration:config)
             if mode == .inline {
@@ -315,6 +325,18 @@ private struct EscrowWeb {
             if let index { view.loadFileURL(index,allowingReadAccessTo:index.deletingLastPathComponent()) }
             return view
         }
+        /// The system may stop a page's process, for example when memory runs low. Without this the payment would stay blank.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // An order request may have gone out already, so it is not simply sent again.
+            if case .request = mode { events.finished("Could not send this order. Try again."); return }
+            let wait: TimeInterval = Date().timeIntervalSince(restarted) < 5 ? 5 : 0
+            restarted = Date()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard let self, let web = self.web, let index = self.index else { return }
+                web.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
+            }
+        }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
             decisionHandler(navigationAction.targetFrame?.isMainFrame==true && navigationAction.request.url?.standardizedFileURL==index?.standardizedFileURL ? .allow : .cancel)
         }
@@ -331,6 +353,17 @@ private struct EscrowWeb {
                     replyHandler(try self.encode(["result":result]),nil)
                 } catch { replyHandler(nil,marketErrorMessage(error)) }
             }
+        }
+        /// Scrolls the order page around this one until the given part is on the screen.
+        private func show(_ part: CGRect) {
+            guard let web else { return }
+            #if os(macOS)
+            web.scrollToVisible(part)
+            #else
+            var parent = web.superview
+            while let view = parent, !(view is UIScrollView) { parent = view.superview }
+            if let page = parent as? UIScrollView { page.scrollRectToVisible(web.convert(part, to: page), animated: !UIAccessibility.isReduceMotionEnabled) }
+            #endif
         }
         private func encode(_ value: Any) throws -> String { String(decoding:try JSONSerialization.data(withJSONObject:value),as:UTF8.self) }
         private func parse(_ raw: String) throws -> Any { try JSONSerialization.jsonObject(with:Data(raw.utf8)) }
@@ -351,6 +384,12 @@ private struct EscrowWeb {
                 return selection
             case "size":
                 if mode == .inline, let height = args["height"] as? Double, (1...20_000).contains(height) { events.height(height) }
+                return true
+            case "show":
+                guard mode == .inline, let top = args["top"] as? Double, let bottom = args["bottom"] as? Double, top >= 0, bottom > top, bottom < 20_000 else { return true }
+                // The page has just grown around it.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                show(CGRect(x: 0, y: top - 16, width: 1, height: bottom - top + 32))
                 return true
             case "requested":
                 guard case .request = mode else { throw CancellationError() }
@@ -440,7 +479,7 @@ private struct EscrowWeb {
                     contacts[chat.id] = ["id": chat.id, "name": names[chat.id] ?? chat.name, "contact": true]
                 }
                 let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
-                return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner,
+                return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":Locale.current.identifier(.bcp47),
                     "contacts":Array(contacts.values), "mints":mints] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }

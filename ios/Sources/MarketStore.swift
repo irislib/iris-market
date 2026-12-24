@@ -55,6 +55,8 @@ final class MarketStore: ObservableObject {
     private var messageFixture = NativeMessageFixture()
     #endif
     private var timer: Timer?
+    private var resting = false
+    private var aiAvailabilityChecked = Date.distantPast
     private var snapshotRefreshInFlight = false
     // Updated on MainActor to skip decoding and SwiftUI re-renders when 2s polls return identical JSON.
     private var lastSnapshotJSON: String?
@@ -163,6 +165,7 @@ final class MarketStore: ObservableObject {
         profileSheets.unregister(id); activeSheetCount = profileSheets.ids.count; activeSheetID = profileSheets.top
     }
     func refreshAIAvailability() {
+        aiAvailabilityChecked = Date()
         appleAIUnavailableReason = appleAvailability()
         offerLocalAIDefault()
     }
@@ -288,22 +291,45 @@ final class MarketStore: ObservableObject {
     func startPolling() {
         guard ready else { return }
         #if os(macOS)
-        guard NSApplication.shared.isActive else { return }
+        guard NSApplication.shared.isActive else { rest(); return }
         #endif
         refreshAIAvailability(); syncPush()
-        guard timer == nil else { return }
+        guard timer == nil || resting else { return }
+        resting = false
         refreshSnapshot()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshSnapshot() }
-        }
+        schedulePolling(every: 2)
     }
     func stopPolling() {
-        timer?.invalidate(); timer = nil
+        timer?.invalidate(); timer = nil; resting = false
+        stopForegroundWork()
+    }
+    /// Behind other windows, or while someone shares the way behind another app, orders and messages update slowly and without AI work.
+    func rest() {
+        guard ready, !resting else { return }
+        resting = true
+        stopForegroundWork()
+        schedulePolling(every: 10)
+    }
+    private func schedulePolling(every seconds: TimeInterval) {
+        timer?.invalidate()
+        let next = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshSnapshot() }
+        }
+        next.tolerance = seconds / 5
+        timer = next
+    }
+    private func stopForegroundWork() {
         if localAITask != nil || snapshot.localCuration != nil || remoteReviewRequest != nil {
             cancelLocalAI()
             if homeFilterActive { homeStartedContext = nil }
         }
         activePushPeerID = nil; activePushThreadID = nil
+    }
+    private func continueForegroundWork() {
+        guard !resting else { return }
+        // The system's model can become ready without anything else changing.
+        if Date().timeIntervalSince(aiAvailabilityChecked) > 30 { refreshAIAvailability() }
+        continueLocalSearch()
     }
     func refreshInbox() { refreshSnapshot(onOpen: true) }
     private func refreshSnapshot(onOpen: Bool = false) {
@@ -319,9 +345,7 @@ final class MarketStore: ObservableObject {
                     Task { @MainActor in
                         self?.snapshotRefreshInFlight = false
                         if let self, self.accountGeneration == generation, self.timer != nil {
-                            // OS model readiness can change without a Rust snapshot change.
-                            self.refreshAIAvailability()
-                            self.continueLocalSearch()
+                            self.continueForegroundWork()
                         }
                     }
                     return
@@ -332,7 +356,7 @@ final class MarketStore: ObservableObject {
                     if let self, self.accountGeneration == generation, (onOpen || self.timer != nil) {
                         self.lastSnapshotJSON = raw
                         if self.refreshProblem != nil { self.refreshProblem = nil }
-                        self.acceptSnapshot(next); self.refreshAIAvailability(); self.continueLocalSearch()
+                        self.acceptSnapshot(next); self.continueForegroundWork()
                     }
                 }
             } catch { Task { @MainActor in
@@ -391,7 +415,7 @@ final class MarketStore: ObservableObject {
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -458,7 +482,7 @@ final class MarketStore: ObservableObject {
             }
         } catch { if !backgroundReview { alert = marketErrorMessage(error) }; completion?(false) }
     }
-    func filter(query: String, side: String, aiSearch: Bool = false, showAllResults: Bool? = nil, networkOnly: Bool? = nil, completion: ((Bool) -> Void)? = nil) {
+    func filter(query: String, side: String, aiSearch: Bool = false, showAllResults: Bool? = nil, networkOnly: Bool? = nil, remembered: Bool = false, completion: ((Bool) -> Void)? = nil) {
         searchContinuation.stop()
         if localAIProgress != nil && (query != snapshot.query || side != snapshot.side || aiSearch != snapshot.aiSearch || showAllResults != nil || networkOnly != nil) {
             // set_filter invalidates the old Rust batch and discovery together.
@@ -468,7 +492,7 @@ final class MarketStore: ObservableObject {
         }
         searchPaused = false
         var request: [String: Any] = ["type": "set_filter", "query": query, "side": side, "ai_search": aiSearch]
-        if let networkOnly { request["network_only"] = networkOnly }
+        if let networkOnly { request["network_only"] = networkOnly; request["remember_network"] = remembered }
         if let showAllResults { request["show_all_results"] = showAllResults }
         command(request) { [weak self] success in
             if success, let self, self.curationActive { self.searchContinuation.start(self.searchContext); self.homeStartedContext = self.searchContext }
@@ -568,6 +592,7 @@ final class MarketStore: ObservableObject {
             }
         } catch { alert = error.localizedDescription; completion(false) }
     }
+    let locationShare = LocationShare()
     func updateOrder(_ id: String, patch: [String: Any], completion: ((Bool) -> Void)? = nil) {
         command(["type": "update_order", "order_id": id, "patch": patch], completion: completion)
     }
@@ -1102,6 +1127,16 @@ private struct NativeAccountBundle: Codable {
 }
 
 extension MarketStore {
+    /// Whether to ask this person to save their key.
+    var asksForBackup: Bool { ProfileBackupReminder.due(snapshot.publicKey) && (try? profileBackupKey()) != nil }
+    /// This profile's own key for a backup the person asks for. Nil when a signer or another device keeps it.
+    func profileBackupKey() throws -> String? {
+        guard !demo, ready else { return nil }
+        let owner = snapshot.publicKey
+        if try SecureStore.read("active.account") == owner, let bundle = try NativeAccountBundle.load(owner) { return try bundle.ownerSecret.map { try secretKeyBackup(secret: $0) } }
+        guard let secret = try SecureStore.read("identity"), try publicKeyForSecret(secret: secret) == owner else { return nil }
+        return try secretKeyBackup(secret: secret)
+    }
     /// Called only after the user explicitly opens the independent money wallet.
     func walletCredentials(importedSeed: String? = nil) throws -> WalletCredentials.Material {
         guard !demo, ready else { throw WalletCredentials.Failure.invalidIdentity }

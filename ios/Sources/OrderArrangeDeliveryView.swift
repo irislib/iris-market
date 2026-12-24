@@ -35,7 +35,7 @@ struct OrderArrangeDeliveryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if merchant { PrivateDeliveryPlaceField(place: $pickup) }
-                    else if let pickup = order.shipment.stops.first { Text("Pickup").font(.headline); Text(pickup.address); if let point = pickup.coordinates { ShipmentMapView(shipment: MarketShipment(stops: [MarketShipmentStop(id: "pickup", label: pickup.label, address: pickup.address, coordinates: point, status: "pending")])).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 16)) } }
+                    else if let pickup = order.shipment.stops.first { Text("Pickup").font(.headline); Text(pickup.address); if let point = pickup.coordinates { ShipmentMapView(route: MarketLiveMap(stops: [.init(id: "pickup", label: pickup.label, status: "pending", coordinates: point)])).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 16)) } }
                     PrivateDeliveryPlaceField(place: $destination)
                     Text("Choose a delivery service").font(.title3.weight(.semibold))
                     let options = services

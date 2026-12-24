@@ -14,7 +14,9 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let archived: Bool
     let role: String?
     let sync: String
-    let locationFresh: Bool
+    let live: MarketLiveDelivery?
+    /// The stop to name when this person shares their own live location.
+    let shareTo: String?
     let displayPrice: MarketOrderDisplayPrice?
     /// The agreed total in sats at today's rate, to suggest when asking for payment.
     var askSats: UInt64?
@@ -90,6 +92,13 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
         default: return "Updating"
         }
     }
+    /// A courier's job in one line: how far, from where and to where.
+    var trip: String? {
+        guard deliveryRequest != nil, openStep != nil, let from = shipment.stops.first?.address ?? deliveryRequest?.pickup.address, let to = shipment.stops.last?.address ?? deliveryRequest?.destination.address, !from.isEmpty, !to.isEmpty else { return nil }
+        return [status == "requested" ? live?.title : nil, "\(from) → \(to)"].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// The person on the other side of this order.
+    func other(_ owner: String) -> String { seller == owner ? buyer : seller }
     func handlesDelivery(_ owner: String) -> Bool { (seller == owner && deliveryRequest != nil) || shipment.stops.contains { seller == owner || $0.courierPubkey == owner } }
 }
 
@@ -98,7 +107,7 @@ extension MarketOrder {
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {
@@ -184,6 +193,13 @@ struct MarketDeliveryPlace: Codable, Hashable {
     var address: String
     var coordinates: [Double]?
     init(label: String, address: String = "", coordinates: [Double]? = nil) { self.label = label; self.address = address; self.coordinates = coordinates }
+    /// A flat number or a door code describes the same place. “Street 12” is not “Street 1”.
+    static func address(_ typed: String, continues named: String) -> Bool {
+        let typed = typed.lowercased(), named = named.lowercased()
+        guard typed.hasPrefix(named) else { return false }
+        guard let last = named.last, let next = typed.dropFirst(named.count).first else { return true }
+        return !(last.isNumber && next.isNumber || last.isLetter && next.isLetter)
+    }
     /// The same place under the name other people see, or nothing when no address was given.
     func named(_ label: String) -> MarketDeliveryPlace? {
         address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : MarketDeliveryPlace(label: label, address: address, coordinates: coordinates)
@@ -233,29 +249,28 @@ struct MarketShipment: Codable, Hashable {
     var stops: [MarketShipmentStop]
     var trackingUrl: String?
     var eta: Int64?
-    var location: MarketShipmentLocation?
     var trackingLink: URL? {
         guard let trackingUrl, let url = URL(string: trackingUrl), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
         return url
     }
-    var hasMap: Bool { stops.contains { Self.validCoordinates($0.coordinates) } }
     static func validCoordinates(_ value: [Double]?) -> Bool {
         guard let value, value.count == 2 else { return false }
         return value.allSatisfy(\.isFinite) && abs(value[0]) <= 180 && abs(value[1]) <= 90
     }
-    /// The separate map bridge receives route display data only: no keys, order IDs, tokens, or tracking URLs.
-    func mapProjection(now: Int64 = Int64(Date().timeIntervalSince1970)) -> [String: Any] {
-        let points: [[String: Any]] = stops.prefix(12).map { stop in
-            var value: [String: Any] = ["id": stop.id, "label": stop.label, "address": stop.address, "status": stop.status]
-            if Self.validCoordinates(stop.coordinates) { value["coordinates"] = stop.coordinates }
-            return value
-        }
-        var value: [String: Any] = ["stops": points]
-        if let location, Self.validCoordinates(location.coordinates), location.at <= now, location.at > now - 120 {
-            value["location"] = ["coordinates": location.coordinates, "at": location.at]
-        }
-        return value
-    }
+}
+
+/// A delivery under way, worded by the core.
+struct MarketLiveDelivery: Decodable, Hashable {
+    let map: MarketLiveMap
+    let title: String?
+    let detail: String?
+}
+/// Everything the separate map page may know: no address, person, order or tracking link.
+struct MarketLiveMap: Codable, Hashable {
+    struct Stop: Codable, Hashable { let id: String; let label: String; let status: String; var coordinates: [Double]? }
+    struct Location: Codable, Hashable { let coordinates: [Double]; let at: Int64 }
+    let stops: [Stop]
+    var location: Location?
 }
 
 struct MarketShipmentStop: Codable, Hashable, Identifiable {
@@ -266,12 +281,6 @@ struct MarketShipmentStop: Codable, Hashable, Identifiable {
     var courierPubkey: String?
     var status: String
     var statusLabel: String { status == "completed" ? "Completed" : status == "arrived" ? "Arrived" : "Upcoming" }
-}
-struct MarketShipmentLocation: Codable, Hashable {
-    let coordinates: [Double]
-    let at: Int64
-    let courierPubkey: String?
-    let stopId: String?
 }
 
 struct CashuPayment: Decodable, Hashable {

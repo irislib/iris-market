@@ -8,10 +8,12 @@ import Foundation
         if try !value() { fatalError(message) }
     }
     static func main() throws {
-        let source = #"{"id":"order-1","buyer":"buyer","seller":"seller","items":[{"id":"listing","title":"Lamp","price":"12","currency":"EUR","quantity":2}],"note":"Private note","status":"accepted","createdAt":1000,"updatedAt":1100,"shipment":{"stops":[{"id":"stop-1","label":"Pickup","address":"Private address","coordinates":[24.9,60.2],"courierPubkey":"courier","status":"pending"}],"trackingUrl":"https://example.invalid/private","eta":1400,"location":{"coordinates":[24.8,60.1],"at":1180,"courierPubkey":"courier","stopId":"stop-1"}},"archived":false,"role":"seller","sync":"queued","locationFresh":true}"#
+        let source = #"{"id":"order-1","buyer":"buyer","seller":"seller","items":[{"id":"listing","title":"Lamp","price":"12","currency":"EUR","quantity":2}],"note":"Private note","status":"accepted","createdAt":1000,"updatedAt":1100,"shipment":{"stops":[{"id":"stop-1","label":"Pickup","address":"Private address","coordinates":[24.9,60.2],"courierPubkey":"courier","status":"pending"}],"trackingUrl":"https://example.invalid/private","eta":1400,"location":{"coordinates":[24.8,60.1],"at":1180,"courierPubkey":"courier","stopId":"stop-1"}},"archived":false,"role":"seller","sync":"queued","shareTo":"stop-1","live":{"title":"About 6 min away","detail":"1.2 km","map":{"stops":[{"id":"stop-1","label":"Pickup","status":"pending","coordinates":[24.9,60.2]}],"location":{"coordinates":[24.8,60.1],"at":1180}}}}"#
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         let order = try decoder.decode(MarketOrder.self, from: Data(source.utf8))
         check(order.createdAt == 1000 && order.shipment.trackingUrl != nil, "Camel-case order fields must decode through the main snapshot decoder")
+        check(MarketDeliveryPlace.address("Helsinginkatu 1 A 5", continues: "Helsinginkatu 1") && MarketDeliveryPlace.address("helsinginkatu 1", continues: "Helsinginkatu 1"), "A flat number keeps the map point")
+        check(!MarketDeliveryPlace.address("Helsinginkatu 12", continues: "Helsinginkatu 1") && !MarketDeliveryPlace.address("Mannerheimintie 1", continues: "Helsinginkatu 1"), "Another house needs another map point")
         check(order.items[0].formattedPrice == NativeMoney.amount(12, "EUR"), "Order price formatting")
         check(order.statusLabel == "Accepted" && !order.terminal, "Order status presentation")
         check(MarketOrderList.purchases.contains(order, owner: "buyer"), "Buyer purchases")
@@ -19,12 +21,9 @@ import Foundation
         check(MarketOrderList.deliveries.contains(order, owner: "courier"), "Courier deliveries")
         check(!MarketOrderList.archived.contains(order, owner: "seller"), "Active order stays out of archive")
         check(!MarketOrderList.deliveries.contains(order, owner: "unrelated"), "Unassigned identity has no courier item")
-        let map = order.shipment.mapProjection(now: 1200)
-        let mapJSON = String(decoding: try JSONSerialization.data(withJSONObject: map), as: UTF8.self)
-        check(map["location"] != nil, "Fresh location appears")
-        check(!mapJSON.contains("courierPubkey") && !mapJSON.contains("trackingUrl") && !mapJSON.contains("order-1") && !mapJSON.contains("Private note"), "Map receives no identities, order metadata or tracking URL")
-        check(order.shipment.mapProjection(now: 1300)["location"] == nil, "Location expires at exactly two minutes")
-        check(order.shipment.mapProjection(now: 1179)["location"] == nil, "Future location is hidden")
+        check(order.shareTo == "stop-1" && order.live?.title == "About 6 min away" && order.live?.map.location?.at == 1180, "The live delivery and the stop to share for come from the core")
+        let mapJSON = String(decoding: try JSONEncoder().encode(order.live?.map), as: UTF8.self)
+        check(mapJSON.contains("24.8") && !mapJSON.contains("ourier") && !mapJSON.contains("Private") && !mapJSON.contains("example.invalid") && !mapJSON.contains("order-1"), "Map receives no identities, addresses, order metadata or tracking URL")
         check(!MarketShipment.validCoordinates([181, 60]) && !MarketShipment.validCoordinates([24, .nan]) && !MarketShipment.validCoordinates([24]), "Coordinates are bounded and finite")
         var draft = MarketStopDraft(stop: order.shipment.stops[0])
         let patch = try marketRoutePatch(stops: [draft], tracking: "https://example.invalid/tracking", eta: Date(timeIntervalSince1970: 1500))

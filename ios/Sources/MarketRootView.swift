@@ -327,7 +327,7 @@ struct BrowseView: View {
         return searching || unfinishedSearch ? "No matches yet" : "0 matches"
     }
     private func setNetworkOnly(_ enabled: Bool) {
-        store.filter(query: store.snapshot.query, side: store.snapshot.side, aiSearch: store.snapshot.aiSearch, networkOnly: enabled)
+        store.filter(query: store.snapshot.query, side: store.snapshot.side, aiSearch: store.snapshot.aiSearch, networkOnly: enabled, remembered: true)
     }
     private var networkOnly: Bool { store.snapshot.networkOnly ?? true }
     /// Cards already shown keep their places when more load; new ones join at the end (as on the web).
@@ -349,6 +349,7 @@ struct BrowseView: View {
         let homeFallback = store.homeFilterActive && store.searchPaused
         let browsing = store.snapshot.query.isEmpty
         let requireMatch = curationActive && !showAllMatches && !homeFallback
+        let activeFilters = [wantsPhotos, requireMatch, !store.demo && networkOnly].filter { $0 }.count
         let photoChoice = photoChoice
         let visibleListings = store.snapshot.listings.filter { listing in
             (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, bitcoin: listing.isBitcoinOffer)
@@ -375,7 +376,7 @@ struct BrowseView: View {
                     filterChip("Selling", value: "offer", symbol: "tag.fill")
                     filterChip("Buying", value: "request", symbol: "hand.wave.fill")
                     Spacer()
-                    Button("Filters (\((wantsPhotos ? 1 : 0) + (requireMatch ? 1 : 0) + (!store.demo && networkOnly ? 1 : 0)))") { searchFocused = false; filtersPresented = true }
+                    Button(activeFilters == 0 ? "Filters" : "Filters (\(activeFilters))") { searchFocused = false; filtersPresented = true }
                         .font(.subheadline).accessibilityIdentifier("listingFilters")
                 }
                 if searching {
@@ -469,6 +470,13 @@ struct BrowseView: View {
                     }
                     .onAppear { shownKey = orderKey; shownOrder = ordered.map(\.id) }
                     .onChange(of: ordered.map(\.id)) { ids in shownKey = orderKey; shownOrder = ids }
+                }
+                if !showMap && !visibleListings.isEmpty && visibleListings.count < 8 && (!curationActive || homeFallback) && !searching && !store.demo && networkOnly {
+                    // A list this short says what it leaves out.
+                    VStack(spacing: 6) {
+                        Text("Only showing listings from people in your network.").font(.footnote).foregroundStyle(MarketTheme.muted)
+                        Button("Show everyone") { setNetworkOnly(false) }.font(.footnote.weight(.semibold)).accessibilityIdentifier("showEveryoneToo")
+                    }.frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
                 if !showMap && (store.snapshot.searchDiscovery?.hasMore == true || curationActive && store.snapshot.listings.contains { $0.externalOrder == nil && $0.relevance == nil }) {
                     Button { store.continueSearch() } label: {

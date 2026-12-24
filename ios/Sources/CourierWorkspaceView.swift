@@ -15,7 +15,9 @@ struct CourierWorkspaceView: View {
     @State private var liveID: String?
     @State private var inbox = false
     @State private var previousFilter: (query: String, side: String, ai: Bool, network: Bool?)?
-    init(section: String = "work") { _section = State(initialValue: section) }
+    /// Someone who came to offer a service and has none yet wants the form itself.
+    @State private var opensForm: Bool
+    init(section: String = "work") { _section = State(initialValue: section); _opensForm = State(initialValue: section == "service") }
     private var type: NativeTransportType { NativeTransportType(rawValue: typeValue) ?? .parcel }
     private var jobs: [MarketOrder] {
         store.snapshot.orders.filter { !$0.archived && $0.handlesDelivery(store.snapshot.publicKey) }
@@ -78,6 +80,12 @@ struct CourierWorkspaceView: View {
                 .onAppear {
                     if previousFilter == nil { previousFilter = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly) }
                     if section != "jobs" { store.filter(query: "", side: section == "service" ? "offer" : "request", networkOnly: false) }
+                }
+                .task(id: "\(store.snapshot.side) \(store.snapshot.query)") {
+                    // Known once their own offers are listed.
+                    guard opensForm, store.snapshot.side == "offer", store.snapshot.query.isEmpty else { return }
+                    opensForm = false
+                    if section == "service", listings.isEmpty, !store.demo { compose = true }
                 }
                 .onChange(of: section) { value in
                     if value != "jobs" { store.filter(query: "", side: value == "service" ? "offer" : "request", networkOnly: false) }

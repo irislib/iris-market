@@ -105,7 +105,13 @@
       const matches=node('div',null,'esc-results'), status=caption('');
       const submit=node('button',order?'Send order request':'Send invitation','esc-primary');submit.type='submit';
       const choose=key=>{draft.provider=key;draft.changing=!key;refresh();};
-      const pick=(p,badge)=>{const b=node('button',null,'esc-person');b.type='button';b.append(node('strong',p.name),caption((badge?badge+' · ':'')+p.id.slice(0,10)+'…'+p.id.slice(-6)));b.onclick=()=>choose(p.id);return b;};
+      // The key is noise until two people use the same name.
+      const called=p=>p.name.trim().toLowerCase();
+      const pick=(p,badges,shown)=>{
+        const b=node('button',null,'esc-person'), same=shown.some(other=>other.id!==p.id&&called(other)===called(p));b.type='button';b.title=p.id;b.append(node('strong',p.name));
+        const about=[...badges,same&&p.id.slice(0,10)+'…'+p.id.slice(-6)].filter(Boolean).join(' · ');if(about)b.append(caption(about));
+        b.onclick=()=>choose(p.id);return b;
+      };
       function refresh(){
         chooser.replaceChildren(node('h3','Escrow provider'));
         const key=draft.provider;submit.disabled=pending||!key||!mint.value;
@@ -118,8 +124,9 @@
         }
         matches.replaceChildren();
         const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile);
-        if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick({id:iris.profile,name:iris.name},'Suggested'));
-        for(const p of results.slice(0,8))matches.append(pick(p,p.advertised?'Offers escrow':p.mutual?'You both follow':p.contact?'Private contact':''));
+        const shown=[...(iris?[{id:iris.profile,name:iris.name}]:[]),...results];
+        if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick(shown[0],['Suggested'],shown));
+        for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&'Offers escrow',p.mutual?'You both follow':p.contact&&'Private contact'],shown));
         if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);

@@ -360,14 +360,16 @@ test('choosing another provider opens the list, with the seller named',async()=>
   const page=E.mount(host,async method=>{
     if(method==='context')return {owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true,defaultProvider:{profile:'9'.repeat(64),name:'Iris Escrow',notice:'Run by AI.'}};
     if(method==='listing')return listing;
-    if(method==='discoverProviders'){looked++;return [{id:provider,name:'Nina',advertised:true}];}
+    if(method==='discoverProviders'){looked++;return [{id:provider,name:'Nina',advertised:true},{id:'8'.repeat(64),name:'iris escrow ',advertised:true}];}
   },{listing_id:listing.id,order:{quantity:1,note:'',choose:true}});
   try{
     for(let i=0;i<10;i++)await settle();
     assert.equal(looked,1);assert.match(host.textContent,/release the money to Sam Seller/);
     const people=[...host.querySelectorAll('.esc-person')].map(b=>b.textContent);
-    assert.equal(people.length,2);assert.match(people[0],/^Iris Escrow/);assert.match(people[1],/^Nina.*Offers escrow/);
-    [...host.querySelectorAll('.esc-person')][1].click();
+    assert.equal(people.length,3);
+    // Only people who share a name show their key too.
+    assert.deepEqual(people.sort(),['Iris EscrowSuggested · 9999999999…999999','NinaOffers escrow','iris escrow Offers escrow · 8888888888…888888']);
+    [...host.querySelectorAll('.esc-person')].find(b=>/Nina/.test(b.textContent)).click();
     assert.match(host.querySelector('.esc-chosen').textContent,/Nina/);
   }finally{page.close();}
 });

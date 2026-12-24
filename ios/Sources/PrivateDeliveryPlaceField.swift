@@ -25,7 +25,10 @@ struct PrivateDeliveryPlaceField: View {
                 .accessibilityIdentifier("deliveryPlaceAddress." + place.label.lowercased())
             if place.coordinates != nil { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
             let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            PlaceSearchButton(value: place, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { place = $0; named = $0.address }
+            PlaceSearchButton(value: place, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
+                // The field keeps its own name; the map only fills in where it is.
+                place = MarketDeliveryPlace(label: place.label, address: found.address, coordinates: found.coordinates); named = found.address
+            }
             if missing { Text("Then everyone in the order can follow the delivery.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         }
     }

@@ -156,7 +156,10 @@ private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Local
             shape = RoundedCornerShape(14.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
         val found = value.coordinates != null; val missing = !found && value.address.isNotBlank()
         if (found) Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.CheckCircle, null, Modifier.size(16.dp), tint = Muted); Spacer(Modifier.width(6.dp)); Text("On the map", color = Muted, style = MaterialTheme.typography.bodySmall) }
-        PlaceSearchButton(value, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") { named = it.address; change(it) }
+        PlaceSearchButton(value, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") {
+            // The field keeps its own name; the map only fills in where it is.
+            named = it.address; change(it.copy(label = value.label))
+        }
         if (missing) Text("Then everyone in the order can follow the delivery.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }

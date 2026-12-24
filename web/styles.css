@@ -402,3 +402,5 @@ body:not(.download-site):not(.native-map-page) > .header:focus-within { transfor
 .delivery-courier-pulse{position:absolute;inset:0;border-radius:50%;background:#2f6fde;opacity:0;animation:delivery-pulse 2.4s ease-out infinite}.delivery-courier.is-quiet .delivery-courier-disc{background:#7b828b}.delivery-courier.is-quiet .delivery-courier-pulse{animation:none}@keyframes delivery-pulse{0%{transform:scale(.8);opacity:.45}80%,to{transform:scale(1.9);opacity:0}}
 .maplibregl-ctrl-group .delivery-recenter{display:grid;place-items:center;width:40px;height:40px;color:#1f2329}.maplibregl-ctrl-group .delivery-recenter[hidden]{display:none}.maplibregl-ctrl-group:has(>.delivery-recenter[hidden]){display:none}.delivery-recenter svg{width:20px;height:20px}
 @media(prefers-reduced-motion:reduce){.delivery-courier-pulse{animation:none}.delivery-courier-disc svg{transition:none}}
+/* The info button may be larger than its icon: show the icon once. */
+.maplibregl-ctrl .maplibregl-ctrl-attrib-button{background-repeat:no-repeat;background-position:center}

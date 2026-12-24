@@ -274,8 +274,9 @@ fn fresh_native_profile_orders_with_strict_js_peer() {
         let end = Instant::now() + Duration::from_secs(40);
         loop {
             let current = &snapshot()["orders"][0];
-            if current["pickupReceipt"]["state"] == "confirmed" {
-                assert_eq!(current["status"], "accepted");
+            // The shop's confirmation also moves the order on, in a message of its own.
+            if current["pickupReceipt"]["state"] == "confirmed" && current["status"] == "delivered"
+            {
                 break;
             }
             assert!(
@@ -290,9 +291,11 @@ fn fresh_native_profile_orders_with_strict_js_peer() {
         let reopened = Market::open(directory.path(), &secret, false).unwrap();
         let state: Value = serde_json::from_str(&reopened.snapshot().unwrap()).unwrap();
         assert_eq!(state["needs_chat_device_approval"], true);
-        assert_eq!(state["orders"][0]["status"], "accepted");
         if env::var_os("MARKET_SYNTHETIC_PICKUP_PASS").is_some() {
+            assert_eq!(state["orders"][0]["status"], "delivered");
             assert_eq!(state["orders"][0]["pickupReceipt"]["state"], "confirmed");
+        } else {
+            assert_eq!(state["orders"][0]["status"], "accepted");
         }
         reopened.shutdown();
     }

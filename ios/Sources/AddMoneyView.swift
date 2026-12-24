@@ -12,6 +12,7 @@ struct AddMoneyView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var wallet = NativeWalletModel()
     let needed: MoneyNeeded
+    @ObservedObject private var mints = PaymentMints.shared
     @State private var amount = ""
     @State private var before: UInt64?
     @State private var start: UInt64?
@@ -36,6 +37,7 @@ struct AddMoneyView: View {
                         Label("Money added", systemImage: "checkmark.circle.fill").font(.title2.weight(.semibold)).foregroundStyle(MarketTheme.green)
                         if needed.sats > 0 { Text("Your payment is next.").foregroundStyle(MarketTheme.muted) }
                     } else if let invoice = wallet.invoice { pay(invoice) }
+                    else if let refusal = mints.refusal(needed.mint) { Text(refusal).fixedSize(horizontal: false, vertical: true) }
                     else { choose }
                     if let error = wallet.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     if wallet.opened && !arrived && needed.sats > 0 {
@@ -48,6 +50,7 @@ struct AddMoneyView: View {
                 .marketPage(isPresented: $fullWallet, onDismiss: { open() }) { WalletView().marketSheetScope() }
         }
         .onAppear { open() }
+        .task(id: needed.mint) { await mints.check([needed.mint]) }
         .onDisappear { wallet.clear() }
         .onChange(of: wallet.opened) { opened in
             guard opened else { return }

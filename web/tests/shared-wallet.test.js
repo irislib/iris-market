@@ -309,12 +309,16 @@ test('shared wallet inspects and receives Cashu tokens including untrusted HTTPS
   assert.equal(receivedDone, 1);
 });
 
+// Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.
+const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const invoice = 'lnbc2130n1' + 'q'.repeat(180);
 /** A shared wallet that makes payment codes; `paid` decides whether the money has arrived. */
 function topUps() {
-  const made = [], checked = [], book = { paid: false };
+  const made = [], checked = [], known = new Set(), book = { paid: false };
   return { made, checked, book, clientOverrides: {
+    addMint: async (mintUrl) => { known.add(mintUrl); return {}; },
     createMintInvoice: async (mintUrl, amountBits, walletId) => {
+      if (!known.has(mintUrl)) throw new Error('Select a trusted mint before creating a Lightning invoice.');
       made.push({ mintUrl, amountBits, walletId });
       return { operationId: 'op-' + made.length, amountBits, feeBits: 0, mintUrl, state: 'pending', invoice, expiresAt: Math.floor(Date.now() / 1000) + 600 };
     },
@@ -350,6 +354,20 @@ test('anyone can add money from the wallet page, and an unknown mint waits for a
   assert.equal(wallet.made[0].amountBits, 500);
   await ui.open({ sats: 40, mint: 'https://mint.example', then: () => {} }); await settle();
   assert.equal(wallet.made.length, 1); assert.match(field('wallet-top-up').textContent, /mint\.example holds the balance/);
+});
+
+test('a mint that shut its doors gets no new money, and people read why', async () => {
+  const {mintStatus, readMint, closedMints, PAYMENT_MINTS, TEST_MINT} = await import('../src/wallet/mints.ts');
+  const sat = [{method: 'bolt11', unit: 'sat'}], url = 'https://mint.example';
+  assert.deepEqual(readMint(url, {nuts: {4: {methods: sat, disabled: false}, 5: {methods: sat}}}), {open: true, notice: ''});
+  assert.deepEqual(readMint(url, {motd: 'We close\n on 8 January.', nuts: {4: {methods: sat, disabled: true}, 5: {methods: sat}}}), {open: false, notice: 'mint.example takes no new money. Spend what you have there or move it out. It says: “We close on 8 January.”'});
+  assert.match(readMint(url, {nuts: {5: {disabled: true}}}).notice, /^mint\.example no longer pays out to other wallets\.$/);
+  assert.equal(readMint(url, {nuts: {4: {methods: [{method: 'bolt11', unit: 'usd'}]}}}).open, false);
+  let asked = 0; const answer = async () => { asked++; throw new Error('offline'); };
+  assert.deepEqual(await mintStatus('https://away.example', answer), {open: false, notice: ''}, 'nobody pays into a silence');
+  await mintStatus('https://away.example', answer); assert.equal(asked, 1);
+  assert.equal((await mintStatus(TEST_MINT, answer)).open, true); assert.equal(asked, 1);
+  closing.set('https://gone.example', 'Bye'); assert.deepEqual(await closedMints(['https://gone.example', ...PAYMENT_MINTS]), ['https://gone.example']);
 });
 
 test('an order without enough money offers to add exactly what is missing', async (t) => {

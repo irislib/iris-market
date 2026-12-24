@@ -1,5 +1,6 @@
 import { decode as decodeNip19, naddrEncode, npubEncode } from 'nostr-tools/nip19';
 import { verifyEvent } from 'nostr-tools/pure';
+import mints from '../../shared/mints.json' with {type: 'json'};
 
 export const MARKET_ORIGIN = 'https://market.iris.to';
 export const NOSTR_API_ORIGIN = 'https://api.iris.to';
@@ -602,8 +603,8 @@ const CSP_CONNECT_ORIGINS = [
   'https://relay.snort.social',
   'https://relay.primal.net',
   'https://nos.lol',
-  'https://mint.coinos.io',
-  'https://testnut.cashu.space',
+  ...mints.payment,
+  mints.test,
   'https://upload.iris.to',
   'https://api.coinbase.com',
   'https://cdn.iris.to',

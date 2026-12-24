@@ -465,10 +465,7 @@ private struct EscrowWeb {
                 events.contact(peer)
                 return true
             case "context":
-                var mints=["https://mint.coinos.io","https://testnut.cashu.space"]
-                #if DEBUG
-                if let local=ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_MINT"],local.hasPrefix("http://127.0.0.1:") {mints.insert(local,at:0)}
-                #endif
+                if trade == nil { await PaymentMints.shared.check() }
                 var names = store.snapshot.people.mapValues(\.name)
                 // Someone whose profile is not here yet keeps the name the rest of the app gives them.
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
@@ -481,7 +478,7 @@ private struct EscrowWeb {
                 }
                 let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
                 return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":Locale.current.identifier(.bcp47),
-                    "contacts":Array(contacts.values), "mints":mints] as [String:Any]
+                    "contacts":Array(contacts.values), "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }
                 let ok = await withCheckedContinuation { c in store.command(["type":"discover_escrow_providers"]) { c.resume(returning: $0) } }

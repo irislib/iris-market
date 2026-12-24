@@ -1,6 +1,6 @@
 import {element} from '../dom.ts'
 import {createVault, indexedDbVaultBackend} from '../messaging/vault.ts'
-import {DEFAULT_SUPPORTED_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintUnitLabel} from '../wallet/mints.ts'
+import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
 import {lightningPresentation} from '../wallet/lightning-presentation.ts'
 import {formatPaymentNote} from '../cashu-content.ts'
 import type {OrderView} from '../orders.ts'
@@ -116,6 +116,8 @@ export class WalletView {
   invoiceAmount = $state('')
   /** Adding the money one payment is missing, and what to go on with afterwards. */
   adding = $state.raw<AddMoney | undefined>()
+  /** Mints that take no new money now, with what people should know about each. */
+  closedMints = $state.raw<Record<string, string>>({})
   topUpShown = $state(false)
   topUpAmount = $state('')
   topUp = $state.raw<TopUp & {image: string; uri: string; expired?: boolean} | undefined>()
@@ -306,6 +308,7 @@ export class WalletView {
       } : undefined,
       mints: (state.mints || []).map(mint => ({url: mint.url, label: mintName(mint.url) + (isTestMint(mint.url) ? ' · Test money' : '') + (mint.supported === false ? ' · Unavailable' : '')})),
       selectedMint: state.selectedMint || '',
+      notices: (state.mints || []).filter(mint => Number(mint.balance) > 0 && this.closedMints[mint.url]).map(mint => this.closedMints[mint.url]),
       status: shared
         ? (this.busy ? 'Working…' : '')
         : (state.reviewRequired ? 'Refresh to check this restored wallet before spending.' : state.busy || this.busy ? 'Working…' : ''),
@@ -478,6 +481,7 @@ export class WalletView {
       return
     }
     await this.load(); this.render()
+    void this.learnMints()
     if (add) await this.addMoney(add)
   }
 
@@ -497,7 +501,21 @@ export class WalletView {
     if (this.useShared && this.supportedMints.includes(normalizeMintUrl(add.mint))) await this.createTopUp()
   }
 
-  get topUpMint(): string { return normalizeMintUrl(this.adding?.mint ?? this.developerMint ?? this.supportedMints[0]) }
+  get topUpMint(): string {
+    return normalizeMintUrl(this.adding?.mint ?? this.developerMint ?? PAYMENT_MINTS.find(mint => !(mint in this.closedMints)) ?? this.supportedMints[0])
+  }
+
+  /** Services that hold money close now and then, so the app asks before anyone pays into one. */
+  private async learnMints() {
+    const mints = this.developerMint ? [] : PAYMENT_MINTS
+    const states = await Promise.all(mints.map(mint => mintStatus(mint)))
+    this.closedMints = Object.fromEntries(mints.flatMap((mint, index) => states[index].open ? [] : [[mint, states[index].notice]]))
+    this.version++
+  }
+  private async insistOpen(mint: string) {
+    await this.learnMints()
+    if (mint in this.closedMints) throw new Error('You can’t add money here right now. ' + (this.closedMints[mint] || 'Try again later.'))
+  }
 
   showTopUp() { this.topUpShown = true; this.topUp = undefined; this.topUpAmount = ''; this.errorText = ''; this.statusNote = '' }
 
@@ -507,7 +525,11 @@ export class WalletView {
       const shared = this.sharedHelper, revision = this.walletRevision, adding = this.adding, sats = adding?.sats ?? Number(this.topUpAmount)
       if (!shared) return
       if (!Number.isSafeInteger(sats) || sats < 1) throw new Error('Enter how much to add, in whole sats.')
+      if (!adding) await this.learnMints()
       const mint = validateSharedMintUrl(this.topUpMint, this.developerMint), walletId = shared.getSelectedWalletId()
+      await this.insistOpen(mint)
+      // The wallet makes codes only for mints it knows, and a new wallet knows none. The page names the mint.
+      await shared.getClient().addMint(mint, walletId)
       const made = await shared.getClient().createMintInvoice(mint, sats, walletId)
       const topUp = {operationId: made.operationId, walletId, mint, sats, expiresAt: made.expiresAt ?? 0, request: made.invoice}
       // People often pay from another app, so the money is collected even if this page is gone by then.
@@ -760,7 +782,7 @@ export class WalletView {
   setSendMode(mode: string) { this.sendMode = mode; this.sendPreviewShown = false; this.sendQuote = null }
 
   createInvoice() {
-    return this.run(async () => { const invoice = await this.client.createInvoice(this.invoiceAmount); this.invoiceId = invoice.id; this.wallet = this.client.state(); this.render() })
+    return this.run(async () => { await this.insistOpen(this.wallet.selectedMint || ''); const invoice = await this.client.createInvoice(this.invoiceAmount); this.invoiceId = invoice.id; this.wallet = this.client.state(); this.render() })
   }
   checkInvoice() { return this.run(() => this.client.checkInvoice(this.invoiceId)) }
   openSavedInvoice(id: string) { this.invoiceId = id; this.invoiceFormHidden = false; this.receiveFormHidden = true; this.render() }

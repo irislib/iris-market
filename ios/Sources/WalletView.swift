@@ -48,7 +48,9 @@ private struct WalletPage: View {
     @State private var kept: NativeWalletSnapshot?
     @State private var adding: MoneyNeeded?
 
-    @State private var keeper = "https://mint.coinos.io"
+    @State private var chosenKeeper: String?
+    @ObservedObject private var mints = PaymentMints.shared
+    private var keeper: String { chosenKeeper ?? mints.preferred }
     @State private var payFrom: String?
     @State private var invoice = ""
     @State private var payConfirmation = false
@@ -90,7 +92,7 @@ private struct WalletPage: View {
     private var payer: String { WalletWords.payer(sources, chosen: payFrom ?? keeper) }
     private var ready: Bool { wallet.opened && !wallet.busy }
     private var amountValue: UInt64? { guard !amount.isEmpty, amount.allSatisfy(\.isNumber), let value = UInt64(amount), value > 0 else { return nil }; return value }
-    private var keepers: [String] { Array(Set(["https://mint.coinos.io", "https://testnut.cashu.space"] + snapshot.balances.map(\.mint))).sorted() }
+    private var keepers: [String] { Array(Set(mints.all + snapshot.balances.map(\.mint))).sorted() }
 
     var body: some View { prompts.marketSheetFrame() }
 
@@ -133,6 +135,7 @@ private struct WalletPage: View {
     }
     private var session: some View {
         page
+            .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
             .onAppear { if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; accepted = nil; if adding == nil { kept = nil }; wallet.clear() }
@@ -283,6 +286,10 @@ private struct WalletPage: View {
                 .background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletNotice")
         }
         balance
+        ForEach(mints.notices(money.filter { $0.sats > 0 }.map(\.mint)), id: \.self) { text in
+            Text(text).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletClosingNotice")
+        }
         if !details { problem }
         checkFirst
         VStack(alignment: .leading, spacing: 14) {
@@ -560,7 +567,7 @@ private struct WalletPage: View {
             }
             HStack {
                 Text("Keep new money at").font(.system(size: 15)); Spacer(minLength: 8)
-                Picker("Keep new money at", selection: $keeper) { ForEach(keepers, id: \.self) { value in Text(NativeWalletUnits.mintName(value) + (isTest(value) ? " · Test money" : "")).tag(value) } }.labelsHidden().pickerStyle(.menu)
+                Picker("Keep new money at", selection: Binding(get: { keeper }, set: { chosenKeeper = $0 })) { ForEach(keepers, id: \.self) { value in Text(NativeWalletUnits.mintName(value) + (isTest(value) ? " · Test money" : "")).tag(value) } }.labelsHidden().pickerStyle(.menu)
             }
         }
     }

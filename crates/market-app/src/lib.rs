@@ -317,6 +317,40 @@ impl MarketDeviceLink {
 }
 mod updater;
 
+/// A service that can hold people's money until they spend it.
+#[derive(uniffi::Record)]
+pub struct PaymentMint {
+    pub url: String,
+    /// New money can go in, and come out again later.
+    pub open: bool,
+    /// What people with money there should know; empty when all is well.
+    pub notice: String,
+}
+
+/// The mints offered for new payments, best first, without asking them anything.
+#[uniffi::export]
+pub fn payment_mints() -> Vec<String> {
+    iris_market_core::mints::offered()
+}
+
+/// Asks these mints whether they still take new money. Waits for the network: call off the main thread.
+#[uniffi::export]
+pub fn check_payment_mints(mints: Vec<String>) -> Result<Vec<PaymentMint>, MarketError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(error)?;
+    Ok(runtime
+        .block_on(iris_market_core::mints::check(mints))
+        .into_iter()
+        .map(|mint| PaymentMint {
+            url: mint.url,
+            open: mint.open,
+            notice: mint.notice,
+        })
+        .collect())
+}
+
 #[uniffi::export]
 pub fn escrow_profile_key(value: String) -> Result<String, MarketError> {
     PublicKey::parse(value.trim())

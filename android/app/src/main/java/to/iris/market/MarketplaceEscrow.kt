@@ -141,6 +141,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 true
             }
             "context" -> {
+                if (trade == null) PaymentMints.check()
                 val names = s.people.mapValues { it.value.displayName }.toMutableMap()
                 // Everyone in this trade has a name, also before their profile is known.
                 val seller = s.listings.firstOrNull { it.id == listing }?.author ?: listing?.substringBefore(':')
@@ -149,7 +150,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 s.conversations.forEach { candidates[it.id] = JSONObject().put("id", it.id).put("name", names[it.id] ?: it.name).put("contact", true) }
                 JSONObject().put("owner", owner).put("locale", Locale.getDefault().toLanguageTag()).put("enabled", true).put("canProvide", s.canSign).put("allowFunding", s.escrowUi || linked(trade)).put("names", JSONObject(names))
                     .put("defaultProvider", s.escrowDefault?.let { JSONObject().put("profile", it.profile).put("name", it.name).put("notice", it.notice) } ?: JSONObject.NULL)
-                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(walletMints()))
+                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(PaymentMints.all)).put("closed", JSONArray(PaymentMints.closed))
             }
             "discoverProviders" -> {
                 check(s.escrowUi && trade == null && listing != null && args.getString("listing_id") == listing)

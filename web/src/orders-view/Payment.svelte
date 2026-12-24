@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte'
-  import {DEFAULT_SUPPORTED_MINTS, configuredLocalTestMint, isTestMint} from '../wallet/mints.ts'
+  import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, isTestMint} from '../wallet/mints.ts'
   import {isSharedWalletEnabled, sharedWallet} from '../shared-wallet.ts'
   import type {OrdersState} from './state.svelte.ts'
   import {orderPrice} from './summary.ts'
@@ -13,12 +13,22 @@
   const developerMint = configuredLocalTestMint()
   const baseMints = developerMint ? [developerMint, ...DEFAULT_SUPPORTED_MINTS] : DEFAULT_SUPPORTED_MINTS
   let mints = $state<string[]>([...baseMints])
+  /** Services that take no new money now; a payment there could not arrive. */
+  let closed = $state<string[]>([])
   /** Test money is asked for only when the order is priced in it. */
-  const usual = (urls: string[]) => developerMint ?? urls.find(url => isTestMint(url) === (String(item?.currency).toUpperCase() === 'TESTSAT')) ?? urls[0]
+  const testPrice = String(item?.currency).toUpperCase() === 'TESTSAT'
+  const usual = (urls: string[]) => developerMint ?? urls.find(url => isTestMint(url) === testPrice && !closed.includes(url)) ?? urls.find(url => isTestMint(url) === testPrice) ?? urls[0]
 
   onMount(() => {
-    if (!allowed || !isSharedWalletEnabled()) return
+    if (!allowed) return
     let active = true
+    if (!developerMint) void closedMints(baseMints).then(urls => {
+      if (!active) return
+      const first = usual(mints)
+      closed = urls
+      if (mint === first) mint = usual(mints)
+    })
+    if (!isSharedWalletEnabled()) return () => { active = false }
     void sharedWallet.getClient().getSnapshot(sharedWallet.getSelectedWalletId())
       .then(snapshot => {
         if (!active) return
@@ -58,7 +68,8 @@
     <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input bind:this={amount} type="number" value={initial} required min="1" step="1"></label>
     {#if estimate}<p class="small muted">{estimate}</p>{/if}
     <p class="small muted">{payer} sees the amount and pays from their wallet. You collect the money on this order.</p>
-    <button type="submit" class="button primary" data-order-action disabled={s.busy}>Request payment</button>
+    {#if closed.includes(mint)}<p class="error" role="alert">{new URL(mint).hostname} takes no new money right now. Choose another service under More options, or agree on another way to pay.</p>{/if}
+    <button type="submit" class="button primary" data-order-action disabled={s.busy || closed.includes(mint)}>Request payment</button>
     <button type="button" class="button secondary" data-order-action disabled={s.busy} onclick={() => s.showDetail(order)}>Cancel</button>
     <details class="order-payment-options"><summary>More options</summary>
       <label class="order-field"><span>Wallet service</span><select bind:value={mint} aria-label="Wallet service">

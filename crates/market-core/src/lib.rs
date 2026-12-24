@@ -13,6 +13,7 @@ pub mod live_delivery;
 pub mod local_ai;
 mod merchant_notice;
 pub mod messaging;
+pub mod mints;
 pub mod mobile_push;
 pub mod model;
 pub mod network;

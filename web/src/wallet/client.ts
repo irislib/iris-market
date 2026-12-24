@@ -1,7 +1,7 @@
 import { createVault, indexedDbVaultBackend } from '../messaging/vault.ts';
 import { EscrowError, requireEscrow, escrowRoot, escrowSigner, policy, binding, tokenBinding, validTradeId, requireEscrowMint, refundOpen, checkFunding, template, transcript, signatures, sign, applySignatures, validateSwap } from './escrow.ts';
 import type { EscrowAction, WireSwap } from './escrow.ts';
-import {localTestMint} from './mints.ts';
+import {localTestMint, PAYMENT_MINTS, TEST_MINT} from './mints.ts';
 import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
@@ -20,7 +20,7 @@ interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
 interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
 
-export const DEFAULT_MINT = 'https://mint.coinos.io';
+export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
 const MAX_AMOUNT = 2_100_000_000_000_000n;
 const MAX_TOKEN = 256 * 1024;
 class WalletError extends Error {}

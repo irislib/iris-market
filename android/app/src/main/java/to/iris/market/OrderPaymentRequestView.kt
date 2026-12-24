@@ -19,9 +19,11 @@ import org.json.JSONObject
 
 /** Asks the buyer or customer for the agreed price. The amount is already filled in when its rate is known. */
 @Composable fun OrderPaymentRequestView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, close: () -> Unit) {
-    val mints = remember { walletMints() }
+    val mints = PaymentMints.all
+    LaunchedEffect(Unit) { PaymentMints.check() }
     var amount by remember(order.id) { mutableStateOf(order.askSats?.toString().orEmpty()) }
-    var mint by remember { mutableStateOf(mints.first()) }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    val mint = chosen ?: PaymentMints.preferred
     var error by remember { mutableStateOf<String?>(null) }
     val value = amount.toLongOrNull()?.takeIf { it in 1L..1_000_000_000_000L }
     val payer = state.people[order.buyer]?.displayName ?: if (order.deliveryRequest == null) "The buyer" else "The customer"
@@ -34,15 +36,16 @@ import org.json.JSONObject
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         if (value != null && rate != null && !isTestMint(mint)) ValueRow("At today’s rate", MarketMoney.display(value, rate.currency, false, rate))
         Text("$payer sees the amount and pays from their wallet. You collect the money on this order.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        if (PaymentMints.isClosed(mint)) Text("${mintLabel(mint)} takes no new money right now. Choose another service under More options, or agree on another way to pay.", color = MaterialTheme.colorScheme.error)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        MarketButton("Request payment", Modifier.testTag("sendPaymentRequest"), enabled = !busy && value != null) {
+        MarketButton("Request payment", Modifier.testTag("sendPaymentRequest"), enabled = !busy && value != null && !PaymentMints.isClosed(mint)) {
             error = null
             model.updateOrder(order.id, JSONObject().put("payment", JSONObject().put("mint", mint).put("amount", value.toString()).put("unit", "sat").put("status", "requested")), close) { error = it }
         }
         FoldedSection("More options") {
             Text("Wallet service", style = MaterialTheme.typography.titleSmall)
             mints.forEach { choice ->
-                Row(Modifier.fillMaxWidth().selectable(choice == mint, role = Role.RadioButton) { mint = choice }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().selectable(choice == mint, role = Role.RadioButton) { chosen = choice }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(choice == mint, onClick = null); Spacer(Modifier.width(10.dp)); Text(walletServiceName(choice))
                 }
             }

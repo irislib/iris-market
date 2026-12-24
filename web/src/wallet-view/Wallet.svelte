@@ -153,6 +153,7 @@
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
     <label class="sr-only" for="wallet-mint">Mint</label><select id="wallet-mint" aria-label="Wallet mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
+    {#each view.notices as notice}<p class="wallet-notice">{notice}</p>{/each}
     <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Add money</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
     <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Reclaim</button>{/if}</div>{/each}</div>
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>

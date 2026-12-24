@@ -6,17 +6,12 @@ struct OrderPaymentRequestView: View {
     @Environment(\.dismiss) private var dismiss
     let order: MarketOrder
     @State private var amount: String
-    @State private var mint: String
+    @State private var chosen: String?
     @State private var more = false
-    private let mints: [String]
+    @ObservedObject private var mints = PaymentMints.shared
+    private var mint: String { chosen ?? mints.preferred }
     init(order: MarketOrder) {
         self.order = order
-        var mints = ["https://mint.coinos.io", "https://testnut.cashu.space"]
-        #if DEBUG
-        if let local = ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_MINT"], local.hasPrefix("http://127.0.0.1:") { mints.insert(local, at: 0) }
-        #endif
-        self.mints = mints
-        _mint = State(initialValue: mints[0])
         _amount = State(initialValue: order.askSats.map(String.init) ?? "")
     }
     private var value: UInt64? { guard let value = UInt64(amount), value > 0, value <= 1_000_000_000_000 else { return nil }; return value }
@@ -39,21 +34,22 @@ struct OrderPaymentRequestView: View {
                 } footer: {
                     Text("\(payer) sees the amount and pays from their wallet. You collect the money on this order.")
                 }
+                if mints.isClosed(mint) { Text("\(NativeWalletUnits.mintName(mint)) takes no new money right now. Choose another service under More options, or agree on another way to pay.").font(.callout).foregroundStyle(.red) }
                 MarketInlineError()
-                Button("Request payment") { request() }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(value == nil || store.busy)
+                Button("Request payment") { request() }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(value == nil || store.busy || mints.isClosed(mint))
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).accessibilityIdentifier("sendPaymentRequest")
                 Section {
                     DisclosureGroup("More options", isExpanded: $more) {
-                        Picker("Wallet service", selection: $mint) { ForEach(mints, id: \.self) { Text(name($0)).tag($0) } }
+                        Picker("Wallet service", selection: Binding(get: { mint }, set: { chosen = $0 })) { ForEach(mints.all, id: \.self) { Text(name($0)).tag($0) } }
                         Text("This service holds the money until you spend it or move it out.").font(.caption).foregroundStyle(MarketTheme.muted)
                     }
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
-                .navigationTitle("Request payment").marketInlineTitle().toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
+                .navigationTitle("Request payment").marketInlineTitle().task { await mints.check() }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     private func name(_ mint: String) -> String {
-        mint == "https://mint.coinos.io" ? "Coinos" : NativeWalletUnits.isTest(mint) ? "Testnut · test money" : NativeWalletUnits.mintName(mint)
+        NativeWalletUnits.isTest(mint) ? "Testnut · test money" : NativeWalletUnits.mintName(mint)
     }
     private func request() {
         guard let value else { return }

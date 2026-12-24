@@ -20,7 +20,6 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_TOKEN_BYTES: usize = 2 * 1024 * 1024;
-pub const DEFAULT_MINT: &str = "https://mint.coinos.io";
 pub const TEST_MINT: &str = "https://testnut.cashu.space";
 fn test_mint(mint: &str) -> bool {
     mint.trim_end_matches('/') == TEST_MINT || mint.starts_with("http://127.0.0.1:")
@@ -811,7 +810,7 @@ mod tests {
             id: "entry".into(),
             kind: cashu_service::CashuWalletActivityKind::TokenSend,
             status: cashu_service::CashuWalletActivityStatus::Pending,
-            mint_url: DEFAULT_MINT.into(),
+            mint_url: "https://mint.example".into(),
             unit: "sat".into(),
             amount_sat: 1,
             fee_sat: None,
@@ -906,7 +905,7 @@ mod wallet_acceptance {
         assert_eq!(normalize_token(&format!("cashu://{encoded}")), encoded);
         assert!(mint_url("http://127.0.0.1:3338").is_err());
         assert!(test_mint(TEST_MINT));
-        assert!(!test_mint(DEFAULT_MINT));
+        assert!(crate::mints::offered().iter().all(|mint| !test_mint(mint)));
     }
     /// Start a fresh owned CDK FakeWallet fixture, then explicitly opt into this test.
     #[tokio::test]

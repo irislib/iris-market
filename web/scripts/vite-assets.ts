@@ -10,6 +10,7 @@ import { CPU_RUNTIME, RUNTIME } from '../src/feed-filter/runtime.ts';
 import { previewHandler, unregisterWorker } from './serve.mjs';
 import { buildPwa } from './pwa-build.mjs';
 import { DEFAULT_RELAYS } from '../src/market.ts';
+import mints from '../../shared/mints.json' with {type: 'json'};
 
 const root = resolve(import.meta.dirname, '..');
 const maxAssetBytes = 25 * 1024 * 1024;
@@ -99,7 +100,7 @@ function assetHeaders(downloads: boolean, routeScript?: string, dev = false) {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(self)',
-    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} https://mint.coinos.io https://testnut.cashu.space https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; frame-src 'self' https://login.iris.to https://wallet.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+    'Content-Security-Policy': `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'${routeHash}; worker-src 'self' blob:; media-src 'self' blob:; style-src 'self'${dev ? " 'unsafe-inline'" : ''}; img-src 'self' data: blob: https:; connect-src 'self' wss: ${relayOrigins.join(' ')} ${[...mints.payment, mints.test].join(' ')} https://upload.iris.to https://api.coinbase.com https://cdn.iris.to https://huggingface.co https://*.huggingface.co https://*.hf.co https://*.xethub.hf.co; frame-src 'self' https://login.iris.to https://wallet.iris.to; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
   };
 }
 

@@ -44,6 +44,7 @@
     if(d.fiat)insist(typeof d.fiat==='object' && typeof d.fiat.price==='string' && /^\d{1,12}(?:\.\d{1,2})?$/.test(d.fiat.price) && /^[A-Z]{3}$/.test(d.fiat.currency) && ['bank_transfer','cash'].includes(d.fiat.method),'The fiat quote is invalid.');
     return d;
   }
+  const NO_MINT = 'Protected payment isn’t available right now, because no service we use takes new money. Try again later.';
   const isTestCurrency = currency => ['TESTSAT','TESTSATS'].includes(String(currency).toUpperCase());
   function isTestMint(mint) {
     try {
@@ -53,6 +54,8 @@
           (url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port));
     } catch { return false; }
   }
+  /** Mints that can hold the money for this listing now. A host names those that take no new money in `closed`. Play money never pays for something real. */
+  const mintsFor = (context, l) => context.mints.filter(m => !context.closed?.includes(m) && (isTestCurrency(l.currency) ? isTestMint(m) : new URL(m).origin !== 'https://testnut.cashu.space'));
   function dealFromListing(l, taker, provider, mint, sats, {refund_at}={}) {
     insist(l && l.escrow && ['goods','bitcoin_fiat'].includes(l.escrow.trade), 'This listing does not offer escrow.');
     insist(l.status==='active' && (!l.expires_at || l.expires_at>Math.floor(Date.now()/1000)), 'This listing has closed or expired.');
@@ -322,8 +325,8 @@
   /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
   async function request(api,context,{id,listing_id,provider,order,onOrder}){
     const listing=await api('listing',{id:listing_id}), sats=orderSats(listing,order.quantity);
-    const mint=context.mints.find(m=>!isTestCurrency(listing.currency)||isTestMint(m));
-    insist(sats && mint,'This price can’t be protected yet. Agree on a price in sats with the seller.');
+    const [mint]=mintsFor(context,listing);
+    insist(sats,'This price can’t be protected yet. Agree on a price in sats with the seller.');insist(mint,NO_MINT);
     return propose(api,context.owner,{id,listing,provider,mint,sats,order,onOrder});
   }
   function list(records, owner) {
@@ -335,5 +338,5 @@
     }
     return [...items.values()].reverse();
   }
-  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
+  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
 })();

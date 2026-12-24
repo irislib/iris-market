@@ -5,3 +5,4 @@
 .wallet-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 40px 20px 0}.wallet-head h2{margin:0}.wallet-head-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.wallet-head-actions a{text-decoration:none}
 .wallet-embed-frame{display:block;width:100%;min-height:640px;border:1px solid var(--line);border-radius:16px;background:transparent}
 #wallet-shared-receive{border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:24px}
+.wallet-notice{padding:12px 14px;margin:0 0 18px;background:var(--soft);border-radius:12px;font-size:14px;overflow-wrap:anywhere}

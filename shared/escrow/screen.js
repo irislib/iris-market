@@ -94,7 +94,7 @@
       // Other currencies start from the app's converted estimate; the buyer can change it.
       else if(Number.isSafeInteger(l.sats_estimate)&&l.sats_estimate>0)sats.value=String(l.sats_estimate*(order?.quantity||1));
       if(!known && draft.amount)sats.value=draft.amount;
-      const mints=testMoney?context.mints.filter(E.isTestMint):context.mints;
+      const mints=E.mintsFor(context,l);
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
       if(draft.mint && [...mint.options].some(o=>o.value===draft.mint))mint.value=draft.mint;
       if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
@@ -141,7 +141,7 @@
       search.oninput=()=>{draft.query=search.value;const at=search.selectionStart;refresh();search.focus();search.setSelectionRange(at,at);};
       sats.oninput=()=>{draft.amount=sats.value;};mint.onchange=()=>{draft.mint=mint.value;};
       form.append(chooser);
-      if(!mints.length)form.append(caption('Your wallet can’t pay in this currency yet.'));
+      if(!mints.length)form.append(caption(testMoney?'Your wallet can’t pay in this currency yet.':E.NO_MINT));
       const more=fold('details','Payment details');more.append(field('Where the money is locked (mint)',mint));form.append(more);
       form.append(submit,caption(bitcoin?'No money moves until everyone has accepted.':'You pay only after '+other+' accepts.'));
       refresh();

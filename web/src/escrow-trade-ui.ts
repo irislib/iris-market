@@ -14,7 +14,7 @@ import type {MarketListing} from './market.ts';
 import type {OrderView,DeliveryPlace,DeliveryRequest,Fulfillment} from './orders.ts';
 import {createUserName,nameFor,warmProfiles} from './people.ts';
 import {buildReviewDraft} from './reviews.ts';
-import {configuredLocalTestMint,DEFAULT_SUPPORTED_MINTS,mintUnitLabel} from './wallet/mints.ts';
+import {closedMints,configuredLocalTestMint,DEFAULT_SUPPORTED_MINTS,mintUnitLabel} from './wallet/mints.ts';
 import {createSurface} from './surface.ts';
 
 type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean};
@@ -24,7 +24,10 @@ type OpenOptions={onOrder?:(order:OrderView)=>void;maker?:string;inline?:boolean
 type Call=(method:string,args:Record<string,any>)=>Promise<unknown>;
 const engine=(globalThis as unknown as {IrisEscrow:{mount:(host:HTMLElement,api:Call,selection:Selection,options?:{inline?:boolean})=>{refresh():void;reload?():void;close():void};list:(records:unknown[],owner:string)=>Array<{id:string;title:string;status:string;joined:boolean;deal:Record<string,string>}>}}).IrisEscrow;
 
-const protocol=engine as unknown as {uid():string;isTestCurrency(value:unknown):boolean;isTestMint(value:string):boolean;propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
+const protocol=engine as unknown as {uid():string;NO_MINT:string;mintsFor(context:{mints:string[];closed?:string[]},listing:{currency?:string}):string[];propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
+const knownMints=()=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter((mint):mint is string=>!!mint);
+/** On a developer's own mint there is nothing to ask. */
+const newlyClosed=()=>configuredLocalTestMint()?Promise.resolve([] as string[]):closedMints(knownMints());
 
 export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>any;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
   /** Trades on screen, and which trade each one is on. */
@@ -48,7 +51,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       switch(method){
         case 'context':{
           const names=Object.fromEntries([{seller:maker},...(s.tradeSteps??[]).map(row=>row.step.deal)].flatMap(d=>d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k??'')).map(k=>[k,nameFor(k)]):[]));warmProfiles(Object.keys(names));
-          return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter(Boolean)};}
+          return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:knownMints(),...(activeTrade?{}:{closed:await newlyClosed()})};}
         case 'discoverProviders':{
           if(!allowed() || activeTrade || args.listing_id!==selection.listing_id)throw Error('Open checkout and enable escrow to find providers.');
           const servers=relays();
@@ -249,11 +252,11 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const unit=['SAT','SATS','TESTSAT','TESTSATS'].includes(String(listing.currency).toUpperCase())?Number(listing.price):satsFor(listing.price,listing.currency);
     return Number.isSafeInteger(unit)&&unit>0?unit*quantity:null;
   };
-  const mintFor=(listing:any)=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter(Boolean).find(mint=>!protocol.isTestCurrency(listing.currency)||protocol.isTestMint(mint));
   /** Sends the order with the suggested provider in one step. The same `id` never creates a second order. */
   async function request(listing:any,order:Checkout,onOrder:(order:OrderView)=>void,id:string){
-    const provider=suggestedProvider(listing), sats=total(listing,order.quantity), mint=mintFor(listing);
-    if(!provider||!sats||!mint)throw Error('Choose an escrow provider for this order.');
+    const provider=suggestedProvider(listing), sats=total(listing,order.quantity);
+    if(!provider||!sats)throw Error('Choose an escrow provider for this order.');
+    const [mint]=protocol.mintsFor({mints:knownMints(),closed:await newlyClosed()},listing);if(!mint)throw Error(protocol.NO_MINT);
     let saved:OrderView|undefined;
     const {call,owner}=connect({listing_id:listing.id,trade_id:undefined,order:{...order,provider:provider.profile}},{maker:listing.author,linked:true,onOrder:value=>{saved=value;}});
     try{

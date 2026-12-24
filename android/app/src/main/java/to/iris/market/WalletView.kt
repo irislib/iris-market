@@ -70,12 +70,7 @@ internal fun displayWalletAmount(sats:String,mint:String,profile:MarketSnapshot,
     return MarketMoney.display(amount,currency,testOnly||isTestMint(mint),profile.satsDisplayPrice)
 }
 val LocalWalletOpener = staticCompositionLocalOf<(String?) -> Unit> { {} }
-private const val DEFAULT_WALLET_MINT = "https://mint.coinos.io"
-private const val TEST_WALLET_MINT = "https://testnut.cashu.space"
-/** Test money only exists in development builds, except the public test service. */
-internal fun walletMints():List<String> = listOfNotNull(
-    if(BuildConfig.DEBUG)System.getenv("MARKET_ESCROW_TEST_MINT")?.takeIf {it.startsWith("http://127.0.0.1:")} else null, DEFAULT_WALLET_MINT, TEST_WALLET_MINT)
-internal fun walletServiceName(mint:String)=if(mint==DEFAULT_WALLET_MINT)"Coinos" else if(isTestMint(mint))"Testnut · test money" else mintLabel(mint)
+internal fun walletServiceName(mint:String)=if(isTestMint(mint))"Testnut · test money" else mintLabel(mint)
 private const val TOKEN_REVIEW_ERROR = "This payment code could not be read. Check that you copied all of it."
 internal fun mintLabel(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull()?:"Mint"
 internal fun isTestMint(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull() in setOf("testnut.cashu.space","nofees.testnut.cashu.space")||BuildConfig.DEBUG&&mint==System.getenv("MARKET_ESCROW_TEST_MINT")
@@ -182,7 +177,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     val context = LocalContext.current
     var step by remember { mutableStateOf(if (initialToken.isBlank()) WalletStep.HOME else WalletStep.RECEIVE) }
     var incoming by remember { mutableStateOf(initialToken) }
-    var keeper by remember { mutableStateOf(DEFAULT_WALLET_MINT) }
+    var chosenKeeper by remember { mutableStateOf<String?>(null) }
+    val keeper = chosenKeeper ?: PaymentMints.preferred
     var payFrom by remember { mutableStateOf<String?>(null) }
     var invoice by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
@@ -226,6 +222,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     val money = WalletMoneyText(profile)
     val places = entries(snapshot, "balances").map { WalletWords.Money(it.optString("mint"), it.optLong("amount"), it.isTestMoney) }
     val activity = entries(snapshot, "activity")
+    val held = places.filter { it.sats > 0 }.map { it.mint }
+    LaunchedEffect(held) { PaymentMints.check(held) }
     val sources = WalletWords.sources(places, test = step == WalletStep.CODE)
     val payer = WalletWords.payer(sources, payFrom ?: walletKeeper(keeper))
     val ready = wallet.ready && !wallet.busy
@@ -269,6 +267,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             step == WalletStep.HOME -> {
                 if (wallet.message.isNotBlank()) WalletNotice(wallet.message)
                 WalletBalance(places, money, wallet.busy)
+                PaymentMints.notices(held).forEach { WalletCard { Text(it, Modifier.testTag("walletClosingNotice")) } }
                 if (!details) problem()
                 checkCard()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -288,7 +287,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     if (!wallet.untouched) SaveBackup(session, wallet, ready)
                     RestoreBackup(session, wallet, restoring) { restoring = !restoring }
                     problem()
-                    WalletPlaces(places, money, keeper) { keeper = it }
+                    WalletPlaces(places, money, keeper) { chosenKeeper = it }
                     if (!wallet.untouched) QuietButton("Refresh", icon = Icons.Filled.Refresh, enabled = ready) { refresh() }
                 }
             }
@@ -330,7 +329,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 } else {
                     PayFrom(sources, payer, money, !wallet.busy) { payFrom = it }
                     // A developer's own test service can pay its own invoices.
-                    val pays = !isTestMint(payer) || payer == walletMints().first()
+                    val pays = !isTestMint(payer) || payer == PaymentMints.all.first()
                     MarketButton("Review", Modifier.testTag("walletReviewInvoice"), enabled = ready && valid != null && pays && !checkFirst) { session.run { reviewLightning(payer, valid!!) } }
                     if (sources.isEmpty()) SmallText(if (WalletWords.totals(places).test > 0) "You only have test money, which can’t pay a real invoice." else "There is no money to send right now.")
                 }
@@ -375,7 +374,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
 }
 
 /** A service somebody typed in only counts once it is a secure address. */
-private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in walletMints() || it.startsWith("https://") && mintLabel(it) != "Mint" } ?: DEFAULT_WALLET_MINT
+private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in PaymentMints.all || it.startsWith("https://") && mintLabel(it) != "Mint" } ?: PaymentMints.preferred
 
 @Composable private fun SmallText(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = Muted, style = MaterialTheme.typography.bodyMedium)
 
@@ -599,7 +598,7 @@ private fun readBackup(context: Context, source: Uri): String = requireNotNull(c
             Column(horizontalAlignment = Alignment.End) { Text(value); if (value != exact) SmallText(exact) }
         }
     }
-    val options = remember(places) { (walletMints() + places.map { it.mint }).distinct() }
+    val options = remember(places) { (PaymentMints.all + places.map { it.mint }).distinct() }
     var typing by remember { mutableStateOf(keeper !in options) }
     Column {
         Text("Keep new money at", style = MaterialTheme.typography.titleSmall)

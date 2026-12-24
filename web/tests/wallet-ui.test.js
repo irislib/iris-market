@@ -6,6 +6,8 @@ import {window,settle} from './support/dom.mjs';
 globalThis.Event=window.Event;
 const {setupWallet}=await import('../src/wallet-ui.ts');
 const {TEST_MINT}=await import('../src/wallet/mints.ts');
+// Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.
+const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const tab=document.createElement('button');tab.id='wallet-tab';document.body.append(tab);
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
 function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={}}={}){

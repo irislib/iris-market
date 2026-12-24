@@ -39,6 +39,8 @@ import kotlinx.coroutines.delay
     val arrived = before?.let { invoice != null && balance >= it + invoice.optLong("amount") } == true
     fun money(sats: Long) = displayWalletAmount(sats.toString(), needed.mint, state, test)
     LaunchedEffect(session) { session.run { open() } }
+    LaunchedEffect(needed.mint) { PaymentMints.check(listOf(needed.mint)) }
+    val refusal = PaymentMints.refusal(needed.mint)
     LaunchedEffect(wallet.ready) {
         if (!wallet.ready) return@LaunchedEffect
         // Money may have come in another way while the whole wallet was open.
@@ -64,7 +66,8 @@ import kotlinx.coroutines.delay
                 MarketButton(if (copied) "Copied" else "Copy payment code", primary = false) { copySensitive(context, code); copied = true }
             }
             Working("Waiting for the money. This page closes when it arrives.")
-        } else {
+        } else if (refusal != null) Text(refusal)
+        else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(value?.let(::money) ?: if (needed.sats > 0) "" else "How much?", style = MaterialTheme.typography.headlineLarge); Text(if (needed.sats > 0) "What your payment and its fee still need." else "Choose how much to add to your wallet.", color = Muted) }
             OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("addMoneyAmount"), label = { Text(if (test) "Amount in test sats" else "Amount in sats") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { before = balance; session.run { topUp(needed.mint, value!!.toULong()) } }

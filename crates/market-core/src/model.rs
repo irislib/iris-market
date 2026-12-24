@@ -787,6 +787,7 @@ mod marketplace_feature_flags {
                 "data/order-next-step.json",
                 "../../shared/order-next-step/steps.json",
             ),
+            ("data/mints.json", "../../shared/mints.json"),
             (
                 "data/social-graph.bin",
                 "../../web/src/data/social-graph.bin",

@@ -487,6 +487,9 @@ pub enum Command {
     RequestBasketOrder {
         #[serde(default)]
         fulfillment: Option<crate::orders::Fulfillment>,
+        /// Where the seller brings the order; shared only with them.
+        #[serde(default)]
+        deliver_to: Option<crate::orders::DeliveryPlace>,
         seller: String,
         #[serde(default)]
         note: String,
@@ -651,6 +654,9 @@ pub enum Command {
     RequestOrder {
         #[serde(default)]
         fulfillment: Option<crate::orders::Fulfillment>,
+        /// Where the seller brings the order; shared only with them.
+        #[serde(default)]
+        deliver_to: Option<crate::orders::DeliveryPlace>,
         #[serde(default)]
         consume_basket: bool,
         listing_id: String,

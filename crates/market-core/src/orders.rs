@@ -202,6 +202,9 @@ pub enum Fulfillment {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Order {
+    /// Where the seller brings the order. Only the buyer and the seller see it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_to: Option<DeliveryPlace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_handoff: Option<RecipientHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +251,9 @@ pub struct OrderView {
     pub pickup_receipt: Option<PickupReceiptView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<HandoffView>,
+    /// What this person does or waits for next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<crate::order_next_step::NextStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_order_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -561,6 +567,13 @@ fn snapshot_with_mint(mut value: Order, developer_mint: Option<&str>) -> Result<
                 && handoff.key != value.seller,
             "Invalid private recipient handoff",
         )?;
+    }
+    if let Some(place) = &value.deliver_to {
+        require(
+            value.fulfillment == Some(Fulfillment::MerchantDelivery),
+            "Only an order the seller delivers has a delivery address",
+        )?;
+        delivery_place(place)?;
     }
     require(
         value.escrow.escrow_trade_id.is_none() || value.payment.is_none(),
@@ -1157,6 +1170,7 @@ impl OrderBook {
                         pickup_receipt_role,
                         pickup_receipt,
                         handoffs: r.handoff_views(owner),
+                        next_step: None,
                         source_order_id: r.source_order_id.clone(),
                         delivery_order_id: r.delivery_order_id.clone(),
                         display_price: None,
@@ -1214,6 +1228,7 @@ impl OrderBook {
             OrderEscrow::default(),
             None,
             None,
+            None,
             owner,
             device,
             now,
@@ -1228,6 +1243,7 @@ impl OrderBook {
         delivery: Option<DeliveryRequest>,
         escrow: OrderEscrow,
         fulfillment: Option<Fulfillment>,
+        deliver_to: Option<DeliveryPlace>,
         recipient_handoff: Option<RecipientHandoff>,
         owner: &str,
         device: &str,
@@ -1264,6 +1280,7 @@ impl OrderBook {
         let item = order_item(listing, quantity, now)?;
         let order = snapshot_with_mint(
             Order {
+                deliver_to,
                 recipient_handoff,
                 fulfillment,
                 escrow,
@@ -1294,6 +1311,7 @@ impl OrderBook {
         lines: &[(crate::model::Listing, u16)],
         note: &str,
         fulfillment: Option<Fulfillment>,
+        deliver_to: Option<DeliveryPlace>,
         recipient_handoff: Option<RecipientHandoff>,
         owner: &str,
         device: &str,
@@ -1316,6 +1334,7 @@ impl OrderBook {
             .collect::<Result<Vec<_>>>()?;
         let order = snapshot_with_mint(
             Order {
+                deliver_to,
                 recipient_handoff,
                 fulfillment,
                 escrow: OrderEscrow::default(),
@@ -1432,6 +1451,7 @@ impl OrderBook {
             Some(delivery),
             OrderEscrow::default(),
             None,
+            None,
             source.order.recipient_handoff.clone(),
             owner,
             device,
@@ -1510,11 +1530,159 @@ impl OrderBook {
             }
             ("route", json!(wire_shipment(shipment)?))
         } else if let Some(status) = patch.get("status") {
-            ("status", json!({"status":status}))
+            return self.move_job(id, parse(status.clone())?, owner, device, now);
         } else {
             return Err("Choose an order update".into());
         };
         self.local(id, action, payload, owner, device, now)
+    }
+    /// One tap by the courier or driver also keeps the route in step, so nobody
+    /// fills in stops by hand.
+    fn move_job(
+        &mut self,
+        id: &str,
+        status: OrderStatus,
+        owner: &str,
+        device: &str,
+        now: u64,
+    ) -> Result<()> {
+        let order = &self.records.get(id).ok_or("Order not found")?.order;
+        let job = order
+            .delivery_request
+            .clone()
+            .filter(|_| order.seller == owner && !order.status.terminal());
+        let mut next = self.clone();
+        if job.is_some() && order.status != OrderStatus::Requested {
+            let stops = &order.shipment.stops;
+            let passed = match status {
+                OrderStatus::Delivered => stops.len(),
+                OrderStatus::InTransit => usize::from(stops.len() > 1),
+                _ => 0,
+            };
+            for stop in stops[..passed]
+                .iter()
+                .filter(|stop| stop.status != StopStatus::Completed)
+            {
+                next.local(
+                    id,
+                    "stop",
+                    json!({"stopId":stop.id,"status":StopStatus::Completed}),
+                    owner,
+                    device,
+                    now,
+                )?;
+            }
+        }
+        let accepting = status == OrderStatus::Accepted
+            && order.shipment.stops.is_empty()
+            && order.shipment.tracking_url.is_none();
+        next.local(id, "status", json!({"status":status}), owner, device, now)?;
+        if let Some(route) = job.filter(|_| accepting) {
+            let stop = |id: &str, name: &str, place: DeliveryPlace| ShipmentStop {
+                id: id.into(),
+                label: if place.label.is_empty() {
+                    name.into()
+                } else {
+                    // Place names may be longer than stop labels.
+                    place.label.chars().take(80).collect()
+                },
+                address: place.address,
+                status: StopStatus::Pending,
+                coordinates: place.coordinates,
+                courier_pubkey: None,
+            };
+            let shipment = Shipment {
+                stops: vec![
+                    stop("pickup", "Pickup", route.pickup),
+                    stop("destination", "Destination", route.destination),
+                ],
+                ..Shipment::default()
+            };
+            next.local(
+                id,
+                "route",
+                json!(wire_shipment(shipment)?),
+                owner,
+                device,
+                now,
+            )?;
+        }
+        *self = next;
+        Ok(())
+    }
+    /// What the signed handover itself says about where the order is now.
+    pub(crate) fn after_handover(
+        &mut self,
+        id: &str,
+        owner: &str,
+        device: &str,
+        now: u64,
+    ) -> Result<()> {
+        let order = &self.records.get(id).ok_or("Order not found")?.order;
+        // A buyer who collects in person has the goods now; protected money
+        // still waits for their release.
+        let status = if order.fulfillment == Some(Fulfillment::Pickup) {
+            if order.seller != owner
+                || order.escrow.escrow_trade_id.is_some()
+                || order.status.terminal()
+            {
+                return Ok(());
+            }
+            OrderStatus::Delivered
+        } else if order.seller == owner && order.status == OrderStatus::Accepted {
+            OrderStatus::InTransit
+        } else {
+            return Ok(());
+        };
+        self.move_job(id, status, owner, device, now)
+    }
+    /// The person who booked a courier has both the goods order and the
+    /// courier's job. Their app passes the courier's progress on to the goods
+    /// order, and frees it for another courier when one turns the job down
+    /// before collecting.
+    pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
+        let booked: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|(id, r)| Some((id.clone(), r.delivery_order_id.clone()?)))
+            .collect();
+        for (id, job_id) in booked {
+            let (Some(record), Some(job)) = (self.records.get(&id), self.records.get(&job_id))
+            else {
+                continue;
+            };
+            let order = &record.order;
+            if order.status.terminal() || order.delivery_organizer() != Some(owner) {
+                continue;
+            }
+            let (own, escrow, status) = (
+                order.seller == owner,
+                order.escrow.escrow_trade_id.is_some(),
+                order.status.clone(),
+            );
+            let progress = job.order.status.clone();
+            if progress == OrderStatus::Cancelled && !job.pickup_confirmed() {
+                if order.pickup_authorization.is_some() {
+                    self.local(&id, "pickup", Value::Null, owner, device, now)?;
+                }
+                if let Some(record) = self.records.get_mut(&id) {
+                    record.delivery_order_id = None;
+                }
+                continue;
+            }
+            // Only the seller's word moves the goods order; a buyer who booked
+            // the courier confirms the arrival themself.
+            if !own || !matches!(progress, OrderStatus::InTransit | OrderStatus::Delivered) {
+                continue;
+            }
+            if status == OrderStatus::Accepted {
+                self.move_job(&id, OrderStatus::InTransit, owner, device, now)?;
+            }
+            if progress == OrderStatus::Delivered && !escrow {
+                self.move_job(&id, OrderStatus::Delivered, owner, device, now)?;
+            }
+        }
+        Ok(())
     }
     fn local(
         &mut self,
@@ -1599,6 +1767,7 @@ impl OrderBook {
             {
                 snapshot.escrow = OrderEscrow::default();
                 snapshot.recipient_handoff = None;
+                snapshot.deliver_to = None;
             }
             let wire = serde_json::to_string(&shared).map_err(|_| "Invalid order update")?;
             require(wire.len() <= 24_000, "Order details are too large")?;
@@ -1935,6 +2104,7 @@ mod tests {
                     &[(listing(&seller), 1)],
                     "",
                     Some(Fulfillment::Pickup),
+                    None,
                     Some(handoff),
                     &buyer,
                     &buyer,
@@ -2080,6 +2250,7 @@ mod tests {
                 &[(listing(&seller), 2)],
                 "private item details",
                 Some(Fulfillment::MerchantDelivery),
+                None,
                 Some(recipient.clone()),
                 &buyer,
                 &buyer,
@@ -2181,6 +2352,7 @@ mod tests {
                 "Ring twice",
                 None,
                 link,
+                None,
                 None,
                 None,
                 &buyer,
@@ -2446,6 +2618,93 @@ mod tests {
         assert_eq!(restored.views(&buyer, 1000)[0].sync, "queued");
     }
     #[test]
+    fn a_couriers_taps_carry_the_order_along_and_a_declined_job_frees_it() {
+        let [buyer, seller, courier] = ["1", "2", "3"].map(|c| c.repeat(64));
+        let (mut a, mut b, mut c) = <(OrderBook, OrderBook, OrderBook)>::default();
+        let pass = |from: &mut OrderBook, to: &mut OrderBook, sender: &str, owner: &str| {
+            for job in std::mem::take(&mut from.jobs) {
+                if job.recipient == owner {
+                    receive(to, &job.rumor, sender, owner);
+                } else {
+                    from.jobs.push(job);
+                }
+            }
+        };
+        let place = |address: &str| DeliveryPlace {
+            label: String::new(),
+            address: address.into(),
+            coordinates: None,
+        };
+        let mut service = listing(&courier);
+        service.tags = vec!["courier".into(), "parcel".into()];
+        let ask = |book: &mut OrderBook, how, address: Option<DeliveryPlace>| {
+            let lines = [(listing(&seller), 1)];
+            book.request_basket(&lines, "", Some(how), address, None, &buyer, &buyer, 1000)
+        };
+        let home = Some(place("Home street 1"));
+        assert!(ask(&mut a, Fulfillment::Pickup, home.clone()).is_err());
+        let id = ask(&mut a, Fulfillment::MerchantDelivery, home.clone()).unwrap();
+        pass(&mut a, &mut b, &buyer, &seller);
+        assert_eq!(b.records[&id].order.deliver_to, home);
+        let status = |status: &str| json!({ "status": status });
+        b.update(&id, status("accepted"), &seller, &seller, 1000)
+            .unwrap();
+        let book = |b: &mut OrderBook| {
+            let shop = Some(place("Shop counter"));
+            b.book_delivery(
+                &id,
+                &service,
+                place("Home street 1"),
+                shop,
+                &seller,
+                &seller,
+                1000,
+            )
+        };
+        let declined = book(&mut b).unwrap();
+        pass(&mut b, &mut c, &seller, &courier);
+        c.update(&declined, status("cancelled"), &courier, &courier, 1000)
+            .unwrap();
+        pass(&mut c, &mut b, &courier, &seller);
+        assert!(book(&mut b).is_err());
+        b.follow_deliveries(&seller, &seller, 1000).unwrap();
+        let job = book(&mut b).unwrap();
+        pass(&mut b, &mut c, &seller, &courier);
+        c.update(&job, status("accepted"), &courier, &courier, 1000)
+            .unwrap();
+        let stops = |c: &OrderBook| -> Vec<_> {
+            let stops = &c.records[&job].order.shipment.stops;
+            stops
+                .iter()
+                .map(|s| (s.label.clone(), s.address.clone(), s.status.clone()))
+                .collect()
+        };
+        let stop = |label: &str, address: &str, status| (label.into(), address.into(), status);
+        assert_eq!(
+            stops(&c),
+            [
+                stop("Pickup", "Shop counter", StopStatus::Pending),
+                stop("Destination", "Home street 1", StopStatus::Pending)
+            ]
+        );
+        c.update(&job, status("in-transit"), &courier, &courier, 1000)
+            .unwrap();
+        assert_eq!(stops(&c)[0].2, StopStatus::Completed);
+        pass(&mut c, &mut b, &courier, &seller);
+        b.follow_deliveries(&seller, &seller, 1000).unwrap();
+        pass(&mut b, &mut a, &seller, &buyer);
+        assert_eq!(a.records[&id].order.status, OrderStatus::InTransit);
+        c.update(&job, status("delivered"), &courier, &courier, 1000)
+            .unwrap();
+        assert!(stops(&c).iter().all(|s| s.2 == StopStatus::Completed));
+        pass(&mut c, &mut b, &courier, &seller);
+        b.follow_deliveries(&seller, &seller, 1000).unwrap();
+        pass(&mut b, &mut a, &seller, &buyer);
+        assert_eq!(a.records[&id].order.status, OrderStatus::Delivered);
+        b.follow_deliveries(&seller, &seller, 1000).unwrap();
+        assert!(b.jobs.is_empty(), "repeating it sends nothing");
+    }
+    #[test]
     fn merchant_books_private_parcel_without_charging_buyer_or_sharing_the_product() {
         let buyer = "1".repeat(64);
         let seller = "2".repeat(64);
@@ -2470,6 +2729,7 @@ mod tests {
                     &[(listing(&seller), 2)],
                     "private product note",
                     Some(method),
+                    None,
                     None,
                     &buyer,
                     &buyer,

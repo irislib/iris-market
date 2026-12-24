@@ -120,6 +120,36 @@ fn invitation_hash(deal: &Value) -> String {
 }
 
 impl Messaging {
+    /// Whether the order's protected money is locked, and whether nothing should be handed
+    /// over because someone asked for help or the money went back.
+    pub(crate) fn protected_payment(&self, order: &crate::orders::Order) -> (bool, bool) {
+        let Some(trade) = order.escrow.escrow_trade_id.as_deref() else {
+            return (false, false);
+        };
+        let rows = &self.state.trade_steps;
+        let Some(invite) = rows.iter().find(|r| {
+            let deal = &r.step["deal"];
+            r.step["action"] == "invite"
+                && r.step["trade_id"] == trade
+                && deal["order_id"] == order.id.as_str()
+                && deal["buyer"] == order.buyer.as_str()
+                && deal["seller"] == order.seller.as_str()
+                && deal["provider"].as_str() == order.escrow.escrow_provider.as_deref()
+        }) else {
+            return (false, false);
+        };
+        let outcome = receipts::Receipts::new(rows, self.owner).for_invite(invite, self.owner);
+        let funded = rows.iter().any(|r| {
+            let actor = if r.mine { self.owner } else { r.peer };
+            r.step["action"] == "funded"
+                && r.step["trade_id"] == trade
+                && invite.step["deal"]["funder"] == actor.to_hex()
+        });
+        (
+            funded || matches!(outcome, Some("release" | "refund" | "disputed")),
+            matches!(outcome, Some("refund" | "disputed")),
+        )
+    }
     pub(crate) fn trade_steps(&self, private: bool) -> Vec<Value> {
         let rows = &self.state.trade_steps;
         if private {

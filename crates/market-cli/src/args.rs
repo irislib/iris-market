@@ -45,7 +45,7 @@ pub const HELP: &str = "Iris Market
 
 Output is JSON. --wait accepts 0 through 60 seconds; 0 skips background waiting.
 Use - to read a draft, invitation, private message, or action from stdin.
-Order requests accept {\"quantity\":1,\"note\":\"\"}; updates use the shared order patch.
+Order requests accept {\"quantity\":1,\"note\":\"\",\"fulfillment\":\"merchant-delivery\",\"deliver_to\":\"address\"}; updates use the shared order patch.
 Keep private order notes and delivery addresses in stdin or private JSON files.
 Orders are saved locally first. Queued private updates resume when the profile opens.
 Invitation URLs are capabilities: pass them through stdin or a private file.

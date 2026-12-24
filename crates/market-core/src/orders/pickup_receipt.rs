@@ -268,6 +268,11 @@ impl Record {
             })
             .collect()
     }
+    pub(super) fn pickup_confirmed(&self) -> bool {
+        self.pickup_receipt
+            .as_ref()
+            .is_some_and(|s| s.statement.confirmed.is_some())
+    }
     pub(super) fn pickup_view(
         &self,
         owner: &str,
@@ -564,6 +569,12 @@ impl OrderBook {
         account: Option<&Keys>,
         now: u64,
     ) -> Result<Option<PickupChange>> {
+        // Handing a pickup over also finishes the order, so repeating it is harmless.
+        if self.records.get(id).is_some_and(|r| {
+            r.order.seller == owner && r.order.status.terminal() && r.pickup_confirmed()
+        }) {
+            return Ok(None);
+        }
         let scope = self.pickup_scope(id, owner, PickupReceiptRole::Merchant)?;
         let record = &self.records[id];
         let mut s = record

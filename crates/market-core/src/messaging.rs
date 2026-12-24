@@ -1280,6 +1280,7 @@ impl Messaging {
             delivery,
             crate::orders::OrderEscrow::default(),
             None,
+            None,
             false,
         )
     }
@@ -1292,6 +1293,7 @@ impl Messaging {
         delivery: Option<crate::orders::DeliveryRequest>,
         escrow: crate::orders::OrderEscrow,
         fulfillment: Option<crate::orders::Fulfillment>,
+        deliver_to: Option<crate::orders::DeliveryPlace>,
         consume_basket: bool,
     ) -> MessagingResult<String> {
         self.transaction(|this| {
@@ -1305,6 +1307,7 @@ impl Messaging {
                 delivery,
                 escrow,
                 fulfillment,
+                deliver_to,
                 handoff,
                 &this.owner.to_hex(),
                 &this.keys.public_key().to_hex(),
@@ -1343,13 +1346,14 @@ impl Messaging {
         lines: &[(crate::model::Listing, u16)],
         note: &str,
     ) -> MessagingResult<String> {
-        self.request_basket_with_fulfillment(lines, note, None)
+        self.request_basket_with_fulfillment(lines, note, None, None)
     }
     pub(crate) fn request_basket_with_fulfillment(
         &mut self,
         lines: &[(crate::model::Listing, u16)],
         note: &str,
         fulfillment: Option<crate::orders::Fulfillment>,
+        deliver_to: Option<crate::orders::DeliveryPlace>,
     ) -> MessagingResult<String> {
         self.transaction(|this| {
             let handoff = fulfillment
@@ -1359,6 +1363,7 @@ impl Messaging {
                 lines,
                 note,
                 fulfillment,
+                deliver_to,
                 handoff,
                 &this.owner.to_hex(),
                 &this.keys.public_key().to_hex(),
@@ -1483,6 +1488,12 @@ impl Messaging {
         self.state
             .orders
             .resolve_pending_pickups(&self.owner.to_hex(), now());
+        // State decides what is left to do, so a full queue only delays this until the next update.
+        let _ = self.state.orders.follow_deliveries(
+            &self.owner.to_hex(),
+            &self.keys.public_key().to_hex(),
+            now(),
+        );
         self.state.orders.prune(now());
         let orders = &self.state.orders;
         self.engine

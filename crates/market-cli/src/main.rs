@@ -18,7 +18,7 @@ fn tools() -> Value {
      {"name":"market_contact","description":"Start a private ratcheted conversation with the verified listing author. Requires user authorisation to contact that person.","inputSchema":{"type":"object","properties":{"author":{"type":"string"},"listing_id":{"type":"string"}},"required":["author","listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_send_message","description":"Send a private message in an existing conversation. Obtain user authorisation before contacting someone.","inputSchema":{"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_orders","description":"Read this profile's private orders, including archived orders and delivery details. Does not return the private inbox or wallet.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-     {"name":"market_request_order","description":"Save a private order request and queue encrypted delivery to the listing seller. Use when the user has chosen the listing and authorised the request. This does not pay for it.","inputSchema":{"type":"object","properties":{"listing_id":{"type":"string"},"quantity":{"type":"integer","minimum":1,"maximum":999,"default":1},"note":{"type":"string","maxLength":2000}},"required":["listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
+     {"name":"market_request_order","description":"Save a private order request and queue encrypted delivery to the listing seller. Use when the user has chosen the listing and authorised the request. This does not pay for it.","inputSchema":{"type":"object","properties":{"listing_id":{"type":"string"},"quantity":{"type":"integer","minimum":1,"maximum":999,"default":1},"note":{"type":"string","maxLength":2000},"fulfillment":{"type":"string","enum":["merchant-delivery","pickup","buyer-courier"],"description":"How the buyer gets physical goods."},"deliver_to":{"type":"string","minLength":1,"maxLength":500,"description":"Delivery address for merchant-delivery. Only the seller sees it."}},"required":["listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_update_order","description":"Save an authorised private order update: status, seller shipment route, assigned courier stop progress, or location:null to stop sharing. Updates queue encrypted delivery; native live location sending is unavailable.","inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"patch":{"type":"object","description":"Shared camelCase order patch: {status}, {shipment:{stops,trackingUrl?,eta?}}, {stopId,status}, or {location:null}."}},"required":["order_id","patch"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_archive_order","description":"Archive or restore an order locally. Does not cancel it or notify anyone.","inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"archived":{"type":"boolean"}},"required":["order_id","archived"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}
     ])
@@ -139,7 +139,16 @@ fn validate_mcp_call(
             Ok(("orders", json!({"type": "orders"})))
         }
         "market_request_order" => {
-            only_keys(args, &["listing_id", "quantity", "note"])?;
+            only_keys(
+                args,
+                &[
+                    "listing_id",
+                    "quantity",
+                    "note",
+                    "fulfillment",
+                    "deliver_to",
+                ],
+            )?;
             let listing_id = req_str(args, "listing_id")?;
             let quantity = match args.get("quantity") {
                 None => 1,
@@ -155,10 +164,9 @@ fn validate_mcp_call(
                     .filter(|s| s.chars().count() <= 2000)
                     .ok_or_else(|| invalid("Invalid order 'note'"))?,
             };
-            Ok((
-                "request_order",
-                json!({"type": "request_order", "listing_id": listing_id, "quantity": quantity, "note": note}),
-            ))
+            let mut command = json!({"type": "request_order", "listing_id": listing_id, "quantity": quantity, "note": note});
+            delivery_choice(args, &mut command).map_err(invalid)?;
+            Ok(("request_order", command))
         }
         "market_update_order" => {
             only_keys(args, &["order_id", "patch"])?;
@@ -342,11 +350,10 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
             let object = options
                 .as_object()
                 .context("Order request must be a JSON object")?;
-            if object
-                .keys()
-                .any(|key| !["quantity", "note"].contains(&key.as_str()))
-            {
-                bail!("Order request accepts quantity and note");
+            if object.keys().any(|key| {
+                !["quantity", "note", "fulfillment", "deliver_to"].contains(&key.as_str())
+            }) {
+                bail!("Order request accepts quantity, note, fulfillment and deliver_to");
             }
             let quantity = match object.get("quantity") {
                 None => 1,
@@ -362,7 +369,10 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
             if note.chars().count() > 2000 {
                 bail!("Order note must be up to 2000 characters");
             }
-            json!({"type":"request_order","listing_id":id,"quantity":quantity,"note":note})
+            let mut command =
+                json!({"type":"request_order","listing_id":id,"quantity":quantity,"note":note});
+            delivery_choice(object, &mut command).map_err(anyhow::Error::msg)?;
+            command
         }
         Mode::OrderUpdate { id, source } => {
             let patch: Value = serde_json::from_str(&input(source, true, stdin)?)
@@ -430,6 +440,36 @@ fn public_results(state: &Value) -> Value {
     json!({"listings":state["listings"],"status":state["status"],"error":state["error"]})
 }
 
+/// How the buyer gets the goods, and the address only the seller sees.
+fn delivery_choice(
+    args: &serde_json::Map<String, Value>,
+    command: &mut Value,
+) -> std::result::Result<(), &'static str> {
+    let how = match args.get("fulfillment") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|v| ["merchant-delivery", "pickup", "buyer-courier"].contains(v))
+                .ok_or("Choose merchant-delivery, pickup or buyer-courier")?,
+        ),
+    };
+    if let Some(value) = args.get("deliver_to") {
+        let address = value
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && v.chars().count() <= 500)
+            .ok_or("Enter a delivery address of up to 500 characters")?;
+        if how.is_some_and(|how| how != "merchant-delivery") {
+            return Err("Only an order the seller delivers has a delivery address");
+        }
+        command["fulfillment"] = "merchant-delivery".into();
+        command["deliver_to"] = json!({"label": "Delivery", "address": address});
+    } else if let Some(how) = how {
+        command["fulfillment"] = how.into();
+    }
+    Ok(())
+}
 fn order<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
     rows(state, "orders").iter().find(|row| row["id"] == id)
 }
@@ -897,7 +937,21 @@ mod tests {
         .unwrap();
         assert_eq!(request["quantity"], 2);
         assert_eq!(request["note"], "Ring once");
+        let request = action(
+            &Mode::OrderRequest {
+                id: "listing".into(),
+                source: Some("-".into()),
+            },
+            &mut &br#"{"deliver_to":" Home street 1 "}"#[..],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(request["fulfillment"], "merchant-delivery");
+        assert_eq!(request["deliver_to"]["address"], "Home street 1");
         for input in [
+            r#"{"fulfillment":"drone"}"#,
+            r#"{"fulfillment":"pickup","deliver_to":"Home street 1"}"#,
+            r#"{"deliver_to":" "}"#,
             r#"{"quantity":0}"#,
             r#"{"quantity":1000}"#,
             r#"{"quantity":1.5}"#,

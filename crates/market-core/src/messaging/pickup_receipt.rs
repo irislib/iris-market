@@ -25,6 +25,7 @@ impl Messaging {
             if let Some(change) = change {
                 this.queue_pickup_proof(change)?;
             }
+            this.follow_handover(id)?;
             Ok(pass)
         })
     }
@@ -39,8 +40,17 @@ impl Messaging {
             )? {
                 this.queue_pickup_proof(change)?;
             }
-            Ok(())
+            this.follow_handover(id)
         })
+    }
+    fn follow_handover(&mut self, id: &str) -> MessagingResult<()> {
+        self.state.orders.after_handover(
+            id,
+            &self.owner.to_hex(),
+            &self.keys.public_key().to_hex(),
+            now(),
+        )?;
+        self.prepare_order_threads()
     }
     pub fn show_pickup_receipt(&self, id: &str) -> MessagingResult<String> {
         self.show_recorded_pickup_receipt(id, None)
@@ -178,12 +188,13 @@ mod tests {
             None,
             OrderEscrow::default(),
             Some(fulfillment),
+            None,
             false,
         )
         .unwrap()
     }
     #[test]
-    fn private_pickup_ack_and_confirmation_survive_restart_and_relay_without_changing_sale() {
+    fn private_pickup_ack_and_confirmation_survive_restart_and_relay_and_finish_the_pickup() {
         let bd = TempDir::new().unwrap();
         let sd = TempDir::new().unwrap();
         let bk = Keys::generate();
@@ -201,6 +212,7 @@ mod tests {
         assert!(state(&s, &id).is_none());
         assert!(s.confirm_order_pickup(&id).is_err());
         let before = record(&s, &id).order;
+        assert_eq!(before.status, OrderStatus::Accepted);
         let ack = b.acknowledge_order_pickup(&id).unwrap();
         assert_eq!(ack, b.acknowledge_order_pickup(&id).unwrap());
         assert_eq!(state(&b, &id).as_deref(), Some("acknowledged"));
@@ -216,7 +228,11 @@ mod tests {
         assert_eq!(s.state.pending_contact_messages.len(), count);
         assert_eq!(state(&b, &id).as_deref(), Some("acknowledged"));
         let receipt = s.show_pickup_receipt(&id).unwrap();
-        assert_eq!(record(&s, &id).order, before);
+        // Handing it over finishes the order and changes nothing else.
+        let mut after = record(&s, &id).order;
+        assert_eq!(after.status, OrderStatus::Delivered);
+        (after.status, after.updated_at) = (before.status.clone(), before.updated_at);
+        assert_eq!(after, before);
         drop(s);
         let mut s = Messaging::open(sd.path(), sk).unwrap();
         assert_eq!(s.show_pickup_receipt(&id).unwrap(), receipt);
@@ -313,7 +329,10 @@ mod tests {
         assert_eq!(c.show_pickup_receipt(&job).unwrap(), proof);
         assert!(c.orders().iter().all(|v| v.order.id != sale));
         assert!(b.orders().iter().all(|v| v.order.id != job));
-        assert_eq!(record(&s, &sale).order.status, OrderStatus::Accepted);
+        // The handover puts the goods on their way for everyone, without touching payment.
+        for (person, id) in [(&s, &sale), (&b, &sale), (&c, &job)] {
+            assert_eq!(record(person, id).order.status, OrderStatus::InTransit);
+        }
         assert!(record(&s, &sale).order.payment.is_none());
     }
     #[test]

@@ -15,6 +15,7 @@ pub mod messaging;
 pub mod mobile_push;
 pub mod model;
 pub mod network;
+mod order_next_step;
 pub mod orders;
 pub mod places;
 pub mod profile_listings;
@@ -38,7 +39,7 @@ use anyhow::{Context, Result, bail, ensure};
 use model::*;
 use nostr::{Keys, SecretKey};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -453,6 +454,10 @@ impl State {
         .flatten()
         .min()
         .unwrap_or(now);
+        let couriers: BTreeMap<String, orders::OrderStatus> = orders
+            .iter()
+            .map(|view| (view.order.id.clone(), view.order.status.clone()))
+            .collect();
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -475,6 +480,7 @@ impl State {
                             .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
+            view.next_step = self.order_next_step(view, &raw_conversations, &couriers);
             // A basket shows its total when every item shares a currency.
             if view.order.items.len() > 1 {
                 view.display_price = rates::total(
@@ -607,6 +613,54 @@ impl State {
             },
             valid_until,
         ))
+    }
+}
+
+impl State {
+    /// What this person does or waits for next, from the order, its messages and its payment.
+    fn order_next_step(
+        &self,
+        view: &orders::OrderView,
+        conversations: &[messaging::Conversation],
+        statuses: &BTreeMap<String, orders::OrderStatus>,
+    ) -> Option<order_next_step::NextStep> {
+        let (order, role) = (&view.order, view.role.as_deref()?);
+        let buyer = role == "buyer";
+        let peer = if buyer { &order.seller } else { &order.buyer };
+        let (locked, stopped) = self
+            .messaging
+            .as_ref()
+            .map(|m| m.protected_payment(order))
+            .unwrap_or_default();
+        if stopped {
+            return None;
+        }
+        let receipt = view.pickup_receipt.as_ref();
+        let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
+        let facts = order_next_step::Facts {
+            locked,
+            payment_sent: order.payment.is_some()
+                && conversations.iter().any(|thread| {
+                    &thread.id == peer
+                        && thread.messages.iter().any(|m| {
+                            m.mine == buyer
+                                && m.cashu.is_some()
+                                && m.context
+                                    .as_ref()
+                                    .is_some_and(|c| c.order_id.as_ref() == Some(&order.id))
+                        })
+                }),
+            courier_booked: view.delivery_order_id.is_some(),
+            courier: view
+                .delivery_order_id
+                .as_ref()
+                .and_then(|id| statuses.get(id).cloned()),
+            acknowledged: receipt
+                .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),
+            confirmed,
+        };
+        let name = self.profiles.person(peer).name;
+        order_next_step::next_step(order, role, facts, &name)
     }
 }
 
@@ -1429,6 +1483,7 @@ impl Market {
                 seller,
                 note,
                 fulfillment,
+                deliver_to,
             } => {
                 let now = listing::now();
                 let lines: Vec<(Listing, u16)> = s
@@ -1446,7 +1501,7 @@ impl Market {
                 s.messaging
                     .as_mut()
                     .context("Leave Preview to request an order")?
-                    .request_basket_with_fulfillment(&lines, &note, fulfillment)
+                    .request_basket_with_fulfillment(&lines, &note, fulfillment, deliver_to)
                     .map_err(anyhow::Error::msg)?;
                 s.store.clear_basket_seller(&seller)?;
                 for (listing, _) in &lines {
@@ -1916,6 +1971,7 @@ impl Market {
             Command::RequestOrder {
                 listing_id,
                 fulfillment,
+                deliver_to,
                 consume_basket,
                 quantity,
                 note,
@@ -1956,6 +2012,7 @@ impl Market {
                         delivery_request,
                         escrow,
                         fulfillment,
+                        deliver_to,
                         consume_basket,
                     )
                     .map_err(anyhow::Error::msg)?;

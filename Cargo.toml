@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/market-core", "crates/market-app", "crates/market-cli", "crates/bindgen"]
+members = ["crates/market-core", "crates/market-app", "crates/market-cli", "crates/market-matcher", "crates/bindgen"]
 resolver = "2"
 
 [workspace.package]

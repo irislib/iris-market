@@ -1,0 +1,30 @@
+[package]
+name = "iris-market-matcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Optional matchmaker that suggests couriers and drivers for Iris Market requests"
+repository = "https://github.com/irislib/iris-market"
+homepage = "https://market.iris.to"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "iris-market-matcher"
+path = "src/main.rs"
+
+[dependencies]
+iris-market-core = { version = "=0.1.5", path = "../market-core" }
+anyhow.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+nostr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+futures-util = "=0.3.31"
+tempfile.workspace = true
+tokio.workspace = true
+tokio-tungstenite = "=0.26.2"

@@ -55,6 +55,8 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 - **Local-first:** Profile creation and restoration, navigation and local saves never wait for relay replies, EOSE or publication acknowledgements. Persist outgoing work, sync in the background and distinguish queued from delivered.
 - **Optional AI:** The user configures AI, and provider calls require explicit opt-in. Errors must not silently hide listings, and local-only browsing stays available.
 
+- **Matchmaking is optional:** A matchmaker is separate software that anyone can run to connect delivery and ride requests with couriers and drivers. People choose whether to use one, and which. It only suggests: the customer and the provider each accept, they pay each other with the usual protected payment, and the matchmaker never holds money. It contacts only people who asked it to, and it learns an exact address only from the person who sends it.
+
 **Architecture**
 
 - Rust owns listing validation, persistence, application operations and network state for the native apps and CLI. SwiftUI and Compose are thin presentation, lifecycle and secure-storage layers.

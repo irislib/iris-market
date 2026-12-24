@@ -2009,6 +2009,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "iris-market-matcher"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "iris-market-core",
+ "nostr",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

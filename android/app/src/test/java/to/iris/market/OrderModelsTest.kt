@@ -22,6 +22,7 @@ class OrderModelsTest {
     @Test fun aFlatNumberKeepsTheMapPointAndAnotherHouseDoesNot() {
         assertTrue(addressContinues("Helsinginkatu 1 A 5", "Helsinginkatu 1")); assertTrue(addressContinues("helsinginkatu 1", "Helsinginkatu 1"))
         assertFalse(addressContinues("Helsinginkatu 12", "Helsinginkatu 1")); assertFalse(addressContinues("Mannerheimintie 1", "Helsinginkatu 1"))
+        assertFalse(addressContinues("Helsinginkatu 1, Kerava", "Helsinginkatu 1")); assertTrue(addressContinues("Helsinginkatu 1, Kerava, door code 12", "Helsinginkatu 1, Kerava"))
     }
 
     @Test fun oneFormatForEveryPriceHoweverSmall() {

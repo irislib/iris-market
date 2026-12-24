@@ -66,7 +66,7 @@ internal object ProfileBackupReminder {
     Surface(color = White, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Key, null, Modifier.size(20.dp)); Text("Don’t lose your profile", fontWeight = FontWeight.SemiBold) }
-            Text("Your orders and reviews belong to it, and nobody can reset it for you.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews. Orders stay on this device, and money has its own backup in Wallet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MarketButton("Back up", Modifier.weight(1f).testTag("backUpProfile")) { open = true }
                 MarketButton("Later", Modifier.weight(1f), primary = false) { ProfileBackupReminder.later(context, owner); answered() }

@@ -347,7 +347,7 @@ test('a payment nobody could check yet is never shown as locked to the seller',a
   }finally{page.close();}
 });
 
-test('releasing the money is the main step only once the order is on its way',async()=>{
+test('releasing the money is the main step only once the order has arrived',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
   const host=document.createElement('div'),api=p.api(buyer);
@@ -360,7 +360,7 @@ test('releasing the money is the main step only once the order is on its way',as
     assert.match(host.textContent,/Now it’s Sam Seller’s turn/);assert.equal(main(),false,'nothing has arrived yet');
     for(const [status,text] of [['in-transit',/on the way/],['delivered',/Your order has arrived/]]){
       p.order.status=status;page.refresh();for(let i=0;i<8;i++)await settle();
-      assert.match(host.textContent,text);assert.equal(main(),true);
+      assert.match(host.textContent,text);assert.equal(main(),status==='delivered','the drop-off code comes first on the way');
     }
   }finally{page.close();}
 });
@@ -372,15 +372,14 @@ test('asking for help or the money back always says what is wrong',async()=>{
     const host=document.createElement('div'),api=p.api(buyer),sent=()=>p.log.filter(r=>r.from===buyer&&['dispute','return','comment'].includes(r.step.action));
     const page=E.mount(host,async(method,args={})=>method==='context'?{owner:buyer,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true}
       :method==='records'?p.log.filter(r=>r.from===buyer||r.to===buyer).map(r=>({mine:r.from===buyer,peer:r.from===buyer?r.to:r.from,created_at:r.created_at,step:r.step}))
-      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true,reveal:el=>shown.push(el.className)}),shown=[];
+      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
     const press=async()=>{[...host.querySelectorAll('button')].find(b=>label.test(b.textContent)).click();for(let i=0;i<20;i++)await settle();};
     try{
       for(let i=0;i<20 && !/Something wrong/.test(host.textContent);i++)await settle();
-      await press();assert.match(host.textContent,/Write what’s wrong first/);assert.equal(sent().length,0);
-      // What went wrong is brought onto the screen, once.
-      page.reload();for(let i=0;i<5;i++)await settle();assert.deepEqual(shown,['esc-error']);
+      const ask=()=>[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));
+      assert.equal(ask().disabled,true,'there is nothing to send yet');
       const what=[...host.querySelectorAll('label')].find(l=>/What’s wrong/.test(l.textContent)).querySelector('textarea');
-      what.value='One leg is broken.';what.oninput();await press();
+      what.value='One leg is broken.';what.oninput();assert.equal(ask().disabled,false);await press();
       assert.deepEqual([...new Set(sent().map(r=>r.step.action))],[action,'comment']);
       assert.equal(sent().at(-1).step.text,'One leg is broken.');
       assert.match(host.textContent,/One leg is broken\./);
@@ -416,4 +415,115 @@ test('a protected payment goes to the best open mint, and practice money never p
   assert.deepEqual(E.mintsFor({mints,closed:PAYMENT_MINTS},real),[],'nothing real is locked with practice money');
   // Every listed mint makes a valid deal, also one that lives under a path.
   for(const url of PAYMENT_MINTS)assert.equal(E.validateDeal(E.dealFromListing({...listing,currency:'SATS'},buyer,provider,url,32)).mint,url);
+});
+
+/** The payment screen of one person, with their own steps marked as another device's when `elsewhere`. */
+const opened=new Set();
+test.afterEach(()=>{for(const page of opened)page.close();opened.clear();});
+async function screenOf(p,who,{elsewhere=false,answers={}}={}){
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div'),api=p.api(who),calls=[];
+  const page=E.mount(host,async(method,args={})=>{
+    calls.push([method,args.op]);
+    if(answers[args.op??method])return answers[args.op??method](args);
+    if(method==='context')return {owner:who,names:{[buyer]:'Bea Buyer',[seller]:'Sam Seller',[provider]:'Iris Escrow'},contacts:[],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'};
+    if(method==='records')return p.log.filter(r=>r.from===who||r.to===who).map(r=>({mine:r.from===who,...(elsewhere&&r.from===who?{elsewhere:true}:{}),peer:r.from===who?r.to:r.from,created_at:r.created_at,step:r.step}));
+    return api(method,args);
+  },{trade_id:id,listing_id:listing.id},{inline:true});
+  opened.add(page);
+  const until=async text=>{for(let i=0;i<30 && !text.test(host.textContent);i++)await settle();assert.match(host.textContent,text);};
+  const buttons=()=>[...host.querySelectorAll('button')].map(b=>b.textContent);
+  const press=async label=>{const b=[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));assert.ok(b,`no button ${label} among ${buttons()}`);b.click();for(let i=0;i<20;i++)await settle();};
+  return {host,page,until,buttons,press,calls,settle};
+}
+
+test('another device of the same person says where to continue, and never pays, collects or claims that nothing is paid',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();
+  const other={key:()=>({key:key(8)})};
+  // Ordered and not paid yet, as far as this device can know.
+  let view=await screenOf(p,buyer,{elsewhere:true,answers:other});
+  await view.until(/You started this on another device/);
+  assert.match(view.host.textContent,/on the device you ordered with to pay, or to see where the money is/);
+  assert.doesNotMatch(view.host.textContent,/No money has moved/);assert.ok(!view.buttons().some(b=>/Pay|Accept|Cancel/.test(b)));view.page.close();
+  await p.pay();const before=p.log.length;
+  view=await screenOf(p,buyer,{elsewhere:true,answers:other});await view.until(/Paid and locked/);
+  assert.match(view.host.textContent,/on the device you ordered with to release the money/);assert.match(view.host.textContent,/50 sats/);
+  assert.ok(!view.buttons().some(b=>/release|I got it/i.test(b)));
+  assert.ok(view.buttons().some(b=>/Ask Iris Escrow for help/.test(b)),'help needs no key');view.page.close();
+  // The same wallet, for example wallet.iris.to in another browser, can release it here.
+  view=await screenOf(p,buyer,{elsewhere:true});await view.until(/I got it, release the money/);view.page.close();
+  view=await screenOf(p,seller,{elsewhere:true,answers:other});await view.until(/Paid and locked/);
+  assert.match(view.host.textContent,/on the device you accepted with to collect it when Bea Buyer releases it/);view.page.close();
+  assert.equal(p.log.length,before,'nothing happens by itself on another device');
+  assert.ok(!view.calls.some(([,op])=>['fund','prepare','complete','cosign'].includes(op)));
+});
+
+test('an order accepted on another device cannot be accepted again with a second key',async()=>{
+  const p=threePeople({refund_at:soon()});await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
+  p.order.status='accepted';p.order.elsewhere=true;
+  const view=await screenOf(p,seller);await view.until(/You started this on another device/);
+  assert.match(view.host.textContent,/Don’t hand anything over before that/);assert.ok(!view.buttons().some(b=>/Accept/.test(b)));view.page.close();
+  await assert.rejects(E.join(p.api(seller),seller,await p.view(seller)),/another device/);
+});
+
+test('a seller sees what the money is worth against their price before accepting, and while it is locked',async()=>{
+  const priced=(price,currency,sats_estimate)=>({listing:()=>({...listing,price,currency,...(sats_estimate?{sats_estimate}:{})})});
+  const offered=async answers=>{const p=threePeople({refund_at:soon()});await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});const view=await screenOf(p,seller,{answers});await view.until(/wants to buy this/);return {p,...view};};
+  // 50 sats for something that costs 20 000 today.
+  let v=await offered(priced('20','EUR',20000));
+  assert.match(v.host.textContent,/They lock 50 sats \(about €0\.05\)/);assert.match(v.host.textContent,/That’s less than your price: €0\.05 instead of €20\.00/);
+  await v.press(/^Accept order$/);assert.equal(v.p.order.status,'requested','one tap is not enough');
+  assert.match(v.host.textContent,/Accept 50 sats, about €0\.05, for something you priced at €20\.00\?/);
+  await v.press(/^Accept anyway$/);assert.equal(v.p.order.status,'accepted');v.page.close();
+  v=await offered(priced('20','EUR'));assert.match(v.host.textContent,/Today’s exchange rate isn’t available/);await v.press(/^Accept order$/);assert.equal(v.p.order.status,'requested');v.page.close();
+  v=await offered(priced('60','SATS'));assert.match(v.host.textContent,/That’s less than your price: 50 sats instead of 60 sats/);v.page.close();
+  // A fair amount, also after the rate moved a little, is accepted with one tap.
+  v=await offered(priced('20','EUR',53));assert.doesNotMatch(v.host.textContent,/less than/);await v.press(/^Accept order$/);assert.equal(v.p.order.status,'accepted');v.page.close();
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  v=await screenOf(p,seller,{answers:priced('20','EUR',20000)});await v.until(/go ahead/);assert.match(v.host.textContent,/Locked for you50 sats \(about €0\.05\)/);v.page.close();
+});
+
+test('the seller reads why the buyer wants the money back next to the question',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'return');
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'comment',{message_id:'c'.repeat(64),text:'It arrived broken.'});
+  let v=await screenOf(p,seller);await v.until(/asks for the money back/);
+  assert.match(v.host.querySelector('.esc-now').textContent,/“It arrived broken\.”/);v.page.close();
+  p.order.status='delivered';
+  v=await screenOf(p,buyer);await v.until(/You asked for your money back/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/Your order has arrived/);v.page.close();
+});
+
+test('a price in another currency is not for the buyer to change',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  for(const sats_estimate of [23400,undefined]){
+    const host=document.createElement('div');
+    const page=E.mount(host,async method=>method==='context'?{owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'}
+      :method==='listing'?{...listing,price:'20',currency:'EUR',sats_estimate}:[],{listing_id:listing.id,order:{quantity:2,note:''}});
+    for(let i=0;i<10;i++)await settle();
+    if(sats_estimate){assert.match(host.textContent,/You pay46,800 sats/);assert.match(host.textContent,/€40\.00 at today’s rate/);assert.equal(host.querySelectorAll('input[type=number]').length,0);}
+    else{assert.match(host.textContent,/Agree with Sam Seller how many sats €40\.00 is/);assert.equal(host.querySelectorAll('input[type=number]').length,1);}
+    page.close();
+  }
+});
+
+test('a payment is locked where the buyer already has the money, else at the best service that answers',()=>{
+  const context={mints:['https://one.example','https://two.example','https://three.example','https://testnut.cashu.space']},sats={currency:'SATS'};
+  assert.equal(E.mintFor(context,sats,100),'https://one.example');
+  assert.equal(E.mintFor({...context,closed:['https://one.example']},sats,100),'https://two.example');
+  assert.equal(E.mintFor({...context,held:{'https://three.example':103}},sats,100),'https://three.example');
+  assert.equal(E.mintFor({...context,held:{'https://three.example':101}},sats,100),'https://one.example','the fee needs room too');
+  assert.equal(E.mintFor({...context,closed:['https://three.example'],held:{'https://three.example':999}},sats,100),'https://one.example');
+  assert.equal(E.mintFor({...context,held:{'https://testnut.cashu.space':999}},sats,100),'https://one.example','test money pays for nothing real');
+  assert.equal(E.mintFor({mints:context.mints,closed:context.mints.slice(0,3)},sats,100),undefined);
+});
+
+test('a payment service that refuses is asked less and less, and people read what that means for them',async t=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  let asked=0;const refuse=()=>{asked++;throw Error('HTTP request failed: 429');};
+  t.mock.timers.enable({apis:['setInterval','Date'],now:Date.now()});
+  const v=await screenOf(p,seller,{answers:{check:refuse}});await v.until(/isn’t answering you right now/);
+  assert.match(v.host.textContent,/The money stays locked there, and this tries again by itself/);assert.doesNotMatch(v.host.textContent,/429/);
+  const first=asked;for(let i=0;i<40;i++){t.mock.timers.tick(15000);for(let j=0;j<4;j++)await v.settle();}
+  assert.ok(asked-first>=3&&asked-first<=7,`${asked-first} more tries in ten minutes`);
+  asked=0;await v.press(/^Try again$/);assert.ok(asked>=1,'a person can always ask at once');v.page.close();
 });

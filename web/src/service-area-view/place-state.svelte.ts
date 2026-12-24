@@ -2,14 +2,15 @@ import {createPlaceSearch, type PlaceSearchHint} from '../places/search.ts'
 import {createServiceAreaOverlay} from '../service-area-ui.ts'
 import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
-import {parseAddress} from '../places/address.ts'
+import {expectedPlace, parseAddress, writtenAddress} from '../places/address.ts'
 
-type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; lat: number; lng: number}
+type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; suggested?: boolean; lat: number; lng: number}
 const NOT_FOUND = 'Not found on the map. The address is used as you wrote it.'
-/** A flat number or a door code describes the same place. “Street 12” is not “Street 1”. */
+/** A flat number or a door code describes the same place. “Street 12” is not “Street 1”, and a town added later may be another one. */
 function continues(typed: string, named: string) {
   const [text, start] = [typed.toLowerCase(), named.toLowerCase()], next = text.slice(start.length, start.length + 1), last = start.slice(-1)
-  return text.startsWith(start) && !(/\d/.test(last) && /\d/.test(next) || /\p{L}/u.test(last) && /\p{L}/u.test(next))
+  const town = /,.*\p{L}{3}/u
+  return text.startsWith(start) && !(town.test(text) && !town.test(start)) && !(/\d/.test(last) && /\d/.test(next) || /\p{L}/u.test(last) && /\p{L}/u.test(next))
 }
 
 export interface DeliveryPlaceInputOptions {
@@ -55,6 +56,8 @@ export class DeliveryPlaceState {
   private placeLabel: string
   /** What the field said when the map point was chosen. */
   private named = ''
+  /** Someone put the pin there, so only they move it. */
+  private pinned = false
   private destroyed = false
   private searchTicket = 0
   private locationTicket = 0
@@ -100,6 +103,7 @@ export class DeliveryPlaceState {
   choose = (next: Coordinates) => {
     if (this.destroyed || next.length !== 2 || !next.every(Number.isFinite) || Math.abs(next[0]) > 180 || Math.abs(next[1]) > 90) return
     this.point = [...next] as Coordinates
+    this.pinned = true
     this.named = this.input.value.trim()
     this.stopLocating()
     this.status = this.named ? 'Map point selected.' : 'Map point selected. Add an address or meeting point.'
@@ -112,7 +116,7 @@ export class DeliveryPlaceState {
     this.cancelSearch(); this.stopLocating()
     const text = this.input.value.trim()
     this.written = !!text
-    if (this.point && text && continues(text, this.named)) { this.changed(); return }
+    if (this.point && text && (continues(text, this.named) || this.pinned && this.named && text.toLowerCase().startsWith(`${this.named.toLowerCase()},`))) { this.changed(); return }
     this.point = undefined; this.placeLabel = this.label; this.status = ''; this.changed()
     if (!this.plain) this.search(250)
   }
@@ -130,15 +134,21 @@ export class DeliveryPlaceState {
         if (!active()) return
         // Without a map there is no way to move a pin, so only a house will do.
         const results = this.plain ? found.filter(place => place.type === 'house') : found
-        // One house with this address needs no question. The text stays as typed, with its flat number.
-        if (results.length === 1 && results[0].type === 'house') { this.take(results[0]); return }
-        this.status = !results.length ? NOT_FOUND : results.every(place => place.approximate && place.type === 'street') ? 'The map doesn’t know this number. Choose the street, then move the pin to the door.' : ''
+        // One house where the text says needs no question. The text stays as typed, with its flat number.
+        if (results.length === 1 && results[0].type === 'house' && !results[0].suggested && expectedPlace(text, results[0], this.options.near?.())) { this.take(results[0]); return }
+        const street = found.find(place => place.type === 'street' && !place.suggested && expectedPlace(text, place, this.options.near?.()))
+        this.status = results.some(place => place.suggested) ? '' : !results.length ? street ? `${street.name} is on the map, but not this number. The address is used as you wrote it.` : NOT_FOUND : results.every(place => place.approximate && place.type === 'street') ? 'The map doesn’t know this number. Choose the street, then move the pin to the door.'
+          : results.every(place => place.type === 'house') ? 'Is it one of these? If not, add the town.' : ''
         this.suggestions = results.slice(0, 8).map(place => ({
           label: [place.name, place.context || place.contextParts?.[0] || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '),
           choose: () => {
             if (!active()) return
             // A typed house number says more than the street that was found for it.
-            if (!parseAddress(text) || place.type !== 'house' && place.type !== 'street') input.value = [place.name, place.context || place.contextParts?.[0]].filter(Boolean).join(', ').slice(0, 500)
+            const typed = parseAddress(text), town = place.context || place.contextParts?.[0]
+            if (!typed || place.suggested && place.type === 'house' || place.type !== 'house' && place.type !== 'street') input.value = [place.name, town].filter(Boolean).join(', ').slice(0, 500)
+            else if (place.suggested) input.value = [writtenAddress(place.name, typed.number, place.contextParts), town].filter(Boolean).join(', ').slice(0, 500)
+            // Whoever reads the address needs the town as much as the map does.
+            else if (!typed.town && town) input.value = `${text}, ${town}`.slice(0, 500)
             this.take(place)
           },
         }))
@@ -148,8 +158,9 @@ export class DeliveryPlaceState {
 
   private take(place: FoundPlace) {
     this.placeLabel = place.name.slice(0, 120)
-    this.cancelSearch(); this.choose([place.lng, place.lat])
-    this.status = place.type === 'house' ? place.approximate ? `Placed near this address.${this.plain ? '' : ' Move the pin on the map if needed.'}` : 'Found on the map.'
+    this.cancelSearch(); this.choose([place.lng, place.lat]); this.pinned = false
+    const town = place.context || place.contextParts?.[0], where = town ? ` in ${town}` : ''
+    this.status = place.type === 'house' ? place.approximate ? `Placed near this address${where}.${this.plain ? '' : ' Move the pin on the map if needed.'}` : `Found on the map${where}.`
       : place.approximate ? 'The map doesn’t know this number. Move the pin on the map to the door.' : 'Place selected. Add any entrance or meeting details.'
     this.rawMap?.jumpTo({center: [place.lng, place.lat], zoom: place.type === 'house' ? 17 : 15})
     if (place.approximate && place.type === 'street' && !this.plain && !this.details.open) void this.showMap()

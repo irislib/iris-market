@@ -162,7 +162,7 @@ struct OrderEscrowSection: View {
         let known = store.snapshot.escrowCards.contains { $0.matches(order) }
         let buyer = order.buyer == store.snapshot.publicKey
         Group {
-            if let trade = order.escrowTradeId, let item = order.items.first, known || buyer && order.status != "cancelled" {
+            if let trade = order.escrowTradeId, let item = order.items.first, known || buyer && order.status != "cancelled" && order.otherDevice != true {
                 EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: known ? nil : item.id, tradeID: trade,
                           checkout: known ? nil : EscrowCheckout(quantity: item.quantity, note: order.note, delivery: order.deliveryRequest, resumeOrder: order),
                           mode: .inline,
@@ -181,6 +181,14 @@ struct OrderEscrowSection: View {
                         }
                     }
                     .onAppear { store.escrowPages += 1 }.onDisappear { store.escrowPages -= 1 }
+            } else if order.status != "cancelled" && order.otherDevice == true {
+                // Only the device that sent this order may finish sending it. Another one would order, and pay, twice.
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(buyer ? "You ordered this on another device" : "You accepted this on another device").font(.system(size: 19, weight: .bold))
+                    Text(buyer ? "Open Iris Market there to pay, release the money or get help. If it was paid, the money is still locked." : "Open Iris Market there to see whether the money is locked, and to collect it.").font(.system(size: 15))
+                    Text("Don’t have that device anymore? The \(buyer ? "seller" : "buyer") and the escrow provider can still settle it together.").font(.system(size: 15)).foregroundStyle(MarketTheme.muted)
+                    if let provider = order.escrowProvider { Button("Message escrow provider") { chatPeer = provider }.buttonStyle(PrimaryButton(dark: false)) }
+                }.fixedSize(horizontal: false, vertical: true).padding(17).frame(maxWidth: .infinity, alignment: .leading).overlay { RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 2) }
             } else if order.status != "cancelled" {
                 Text("The payment details are on their way from the buyer.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
             }
@@ -249,6 +257,12 @@ extension MarketStore {
 private actor EscrowWalletSession {
     func call(_ request: String, material: WalletCredentials.Material) throws -> String {
         try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed).escrow(request:request)
+    }
+    /// Money this person already has at each payment service.
+    func held(material: WalletCredentials.Material) throws -> [String: UInt64] {
+        let json = try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed).snapshot(refresh:false)
+        struct Money: Decodable { let balances: [NativeWalletBalance] }
+        return try JSONDecoder().decode(Money.self, from: Data(json.utf8)).balances.filter { $0.unit == "sat" }.reduce(into: [:]) { $0[$1.mint, default: 0] += $1.amount }
     }
 }
 private enum EscrowMode: Equatable { case page, inline, background, request(id: String, provider: String) }
@@ -455,7 +469,7 @@ private struct EscrowWeb {
                     throw MarketRouteError.message("The linked order has not reached this device yet.")
                 }
                 return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id,
-                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "quantity":item.quantity] as [String: Any]
+                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "quantity":item.quantity] as [String: Any]
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
@@ -466,6 +480,7 @@ private struct EscrowWeb {
                 return true
             case "context":
                 if trade == nil { await PaymentMints.shared.check() }
+                let held = trade == nil ? (try? await wallet.held(material:store.walletCredentials())) ?? [:] : [:]
                 var names = store.snapshot.people.mapValues(\.name)
                 // Someone whose profile is not here yet keeps the name the rest of the app gives them.
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
@@ -478,7 +493,7 @@ private struct EscrowWeb {
                 }
                 let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
                 return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":Locale.current.identifier(.bcp47),
-                    "contacts":Array(contacts.values), "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed] as [String:Any]
+                    "contacts":Array(contacts.values), "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed, "held":held] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }
                 let ok = await withCheckedContinuation { c in store.command(["type":"discover_escrow_providers"]) { c.resume(returning: $0) } }

@@ -200,6 +200,7 @@ fn summary_omits_private_fields_and_malformed_or_oversized_deal_values() {
         operation_id: id(2),
         peer: t.buyer,
         mine: false,
+        elsewhere: false,
         created_at: now(),
         step: invite.clone(),
     });
@@ -423,6 +424,55 @@ fn three_ratchets_keep_the_trade_room_and_private_provider_dm_separate() {
 }
 
 #[test]
+fn own_steps_from_another_device_are_kept_and_that_device_stays_in_charge() {
+    let mut t = Trade::new();
+    let (me, phone) = (t.chat.owner, Keys::generate().public_key());
+    t.deal["order_id"] = "order".into();
+    let order = serde_json::from_value(json!({
+        "id":"order","buyer":t.buyer,"seller":me,"items":[],"status":"accepted",
+        "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
+        "escrowTradeId":id(0),"escrowProvider":t.provider,
+    }))
+    .unwrap();
+    // Without any payment step, only the order itself tells that another device took part.
+    assert!(t.chat.protected_payment(&order, true).elsewhere);
+    assert!(!t.chat.protected_payment(&order, false).elsewhere);
+    t.receive(t.buyer, 1, &t.step("invite"));
+    assert!(!t.chat.protected_payment(&order, true).elsewhere);
+    let copy = |t: &mut Trade, op: u32, peer: PublicKey, step: &Value| {
+        let rumor = rumor(phone, peer, id(op), step);
+        t.chat
+            .transaction(|chat| {
+                chat.receive_trade_step(me, &rumor);
+                Ok(())
+            })
+            .unwrap();
+    };
+    let join = t.step("join");
+    for peer in [t.buyer, t.provider, me, t.buyer] {
+        copy(&mut t, 2, peer, &join);
+    }
+    assert_eq!(
+        t.rows(),
+        3,
+        "one copy for each recipient, and none for oneself"
+    );
+    let copies: Vec<_> = t.chat.trade_steps(false);
+    assert_eq!(copies.iter().filter(|r| r["elsewhere"] == true).count(), 2);
+    let mut funded = t.step("funded");
+    funded["terms_hash"] = id(11).to_hex().into();
+    t.receive(t.buyer, 4, &funded);
+    let money = t.chat.protected_payment(&order, true);
+    assert!(money.elsewhere && money.locked && money.checking);
+    let mut payout = funded.clone();
+    payout["action"] = "payout".into();
+    payout["direction"] = "release".into();
+    let buyer = t.buyer;
+    copy(&mut t, 5, buyer, &payout);
+    assert!(!t.chat.protected_payment(&order, true).checking);
+}
+
+#[test]
 fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     let trade = || {
         let mut t = Trade::new();
@@ -448,7 +498,7 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
             "escrowTradeId":id(0),"escrowProvider":t.provider,
         }))
         .unwrap();
-        let money = t.chat.protected_payment(&order);
+        let money = t.chat.protected_payment(&order, false);
         (money.locked, money.released, money.stopped, money.trouble)
     };
     let mut t = trade();
@@ -466,7 +516,7 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
             "escrowTradeId":id(0),"escrowProvider":t.provider,
         }))
         .unwrap();
-        t.chat.protected_payment(&order).checking
+        t.chat.protected_payment(&order, false).checking
     };
     assert!(checking(&t));
     t.receive(t.buyer, 41, &step(&t, "payout", "release"));

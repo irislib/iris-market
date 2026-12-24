@@ -38,16 +38,49 @@ test('one matching house is taken as typed, and a longer number is another addre
  assert.deepEqual(hint.near,[24.9,60.1]);assert.match(ui.element.textContent,/Found on the map/);
  await type('Helsinginkatu 1');found=[];await type('Helsinginkatu 12');assert.equal(ui.read().coordinates,undefined);
  found=[house('Kalevankatu 40'),house('Kalevankatu 40','Kerava')];await type('Kalevankatu 40 B 2');assert.equal(ui.read().coordinates,undefined);
- find(ui,'Kalevankatu 40 · Helsinki').click();assert.equal(ui.read().address,'Kalevankatu 40 B 2');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
+ find(ui,'Kalevankatu 40 · Helsinki').click();assert.equal(ui.read().address,'Kalevankatu 40 B 2, Helsinki');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
  found=[{...house('Aleksanterinkatu'),type:'street',displayName:'Street',approximate:true}];await type('Aleksanterinkatu 1');assert.equal(ui.read().coordinates,undefined);
- find(ui,'Aleksanterinkatu · Helsinki').click();for(let i=0;i<9;i++)await Promise.resolve();flushSync();assert.equal(ui.read().address,'Aleksanterinkatu 1');assert.match(ui.element.textContent,/Move the pin/);ui.destroy();
+ find(ui,'Aleksanterinkatu · Helsinki').click();for(let i=0;i<9;i++)await Promise.resolve();flushSync();assert.equal(ui.read().address,'Aleksanterinkatu 1, Helsinki');assert.match(ui.element.textContent,/Move the pin/);ui.destroy();
 });
 test('a home address at checkout is looked up only when asked',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  let searches=0;const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>{searches++;return [house('Helsinginkatu 12')];}});
  const input=find(ui,'Delivery address or meeting point'),button=find(ui,'Find on the map, to follow the delivery');assert.equal(button.hidden,true);
  input.value='Helsinginkatu 12 A 5';fire(input,'input');await tick(t);assert.equal(searches,0);assert.equal(button.hidden,false);
- button.click();await tick(t);assert.equal(searches,1);assert.deepEqual(ui.read().coordinates,[24.95,60.18]);assert.equal(ui.read().address,'Helsinginkatu 12 A 5');assert.equal(button.hidden,true);ui.destroy();
+ button.click();await tick(t);assert.equal(searches,1);assert.equal(ui.read().coordinates,undefined,'the same street is in other towns too');
+ find(ui,'Helsinginkatu 12 · Helsinki').click();assert.deepEqual(ui.read().coordinates,[24.95,60.18]);assert.equal(ui.read().address,'Helsinginkatu 12 A 5, Helsinki');assert.equal(button.hidden,true);ui.destroy();
+});
+test('a home address says when the map knows the street but not the door',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let found=[{...house('Fleminginkatu'),type:'street',displayName:'Street',approximate:true}];
+ const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>found}),input=find(ui,'Delivery address or meeting point'),button=find(ui,'Find on the map, to follow the delivery');
+ const look=async text=>{input.value=text;fire(input,'input');await tick(t);button.click();await tick(t);assert.equal(ui.read().coordinates,undefined);assert.equal(ui.read().address,text);};
+ await look('Fleminginkatu 5, Helsinki');assert.match(ui.element.textContent,/Fleminginkatu is on the map, but not this number\. The address is used as you wrote it/);
+ await look('Fleminginkatu 5, Kerava');assert.match(ui.element.textContent,/Not found on the map/,'a street in another town is no match');
+ found=[];await look('Nosuchstreet 5, Helsinki');assert.match(ui.element.textContent,/Not found on the map/);ui.destroy();
+});
+test('half a street name offers whole addresses, and choosing one writes it out',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const espoo={...house('Tapiolantie 13','Espoo'),suggested:true},road={...house('Tapionraitti','Espoo'),type:'street',approximate:true,suggested:true};let found=[espoo];
+ const ui=createDeliveryPlaceInput({label:'Destination',near:()=>[24.95,60.18],createMap:async()=>({resize(){},setDark:async()=>{},destroy:async()=>{}}),searchPlaces:async()=>found});
+ const input=find(ui,'Destination address or meeting point'),type=async value=>{input.value=value;fire(input,'input');await tick(t);};
+ await type('13 tap');assert.equal(ui.read().coordinates,undefined,'only a person decides which street was meant');
+ find(ui,'Tapiolantie 13 · Espoo').click();assert.equal(ui.read().address,'Tapiolantie 13, Espoo');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
+ found=[road];await type('99 tap');find(ui,'Tapionraitti · Espoo').click();assert.equal(ui.read().address,'Tapionraitti 99, Espoo');ui.destroy();
+});
+test('an address is never placed in a town nobody named',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const raseborg=house('Fleminginkatu 5','Raseborg',{lat:59.978,lng:23.445}),helsinki=house('Fleminginkatu 5','Helsinki',{lat:60.187,lng:24.955});let found=[raseborg];
+ const ui=createDeliveryPlaceInput({label:'Destination',createMap:async()=>({resize(){},setDark:async()=>{},destroy:async()=>{}}),searchPlaces:async()=>found});
+ const input=find(ui,'Destination address or meeting point'),type=async value=>{input.value=value;fire(input,'input');await tick(t);};
+ await type('Fleminginkatu 5');assert.equal(ui.read().coordinates,undefined);assert.match(ui.element.textContent,/If not, add the town/);
+ found=[helsinki];await type('Fleminginkatu 5, Helsinki');assert.deepEqual(ui.read().coordinates,[24.955,60.187]);assert.match(ui.element.textContent,/Found on the map in Helsinki/);
+ await type('Fleminginkatu 5, Helsinki, door code 12');assert.deepEqual(ui.read().coordinates,[24.955,60.187],'a note is no new place');
+ // Choosing a town writes it down, and naming another one looks again.
+ found=[raseborg];await type('Fleminginkatu 5');find(ui,'Fleminginkatu 5 · Raseborg').click();assert.equal(ui.read().address,'Fleminginkatu 5, Raseborg');
+ found=[helsinki];await type('Fleminginkatu 5');await type('Fleminginkatu 5, Helsinki');assert.deepEqual(ui.read().coordinates,[24.955,60.187]);
+ // A named town with no such house does not fall back to another town.
+ found=[raseborg];await type('Fleminginkatu 5, Helsinki 00500');assert.deepEqual(ui.read().coordinates,[24.955,60.187]);await type('Fleminginkatu 7, Helsinki');assert.equal(ui.read().coordinates,undefined);ui.destroy();
 });
 test('local suggestion adds a point and stale suggestions or GPS cannot alter a destroyed editor',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

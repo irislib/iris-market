@@ -22,6 +22,9 @@ pub struct Record {
     id: EventId,
     peer: PublicKey,
     mine: bool,
+    /// This person did it on another of their devices, whose copy arrived here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    elsewhere: bool,
     created_at: u64,
     operation_id: EventId,
     step: Value,
@@ -93,7 +96,11 @@ impl Record {
                 step["outcome"] = outcome.into();
             }
         }
-        json!({"id":self.id,"peer":self.peer,"mine":self.mine,"created_at":self.created_at,"operation_id":self.operation_id,"step":step})
+        let mut row = json!({"id":self.id,"peer":self.peer,"mine":self.mine,"created_at":self.created_at,"operation_id":self.operation_id,"step":step});
+        if self.elsewhere {
+            row["elsewhere"] = true.into();
+        }
+        row
     }
 }
 
@@ -123,6 +130,8 @@ fn invitation_hash(deal: &Value) -> String {
 /// The state of an order's protected money, as this device knows it.
 #[derive(Default)]
 pub(crate) struct ProtectedPayment {
+    /// Another of this person's devices started or joined it, so paying and collecting happen there.
+    pub elsewhere: bool,
     pub locked: bool,
     /// The buyer says it is locked, but this device has not confirmed it.
     pub checking: bool,
@@ -139,8 +148,16 @@ impl Messaging {
             view.order.escrow.escrow_trade_id.as_deref() == trade.as_str() && !trade.is_null()
         })
     }
-    pub(crate) fn protected_payment(&self, order: &crate::orders::Order) -> ProtectedPayment {
-        let none = ProtectedPayment::default();
+    /// `other_device`: another of this person's devices has taken part in the order.
+    pub(crate) fn protected_payment(
+        &self,
+        order: &crate::orders::Order,
+        other_device: bool,
+    ) -> ProtectedPayment {
+        let none = ProtectedPayment {
+            elsewhere: other_device && order.escrow.escrow_trade_id.is_some(),
+            ..Default::default()
+        };
         let Some(trade) = order.escrow.escrow_trade_id.as_deref() else {
             return none;
         };
@@ -199,7 +216,15 @@ impl Messaging {
                 && r.step["trade_id"] == trade
                 && r.step["direction"] == "release"
         });
+        let mine = || {
+            rows.iter()
+                .filter(|r| r.mine && r.step["trade_id"] == trade)
+        };
         ProtectedPayment {
+            elsewhere: mine().any(|r| r.elsewhere)
+                && !mine().any(|r| {
+                    !r.elsewhere && matches!(r.step["action"].as_str(), Some("invite" | "join"))
+                }),
             trouble,
             locked,
             checking: locked
@@ -337,6 +362,7 @@ impl Messaging {
                     id,
                     peer: *peer,
                     mine: true,
+                    elsewhere: false,
                     created_at: ms / 1000,
                     operation_id,
                     step: step.clone(),
@@ -354,10 +380,11 @@ impl Messaging {
         })
     }
     pub(super) fn receive_trade_step(&mut self, sender: PublicKey, rumor: &UnsignedEvent) {
-        if sender == self.owner
-            || !rumor.tags.public_keys().copied().eq([self.owner])
-            || rumor.created_at.as_secs() > now() + 300
-        {
+        // A copy of what this person did on another of their devices names the recipient.
+        let own = sender == self.owner;
+        let peers: Vec<_> = rumor.tags.public_keys().copied().collect();
+        let [recipient] = peers[..] else { return };
+        if own == (recipient == self.owner) || rumor.created_at.as_secs() > now() + 300 {
             return;
         }
         let mut tags = rumor.tags.iter().map(Tag::as_slice).filter(|t| t[0] == TAG);
@@ -376,6 +403,26 @@ impl Messaging {
         };
         let rows = &mut self.state.trade_steps;
         let owner = self.owner.to_hex();
+        if own {
+            if valid(&step)
+                && (step["action"] != "invite" || invite_matches(&step, &owner, &owner))
+                && rows.len() < MAX_ROWS
+                && !rows.iter().any(|r| {
+                    r.id == id || r.mine && r.peer == recipient && r.operation_id == operation_id
+                })
+            {
+                rows.push(Record {
+                    id,
+                    peer: recipient,
+                    mine: true,
+                    elsewhere: true,
+                    created_at: rumor.created_at.as_secs(),
+                    operation_id,
+                    step,
+                });
+            }
+            return;
+        }
         let peer = sender.to_hex();
         let trade = &step["trade_id"];
         let action = step["action"].as_str().unwrap_or("");
@@ -465,6 +512,7 @@ impl Messaging {
             id,
             peer: sender,
             mine: false,
+            elsewhere: false,
             created_at: rumor.created_at.as_secs(),
             operation_id,
             step,

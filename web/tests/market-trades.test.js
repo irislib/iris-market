@@ -181,3 +181,26 @@ test('declines bind the invited role and exact agreement even before the recipie
   assert.equal(card().status,'Invitation');
   await receive(book,action,provider);assert.equal(card().status,'Declined');
 });
+
+test('a person’s own steps from another of their devices are kept, and marked as done there',async()=>{
+  const db=wallet(), book=open(db,buyer), phone=id(6);
+  await book.load();
+  const copy=(s,op,peer,options={})=>{const m=message(s,phone,op,peer,options);return book.receive(m,buyer,phone);};
+  const ordered=id(nextId++), joined=id(nextId++), paid=id(nextId++);
+  for(const peer of [seller,provider]){await copy(invite,ordered,peer);await copy(join,joined,peer);await copy(funded,paid,peer);}
+  const rows=book.rows(true);
+  assert.deepEqual(rows.map(r=>[r.step.action,r.peer===seller?'seller':'provider',r.mine,r.elsewhere]),
+    ['seller','provider'].flatMap(who=>['invite','join','funded'].map(action=>[action,who,true,true])));
+  assert.ok(book.rows(false).every(r=>r.elsewhere),'the order pages know it too');
+  assert.equal(book.jobs().length,0,'copies are never sent again');
+  // The same delivery again, a copy of this device's own step, and a claim to be a copy for oneself add nothing.
+  await copy(funded,paid,seller);
+  await book.receive(message(funded,localDevice,id(nextId++),seller),buyer,localDevice);
+  await copy(funded,id(nextId++),buyer);
+  assert.equal(book.rows(true).length,6);
+  // What the others send for this trade is accepted, although this device never joined it.
+  await book.receive(message(step('approve',{deal_hash:dealHash,terms_hash:id(12)}),seller,id(nextId++),buyer),seller,seller);
+  assert.equal(book.rows(true).length,7);
+  const reloaded=open(db,buyer);await reloaded.load();
+  assert.deepEqual(reloaded.rows(true),book.rows(true));
+});

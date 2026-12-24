@@ -14,6 +14,7 @@ import Foundation
         check(order.createdAt == 1000 && order.shipment.trackingUrl != nil, "Camel-case order fields must decode through the main snapshot decoder")
         check(MarketDeliveryPlace.address("Helsinginkatu 1 A 5", continues: "Helsinginkatu 1") && MarketDeliveryPlace.address("helsinginkatu 1", continues: "Helsinginkatu 1"), "A flat number keeps the map point")
         check(!MarketDeliveryPlace.address("Helsinginkatu 12", continues: "Helsinginkatu 1") && !MarketDeliveryPlace.address("Mannerheimintie 1", continues: "Helsinginkatu 1"), "Another house needs another map point")
+        check(!MarketDeliveryPlace.address("Helsinginkatu 1, Kerava", continues: "Helsinginkatu 1") && MarketDeliveryPlace.address("Helsinginkatu 1, Kerava, door code 12", continues: "Helsinginkatu 1, Kerava"), "A town added later needs another map point")
         check(order.items[0].formattedPrice == NativeMoney.amount(12, "EUR"), "Order price formatting")
         check(order.statusLabel == "Accepted" && !order.terminal, "Order status presentation")
         check(MarketOrderList.purchases.contains(order, owner: "buyer"), "Buyer purchases")

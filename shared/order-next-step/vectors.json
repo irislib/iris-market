@@ -98,5 +98,14 @@
   {"name": "money back asked", "role": "seller", "order": {"status": "delivered", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "return"}, "key": "return-decide"},
   {"name": "money went back", "role": "buyer", "order": {"status": "delivered", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "refunded"}, "key": "refunded-buyer"},
   {"name": "money went back", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "refunded"}, "key": "refunded-seller"},
-  {"name": "cancelled after the money went back", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "refunded"}, "key": "cancelled"}
+  {"name": "cancelled after the money went back", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "refunded"}, "key": "cancelled"},
+  {"name": "ordered on another device, not known to be paid", "role": "buyer", "order": {"status": "requested", "escrowTradeId": "t", "elsewhere": true, "fulfillment": "merchant-delivery"}, "key": "other-device"},
+  {"name": "ordered on another device, accepted, not known to be paid", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "elsewhere": true, "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}}, "key": "other-device"},
+  {"name": "ordered on another device, delivered, not known to be paid", "role": "buyer", "order": {"status": "delivered", "escrowTradeId": "t", "elsewhere": true, "fulfillment": "merchant-delivery"}, "key": "other-device"},
+  {"name": "paid on another device", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "elsewhere": true, "locked": true, "fulfillment": "merchant-delivery"}, "key": "wait-send"},
+  {"name": "paid on another device, and the acceptance has not arrived here", "role": "buyer", "order": {"status": "requested", "escrowTradeId": "t", "elsewhere": true, "locked": true, "fulfillment": "merchant-delivery"}, "key": "wait-send"},
+  {"name": "accepted on another device, not known to be paid", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "elsewhere": true, "fulfillment": "merchant-delivery"}, "key": "protected-check"},
+  {"name": "the seller asked a courier", "role": "buyer", "order": {"status": "accepted", "fulfillment": "merchant-delivery", "payment": {"status": "received"}, "pickupAuthorization": {"reference": "r"}}, "key": "wait-courier-asked"},
+  {"name": "the courier declined", "role": "seller", "order": {"status": "accepted", "fulfillment": "merchant-delivery", "payment": {"status": "received"}, "courierDeclined": true}, "key": "rebook-courier"},
+  {"name": "the courier declined, the buyer books", "role": "buyer", "order": {"status": "accepted", "fulfillment": "buyer-courier", "payment": {"status": "received"}, "courierDeclined": true, "shipment": {"stops": [{"id": "p", "label": "Pickup", "status": "pending"}]}}, "key": "rebook-courier"}
 ]

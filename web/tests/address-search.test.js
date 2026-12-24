@@ -1,19 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findAddress,parseAddress} from '../src/places/address.ts';
+import {findAddress,parseAddress,writtenAddress} from '../src/places/address.ts';
 import {createPlaceSearch} from '../src/places/search.ts';
 
 const Z=14,scale=2**Z,rad=Math.PI/180,extent=4096;
-const project=(lng,lat)=>[(lng+180)/360*scale,(1-Math.log(Math.tan(lat*rad)+1/Math.cos(lat*rad))/Math.PI)/2*scale];
+const project=(lng,lat,size=scale)=>[(lng+180)/360*size,(1-Math.log(Math.tan(lat*rad)+1/Math.cos(lat*rad))/Math.PI)/2*size];
 /** A map with straight streets and numbered houses, served tile by tile. */
-function town({streets=[],houses=[]}) {
+function town({streets=[],houses=[],towns=[]}) {
   const read=[];
-  const layer=(rows,x,y)=>{
-    const features=rows.map(({properties,points})=>({extent,properties,loadGeometry:()=>[points.map(([lng,lat])=>{const [px,py]=project(lng,lat);return {x:(px-x)*extent,y:(py-y)*extent};})]}))
+  const layer=(rows,x,y,size)=>{
+    const features=rows.map(({properties,points})=>({extent,properties,loadGeometry:()=>[points.map(([lng,lat])=>{const [px,py]=project(lng,lat,size);return {x:(px-x)*extent,y:(py-y)*extent};})]}))
       .filter(feature=>feature.loadGeometry()[0].some(point=>point.x>=0&&point.x<extent&&point.y>=0&&point.y<extent));
     return {length:features.length,feature:i=>features[i]};
   };
   return {read,readTile:async({z,x,y})=>{read.push(`${z}/${x}/${y}`);return {layers:{
+    place:layer(z===Z?[]:towns.map(([name,point])=>({properties:{name,class:'city'},points:[point]})),x,y,2**z),
     transportation_name:layer(streets.map(([name,points])=>({properties:typeof name==='string'?{name}:name,points})),x,y),
     housenumber:layer(houses.map(([housenumber,at])=>({properties:{housenumber},points:[at]})),x,y),
   }};}};
@@ -97,4 +98,36 @@ test('place search looks up a typed address, and falls back to the catalog',asyn
   assert.deepEqual(await search.search('Main Square'),[place]);
   assert.deepEqual(await search.search('Elsewhere 3',{near}),[place]);
   assert.equal(asked.at(-1),'Elsewhere 3');
+});
+
+const greater={towns:[['Helsinki',[24.94,60.17]],['Espoo',[24.66,60.21]],['Tallinn',[24.75,59.44]]],
+  streets:[['Tapiolantie',[[24.810,60.176],[24.818,60.176]]],['Tapionraitti',[[24.804,60.178],[24.806,60.178]]],['Tapaninkatu',[[25.004,60.25],[25.008,60.25]]],['Pikkukuja',[[24.812,60.1775],[24.814,60.1775]]]],
+  houses:[['13 C',[24.814,60.1761]],['13',[25.006,60.2501]],['4',[24.813,60.1776]]]};
+const catalog=[street('Tapiolantie',24.814,60.176,'Espoo'),street('Tapionraitti',24.805,60.178,'Espoo'),street('Tapaninkatu',25.006,60.25,'Helsinki')];
+const inTowns=async query=>{const [text,place]=query.split(', ');return catalog.filter(item=>item.name.toLowerCase().startsWith(text.toLowerCase())&&(!place||item.contextParts[0]===place));};
+const said=places=>places.map(place=>[place.name,place.contextParts?.[0]].filter(Boolean).join(', '));
+
+test('half a street name, before or after its number, suggests whole addresses nearby',async()=>{
+  const {readTile}=town(greater),near=[24.805,60.176],find=(text,hint={near})=>findAddress(parseAddress(text),{streets:inTowns,readTile,...hint});
+  for(const text of ['13 tap','tap 13'])assert.deepEqual(said(await find(text)),['Tapiolantie 13, Espoo','Tapaninkatu 13, Helsinki'],text);
+  assert.ok((await find('13 tap')).every(place=>place.suggested),'a suggestion is never taken by itself');
+  // Where the device is set to be is enough to suggest, and a named town beats both.
+  assert.deepEqual(said(await find('13 tap',{guess:near})),['Tapiolantie 13, Espoo','Tapaninkatu 13, Helsinki']);
+  assert.deepEqual(said(await find('13 tap, Helsinki')),['Tapaninkatu 13, Helsinki']);
+  assert.deepEqual(await find('13 tap',{}),[]);
+  // Without the number the streets are still a start.
+  assert.deepEqual((await find('99 tapio')).map(place=>[place.name,place.type]),[['Tapionraitti','street'],['Tapiolantie','street']]);
+});
+
+test('a small street the catalog misses is suggested too, in the town its neighbours are in',async()=>{
+  const {readTile}=town(greater),near=[24.805,60.176];
+  // Helsinki is closer than Espoo as the crow flies.
+  assert.deepEqual(said(await findAddress(parseAddress('4 pikku'),{streets:inTowns,readTile,near})),['Pikkukuja 4, Espoo']);
+  assert.deepEqual(said(await findAddress(parseAddress('Pikkukuja 4'),{streets:inTowns,readTile,near})),['Pikkukuja 4, Espoo']);
+  assert.deepEqual(said(await findAddress(parseAddress('4 pikku'),{streets:none,readTile,near})),['Pikkukuja 4'],'an unknown town is left out');
+});
+
+test('addresses are written the way the country does',()=>{
+  assert.equal(writtenAddress('Tapiolantie','13',['Espoo','Uusimaa','Finland']),'Tapiolantie 13');
+  assert.equal(writtenAddress('Bedford Avenue','200',['New York','United States']),'200 Bedford Avenue');
 });

@@ -1,7 +1,7 @@
 import {PMTiles,SharedPromiseCache} from 'pmtiles';
 import {MapBlockCache} from '../map/cache.ts';
 import {createPmtilesSource} from '../map/source.ts';
-import {findAddress,parseAddress,type Tile,type TileReader} from './address.ts';
+import {findAddress,parseAddress,townPoint,type Tile,type TileReader} from './address.ts';
 import {createAsyncCache} from './asyncCache.ts';
 import {createMapPlaceSearchSource,type MapPlaceSearchManifest} from './index.ts';
 import {matchesMapSearchQuery} from './mapSearchText.ts';
@@ -19,6 +19,11 @@ function mapTiles(cache:MapBlockCache):TileReader {
     return new VectorTile(new PbfReader(new Uint8Array(tile.data)));
   },({z,x,y})=>`${z}/${x}/${y}`);
 }
+/** The city the device's clock is set to. It needs no permission and is only good enough to suggest streets. */
+function homeTown() {
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone??'';
+  return townPoint(zone.split('/').at(-1)!.replaceAll('_',' '))??undefined;
+}
 export interface PlaceSearchHint {near?:readonly [number,number];active?:()=>boolean}
 
 /** Search runs locally over verified public catalog and map blocks; no user query or GPS is uploaded. */
@@ -33,7 +38,7 @@ export function createPlaceSearch({source,readTile,timeoutMs=15000}:{source?:{se
         if(!source){cache??=new MapBlockCache({cacheMiB:64});const blocks=cache;source=createMapPlaceSearchSource(manifest as MapPlaceSearchManifest,{store:{get:hash=>blocks.get(hash),has:async()=>false,put:async()=>false,delete:async()=>false}});readTile??=mapTiles(cache);}
         const catalog=source,address=readTile&&parseAddress(query);
         const lookup=async()=>{
-          const addresses=address?await findAddress(address,{streets:street=>catalog.search(street,8),readTile,near:near&&[...near],active:()=>!closed&&active()}):[];
+          const addresses=address?await findAddress(address,{streets:street=>catalog.search(street,8),readTile,near:near&&[...near],guess:homeTown(),active:()=>!closed&&active()}):[];
           return addresses.length||!active()?addresses:catalog.search(query,8);
         };
         const results=await Promise.race([lookup(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Place search unavailable')),timeoutMs);})]);

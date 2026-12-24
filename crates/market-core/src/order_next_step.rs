@@ -50,6 +50,8 @@ pub struct Facts {
     pub trouble: Option<Trouble>,
     /// The buyer's money for a protected order is locked.
     pub locked: bool,
+    /// Paying and releasing happen on another of this person's devices.
+    pub elsewhere: bool,
     /// The buyer says it is locked, but this seller's device has not checked it yet.
     pub checking: bool,
     /// The buyer has released the protected money.
@@ -59,6 +61,8 @@ pub struct Facts {
     pub courier_booked: bool,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
+    /// The last courier asked could not take it, and nobody else has been asked since.
+    pub courier_declined: bool,
     /// The collector says they have the order. An expired acknowledgment does not count.
     pub acknowledged: bool,
     pub confirmed: bool,
@@ -75,7 +79,12 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let escrow = order.escrow.escrow_trade_id.is_some();
     let stops = !order.shipment.stops.is_empty();
     let courier = facts.courier_booked || order.pickup_authorization.is_some();
-    let status = &order.status;
+    // Money is locked only after the seller accepted, even when that news has not reached this device.
+    let status = if order.status == Requested && escrow && facts.locked {
+        &Accepted
+    } else {
+        &order.status
+    };
     if *status == Cancelled {
         return Some("cancelled");
     }
@@ -93,6 +102,10 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             Trouble::Return => pick("return-wait", "return-decide"),
             Trouble::Refunded => pick("refunded-buyer", "refunded-seller"),
         });
+    }
+    // Whether it was paid is only known where it was ordered, so never say that no money has moved.
+    if escrow && buyer && facts.elsewhere && !facts.locked {
+        return Some("other-device");
     }
     let job = order.delivery_request.is_some();
     let payment = order.payment.as_ref().map(|p| &p.status);
@@ -192,19 +205,32 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     } else if courier && facts.courier == Some(Requested) {
         "wait-courier-accept"
     } else if courier {
-        pick("wait-courier", "hand-to-courier")
+        // Only the person who booked the courier hears whether they accepted.
+        if !buyer {
+            "hand-to-courier"
+        } else if facts.courier_booked || facts.courier.is_some() {
+            "wait-courier"
+        } else {
+            "wait-courier-asked"
+        }
     } else if own_courier && !stops {
         pick("wait-pickup-address", "add-pickup-address")
     } else if payment.is_none() && !facts.locked {
         pick("wait-payment-request", "ask-payment")
     } else if own_courier {
-        pick("book-courier", "wait-courier-booking")
+        if buyer && facts.courier_declined {
+            "rebook-courier"
+        } else {
+            pick("book-courier", "wait-courier-booking")
+        }
     } else if pickup {
         match (buyer, stops) {
             (true, _) => "pickup-go",
             (_, true) => "wait-pickup",
             _ => "pickup-ready",
         }
+    } else if !buyer && facts.courier_declined {
+        "rebook-courier"
     } else {
         pick("wait-send", "send")
     })
@@ -360,7 +386,11 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             !shown,
         );
     }
-    if !done && !facts.locked && !(order.delivery_request.is_some() && order.status == InTransit) {
+    if !done
+        && !facts.locked
+        && !facts.elsewhere
+        && !(order.delivery_request.is_some() && order.status == InTransit)
+    {
         let decline = order.status == Requested && seller;
         add(
             "cancel",
@@ -442,6 +472,8 @@ mod tests {
             let facts = Facts {
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
                 locked: given["locked"] == true,
+                elsewhere: given["elsewhere"] == true,
+                courier_declined: given["courierDeclined"] == true,
                 checking: given["checking"] == true,
                 released: given["released"] == true,
                 payment_sent: given["paymentSent"] == true,

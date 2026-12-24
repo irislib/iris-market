@@ -85,7 +85,7 @@
       else also(label, finish)
     }
     if (['buyer', 'seller'].includes(role)) also(order.deliveryRequest ? (role === 'buyer' ? 'Message courier' : 'Message customer') : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) })
-    if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (order.payment?.status === 'received' || payments.length) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
+    if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (order.payment?.status === 'received' || payments.length) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
     if (archivable) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
     const funds = role === 'seller' && onReceiveToken ? payments.slice(-2) : []
@@ -162,7 +162,7 @@
       <span hidden use:translation={item}></span>
     </div>
   {/each}
-  {#if (order.items?.length ?? 0) > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice(order, value => s.price(value))}</span></p>{/if}
+  {#if (order.items?.length ?? 0) > 1 || (order.items?.[0]?.quantity ?? 1) > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice(order, value => s.price(value))}</span></p>{/if}
   {#if mapFirst}
     <section class="order-live" aria-label={order.status === 'requested' ? 'Requested trip' : 'Live delivery'}>
       {#if live.title}<h3>{live.title}</h3><p class="small muted">{[live.detail && `${live.detail} · Estimated from the distance`, d.arrival && !d.arrival.late && `Planned for ${dateTime(d.arrival.at)}`].filter(Boolean).join(' · ')}</p>{/if}

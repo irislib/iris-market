@@ -32,6 +32,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let pickupAuthorization: MarketPickupAuthorization?
     let sourceOrderId: String?
     let deliveryOrderId: String?
+    /// Another of this person's devices has taken part in this order.
+    let otherDevice: Bool?
     /// Where the seller or their courier brings the order. Only the buyer and seller see it.
     let deliverTo: MarketDeliveryPlace?
     let nextStep: MarketNextStep?
@@ -206,7 +208,9 @@ struct MarketDeliveryPlace: Codable, Hashable {
     /// A flat number or a door code describes the same place. “Street 12” is not “Street 1”.
     static func address(_ typed: String, continues named: String) -> Bool {
         let typed = typed.lowercased(), named = named.lowercased()
-        guard typed.hasPrefix(named) else { return false }
+        // “Street 5” may be in several towns, so a town added later needs a new map point.
+        let town = { (text: String) in text.range(of: #",.*\p{L}{3}"#, options: .regularExpression) != nil }
+        guard typed.hasPrefix(named), !town(typed) || town(named) else { return false }
         guard let last = named.last, let next = typed.dropFirst(named.count).first else { return true }
         return !(last.isNumber && next.isNumber || last.isLetter && next.isLetter)
     }

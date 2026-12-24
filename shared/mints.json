@@ -1,6 +1,8 @@
 {
   "payment": [
     "https://mint.minibits.cash/Bitcoin",
+    "https://mint.chorus.community",
+    "https://mint.macadamia.cash",
     "https://mint.coinos.io"
   ],
   "test": "https://testnut.cashu.space"

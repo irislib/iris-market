@@ -55,6 +55,8 @@
     } catch { return false; }
   }
   /** Mints that can hold the money for this listing now. A host names those that take no new money in `closed`. Play money never pays for something real. */
+  /** Where a payment is locked unless its buyer picks another: where they already have the money, else the best one that answers. */
+  const mintFor = (context, l, sats) => {const open=mintsFor(context,l);return sats && open.find(m=>context.held?.[m]>=sats*1.02)||open[0];};
   const mintsFor = (context, l) => context.mints.filter(m => !context.closed?.includes(m) && (isTestCurrency(l.currency) ? isTestMint(m) : new URL(m).origin !== 'https://testnut.cashu.space'));
   function dealFromListing(l, taker, provider, mint, sats, {refund_at}={}) {
     insist(l && l.escrow && ['goods','bitcoin_fiat'].includes(l.escrow.trade), 'This listing does not offer escrow.');
@@ -200,8 +202,12 @@
       decision={direction,text:''};
       for(const m of messages)if(m.author===d.provider && m.id===d.provider+':'+await hash([id,direction,m.text]))decision.text=m.text;
     }
+    // Joined on another of this person's devices. That one holds the keys and takes the steps; this one only shows them.
+    const own_=rows.filter(r=>r.mine), elsewhere=own_.some(r=>r.elsewhere) && !own_.some(r=>!r.elsewhere && ['invite','join'].includes(r.step.action));
+    /** The payer said the money is locked, even if this device has not heard everyone's approval. */
+    const paid_=!!token || relevant.some(r=>r.step.action==='funded' && actor(r,owner)===d.funder);
     const returnAsked=!!token && final.some(r=>r.step.action==='return' && actor(r,owner)===d.funder);
-    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,decision,returnAsked,
+    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,decision,returnAsked,elsewhere,paid:paid_,
       rated:final.some(r=>r.step.action==='rated' && actor(r,owner)===owner)};
   }
   async function send(api, owner, id, deal, payload) {
@@ -214,6 +220,8 @@
     await exactListing(api,t.d,owner!==t.d.taker);
     fairDeadline(t.d);
     const order=await exactOrder(api,owner,t.id,t.d);
+    // A second key for the same person would stop the trade for everyone.
+    insist(!t.elsewhere && !(order?.elsewhere && order.status!=='requested'),'You accepted this on another device. Continue there.');
     const {key}=await wallet(api,t.id,'key');
     const provider=owner===t.d.provider ? await api('certificate',{key,trade_id:t.id}) : undefined;
     if(owner===t.d.seller && order?.status==='requested')await api('acceptOrder',{id:order.id,trade_id:t.id,provider:t.d.provider});
@@ -252,6 +260,7 @@
    */
   async function advance(api,owner,t,seen={}){
     const {d}=t;
+    if(t.elsewhere)return;
     if(t.settled.refund && d.order_id && owner===d.buyer){await api('returned',{id:d.order_id}).catch(()=>{});return;}
     if(t.declined || !t.joins[owner] || t.settled.release || t.settled.refund)return;
     if(owner!==d.provider && d.order_id && !t.token){
@@ -292,14 +301,15 @@
    * A trade that can’t move, such as without a wallet or connection, rests before the next try.
    */
   function tender(api,rest=60000){
-    const seen={}, until={};
+    const seen={}, until={}, tries={};
     return async(owner,ids)=>{
       let moved=0;
       for(const id of ids){
         if(until[id]>Date.now())continue;
         const memory=seen[owner+id]??={};
-        try{for(let i=0;i<4;i++){const t=await project(await api('records',{trade_id:id}),id,owner);if(!t || !await advance(api,owner,t,memory))break;moved++;}}
-        catch{until[id]=Date.now()+rest;}
+        try{for(let i=0;i<4;i++){const t=await project(await api('records',{trade_id:id}),id,owner);if(!t || !await advance(api,owner,t,memory))break;moved++;}delete tries[id];}
+        // A service that refuses people for asking too often refuses them for longer when they go on.
+        catch{tries[id]=(tries[id]||0)+1;until[id]=Date.now()+rest*Math.min(16,2**(tries[id]-1));}
       }
       return moved;
     };
@@ -322,10 +332,18 @@
     const unit=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency)?Number(l.price):l.sats_estimate;
     return Number.isSafeInteger(unit) && unit>0 ? unit*quantity : null;
   }
+  /** What the listing asks for the whole order, to hold against the money offered. Null when it names no price. */
+  async function asked(api,d){
+    const l=await api('listing',{id:d.listing_id}), quantity=d.quantity||1, price=Number(l?.price)*quantity;
+    if(d.fiat || l?.event_id!==d.revision || !(price>0))return null;
+    const sats=orderSats(l,quantity), inSats=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency);
+    // The rate moves between the order and its answer. A price in sats does not.
+    return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),worth:sats&&!inSats?d.sats/sats*price:null};
+  }
   /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
   async function request(api,context,{id,listing_id,provider,order,onOrder}){
     const listing=await api('listing',{id:listing_id}), sats=orderSats(listing,order.quantity);
-    const [mint]=mintsFor(context,listing);
+    const mint=mintFor(context,listing,sats);
     insist(sats,'This price can’t be protected yet. Agree on a price in sats with the seller.');insist(mint,NO_MINT);
     return propose(api,context.owner,{id,listing,provider,mint,sats,order,onOrder});
   }
@@ -338,5 +356,5 @@
     }
     return [...items.values()].reverse();
   }
-  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
+  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,mintFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,asked,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
 })();

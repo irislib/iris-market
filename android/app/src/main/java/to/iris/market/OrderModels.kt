@@ -29,8 +29,11 @@ data class LiveDelivery(val map: String, val located: Boolean, val title: String
         fun parse(value: JSONObject): LiveDelivery? = value.optJSONObject("map")?.let { LiveDelivery(it.toString(), it.has("location"), value.textOrNull("title"), value.textOrNull("detail")) }
     }
 }
+private val addressTown = Regex(",.*\\p{L}{3}")
 /** A flat number or a door code describes the same place. “Street 12” is not “Street 1”. */
 internal fun addressContinues(typed: String, named: String): Boolean {
+    // “Street 5” may be in several towns, so a town added later needs a new map point.
+    if (addressTown.containsMatchIn(typed) && !addressTown.containsMatchIn(named)) return false
     if (!typed.startsWith(named, ignoreCase = true)) return false
     val last = named.lastOrNull(); val next = typed.getOrNull(named.length)
     return last == null || next == null || !(last.isDigit() && next.isDigit() || last.isLetter() && next.isLetter())
@@ -144,7 +147,9 @@ data class MarketOrder(
     val pickupCode: String? = null,
     val live: LiveDelivery? = null,
     /** The stop to name when this person shares their own live location. */
-    val shareTo: String? = null
+    val shareTo: String? = null,
+    /** Another of this person's devices has taken part in this order. */
+    val otherDevice: Boolean = false
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
@@ -237,7 +242,7 @@ data class MarketOrder(
                 value.optJSONObject("pickupReceipt")?.let { PickupReceipt.parse(it) }, PreviousPickupReceipt.parse(value.optJSONArray("previousPickupReceipts")),
                 value.optLong("askSats").takeIf { it > 0 }, value.optJSONObject("deliverTo")?.let(OrderDeliveryPlace::parse),
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"),
-                value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"))
+                value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

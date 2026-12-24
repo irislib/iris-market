@@ -49,7 +49,7 @@
     {#key hidden}<span hidden use:place={() => listingMenu(l.title, hidden, () => ctx.toggleHidden(l))}></span>{/key}
   </div>
   <Price quote={ctx.quote(l)} info={priceInfo} className="card-price" />
-  <p class="card-location">{l.externalOrder?.methods || l.location || (l.geohash ? 'On the map' : 'Anywhere')}</p>
+  <p class="card-location">{l.externalOrder?.methods || l.location || (l.geohash || l.serviceAreas ? 'On the map' : 'Anywhere')}</p>
   {#if !ctx.preview() && l.author && !l.externalOrder}
     <span hidden use:place={() => ctx.author(l)}></span>
   {/if}

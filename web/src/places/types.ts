@@ -21,6 +21,8 @@ export interface SearchResult {
   addressRef?: SearchAddressRef;
   /** The map does not know this house number: the point is between its neighbours, or somewhere on the street. */
   approximate?: boolean;
+  /** Only the start of the street's name was typed. */
+  suggested?: boolean;
 }
 
 export interface SearchAddressRef {

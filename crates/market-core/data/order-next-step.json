@@ -1,6 +1,7 @@
 {
   "wait-accept": {"yours": false, "protected": true, "title": "Waiting for {other} to accept", "detail": "Nothing is paid yet. You can still cancel."},
   "decide": {"yours": true, "protected": true, "title": "{other} wants to order this", "detail": "Accept it if you can deliver it."},
+  "other-device": {"yours": false, "protected": true, "title": "You ordered this on another device", "detail": "Open Iris Market there to pay, or to see where the money is."},
   "protected-pay": {"yours": true, "protected": true, "title": "Lock your payment", "detail": "The money waits until you have your order. You release it then."},
   "protected-check": {"yours": false, "protected": true, "title": "Waiting for {other} to lock the payment", "detail": "Don’t hand anything over before the money is locked."},
   "protected-verify": {"yours": false, "protected": true, "title": "Checking the payment", "detail": "Don’t hand anything over until it’s confirmed."},
@@ -23,6 +24,8 @@
   "book-courier": {"yours": true, "title": "Book a courier", "detail": "Choose who picks up your order and brings it to you."},
   "wait-courier-booking": {"yours": false, "title": "{other} is arranging a courier", "detail": "Check the courier’s pickup code before you hand the order over."},
   "wait-courier-accept": {"yours": false, "title": "Waiting for the courier to accept", "detail": "If they can’t take it, you can choose another one here."},
+  "rebook-courier": {"yours": true, "title": "The courier booking was cancelled", "detail": "Choose another one here."},
+  "wait-courier-asked": {"yours": false, "title": "A courier has been asked to pick it up", "detail": "You’ll see here when it’s collected."},
   "wait-courier": {"yours": false, "title": "A courier is on the way to pick it up", "detail": "You’ll see here when it’s collected."},
   "hand-to-courier": {"yours": true, "title": "Hand the order to the courier", "detail": "Check that they show the same pickup code."},
   "confirm-handover": {"yours": true, "title": "Did you hand it over?", "detail": "The person collecting says they have it. Confirm so everyone has a record."},

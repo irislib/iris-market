@@ -1230,7 +1230,11 @@ impl Messaging {
     }
 
     pub fn orders(&self) -> Vec<crate::orders::OrderView> {
-        self.state.orders.views(&self.owner.to_hex(), now())
+        self.state.orders.views(
+            &self.owner.to_hex(),
+            &self.keys.public_key().to_hex(),
+            now(),
+        )
     }
 
     pub(crate) fn show_order_handoff(

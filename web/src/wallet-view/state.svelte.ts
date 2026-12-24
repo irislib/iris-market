@@ -957,6 +957,21 @@ export class WalletView {
     }
   }
 
+  /** Money this person can spend at each payment service, as far as it is quickly known. Never sets up a wallet. */
+  async held(): Promise<Record<string, number>> {
+    if (this.options.isPreview()) return {}
+    await this.load()
+    const held: Record<string, number> = {}, own = this.client?.state()
+    const add = (mint: string, sats: number) => { const url = this.supportedMints.find(item => normalizeMintUrl(item) === normalizeMintUrl(mint)); if (url && sats > 0) held[url] = (held[url] ?? 0) + sats }
+    if (own?.status === 'ready') for (const mint of own.mints ?? []) add(mint.url, Number(mint.balance))
+    if (this.sharedHelper) {
+      const known = this.sharedHelper.getClient().getSnapshot(this.sharedHelper.getSelectedWalletId()).catch(() => null)
+      const snapshot = await Promise.race([known, new Promise<null>(done => setTimeout(() => done(null), 2500))]) ?? this.sharedSnapshot
+      for (const balance of snapshot?.balances ?? []) add(balance.mintUrl, balance.spendableBits)
+    }
+    return held
+  }
+
   async escrow(request: EscrowAction) {
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     await this.load()

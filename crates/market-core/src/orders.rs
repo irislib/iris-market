@@ -270,6 +270,9 @@ pub struct OrderView {
     pub source_order_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_order_id: Option<String>,
+    /// Another of this person's devices has taken part in this order.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_device: bool,
     #[serde(
         default,
         rename = "display_price",
@@ -1250,7 +1253,8 @@ impl OrderBook {
             .flat_map(|record| recipients(&record.order))
             .collect()
     }
-    pub fn views(&self, owner: &str, now: u64) -> Vec<OrderView> {
+    pub fn views(&self, owner: &str, device: &str, now: u64) -> Vec<OrderView> {
+        let (mine, here) = (format!("{owner}:"), format!("{owner}:{device}"));
         let mut result: Vec<_> =
             self.records
                 .values()
@@ -1286,6 +1290,10 @@ impl OrderBook {
                         pickup_code: None,
                         source_order_id: r.source_order_id.clone(),
                         delivery_order_id: r.delivery_order_id.clone(),
+                        other_device: r
+                            .clocks
+                            .keys()
+                            .any(|clock| clock.starts_with(&mine) && *clock != here),
                         display_price: None,
                         ask_sats: None,
                         display_image: None,
@@ -2657,7 +2665,10 @@ mod tests {
         let route = take(&s, "route", &buyer);
         assert!(receive(&mut b, &route, &seller, &buyer));
         assert!(!receive(&mut b, &accepted, &seller, &buyer));
-        assert_eq!(b.views(&buyer, 1000)[0].order.status, OrderStatus::Accepted);
+        assert_eq!(
+            b.views(&buyer, &buyer, 1000)[0].order.status,
+            OrderStatus::Accepted
+        );
         assert!(!receive(
             &mut c,
             &take(&s, "route", &courier),
@@ -2700,8 +2711,14 @@ mod tests {
         let (position, _) =
             apply(Some(current), &location, &courier, &courier, &buyer, 1000).unwrap();
         b.records.insert(id.clone(), position);
-        assert!(b.views(&buyer, 1119)[0].location_fresh);
-        assert!(b.views(&buyer, 1120)[0].order.shipment.location.is_none());
+        assert!(b.views(&buyer, &buyer, 1119)[0].location_fresh);
+        assert!(
+            b.views(&buyer, &buyer, 1120)[0]
+                .order
+                .shipment
+                .location
+                .is_none()
+        );
         assert!(
             !apply(
                 b.records.get(&id),
@@ -2761,10 +2778,10 @@ mod tests {
             .unwrap();
         let accepted = take(&s, "status", &buyer);
         assert!(!receive(&mut sibling_book, &accepted, &seller, &buyer));
-        assert!(sibling_book.views(&buyer, 1000).is_empty());
+        assert!(sibling_book.views(&buyer, &buyer, 1000).is_empty());
         assert!(receive(&mut sibling_book, &request, &buyer, &buyer));
         assert_eq!(
-            sibling_book.views(&buyer, 1000)[0].order.status,
+            sibling_book.views(&buyer, &sibling, 1000)[0].order.status,
             OrderStatus::Accepted
         );
         sibling_book
@@ -2776,12 +2793,12 @@ mod tests {
                 .is_some()
         );
         assert_eq!(
-            s.views(&seller, 1000)[0].order.status,
+            s.views(&seller, &seller, 1000)[0].order.status,
             OrderStatus::Cancelled
         );
         let serialized = serde_json::to_string(&sibling_book).unwrap();
         let restored: OrderBook = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(restored.views(&buyer, 1000)[0].sync, "queued");
+        assert_eq!(restored.views(&buyer, &buyer, 1000)[0].sync, "queued");
     }
     #[test]
     fn a_couriers_taps_carry_the_order_along_and_a_declined_job_frees_it() {
@@ -2875,7 +2892,7 @@ mod tests {
             pass(b, a, &seller, &buyer);
             b.follow_deliveries(&seller, &seller, 1000).unwrap();
             assert!(b.jobs.is_empty(), "each position is passed on once");
-            let view = a.views(&buyer, 1000).remove(0);
+            let view = a.views(&buyer, &buyer, 1000).remove(0);
             view.live.map(|live| (live.title, live.map.location))
         };
         let here = json!({"stopId": destination, "coordinates": [24.94, 60.17]});

@@ -131,7 +131,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
                 JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
-                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("quantity", order.items.first().quantity)
+                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("quantity", order.items.first().quantity)
             }
             "contact" -> {
                 val peer = args.getString("peer")
@@ -142,6 +142,8 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
             }
             "context" -> {
                 if (trade == null) PaymentMints.check()
+                // A payment is locked where this person already has the money.
+                val held = if (trade == null) runCatching { held() }.getOrDefault(JSONObject()) else JSONObject()
                 val names = s.people.mapValues { it.value.displayName }.toMutableMap()
                 // Everyone in this trade has a name, also before their profile is known.
                 val seller = s.listings.firstOrNull { it.id == listing }?.author ?: listing?.substringBefore(':')
@@ -150,7 +152,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 s.conversations.forEach { candidates[it.id] = JSONObject().put("id", it.id).put("name", names[it.id] ?: it.name).put("contact", true) }
                 JSONObject().put("owner", owner).put("locale", Locale.getDefault().toLanguageTag()).put("enabled", true).put("canProvide", s.canSign).put("allowFunding", s.escrowUi || linked(trade)).put("names", JSONObject(names))
                     .put("defaultProvider", s.escrowDefault?.let { JSONObject().put("profile", it.profile).put("name", it.name).put("notice", it.notice) } ?: JSONObject.NULL)
-                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(PaymentMints.all)).put("closed", JSONArray(PaymentMints.closed))
+                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(PaymentMints.all)).put("closed", JSONArray(PaymentMints.closed)).put("held", held)
             }
             "discoverProviders" -> {
                 check(s.escrowUi && trade == null && listing != null && args.getString("listing_id") == listing)
@@ -186,6 +188,13 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
             "rate" -> { check(trade != null && id == trade); val rating = args.getInt("rating"); check(rating in 1..5); model.publishReview(args.getString("profile"), rating, "", owner); true }
             else -> error("Unknown trade action.")
         }
+    }
+    private suspend fun held(): JSONObject {
+        val material = model.walletMaterial(owner)
+        val balances = withContext(Dispatchers.IO) { walletGate.withLock { MarketWallet(material.baseDirectory.absolutePath, material.owner, material.device, material.seed).use { JSONObject(it.snapshot(false)).optJSONArray("balances") } } }
+        val held = JSONObject()
+        for (i in 0 until (balances?.length() ?: 0)) balances!!.getJSONObject(i).let { if (it.optString("unit") == "sat") held.put(it.getString("mint"), held.optLong(it.getString("mint")) + it.optLong("amount")) }
+        return held
     }
     private suspend fun createOrder(id: String, args: JSONObject): String {
         val checkout = checkNotNull(checkout); val provider = args.getString("provider")
@@ -296,7 +305,7 @@ private val panelHeights = mutableMapOf<String, Double>()
     val pages = remember(order.id) { EscrowDestinations() }
     val known = state.escrowCards.any { it.matches(order) }
     val item = order.items.firstOrNull()
-    if (item != null && order.escrowTradeId != null && (known || order.buyer == state.publicKey && order.status != "cancelled")) key(order.escrowTradeId, known) {
+    if (item != null && order.escrowTradeId != null && (known || order.buyer == state.publicKey && order.status != "cancelled" && !order.otherDevice)) key(order.escrowTradeId, known) {
         var height by remember { mutableStateOf<Double?>(null) }
         val reveal = remember { BringIntoViewRequester() }; val scope = rememberCoroutineScope(); val density = LocalDensity.current
         Box(Modifier.fillMaxWidth()) {
@@ -314,6 +323,17 @@ private val panelHeights = mutableMapOf<String, Double>()
                     }
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 }
+            }
+        }
+    } else if (order.status != "cancelled" && order.otherDevice) {
+        // Only the device that sent this order may finish sending it. Another one would order, and pay, twice.
+        val buyer = order.buyer == state.publicKey
+        Surface(Modifier.fillMaxWidth(), color = Cream, shape = RoundedCornerShape(16.dp), border = BorderStroke(2.dp, Line)) {
+            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (buyer) "You ordered this on another device" else "You accepted this on another device", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(if (buyer) "Open Iris Market there to pay, release the money or get help. If it was paid, the money is still locked." else "Open Iris Market there to see whether the money is locked, and to collect it.")
+                Text("Don’t have that device anymore? The ${if (buyer) "seller" else "buyer"} and the escrow provider can still settle it together.", color = Muted)
+                order.escrowProvider?.let { provider -> OutlinedButton(onClick = { pages.chat = provider }) { Text("Message escrow provider") } }
             }
         }
     } else if (order.status != "cancelled") Text("The payment details are on their way from the buyer.", color = Muted, style = MaterialTheme.typography.bodyMedium)

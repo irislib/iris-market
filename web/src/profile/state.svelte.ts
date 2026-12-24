@@ -11,6 +11,8 @@ import type {PublishReview, ReviewAccount, ReviewQuery} from '../reviews.ts'
 export interface ProfileOptions {
   page?: HTMLElement; getRelays: () => string[]; getContext?: () => string; isPreview?: () => boolean
   onContextChange?: (key: string) => void; onAuthorListings?: (key: string) => void; onMessage?: (key: string) => void
+  /** Whose own page offers editing instead of a message to themselves. */
+  getOwner?: () => string | null | undefined; onEdit?: () => void
   onNavigate?: (key: string) => void; onClose?: () => void; renderListings?: (key: string, host: HTMLElement) => void | (() => void)
   renderCollections?: (key: string, host: HTMLElement) => () => void
   queryReviews?: ReviewQuery; getReviewAccount?: () => ReviewAccount; publishReview?: PublishReview; onReviewSignIn?: () => void

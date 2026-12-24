@@ -42,7 +42,7 @@ use anyhow::{Context, Result, bail, ensure};
 use model::*;
 use nostr::{Keys, SecretKey};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -462,6 +462,11 @@ impl State {
             .iter()
             .map(|view| (view.order.id.clone(), view.order.status.clone()))
             .collect();
+        let declined: BTreeSet<String> = orders
+            .iter()
+            .filter(|job| job.order.status == orders::OrderStatus::Cancelled)
+            .filter_map(|job| job.source_order_id.clone())
+            .collect();
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -484,7 +489,7 @@ impl State {
                             .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
-            self.guide_order(view, &raw_conversations, &couriers);
+            self.guide_order(view, &raw_conversations, &couriers, &declined);
             if view
                 .actions
                 .iter()
@@ -655,6 +660,7 @@ impl State {
         view: &mut orders::OrderView,
         conversations: &[messaging::Conversation],
         statuses: &BTreeMap<String, orders::OrderStatus>,
+        declined: &BTreeSet<String>,
     ) {
         let Some(role) = view.role.clone() else {
             return;
@@ -663,6 +669,7 @@ impl State {
         let buyer = role == "buyer";
         let peer = if buyer { &order.seller } else { &order.buyer };
         let messaging::ProtectedPayment {
+            elsewhere,
             locked,
             checking,
             stopped,
@@ -671,13 +678,14 @@ impl State {
         } = self
             .messaging
             .as_ref()
-            .map(|m| m.protected_payment(order))
+            .map(|m| m.protected_payment(order, view.other_device))
             .unwrap_or_default();
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
         let facts = order_next_step::Facts {
             trouble,
             locked,
+            elsewhere,
             checking,
             released,
             payment_sent: order.payment.as_ref().is_some_and(|due| {
@@ -697,6 +705,7 @@ impl State {
                 .delivery_order_id
                 .as_ref()
                 .and_then(|id| statuses.get(id).cloned()),
+            courier_declined: declined.contains(&order.id),
             acknowledged: receipt
                 .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),
             confirmed,

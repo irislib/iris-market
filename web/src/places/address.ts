@@ -1,6 +1,5 @@
 import type {VectorTile} from '@mapbox/vector-tile';
 import labels from './labels.json' with {type:'json'};
-import {areaName} from './area-name.ts';
 import {houseNumberMatches,normalizeHouseNumber} from './index.ts';
 import {normalizeMapSearchText} from './mapSearchText.ts';
 import type {SearchResult} from './types.ts';
@@ -14,7 +13,7 @@ type Point=[number,number];
 type Line={points:Point[];mine:boolean;name:string};
 type House={number:string;at:Point};
 
-const ZOOM=14,JOIN_METERS=45,BATCH=4,LOCAL_KM=30;
+const ZOOM=14,TOWNS_ZOOM=8,JOIN_METERS=45,BATCH=4,LOCAL_KM=30,NEIGHBOUR_KM=2;
 
 /** “Helsinginkatu 12 A 5, 00500 Helsinki” or “12 Baker Street, London”. Null when there is no house number. */
 export function parseAddress(text:string):TypedAddress|null {
@@ -28,34 +27,48 @@ export function parseAddress(text:string):TypedAddress|null {
 }
 
 const towns=(labels as {labels:{name:string;kind:string;lat:number;lng:number;population?:number}[]}).labels.filter(label=>label.kind==='city');
-function townPoint(name:string):Point|null {
+export function townPoint(name:string):Point|null {
   const wanted=normalizeMapSearchText(name);
   if(!wanted)return null;
   const found=towns.filter(town=>normalizeMapSearchText(town.name)===wanted).sort((a,b)=>(b.population??0)-(a.population??0))[0];
   return found?[found.lng,found.lat]:null;
 }
 
-type Area={centers:Point[];context?:string[];tiles:number;reach:number};
-/** Finds a typed street address, or at least its street. `streets` searches the catalog and `readTile` reads the map. */
-export async function findAddress(address:TypedAddress,{streets,readTile,near,active=()=>true}:{
+/** Whether a found place is where the text says, or near the other end of the trip. A street name alone exists in many towns. */
+export function expectedPlace(text:string,place:{lng:number;lat:number;context?:string;contextParts?:string[]},near?:Point):boolean {
+  const town=parseAddress(text)?.town??'',at:Point=[place.lng,place.lat],center=townPoint(town),wanted=normalizeMapSearchText(town);
+  if(center)return km(at,center)<LOCAL_KM;
+  return !!wanted&&[place.context,...place.contextParts??[]].some(name=>!!name&&normalizeMapSearchText(name)===wanted)||!!near&&km(at,near)<LOCAL_KM;
+}
+
+type Area={centers:Point[];context?:string[];tiles:number;reach:number;name?:string};
+/**
+ * Finds a typed street address, or at least its street. `streets` searches the catalog and `readTile` reads the map.
+ * Half a street name is enough to suggest whole addresses: “13 tap” gives “Tapiolantie 13” in Espoo.
+ */
+export async function findAddress(address:TypedAddress,{streets,readTile,near,guess,active=()=>true}:{
   streets:(query:string)=>Promise<SearchResult[]>;readTile:TileReader;
   /** Where the street is likely to be when the text names no town. */
-  near?:Point;active?:()=>boolean;
+  near?:Point;
+  /** Roughly where the person is. Only used to suggest, never to decide. */
+  guess?:Point;active?:()=>boolean;
 }):Promise<SearchResult[]> {
   const wanted=normalizeMapSearchText(address.street),town=townPoint(address.town);
-  const named=(names:string[])=>names.some(name=>normalizeMapSearchText(name)===wanted);
+  const named=(names:string[],street=wanted)=>names.some(name=>normalizeMapSearchText(name)===street);
+  const started=(names:string[])=>names.find(name=>` ${normalizeMapSearchText(name)}`.includes(` ${wanted}`));
   const search=async(query:string)=>(await streets(query)).filter(street=>street.class==='highway'&&named([street.name,...street.aliases??[]]));
   const inTown=address.town?await search(`${address.street}, ${address.town}`):[];
-  const known=inTown.length||town?inTown:await search(address.street);
+  const around=town??(inTown.length?undefined:near),known=inTown.length||town?inTown:await search(address.street),suggested=inTown.length||known.length&&around?[]:await suggestions();
+  if(!active())return [];
   // A named town decides. Without one, the other end of the trip is the best hint.
-  const around=town??(inTown.length?undefined:near),far:Area[]=[],close:Area[]=[];
+  const far:Area[]=[],close:Area[]=[];
   for(const street of known) {
     const at:Point=[street.lng,street.lat],areas=around&&km(at,around)<LOCAL_KM?close:far,same=areas.find(area=>area.centers.some(center=>km(center,at)<LOCAL_KM/5));
     if(same)same.centers.push(at);else areas.push({centers:[at],context:street.contextParts,tiles:12,reach:1});
   }
   if(around)close.sort((a,b)=>km(a.centers[0],around)-km(b.centers[0],around));
   // The catalog misses many small streets, so look around the town or the other end of the trip too.
-  if(around&&!close.length)close.push({centers:[around],context:town?[address.town]:undefined,tiles:25,reach:2});
+  if(around&&!close.length)close.push({centers:[around],context:town?[address.town]:undefined,...(suggested.length?{tiles:9,reach:1}:{tiles:25,reach:2})});
   for(const areas of [close,far]) {
     const found:SearchResult[]=[];
     for(const area of areas.slice(0,3)) {
@@ -64,37 +77,84 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,ac
       if(place)found.push(place);
     }
     // A door beats a street of the same name somewhere else.
-    if(found.length)return found.some(place=>place.type==='house')?found.filter(place=>place.type==='house'):found;
+    if(found.length)return doors([...around?[]:suggested,...found]).filter((place,index,all)=>all.findIndex(other=>other.name===place.name&&other.contextParts?.[0]===place.contextParts?.[0])===index);
   }
-  return [];
+  return suggested;
 
-  async function readArea({centers,context,tiles:limit,reach}:Area):Promise<SearchResult|null> {
+  function doors(found:SearchResult[]) {return found.some(place=>place.type==='house')?found.filter(place=>place.type==='house'):found;}
+  /** Streets that only start like the text, with this number, closest first. */
+  async function suggestions():Promise<SearchResult[]> {
+    const at=town??near??guess;
+    if(!at&&!address.town)return [];
+    const places=address.town?[address.town]:await townsAround(at!);
+    const lists=await Promise.all(places.map(place=>streets(`${address.street}, ${place}`).catch(()=>[])));
+    if(!active())return [];
+    const areas=new Map<string,Area&{name:string}>(),add=(name:string,center:Point,context?:string[])=>{
+      const key=`${normalizeMapSearchText(name)}/${context?.[0]??''}`,area=areas.get(key);
+      if(area)area.centers.push(center);else areas.set(key,{name,centers:[center],context,tiles:9,reach:1});
+    };
+    for(const street of lists.flat()) {
+      const name=street.class==='highway'&&started([street.name,...street.aliases??[]]);
+      if(name)add(name,[street.lng,street.lat],street.contextParts);
+    }
+    // The catalog misses many small streets.
+    if(!areas.size&&at)for(const {names,points} of await streetsAround(at)){const name=started(names);if(name)add(name,points[points.length>>1]);}
+    const away=(area:Area)=>at?Math.min(...area.centers.map(center=>km(center,at))):0;
+    const read=await Promise.all([...areas.values()].sort((a,b)=>away(a)-away(b)).slice(0,5).map(readArea));
+    return active()?doors(read.filter((place):place is SearchResult=>!!place)).map(place=>({...place,suggested:true})):[];
+  }
+  async function townsAround(at:Point):Promise<string[]> {
+    const [tile]=tilesAround([at],0,TOWNS_ZOOM),layer=(await readTile(tile).catch(()=>null))?.layers.place,found:{name:string;away:number}[]=[];
+    for(let i=0;i<(layer?.length??0);i++) {
+      const {properties,extent}=layer!.feature(i),[point]=layer!.feature(i).loadGeometry()[0]??[];
+      if(point&&typeof properties.name==='string'&&/^(city|town)$/.test(String(properties.class)))found.push({name:properties.name,away:km(at,tilePoint(tile,point.x/extent,point.y/extent))});
+    }
+    return found.filter(place=>place.away<LOCAL_KM).sort((a,b)=>a.away-b.away).slice(0,4).map(place=>place.name);
+  }
+  /** The town of a street the catalog misses: the one its neighbours are in. The closest town is often the wrong one. */
+  async function contextAt(at:Point,lines:Line[]):Promise<string[]> {
+    const beside=[...new Set(lines.filter(line=>!line.mine).map(line=>({name:line.name,away:metersToLine(at,line.points)})).sort((a,b)=>a.away-b.away).map(line=>line.name))].slice(0,3);
+    const places=await townsAround(at),lists=await Promise.all(places.flatMap(place=>beside.map(name=>streets(`${name}, ${place}`).catch(()=>[]))));
+    return lists.flat().filter(street=>street.class==='highway'&&street.contextParts?.length&&km([street.lng,street.lat],at)<NEIGHBOUR_KM)
+      .sort((a,b)=>km([a.lng,a.lat],at)-km([b.lng,b.lat],at))[0]?.contextParts??[];
+  }
+  async function streetsAround(at:Point) {
+    const tiles=tilesAround([at],1),read=await Promise.all(tiles.map(tile=>readTile(tile).catch(()=>null)));
+    return read.flatMap((tile,index)=>tile?namedLines(tile,tiles[index]):[]);
+  }
+
+  async function readArea({centers,context,tiles:limit,reach,name}:Area):Promise<SearchResult|null> {
+    const street=name?normalizeMapSearchText(name):wanted;
     const lines:Line[]=[],houses:House[]=[],tiles=tilesAround(centers,reach).slice(0,limit);
     let place:ReturnType<typeof exact>=null;
     for(let start=0;start<tiles.length&&!place;start+=BATCH) {
       const batch=tiles.slice(start,start+BATCH),read=await Promise.all(batch.map(readTile));
       if(!active())return null;
-      read.forEach((tile,index)=>{if(tile)collect(tile,batch[index],lines,houses);});
+      read.forEach((tile,index)=>{if(tile)collect(tile,batch[index],lines,houses,street);});
       place=exact(lines,houses);
     }
     const guess=place?null:between(lines,houses),house=place??guess,at=house??middle(lines);
     if(!at)return null;
-    const parts=context??[areaName([...at.at,...at.at])].filter((name):name is string=>!!name);
-    return {...(house?{name:`${at.street} ${place?.number??address.number}`,displayName:'Address',type:'house',class:'building'}:{name:at.street,displayName:'Street',type:'street',class:'highway'}),lat:at.at[1],lng:at.at[0],...(parts.length?{contextParts:parts}:{}),...(place?{}:{approximate:true})};
+    const parts=context??await contextAt(at.at,lines);
+    return {...(house?{name:writtenAddress(at.street,address.number,parts),displayName:'Address',type:'house',class:'building'}:{name:at.street,displayName:'Street',type:'street',class:'highway'}),lat:at.at[1],lng:at.at[0],...(parts.length?{contextParts:parts}:{}),...(place?{}:{approximate:true})};
   }
   /** Somewhere on the street, for a number the map cannot place. */
   function middle(lines:Line[]):{street:string;at:Point}|null {
     const [longest]=lines.filter(line=>line.mine&&line.points.length).sort((a,b)=>km(b.points[0],b.points.at(-1))-km(a.points[0],a.points.at(-1)));
     return longest?{street:longest.name,at:longest.points[longest.points.length>>1]}:null;
   }
-  function collect(tile:VectorTile,at:Tile,lines:Line[],houses:House[]) {
-    const streetLayer=tile.layers.transportation_name,houseLayer=tile.layers.housenumber;
+  function namedLines(tile:VectorTile,at:Tile) {
+    const streetLayer=tile.layers.transportation_name,found:{names:string[];points:Point[]}[]=[];
     for(let i=0;i<(streetLayer?.length??0);i++) {
       const feature=streetLayer.feature(i),names=Object.entries(feature.properties).filter(([key,value])=>key.startsWith('name')&&typeof value==='string').map(([,value])=>value as string);
       if(!names.length)continue;
-      const mine=named(names),name=names.find(value=>normalizeMapSearchText(value)===wanted)??names[0];
-      for(const line of feature.loadGeometry())lines.push({mine,name,points:line.map(point=>tilePoint(at,point.x/feature.extent,point.y/feature.extent))});
+      for(const line of feature.loadGeometry())found.push({names,points:line.map(point=>tilePoint(at,point.x/feature.extent,point.y/feature.extent))});
     }
+    return found;
+  }
+  function collect(tile:VectorTile,at:Tile,lines:Line[],houses:House[],street:string) {
+    for(const {names,points} of namedLines(tile,at))lines.push({mine:named(names,street),name:names.find(name=>normalizeMapSearchText(name)===street)??names[0],points});
+    const houseLayer=tile.layers.housenumber;
     for(let i=0;i<(houseLayer?.length??0);i++) {
       const feature=houseLayer.feature(i),number=String(feature.properties.housenumber??'').trim(),[first]=feature.loadGeometry()[0]??[];
       if(number&&number.length<=32&&first)houses.push({number,at:tilePoint(at,first.x/feature.extent,first.y/feature.extent)});
@@ -112,7 +172,7 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,ac
     let best:{street:string;number:string;at:Point;score:number}|null=null;
     for(const house of houses) {
       const rank=sameHouse(house.number,address.number),fit=rank?belongs(house,lines):null;
-      if(fit&&(!best||fit.score+rank*JOIN_METERS<best.score))best={street:fit.street,number:rank===2?house.number:address.number,at:house.at,score:fit.score+rank*JOIN_METERS};
+      if(fit&&(!best||fit.score+rank*JOIN_METERS<best.score))best={street:fit.street,number:address.number,at:house.at,score:fit.score+rank*JOIN_METERS};
     }
     return best;
   }
@@ -133,6 +193,11 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,ac
     const agree=neighbours.slice(0,6).every(house=>km(house.at,at)*1000<=80+15*Math.abs(house.n-number));
     return agree&&neighbours.length>2?{street:low.street,at}:null;
   }
+}
+const NUMBER_FIRST=new Set(['United States','Canada','United Kingdom','Ireland','Australia','New Zealand','France','South Africa','India','Singapore','Philippines']);
+/** “Tapiolantie 13” in Espoo, “200 Bedford Avenue” in New York. */
+export function writtenAddress(street:string,number:string,context:string[]=[]):string {
+  return context.some(part=>NUMBER_FIRST.has(part))?`${number} ${street}`:`${street} ${number}`;
 }
 /** 1 for the same number, 2 for “12 A” when “12” was typed or the reverse, 3 for a range around it, else 0. */
 function sameHouse(candidate:string,wanted:string):number {
@@ -159,13 +224,13 @@ function tilePoint({z,x,y}:Tile,dx:number,dy:number):Point {
   return [Number(((x+dx)/scale*360-180).toFixed(6)),Number((Math.atan(Math.sinh(Math.PI*(1-2*(y+dy)/scale)))/rad).toFixed(6))];
 }
 /** The tiles with the points first, then their surroundings. */
-function tilesAround(centers:Point[],reach:number):Tile[] {
-  const scale=2**ZOOM,tiles=new Map<string,Tile&{away:number}>();
+function tilesAround(centers:Point[],reach:number,zoom=ZOOM):Tile[] {
+  const scale=2**zoom,tiles=new Map<string,Tile&{away:number}>();
   for(const [lng,lat] of centers) {
     const cx=(lng+180)/360*scale,cy=(1-Math.log(Math.tan(lat*rad)+1/Math.cos(lat*rad))/Math.PI)/2*scale;
     for(let dx=-reach;dx<=reach;dx++)for(let dy=-reach;dy<=reach;dy++) {
       const x=Math.floor(cx)+dx,y=Math.floor(cy)+dy,key=`${x}/${y}`,away=Math.hypot(x+.5-cx,y+.5-cy);
-      if(x>=0&&y>=0&&x<scale&&y<scale&&!(tiles.get(key)?.away<=away))tiles.set(key,{z:ZOOM,x,y,away});
+      if(x>=0&&y>=0&&x<scale&&y<scale&&!(tiles.get(key)?.away<=away))tiles.set(key,{z:zoom,x,y,away});
     }
   }
   return [...tiles.values()].sort((a,b)=>a.away-b.away).map(({z,x,y})=>({z,x,y}));

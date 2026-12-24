@@ -24,6 +24,7 @@
   $effect(() => { if (p.data) contextInput = npubEncode(p.data.contextPubkey) })
 
   function close() { p.close(); if (!p.destroyed) o.onClose?.() }
+  function edit() { p.close(); o.onEdit?.() }
   function message() { const key = p.key; p.close(); o.onMessage?.(key) }
   function browse() { const key = p.key; p.close(); o.onAuthorListings?.(key) }
   function openFollowers() { p.select('followers'); (tabs?.querySelector('#profile-tab-followers') as HTMLElement)?.focus() }
@@ -101,7 +102,8 @@
       </div>
     {/if}
     <div class="profile-actions">
-      <button class="button primary" onclick={message}>Message</button>
+      {#if o.onEdit && p.key === o.getOwner?.()}<button class="button primary" onclick={edit}>Edit profile</button>
+      {:else}<button class="button primary" onclick={message}>Message</button>{/if}
       <button class="text-button" onclick={() => copy(profileURL(profile.pubkey, location.href), 'Profile link copied', 'Copy the address from your browser.')}>Copy profile link</button>
     </div>
     <div class="profile-tabs" role="tablist" aria-label="Profile" bind:this={tabs}>

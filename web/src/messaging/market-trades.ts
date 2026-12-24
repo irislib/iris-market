@@ -16,7 +16,8 @@ const utf8 = new TextEncoder();
 const isId = (value:unknown):value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const object = (value:unknown):value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 type Step = {v:1; trade_id:string; action:string; [name:string]:unknown};
-type Row = {id:string; peer:string; mine:boolean; created_at:number; step:Step; operation_id:string};
+/** `elsewhere`: this person did it on another of their devices, whose copy arrived here. */
+type Row = {id:string; peer:string; mine:boolean; elsewhere?:true; created_at:number; step:Step; operation_id:string};
 type Job = {peer:string; rumor:Rumor; expires?:number};
 type Data = {v:1; rows:Row[]; jobs:Job[]};
 type Deal = {buyer:string; seller:string; provider:string; taker:string; funder:string; beneficiary:string; refund_at?:number};
@@ -102,7 +103,7 @@ function summary(row:Row,receipt:(row:Row)=>string|undefined):Row {
     step.deal = deal;
     const outcome=receipt(row);if(outcome)step.outcome=outcome;
   }
-  return {id:row.id, peer:row.peer, mine:row.mine, created_at:row.created_at, operation_id:row.operation_id, step};
+  return {id:row.id, peer:row.peer, mine:row.mine, ...(row.elsewhere ? {elsewhere:true as const} : {}), created_at:row.created_at, operation_id:row.operation_id, step};
 }
 
 function validRecord(row:Row) {
@@ -111,16 +112,16 @@ function validRecord(row:Row) {
     && isId(row.step.trade_id) && actions.has(row.step.action);
 }
 
-function readRumor(rumor:Rumor, sender:string, senderDevice:string, owner:string) {
+function readRumor(rumor:Rumor, sender:string, senderDevice:string, owner:string, device:string) {
   const tags = rumor.tags.filter(tag => tag[0] === TRADE_TAG), recipients = rumor.tags.filter(tag => tag[0] === 'p');
-  const tag = tags[0];
+  const tag = tags[0], own = sender === owner, recipient = recipients[0]?.[1];
   if (rumor.kind !== 14 || tags.length !== 1 || tag.length !== 4 || tag[1] !== '1' || !isId(tag[2])
-      || recipients.length !== 1 || recipients[0][1] !== owner || !isId(sender) || sender === owner
+      || recipients.length !== 1 || !isId(recipient) || !isId(sender) || (own ? recipient === owner || senderDevice === device : recipient !== owner)
       || !isId(senderDevice) || ![senderDevice, sender].includes(rumor.pubkey) || !isId(rumor.id)
       || !Number.isSafeInteger(rumor.created_at) || rumor.created_at < 0 || rumor.created_at > now() + 300) return;
   const step = parseStep(tag[3]);
   if (!step || getEventHash(rumor) !== rumor.id) return;
-  return {row:{id:rumor.id, peer:sender, mine:false, created_at:rumor.created_at, operation_id:tag[2], step}, size:utf8.encode(tag[3]).length};
+  return {row:{id:rumor.id, peer:own ? recipient : sender, mine:own, ...(own ? {elsewhere:true as const} : {}), created_at:rumor.created_at, operation_id:tag[2], step}, size:utf8.encode(tag[3]).length};
 }
 
 export function createMarketTrades(vault:Vault, owner:string, device:string, check:()=>void) {
@@ -140,6 +141,12 @@ export function createMarketTrades(vault:Vault, owner:string, device:string, che
     check();
     legacyRemainder = undefined;
     data = next;
+  }
+  /** Another device of this person did this, so it needs no judging, only keeping. */
+  async function keep(row:Row) {
+    if (data.rows.some(r => r.id === row.id || r.mine && r.peer === row.peer && r.operation_id === row.operation_id)
+      || row.step.action === 'invite' && !invitation(row.step, owner, owner) || data.rows.length >= maxRows) return;
+    await save({...data, rows:[...data.rows, row]});
   }
   async function admit(row:Row, size:number) {
     const {step, peer} = row;
@@ -215,8 +222,8 @@ export function createMarketTrades(vault:Vault, owner:string, device:string, che
     async receive(rumor:Rumor, sender:string, senderDevice:string) {
       if (!Array.isArray(rumor?.tags) || !rumor.tags.some(tag => Array.isArray(tag) && tag[0] === TRADE_TAG)) return false;
       let candidate:ReturnType<typeof readRumor>;
-      try { candidate = readRumor(rumor, sender, senderDevice, owner); } catch { return true; }
-      if (candidate) await serial(() => admit(candidate.row, candidate.size));
+      try { candidate = readRumor(rumor, sender, senderDevice, owner, device); } catch { return true; }
+      if (candidate) await serial(() => candidate.row.mine ? keep(candidate.row) : admit(candidate.row, candidate.size));
       return true;
     },
     async send(peers:string[], input:Step, operationId:string) {

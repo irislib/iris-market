@@ -24,12 +24,14 @@ type OpenOptions={onOrder?:(order:OrderView)=>void;maker?:string;inline?:boolean
 type Call=(method:string,args:Record<string,any>)=>Promise<unknown>;
 const engine=(globalThis as unknown as {IrisEscrow:{mount:(host:HTMLElement,api:Call,selection:Selection,options?:{inline?:boolean})=>{refresh():void;reload?():void;close():void};list:(records:unknown[],owner:string)=>Array<{id:string;title:string;status:string;joined:boolean;deal:Record<string,string>}>}}).IrisEscrow;
 
-const protocol=engine as unknown as {uid():string;NO_MINT:string;mintsFor(context:{mints:string[];closed?:string[]},listing:{currency?:string}):string[];propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
+const protocol=engine as unknown as {uid():string;NO_MINT:string;mintFor(context:{mints:string[];closed?:string[];held?:Record<string,number>},listing:{currency?:string},sats?:number):string|undefined;propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
 const knownMints=()=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter((mint):mint is string=>!!mint);
 /** On a developer's own mint there is nothing to ask. */
 const newlyClosed=()=>configuredLocalTestMint()?Promise.resolve([] as string[]):closedMints(knownMints());
 
 export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>any;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
+  /** Which payment services take money now, and where this person already has some. */
+  const forPaying=async()=>{const [closed,held]=await Promise.all([newlyClosed(),Promise.resolve(wallet()?.held?.()).catch(()=>undefined)]);return {closed,held:held??{}};};
   /** Trades on screen, and which trade each one is on. */
   const showing=new Map<ReturnType<typeof engine.mount>,()=>string|undefined>();
   let screen:ReturnType<typeof createSurface>;
@@ -51,7 +53,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       switch(method){
         case 'context':{
           const names=Object.fromEntries([{seller:maker},...(s.tradeSteps??[]).map(row=>row.step.deal)].flatMap(d=>d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k??'')).map(k=>[k,nameFor(k)]):[]));warmProfiles(Object.keys(names));
-          return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:knownMints(),...(activeTrade?{}:{closed:await newlyClosed()})};}
+          return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:knownMints(),...(activeTrade?{}:await forPaying())};}
         case 'discoverProviders':{
           if(!allowed() || activeTrade || args.listing_id!==selection.listing_id)throw Error('Open checkout and enable escrow to find providers.');
           const servers=relays();
@@ -73,7 +75,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'order':{
           const order=s.orders?.find(o=>o.id===args.id);
           if(!order||![order.buyer,order.seller].includes(owner))throw Error('The private order has not reached this device yet.');
-          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,trip:!!order.deliveryRequest,quantity:order.items[0].quantity};
+          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,trip:!!order.deliveryRequest,quantity:order.items[0].quantity};
         }
         case 'acceptOrder':{
           const order=s.orders?.find(o=>o.id===args.id);
@@ -205,6 +207,13 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function locked(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&((s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='funded'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder)||['Release receipt','Refund receipt','Help requested'].includes(t.status));}
   /** The buyer says the money is locked, but this device has not confirmed it. It asks for its share only after checking the money. */
   function checking(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&t.deal.beneficiary===s.ownerPubkey&&!['Release receipt','Refund receipt'].includes(t.status)&&locked(order)&&!(s.tradeSteps??[]).some(r=>r.mine&&r.step?.trade_id===t.id&&r.step?.action==='payout'&&r.step?.direction==='release');}
+  /** Another of this person's devices started or joined this trade, so paying and collecting happen there. */
+  function elsewhere(order:OrderView){
+    const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;
+    if(!matchingTrade(order,s))return !!order.otherDevice;
+    const own=(s.tradeSteps??[]).filter(r=>r.mine&&r.step?.trade_id===order.escrowTradeId);
+    return own.some(r=>r.elsewhere)&&!own.some(r=>!r.elsewhere&&['invite','join'].includes(r.step.action));
+  }
   /** The buyer let the money go, even if the seller has not collected it yet. */
   function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
   /** Someone asked for help, or the money went back: nothing should be handed over now. */
@@ -230,11 +239,20 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       if(gone)return;
       const s=a.state(), order:OrderView|undefined=s.orders?.find(o=>o.id===id), owner=s.ownerPubkey;
       if(isPreview()||s.status!=='ready'||!order?.escrowTradeId||![order.buyer,order.seller].includes(owner)){stop?.();stop=undefined;shown='';host.replaceChildren();return;}
-      const trade=matchingTrade(order,s), resume=!trade && owner===order.buyer && order.status!=='cancelled';
-      const next=trade?'trade':resume?'resume':order.status==='cancelled'?'cancelled':'waiting';
+      // Only the device that sent this order may finish sending it. Another one would order, and pay, twice.
+      const trade=matchingTrade(order,s), away=!trade && elsewhere(order), resume=!trade && !away && owner===order.buyer && order.status!=='cancelled';
+      const next=trade?'trade':resume?'resume':order.status==='cancelled'?'cancelled':away?'away':'waiting';
       if(next===shown)return;
       stop?.();stop=undefined;shown=next;host.replaceChildren();
       if(next==='cancelled')return;
+      if(next==='away'){
+        const other=owner===order.buyer?order.seller:order.buyer, box=node('section',undefined,'order-next');
+        box.append(node('h3',owner===order.buyer?'You ordered this on another device':'You accepted this on another device'),
+          node('p',owner===order.buyer?'Open Iris Market there to pay, release the money or get help. If it was paid, the money is still locked.':'Open Iris Market there to see whether the money is locked, and to collect it.','small muted'),
+          node('p','Don’t have that device anymore? '+nameFor(other)+' and the escrow provider can still settle it together.','small muted'));
+        const contact=node('button','Message escrow provider','button secondary');contact.type='button';contact.onclick=()=>void a.openChat(order.escrowProvider);
+        const row=node('div',undefined,'order-actions');row.append(contact);box.append(row);host.append(box);return;
+      }
       if(next==='waiting'){host.append(node('p','The payment details are on their way from the buyer.','small muted'));return;}
       const body=node('div',undefined,'esc-root esc-inline');host.append(body);
       stop=show(body,trade?{trade_id:trade.id}:{trade_id:order.escrowTradeId,listing_id:order.items[0].id,order:{quantity:order.items[0].quantity,note:order.note,deliveryRequest:order.deliveryRequest,fulfillment:order.fulfillment,deliverTo:order.deliverTo,provider:order.escrowProvider,resume:true}},
@@ -256,7 +274,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   async function request(listing:any,order:Checkout,onOrder:(order:OrderView)=>void,id:string){
     const provider=suggestedProvider(listing), sats=total(listing,order.quantity);
     if(!provider||!sats)throw Error('Choose an escrow provider for this order.');
-    const [mint]=protocol.mintsFor({mints:knownMints(),closed:await newlyClosed()},listing);if(!mint)throw Error(protocol.NO_MINT);
+    const mint=protocol.mintFor({mints:knownMints(),...await forPaying()},listing,sats);if(!mint)throw Error(protocol.NO_MINT);
     let saved:OrderView|undefined;
     const {call,owner}=connect({listing_id:listing.id,trade_id:undefined,order:{...order,provider:provider.profile}},{maker:listing.author,linked:true,onOrder:value=>{saved=value;}});
     try{
@@ -294,7 +312,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
-  return {schedule,inbox,jobs,attention,locked,checking,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
+  return {schedule,inbox,jobs,attention,locked,elsewhere,checking,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
     canCheckout:(l:any)=>enabled() && offersOrderEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();

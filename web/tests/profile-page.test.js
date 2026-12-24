@@ -47,6 +47,15 @@ test('profile page renders cached identity and actions before relay replies with
   await pending;profiles.destroy();
 });
 
+test('people edit their own page and message others',async()=>{
+  const page=Page();let edits=0,owner=keys[0];
+  const profiles=setupProfiles({page,getRelays:()=>relays,getOwner:()=>owner,onEdit(){edits++;},onMessage(){}});
+  let pending=profiles.open(keys[0],{navigate:false});assert(!find(page,'Message'));
+  find(page,'Edit profile').click();assert.equal(edits,1);await pending;
+  pending=profiles.open(keys[1],{navigate:false});await settle();assert(find(page,'Message'));assert(!find(page,'Edit profile'));await pending;
+  owner=null;pending=profiles.open(keys[0],{navigate:false});await settle();assert(find(page,'Message'),'signed out, every page is somebody else’s');await pending;profiles.destroy();
+});
+
 test('metadata arrivals update the open identity without waiting for graph replies or remounting listings',async()=>{
   const page=Page();let mounts=0;const card=Card('Existing listing');
   const profiles=setupProfiles({page,getRelays:()=>relays,renderListings(_key,host){mounts++;host.append(card);}});

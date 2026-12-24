@@ -18,7 +18,7 @@
 {#if backup && answered !== owner && backupReminder.due(owner)}
   <section class="order-next backup-reminder" aria-label="Back up your profile">
     <h3>Don’t lose your profile</h3>
-    <p class="small muted">{!saving ? 'Your orders and reviews belong to it, and nobody can reset it for you.' : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
+    <p class="small muted">{!saving ? 'Nobody can reset it for you. A backup brings back your name, listings and reviews. Orders stay on this device, and money has its own backup in Wallet.' : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
     <div class="order-actions">
       {#if saving}
         <button type="button" class="button primary" onclick={() => answer(true)}>I saved it</button>

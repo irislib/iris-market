@@ -67,7 +67,7 @@
   {:else if !rows.length}
     <div class="orders-empty">
       <h3>{tab === 'archived' ? 'Nothing archived' : tab === 'deliveries' ? 'No deliveries yet' : tab === 'sales' ? 'No sales yet' : 'No purchases yet'}</h3>
-      <p class="muted">{tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
+      <p class="muted">{(tab === 'sales' || tab === 'purchases') && s.data.devices?.length > 1 ? 'New orders will appear here. Orders from before you signed in on this device stay on your other one.' : tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
     </div>
   {:else}
     {#if filterable}{@render tools()}{/if}

@@ -7,7 +7,7 @@ import type {OrderView} from '../orders.ts'
 import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
-import {shortfallIn} from '../wallet/shortfall.ts'
+import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
 import {
   handleSharedWalletEmbedMessage,
   isSharedWalletEnabled,
@@ -38,6 +38,9 @@ export interface WalletOptions {
   hasLegacyLocalVault?: () => Promise<boolean>
 }
 
+/** A code that adds money to the shared wallet once somebody pays it. */
+interface TopUp {operationId: string; walletId: string; mint: string; sats: number; expiresAt: number; request: string}
+
 export interface AddMoney {sats: number; mint: string; then?: () => void}
 const escrowLabels = {funding: 'Escrow deposit', payout: 'Escrow payout', refund: 'Escrow refund'}
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
@@ -46,6 +49,9 @@ const invoiceLabel = (state: string) => invoiceLabels[state.toUpperCase()] ?? st
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
 const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
 const MAX_PENDING_ORDER_TOKENS = 32
+const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
+/** Moving money between the shared wallet and an order costs a little at some mints. */
+const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
 export const sats = (value, mint = '') => new Intl.NumberFormat().format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
 export const mintName = url => { try { return new URL(url).hostname } catch { return 'Mint' } }
 
@@ -110,6 +116,10 @@ export class WalletView {
   invoiceAmount = $state('')
   /** Adding the money one payment is missing, and what to go on with afterwards. */
   adding = $state.raw<AddMoney | undefined>()
+  topUpShown = $state(false)
+  topUpAmount = $state('')
+  topUp = $state.raw<TopUp & {image: string; uri: string; expired?: boolean} | undefined>()
+  copied = $state(false)
   invoiceImage = $state('')
   invoiceUri = $state('')
   invoicePresented = $state(false)
@@ -264,7 +274,7 @@ export class WalletView {
     const sharedMintAvail = shared && payment ? this.sharedMintBalance(payment.mint) : null
     // The exact amount to add before this payment goes through; nothing while it already went out.
     const short = !payment || existingLocal || existingShared ? 0
-      : shared ? (sharedMintAvail !== null && sharedMintAvail < Number(payment.amount) ? Number(payment.amount) - sharedMintAvail + 2 : 0)
+      : shared ? (sharedMintAvail !== null && sharedMintAvail < Number(payment.amount) ? Number(payment.amount) - sharedMintAvail + transferRoom(Number(payment.amount)) : 0)
       : shortfallIn(this.errorText)
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
     return {
@@ -453,7 +463,7 @@ export class WalletView {
   }
 
   async open(add?: AddMoney) {
-    this.adding = undefined
+    this.adding = undefined; this.topUp = undefined; this.topUpShown = false
     if (!this.dialog.open) this.dialog.showModal()
     if (this.options.isPreview()) { this.previewNotice = true; this.statusNote = PREVIEW_NOTICE; return }
     if (this.useShared) {
@@ -482,13 +492,71 @@ export class WalletView {
       this.invoiceId = undefined; this.invoiceAmount = String(add.sats)
       this.sendShown = false; this.receiveShown = true; this.setReceiveMode('lightning')
     }
-    this.adding = add; this.render()
+    this.adding = add; this.topUp = undefined; this.render()
+    // A mint this app doesn’t know gets money only after the person has seen its name.
+    if (this.useShared && this.supportedMints.includes(normalizeMintUrl(add.mint))) await this.createTopUp()
+  }
+
+  get topUpMint(): string { return normalizeMintUrl(this.adding?.mint ?? this.developerMint ?? this.supportedMints[0]) }
+
+  showTopUp() { this.topUpShown = true; this.topUp = undefined; this.topUpAmount = ''; this.errorText = ''; this.statusNote = '' }
+
+  /** Asks the shared wallet for a code that any bitcoin wallet can pay. */
+  createTopUp() {
+    return this.run(async () => {
+      const shared = this.sharedHelper, revision = this.walletRevision, adding = this.adding, sats = adding?.sats ?? Number(this.topUpAmount)
+      if (!shared) return
+      if (!Number.isSafeInteger(sats) || sats < 1) throw new Error('Enter how much to add, in whole sats.')
+      const mint = validateSharedMintUrl(this.topUpMint, this.developerMint), walletId = shared.getSelectedWalletId()
+      const made = await shared.getClient().createMintInvoice(mint, sats, walletId)
+      const topUp = {operationId: made.operationId, walletId, mint, sats, expiresAt: made.expiresAt ?? 0, request: made.invoice}
+      // People often pay from another app, so the money is collected even if this page is gone by then.
+      this.getPendingStorage()?.setItem(TOP_UP_KEY, JSON.stringify(topUp))
+      if (!this.dialog.open || revision !== this.walletRevision || adding !== this.adding) return
+      const code = lightningPresentation(made.invoice)
+      this.copied = false
+      this.topUp = {...topUp, image: code?.image ?? '', uri: code?.uri ?? ''}
+    })
+  }
+
+  copyTopUp() {
+    const request = this.topUp?.request
+    if (request) void navigator.clipboard.writeText(request).then(() => { this.copied = true }).catch(() => this.error(new Error('Copying didn’t work. Scan the code instead.')))
+  }
+
+  /** The latest code somebody may still pay, or has paid while this page was away. */
+  private savedTopUp(): TopUp | undefined {
+    try { return JSON.parse(this.getPendingStorage()?.getItem(TOP_UP_KEY) ?? 'null') ?? undefined } catch { return undefined }
+  }
+
+  /** Collects a paid top-up into the shared wallet. True once the money is there. */
+  private async claimTopUp(topUp = this.savedTopUp()): Promise<boolean> {
+    if (!this.sharedHelper || !topUp?.operationId) return false
+    const {state} = await this.sharedHelper.getClient().refreshMint(topUp.operationId, topUp.walletId)
+    const over = state === 'finalized' || state === 'failed' || !!topUp.expiresAt && topUp.expiresAt < Date.now() / 1000 - 86400
+    if (over && this.savedTopUp()?.operationId === topUp.operationId) this.getPendingStorage()?.removeItem(TOP_UP_KEY)
+    return state === 'finalized'
+  }
+
+  private async pollTopUp() {
+    const topUp = this.topUp
+    if (!topUp || topUp.expired || !this.dialog.open || this.busy || this.polling) return
+    this.polling = true
+    try {
+      const arrived = await this.claimTopUp(topUp)
+      if (this.topUp !== topUp || !this.dialog.open) return
+      if (arrived) {
+        this.topUp = undefined; this.topUpShown = false
+        if (this.adding) this.finishAdding()
+        else { this.statusNote = 'Money received'; void this.refreshSharedSnapshot() }
+      } else if (topUp.expiresAt && topUp.expiresAt < Date.now() / 1000) this.topUp = {...topUp, expired: true}
+    } catch { /* The next check tries again. */ } finally { this.polling = false }
   }
 
   /** The money is there, or the person wants to go back: carry on with the payment. */
   finishAdding() {
     const then = this.adding?.then
-    this.adding = undefined; this.receiveShown = false; this.invoiceId = undefined; this.invoiceAmount = ''
+    this.adding = undefined; this.topUp = undefined; this.receiveShown = false; this.invoiceId = undefined; this.invoiceAmount = ''
     if (this.paymentOrder) { this.render(); void (this.useShared ? this.refreshSharedSnapshot() : this.quoteOrder()) }
     else { this.dialog.hide(); then?.() }
   }
@@ -664,7 +732,7 @@ export class WalletView {
     this.paymentQuote = undefined; this.paymentOrder = undefined; this.paymentSend = undefined; this.paymentDone = undefined; this.receivedDone = undefined
     this.pendingToken = ''; this.receiveText = ''; this.payInvoice = ''; this.tokenText = ''; this.tokenShown = false
     this.receiveToken = ''; this.receiveQuote = this.sendQuote = null; this.sharedReceivePreview = null
-    this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined
+    this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined; this.topUp = undefined; this.topUpShown = false
   }
 
   enable() { return this.run(async () => { await this.client.enable({mintUrl: this.enableMint.trim()}); this.wallet = this.client.state(); this.render() }) }
@@ -829,7 +897,7 @@ export class WalletView {
 
   /** Background check of an open invoice; called every few seconds. */
   poll() {
-    if (this.useShared) return
+    if (this.useShared) { void this.pollTopUp(); return }
     if (!this.dialog.open || this.busy || this.polling || this.wallet.status !== 'ready' || !this.invoiceId) return
     const invoice = this.wallet.invoices?.find(item => item.id === this.invoiceId)
     if (invoice?.expiresAt && invoice.expiresAt < Date.now() / 1000) { this.render(); return }
@@ -890,10 +958,16 @@ export class WalletView {
         try {
           return await this.client.escrow(request)
         } catch (localErr) {
+          await this.claimTopUp().catch(() => {})
           const snapshot = await shared.getClient().getSnapshot(shared.getSelectedWalletId())
           const avail = snapshot.balances.find(b => normalizeMintUrl(b.mintUrl) === mintUrl)?.spendableBits ?? 0
-          if (avail < request.terms.sats) throw localErr
-          const estFee = Math.min(Math.max(2, Math.ceil(request.terms.sats * 0.01)), avail - request.terms.sats)
+          if (avail < request.terms.sats) {
+            // What the shared wallet already holds counts too.
+            const local = Number(this.client.state().mints?.find(m => normalizeMintUrl(m.url) === mintUrl)?.balance ?? 0)
+            const missing = shortfallIn(localErr instanceof Error ? localErr.message : localErr) || request.terms.sats - local
+            throw missing > 0 ? new Error(shortfallMessage(Math.max(1, missing + transferRoom(request.terms.sats) - avail))) : localErr
+          }
+          const estFee = Math.min(transferRoom(request.terms.sats), avail - request.terms.sats)
           return {amount: request.terms.sats, fee: estFee, max_total: request.terms.sats + estFee}
         }
       }

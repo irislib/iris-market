@@ -63,17 +63,22 @@ import kotlinx.coroutines.delay
                 }
                 MarketButton(if (copied) "Copied" else "Copy payment code", primary = false) { copySensitive(context, code); copied = true }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Waiting for the money. This page closes when it arrives.", color = Muted, style = MaterialTheme.typography.bodyMedium) }
+            Working("Waiting for the money. This page closes when it arrives.")
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(value?.let(::money) ?: if (needed.sats > 0) "" else "How much?", style = MaterialTheme.typography.headlineLarge); Text(if (needed.sats > 0) "What your payment and its fee still need." else "Choose how much to add to your wallet.", color = Muted) }
             OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("addMoneyAmount"), label = { Text(if (test) "Amount in test sats" else "Amount in sats") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { before = balance; session.run { topUp(needed.mint, value!!.toULong()) } }
+            // Some mints take a while to answer.
+            if (wallet.busy && before != null) Working("Getting your payment code…")
             Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
         (problem ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (wallet.ready && !arrived && needed.sats > 0) TextButton(enabled = !wallet.busy, onClick = { fullWallet = true }) { Text("Other ways to add money") }
     }
 }
+
+@Composable private fun Working(text: String) =
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(text, color = Muted, style = MaterialTheme.typography.bodyMedium) }
 
 internal fun NativeWalletState.balance(mint: String): Long {
     val rows = snapshot.optJSONArray("balances") ?: return 0

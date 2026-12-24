@@ -36,6 +36,7 @@ function createStorage() {
 
 function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOverrides = {} } = {}) {
   window.localStorage.removeItem('iris-market:shared-order-tokens:v1');
+  window.localStorage.removeItem('iris-market:shared-top-up:v1');
   const page = document.createElement('main');
   document.body.append(page);
 
@@ -306,6 +307,66 @@ test('shared wallet inspects and receives Cashu tokens including untrusted HTTPS
   assert.equal(calls.receiveToken[0].token, tok);
   assert.equal(calls.receiveToken[0].trustMint, true);
   assert.equal(receivedDone, 1);
+});
+
+const invoice = 'lnbc2130n1' + 'q'.repeat(180);
+/** A shared wallet that makes payment codes; `paid` decides whether the money has arrived. */
+function topUps() {
+  const made = [], checked = [], book = { paid: false };
+  return { made, checked, book, clientOverrides: {
+    createMintInvoice: async (mintUrl, amountBits, walletId) => {
+      made.push({ mintUrl, amountBits, walletId });
+      return { operationId: 'op-' + made.length, amountBits, feeBits: 0, mintUrl, state: 'pending', invoice, expiresAt: Math.floor(Date.now() / 1000) + 600 };
+    },
+    refreshMint: async (operationId, walletId) => { checked.push(operationId); return { operationId, amountBits: 0, feeBits: 0, mintUrl: '', state: book.paid ? 'finalized' : 'pending' }; },
+  } };
+}
+
+test('money missing from a protected payment comes with a ready code, and its arrival leads back to the order', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const wallet = topUps(), { ui, field } = sharedFixture(t, wallet);
+  let returned = 0;
+  await ui.open({ sats: 113, mint: 'https://mint.coinos.io', then: () => returned++ });
+  await settle();
+  assert.deepEqual(wallet.made, [{ mintUrl: 'https://mint.coinos.io', amountBits: 113, walletId: 'default' }], 'the right amount at the mint the order uses');
+  const page = field('wallet-top-up');
+  assert.match(page.textContent, /113 sats/); assert.match(page.textContent, /mint\.coinos\.io holds the balance/);
+  assert(page.querySelector('img').src.startsWith('data:image/svg+xml')); assert.equal(page.querySelector('a').getAttribute('href'), 'lightning:' + invoice);
+  assert.equal(field('wallet-shared').querySelector('iframe').hidden, true, 'nothing else asks for attention');
+  t.mock.timers.tick(5000); await settle();
+  assert.equal(returned, 0);
+  wallet.book.paid = true;
+  t.mock.timers.tick(5000); await settle();
+  assert.equal(returned, 1); assert.equal(field('wallet-top-up'), null);
+});
+
+test('anyone can add money from the wallet page, and an unknown mint waits for a decision', async (t) => {
+  const wallet = topUps(), { ui, field } = sharedFixture(t, wallet);
+  await ui.open(); await settle();
+  await click(field('wallet-add-money'));
+  const form = field('wallet-top-up-form');
+  form.elements.amount.value = '500'; form.elements.amount.dispatchEvent(new window.Event('input', { bubbles: true }));
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); await settle();
+  assert.equal(wallet.made[0].amountBits, 500);
+  await ui.open({ sats: 40, mint: 'https://mint.example', then: () => {} }); await settle();
+  assert.equal(wallet.made.length, 1); assert.match(field('wallet-top-up').textContent, /mint\.example holds the balance/);
+});
+
+test('an order without enough money offers to add exactly what is missing', async (t) => {
+  const wallet = topUps(), { ui, field } = sharedFixture(t, wallet);
+  await ui.payOrder(order('short', 'https://mint.coinos.io', '1200'), async () => {}, () => {}); await settle();
+  assert.equal(field('wallet-order-pay'), null);
+  await click(field('wallet-order-add')); await settle();
+  assert.equal(wallet.made[0].amountBits, 212, '1200 less the 1000 already there, with room for fees');
+});
+
+test('a protected payment counts what the shared wallet holds and collects money paid meanwhile', async (t) => {
+  const wallet = topUps(), { ui } = sharedFixture(t, wallet);
+  const terms = { mint: 'https://mint.coinos.io', sats: 1200 };
+  const ask = () => ui.escrow({ op: 'preview_fund', trade_id: 'a'.repeat(64), terms });
+  await assert.rejects(ask, /Add 212 sats/); assert.equal(wallet.checked.length, 0);
+  await ui.open({ sats: 212, mint: terms.mint }); await settle(); ui.hide();
+  await assert.rejects(ask); assert.deepEqual(wallet.checked, ['op-1'], 'a code paid after leaving is still collected');
 });
 
 test('legacy local wallet toggle appears only when a local vault exists and switches cleanly', async (t) => {

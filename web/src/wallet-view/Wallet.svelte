@@ -2,7 +2,7 @@
   import {onMount} from 'svelte'
   import {SHARED_WALLET_PROTOCOL} from '@iris/wallet'
   import {formFields} from '../dom.ts'
-  import type {WalletView} from './state.svelte.ts'
+  import {mintName, type WalletView} from './state.svelte.ts'
 
   let {wallet: w}: {wallet: WalletView} = $props()
   const view = $derived(w.view)
@@ -63,22 +63,49 @@
 
 {#if view.shared && !w.previewNotice}
   <div id="wallet-shared">
-    {#if w.adding}
-      <section id="wallet-adding" class="wallet-flow">
-        <p>Add {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} to your wallet below, then carry on with your payment.</p>
-        <button class="button primary" onclick={() => w.finishAdding()}>Carry on</button>
+    {#if w.adding || w.topUpShown}
+      <section id="wallet-top-up" class="wallet-flow">
+        {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more. Once it arrives, you go straight on with your payment.</p>{/if}
+        {#if w.topUp?.expired}
+          <p>This code has run out.</p>
+          <button class="button primary" disabled={view.disabled} onclick={() => void w.createTopUp()}>Get a new code</button>
+        {:else if w.topUp}
+          {#if !w.adding}<p><strong>{w.reviewedAmount(String(w.topUp.sats), w.topUp.mint)}</strong></p>{/if}
+          <p>Pay this from any bitcoin wallet that supports Lightning.</p>
+          {#if w.topUp.image}<img class="wallet-invoice-qr" alt="Payment code" src={w.topUp.image}>{/if}
+          <div class="wallet-actions">
+            {#if w.topUp.uri}<a class="button primary" href={w.topUp.uri}>Open wallet app</a>{/if}
+            <button type="button" class="button secondary" onclick={() => w.copyTopUp()}>{w.copied ? 'Copied' : 'Copy payment code'}</button>
+          </div>
+          <p class="small muted" role="status">Waiting for the money. You’ll see here when it arrives.</p>
+        {:else if w.adding && view.disabled}
+          <p class="small muted" role="status">Getting your payment code…</p>
+        {:else}
+          <form id="wallet-top-up-form" onsubmit={submit(() => void w.createTopUp())}>
+            {#if !w.adding}<label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required bind:value={w.topUpAmount}></label>{/if}
+            <button class="button primary" disabled={view.disabled}>Continue</button>
+          </form>
+          <p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning.</p>
+        {/if}
+        <p class="small muted">{mintName(w.topUp?.mint ?? w.topUpMint)} holds the balance until you spend it.</p>
+        <button type="button" class="text-button" onclick={() => { if (w.adding) w.finishAdding(); else { w.topUp = undefined; w.topUpShown = false } }}>Back</button>
       </section>
-    {/if}
-    {#if view.order}
+    {:else if view.order}
       <section id="wallet-order-payment" class="wallet-flow">
         <p id="wallet-order-title">{view.order.title}</p>
         <p id="wallet-order-amount">{view.order.amount}</p>
         <p id="wallet-order-mint" class="small muted">{view.order.mint}</p>
         {#if view.order.fee}<p id="wallet-order-fee" class="small muted">{view.order.fee}</p>{/if}
-        {#if view.order.short}<p id="wallet-order-short">You need {view.order.missing} more. Add it below, then pay.</p>{/if}
-        <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order.action}</button>
+        {#if view.order.short}
+          <p id="wallet-order-short">You need {view.order.missing} more to pay this.</p>
+          <button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: view.order.short, mint: view.order.mintUrl})}>Add money</button>
+        {:else}
+          <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order.action}</button>
+        {/if}
         <button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
       </section>
+    {:else if !w.receiveShown}
+      <button id="wallet-add-money" type="button" class="button primary" onclick={() => w.showTopUp()}>Add money</button>
     {/if}
 
     {#if w.receiveShown && w.receiveText}
@@ -103,6 +130,7 @@
         title="Iris Wallet"
         allow="clipboard-write"
         class="wallet-embed-frame"
+        hidden={!!w.adding || w.topUpShown}
         data-testid="wallet-embed-frame"
         onload={pushThemeToEmbed}
       ></iframe>
@@ -125,16 +153,16 @@
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
     <label class="sr-only" for="wallet-mint">Mint</label><select id="wallet-mint" aria-label="Wallet mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
-    <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Receive</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
+    <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Add money</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
     <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Reclaim</button>{/if}</div>{/each}</div>
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>
-    <h3 hidden={!!w.adding}>Receive</h3>
-    <div class="segments">{#each [['lightning', 'Lightning'], ['cashu', 'Cashu']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
-    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Create invoice</button></form>
+    <h3 hidden={!!w.adding}>Add money</h3>
+    <div class="segments">{#each [['lightning', 'From a bitcoin wallet'], ['cashu', 'With a payment code']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
+    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning.</p></form>
     <div id="wallet-invoice" hidden={!w.invoiceShown}>
-      <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Lightning invoice QR code" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
-      <label>Lightning invoice<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>
-      <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open in wallet</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy invoice</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
+      <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Payment code" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
+      <label>Payment code<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>
+      <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open wallet app</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy payment code</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
       <p id="wallet-invoice-state" class="small muted" role="status">{view.invoiceLabel}</p>
     </div>
     <div id="wallet-saved-invoices">{#each view.invoices as row}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
@@ -145,7 +173,7 @@
   </section>
   <section id="wallet-send" class="wallet-flow" hidden={!w.sendShown}>
     <h3>Send</h3>
-    <div class="segments">{#each [['cashu', 'Cashu'], ['lightning', 'Lightning']] as [mode, label]}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
+    <div class="segments">{#each [['cashu', 'As a payment code'], ['lightning', 'Pay an invoice']] as [mode, label]}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
     <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.clearQuote()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label><button class="button primary" disabled={view.disabled}>Review transfer</button></form>
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.clearQuote()} onsubmit={submit(() => void w.reviewPayment())}><label>Lightning invoice<textarea name="invoice" rows="3" autocomplete="off" spellcheck="false" required bind:value={w.payInvoice}></textarea></label><button class="button primary" disabled={view.disabled}>Review payment</button></form>
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>

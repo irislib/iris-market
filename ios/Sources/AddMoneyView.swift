@@ -81,6 +81,8 @@ struct AddMoneyView: View {
         }
         Button("Continue") { if let value { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: value) } }
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
+        // Some mints take a while to answer.
+        if wallet.busy && before != nil { working("Getting your payment code…") }
         Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "\(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
     }
     @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {
@@ -92,6 +94,9 @@ struct AddMoneyView: View {
             if let url = URL(string: "lightning:" + invoice.invoice) { Button("Open wallet app") { MarketPlatform.openExternalURL(url) }.buttonStyle(PrimaryButton()) }
             Button(copied ? "Copied" : "Copy payment code") { MarketPlatform.copyPaymentToClipboard(invoice.invoice); copied = true }.buttonStyle(PrimaryButton(dark: false))
         }
-        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Waiting for the money. This page closes when it arrives.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted) }
+        working("Waiting for the money. This page closes when it arrives.")
+    }
+    private func working(_ text: String) -> some View {
+        HStack(spacing: 10) { ProgressView().controlSize(.small); Text(text).font(.system(size: 14)).foregroundStyle(MarketTheme.muted) }
     }
 }

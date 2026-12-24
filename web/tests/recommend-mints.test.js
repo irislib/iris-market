@@ -3,18 +3,17 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {finalizeEvent, generateSecretKey, getPublicKey} from 'nostr-tools/pure';
 import {SocialGraph} from 'nostr-social-graph';
-import {qualifies, rankMints, trustIn} from '../scripts/recommend-mints.ts';
+import {askRelays, qualifies, rankMints, trustIn} from '../scripts/recommend-mints.ts';
 
 const key = () => { const secret = generateSecretKey(); return {secret, pubkey: getPublicKey(secret)}; };
 const sign = (who, kind, tags, content = '', created_at = 1000) => finalizeEvent({kind, tags, content, created_at}, who.secret);
 const review = (who, url, stars, at) => sign(who, 38000, [['k', '38172'], ['u', url, 'cashu']], `[${stars}/5] note`, at);
 const uses = (who, ...urls) => sign(who, 10019, urls.map(url => ['mint', url, 'sat']));
 
-test('mints are ranked by people our network trusts, and only signed words count', () => {
+test('mints are ranked by people our network trusts', () => {
   const [ann, ben, cat, stranger] = [key(), key(), key(), key()], good = 'https://good.example/Bitcoin', bad = 'https://bad.example';
   const trust = pubkey => [ann, ben, cat].some(who => who.pubkey === pubkey) ? 1 : 0;
-  const forged = JSON.parse(JSON.stringify({...review(stranger, bad, 5), pubkey: ann.pubkey})); // as a relay would send it
-  const ranked = rankMints([review(ann, good + '/', 5), review(ben, good, 2, 900), review(ben, good, 4), uses(cat, good, 'http://plain.example', 'https://testnut.cashu.space'), forged,
+  const ranked = rankMints([review(ann, good + '/', 5), review(ben, good, 2, 900), review(ben, good, 4), uses(cat, good, 'http://plain.example', 'https://testnut.cashu.space'),
     ...Array.from({length: 20}, () => review(key(), bad, 5))], trust);
   assert.deepEqual(ranked, [{url: good, score: 3.75, stars: 4.5, reviews: 2, people: 3}]);
   const [worst] = rankMints([review(ann, bad, 1), uses(ann, bad), uses(ben, bad)], trust);
@@ -47,4 +46,23 @@ test('the web app may reach every listed mint, also one that lives under a path'
   const {payment, test: practice} = JSON.parse(readFileSync(new URL('../../shared/mints.json', import.meta.url)));
   for (const file of ['../scripts/vite-assets.ts', '../worker/preview.mjs']) assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /\[\.\.\.mints\.payment, mints\.test\]\.map\(mint => new URL\(mint\)\.origin\)/);
   for (const mint of [...payment, practice]) assert.equal(new URL(mint).href.replace(/\/$/, ''), mint);
+});
+
+test('a relay cannot put words in somebody else’s mouth', async () => {
+  const [ann, attacker] = [key(), key()], real = review(ann, 'https://good.example', 5);
+  const sent = JSON.parse(JSON.stringify([real, {...review(attacker, 'https://bad.example', 5), pubkey: ann.pubkey}, {...real, content: '[1/5] changed'}, uses(ann, 'https://unasked.example')]));
+  class Relay {
+    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    readyState = 0;
+    constructor() { setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 1); }
+    send(text) {
+      const [type, id] = JSON.parse(text);
+      if (type !== 'REQ') return;
+      for (const event of sent) this.onmessage?.({data: JSON.stringify(['EVENT', id, event])});
+      this.onmessage?.({data: JSON.stringify(['EOSE', id])});
+    }
+    close() { this.readyState = 3; this.onclose?.(); }
+  }
+  const events = await askRelays(['wss://relay.example'], [{kinds: [38000], '#k': ['38172'], limit: 500}], 2000, Relay);
+  assert.deepEqual(events.map(event => [event.id, event.content]), [[real.id, '[5/5] note']]);
 });

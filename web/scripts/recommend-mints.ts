@@ -3,12 +3,11 @@
 //   node scripts/recommend-mints.ts            show the ranking
 //   node scripts/recommend-mints.ts --write    also put the mints that qualify first in shared/mints.json
 import {readFile, writeFile} from 'node:fs/promises';
+import {NostrRuntime, type NostrEvent, type NostrFilter} from 'nostr-pubsub';
 import {SocialGraph} from 'nostr-social-graph';
 import {calculateRanking, createRankingSnapshot} from 'nostr-social-graph/ranking';
-import {verifyEvent} from 'nostr-tools/pure';
 import {readMint} from '../src/wallet/mints.ts';
 
-export interface SignedEvent {id: string; pubkey: string; kind: number; created_at: number; tags: string[][]; content: string; sig: string}
 export interface RankedMint {url: string; score: number; stars: number | null; reviews: number; people: number}
 
 /** People take payments at a mint because an app added it for them, so use alone is never enough. */
@@ -31,12 +30,12 @@ function address(value: unknown): string | null {
   } catch { return null; }
 }
 
-/** `same` maps an address to the one its mint is known by, so spellings of one mint count together. */
-export function rankMints(events: readonly SignedEvent[], trust: (pubkey: string) => number, same: (url: string) => string = url => url): RankedMint[] {
-  const said = new Map<string, {url: string; author: string; event: SignedEvent}>();
-  const latestList = new Map<string, SignedEvent>();
+/** Takes events from `askRelays`, which are signed. `same` maps an address to the one its mint is known by, so spellings of one mint count together. */
+export function rankMints(events: readonly NostrEvent[], trust: (pubkey: string) => number, same: (url: string) => string = url => url): RankedMint[] {
+  const said = new Map<string, {url: string; author: string; event: NostrEvent}>();
+  const latestList = new Map<string, NostrEvent>();
   for (const event of events) {
-    if (!(trust(event.pubkey) > 0) || !verifyEvent(event as never)) continue;
+    if (!(trust(event.pubkey) > 0)) continue;
     if (event.kind === 10019 && !((latestList.get(event.pubkey)?.created_at ?? -1) >= event.created_at)) latestList.set(event.pubkey, event);
     if (event.kind !== 38000 || !event.tags.some(tag => tag[0] === 'k' && tag[1] === '38172')) continue;
     for (const [, value, type] of event.tags.filter(tag => tag[0] === 'u')) {
@@ -68,20 +67,15 @@ export function rankMints(events: readonly SignedEvent[], trust: (pubkey: string
 export const qualifies = (mint: RankedMint) => mint.reviews >= NEEDED.reviews && (mint.stars ?? 0) >= NEEDED.stars && mint.people >= NEEDED.people;
 
 const RELAYS = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.ditto.pub'];
-function ask(relay: string, filters: object[]): Promise<SignedEvent[]> {
-  return new Promise(resolve => {
-    const events: SignedEvent[] = [], socket = new WebSocket(relay);
-    let open = filters.length;
-    const done = () => { clearTimeout(timer); socket.close(); resolve(events); };
-    const timer = setTimeout(done, 9000);
-    socket.onopen = () => filters.forEach((filter, index) => socket.send(JSON.stringify(['REQ', 'm' + index, filter])));
-    socket.onerror = done;
-    socket.onmessage = ({data}) => {
-      const [type, , event] = JSON.parse(String(data));
-      if (type === 'EVENT') events.push(event);
-      else if ((type === 'EOSE' || type === 'CLOSED') && !--open) done();
-    };
-  });
+/** Relays are not trusted: nostr-pubsub checks every signature. Each filter is its own question, because long author lists do not fit in one. */
+export async function askRelays(relays: readonly string[], filters: NostrFilter[], waitMs = 9000, websocketImplementation?: typeof WebSocket): Promise<NostrEvent[]> {
+  const runtime = new NostrRuntime({relays, websocketImplementation, onError: error => console.warn('Relay:', error.message)});
+  try {
+    const answers = await Promise.all(filters.map(filter => runtime.query([filter], {cache: 'network-only', deadline: Date.now() + waitMs, limit: 4000})));
+    const missing = new Set(answers.flatMap(answer => answer.sources.filter(source => !source.complete).map(source => source.id)));
+    if (missing.size) console.warn('No full answer from ' + [...missing].join(', '));
+    return [...new Map(answers.flatMap(answer => answer.events).map(event => [event.id, event])).values()];
+  } finally { await runtime.close(); }
 }
 
 async function main() {
@@ -91,9 +85,7 @@ async function main() {
   const trust = trustIn(graph), reviews = {kinds: [38000], '#k': ['38172'], limit: 500};
   const close = [...graph.getUsersByFollowDistance(1), ...graph.getUsersByFollowDistance(2)].filter(person => trust(person) > 0).sort((a, b) => trust(b) - trust(a)).slice(0, 900);
   const lists = [0, 300, 600].map(start => ({kinds: [10019], authors: close.slice(start, start + 300), limit: 400}));
-  const answers = await Promise.all(RELAYS.map(relay => ask(relay, [reviews, {...reviews, authors: close.slice(0, 300)}, ...lists])));
-  console.log(RELAYS.map((relay, index) => `${relay}: ${answers[index].length} events`).join('\n'));
-  const events = [...new Map(answers.flat().map(event => [event.id, event])).values()];
+  const events = await askRelays(RELAYS, [reviews, {...reviews, authors: close.slice(0, 300)}, ...lists]);
   // Ask the leading mints who they are: two spellings with one key are one mint.
   const info = new Map<string, any>(), names = new Map<string, string>();
   await Promise.all(rankMints(events, trust).slice(0, 30).map(async ({url}) => {

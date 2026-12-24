@@ -55,9 +55,14 @@
     } catch { return false; }
   }
   /** Mints that can hold the money for this listing now. A host names those that take no new money in `closed`. Play money never pays for something real. */
-  /** Where a payment is locked unless its buyer picks another: where they already have the money, else the best one that answers. */
-  const mintFor = (context, l, sats) => {const open=mintsFor(context,l);return sats && open.find(m=>context.held?.[m]>=sats*1.02)||open[0];};
   const mintsFor = (context, l) => context.mints.filter(m => !context.closed?.includes(m) && (isTestCurrency(l.currency) ? isTestMint(m) : new URL(m).origin !== 'https://testnut.cashu.space'));
+  /** The most sats that can be added at once, where a service limits it. */
+  const LARGEST = {'https://mint.macadamia.cash':150000};
+  /** Where a payment is locked unless its buyer picks another: where they already have the money, else the best one that answers and takes this much. */
+  const mintFor = (context, l, sats) => {
+    const open=mintsFor(context,l);
+    return sats && open.find(m=>context.held?.[m]>=sats*1.02)||open.find(m=>!(sats*1.02>LARGEST[m]));
+  };
   function dealFromListing(l, taker, provider, mint, sats, {refund_at}={}) {
     insist(l && l.escrow && ['goods','bitcoin_fiat'].includes(l.escrow.trade), 'This listing does not offer escrow.');
     insist(l.status==='active' && (!l.expires_at || l.expires_at>Math.floor(Date.now()/1000)), 'This listing has closed or expired.');

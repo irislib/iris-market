@@ -515,6 +515,11 @@ test('a payment is locked where the buyer already has the money, else at the bes
   assert.equal(E.mintFor({...context,closed:['https://three.example'],held:{'https://three.example':999}},sats,100),'https://one.example');
   assert.equal(E.mintFor({...context,held:{'https://testnut.cashu.space':999}},sats,100),'https://one.example','test money pays for nothing real');
   assert.equal(E.mintFor({mints:context.mints,closed:context.mints.slice(0,3)},sats,100),undefined);
+  const small='https://mint.macadamia.cash',few={mints:[small,'https://last.example']};
+  assert.equal(E.mintFor(few,sats,100000),small);assert.equal(E.mintFor(few,sats),small);
+  assert.equal(E.mintFor(few,sats,200000),'https://last.example','too much to add there at once');
+  assert.equal(E.mintFor({...few,held:{[small]:300000}},sats,200000),small,'money already there has no limit');
+  assert.equal(E.mintFor({mints:[small]},sats,200000),undefined);
 });
 
 test('a payment service that refuses is asked less and less, and people read what that means for them',async t=>{

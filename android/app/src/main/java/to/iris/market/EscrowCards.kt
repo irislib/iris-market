@@ -15,14 +15,14 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** A protected payment this person takes part in. Participants are the buyer, the seller and the provider. */
-data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false) {
+data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false, val testMoney: Boolean = false) {
     fun matches(order: MarketOrder) = id == order.escrowTradeId && orderId == order.id && listing == order.items.firstOrNull()?.id &&
         participants == listOf(order.buyer, order.seller, order.escrowProvider)
     val status: String get() = when (outcome) { "release" -> "Payment released"; "refund" -> "Payment refunded"; "declined" -> "Declined"; "disputed" -> "Help requested"; else -> if (joined) "In progress" else "Invitation" }
     val past: Boolean get() = outcome in setOf("release", "refund", "declined")
     /** A job this provider has to answer or settle. */
     val needsProvider: Boolean get() = outcome == "disputed" || !joined && !past
-    val amount: String? get() = sats?.let { MarketMoney.whole(it) }
+    val amount: String? get() = sats?.let { MarketMoney.whole(it, testMoney) }
 }
 
 internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
@@ -39,7 +39,7 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
         val participants = listOf("buyer", "seller", "provider").map { d.optString(it) }
         if (s.optString("action") != "invite" || d.optString("taker") != actor || owner !in participants) continue
         val id = s.optString("trade_id")
-        cards[id] = EscrowInboxCard(id, d.optString("title", "Trade"), participants, d.optString("listing_id"), d.optLong("sats").takeIf { it > 0 }, s.optString("outcome"), d.textOrNull("order_id"))
+        cards[id] = EscrowInboxCard(id, d.optString("title", "Trade"), participants, d.optString("listing_id"), d.optLong("sats").takeIf { it > 0 }, s.optString("outcome"), d.textOrNull("order_id"), testMoney = d.textOrNull("mint")?.let(::isTestMint) == true)
     }
     return cards.values.reversed().map { it.copy(joined = it.id in joined) }
 }

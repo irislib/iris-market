@@ -299,6 +299,18 @@ test('both sides read who the provider decided for and why, and choose a rating 
   }
 });
 
+test('a seller is told the provider matters to them too, before they accept',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
+  const host=document.createElement('div'),api=p.api(seller);
+  const page=E.mount(host,async(method,args={})=>method==='context'?{owner:seller,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+    :method==='records'?p.log.filter(r=>r.to===seller).map(r=>({mine:false,peer:r.from,created_at:r.created_at,step:r.step})):api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+  try{
+    for(let i=0;i<20 && !/wants to buy this/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/Accept only if you trust them too\. A provider and buyer working together could take the money\./);
+  }finally{page.close();}
+});
+
 test('reopening a paid order shows it is paid once the check is done, with nothing left to send',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();

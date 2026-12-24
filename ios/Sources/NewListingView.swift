@@ -118,11 +118,11 @@ struct NewListingView: View {
                     }
                 }
                 Section {
-                    DisclosureGroup("More options", isExpanded: $moreOptions) {
+                    DisclosureGroup(isExpanded: $moreOptions) {
                         Picker("Expires in", selection: $expiry) { ForEach(NativeListingExpiry.presets, id: \.self) { Text($0.label).tag($0) } }.accessibilityIdentifier("listingExpiry")
                         TextField("Photo link", text: $imageURL, prompt: Text("Photo link").foregroundColor(MarketTheme.muted)).labelsHidden().marketNoAutocapitalization().autocorrectionDisabled().marketURLKeyboard()
                         if escrowEnabled { Toggle("Trade bitcoin for money", isOn: $bitcoinTrade) }
-                    }.accessibilityIdentifier("listingMoreOptions")
+                    } label: { Text("More options").accessibilityIdentifier("listingMoreOptions") }
                 }.onChange(of: bitcoinTrade) { value in if value && expiry == .never { expiry = .week } }
                 Section {
                     if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }

@@ -36,7 +36,9 @@ final class MarketUITests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["createListing"].tap()
         XCTAssertTrue(app.textFields["listingTitle"].waitForExistence(timeout: 5))
-        let expiry = app.buttons["listingExpiry"]
+        let more = app.buttons["More options"], expiry = app.buttons["listingExpiry"]
+        for _ in 0..<3 where !more.isHittable { app.swipeUp() }
+        more.tap()
         for _ in 0..<3 where !expiry.isHittable { app.swipeUp() }
         XCTAssertTrue(expiry.waitForExistence(timeout: 5))
         // New listings expire after three months unless the poster chooses otherwise.
@@ -239,11 +241,14 @@ final class MarketUITests: XCTestCase {
         app.launchArguments = ["--ui-test-mode", "--test-storage", "iris-market-ui-roles-\(UUID().uuidString.prefix(8))"]
         app.launchEnvironment["MARKET_ESCROW_TEST_RELAY"] = "ws://127.0.0.1:1"
         app.launch()
-        XCTAssertTrue(app.staticTexts["0 listings"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["You’re offline"].waitForExistence(timeout: 15))
         app.buttons["createListing"].tap()
         let name = app.textFields["profileName"]
         XCTAssertTrue(name.waitForExistence(timeout: 8))
         app.buttons["completeProfileName"].tap()
+        // Posting goes on right after the name.
+        XCTAssertTrue(app.textFields["listingTitle"].waitForExistence(timeout: 8))
+        app.buttons["Cancel"].tap()
 
         openSettings()
         let matching = app.switches["Find a match privately"]
@@ -268,7 +273,8 @@ final class MarketUITests: XCTestCase {
         app.buttons["Cancel"].tap()
 
         app.descendants(matching: .any).matching(identifier: "mainMenu").firstMatch.tap()
-        app.buttons["Transport"].tap()
+        // Orders has a Transport filter too.
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Transport", "ordersTransport")).firstMatch.tap()
         let sections = app.segmentedControls["transportSections"]
         XCTAssertTrue(sections.waitForExistence(timeout: 5))
         sections.buttons["My jobs"].tap()
@@ -315,7 +321,7 @@ final class MarketUITests: XCTestCase {
         let photos = app.switches["hasPhotosFilter"]; XCTAssertTrue(photos.waitForExistence(timeout: 5))
         capture("listing-filters-sheet")
         photos.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap(); app.buttons["closeListingFilters"].tap()
-        XCTAssertTrue(app.staticTexts["No results"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No listings with photos"].waitForExistence(timeout: 5))
         app.buttons["tabSaved"].tap()
         XCTAssertTrue(app.staticTexts["A little more green"].waitForExistence(timeout: 5))
         capture("saved-no-photo-remains-visible")

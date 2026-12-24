@@ -59,7 +59,7 @@ struct EscrowDefault: Decodable, Hashable { let profile: String; let name: Strin
 
 struct EscrowInboxRow: Decodable {
     struct Step: Decodable {
-        struct Deal: Decodable { let title: String?, taker: String?, buyer: String?, seller: String?, provider: String?, listingId: String?, orderId: String?; let sats: UInt64? }
+        struct Deal: Decodable { let title: String?, taker: String?, buyer: String?, seller: String?, provider: String?, listingId: String?, orderId: String?, mint: String?; let sats: UInt64? }
         let tradeId: String, action: String, deal: Deal?, outcome: String?
         private enum CodingKeys: String, CodingKey { case tradeId, action, deal, outcome }
         init(from decoder: Decoder) throws {

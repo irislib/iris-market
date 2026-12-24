@@ -58,7 +58,7 @@ struct EscrowJobsList: View {
             HStack(alignment: .top, spacing: 15) {
                 Text(job.deal.title ?? "Protected payment").font(.system(size: 17, weight: .semibold)).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if let sats = job.deal.sats { Text("\(sats.formatted()) sats").font(.system(size: 16, weight: .medium)) }
+                if let sats = job.deal.sats { Text(NativeWalletUnits.amount(sats, mint: job.deal.mint ?? "")).font(.system(size: 16, weight: .medium)) }
             }
             HStack {
                 Text([name(job.deal.buyer), name(job.deal.seller)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)

@@ -126,7 +126,7 @@
         const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile);
         const shown=[...(iris?[{id:iris.profile,name:iris.name}]:[]),...results];
         if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick(shown[0],['Suggested'],shown));
-        for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&'Offers escrow',p.mutual?'You both follow':p.contact&&'Private contact'],shown));
+        for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&'Offers escrow',p.mutual?'You both follow':p.contact&&'In your messages'],shown));
         if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
@@ -211,7 +211,7 @@
         const box=provider?panel('Can you help with this trade?','You step in only if '+buyer+' or '+seller+' asks for help. You never hold the money.','esc-now')
           :selling?panel(order_?buyer+' wants to buy this':buyer+' wants to trade','They lock '+total+' before you hand anything over'+(d.fiat?', and release it when '+fiatPayment(d.fiat)+' arrives.':'. You get it when they confirm.'),'esc-now')
           :panel(seller+' wants to trade','You lock '+total+(d.fiat?' and release it when '+fiatPayment(d.fiat)+' arrives.':'.'),'esc-now');
-        if(!provider){box.append(row('Escrow provider',helper));const about=notice(d.provider);if(about)box.append(about);}
+        if(!provider)box.append(row('Escrow provider',helper),notice(d.provider)||caption('Accept only if you trust them too. A provider and '+(selling?'buyer':'seller')+' working together could take the money.'));
         if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
         else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
         else box.append(button(provider?'Accept':order_?'Accept order':'Accept trade',async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);}));

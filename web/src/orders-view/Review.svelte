@@ -24,10 +24,15 @@
   const imageConfig = readImageSettings()
   let image = $state(listing ? (imageUrl(listing.imageUrl, {width: 160, static: true}, imageConfig) || (imageConfig.useProxy ? null : imageUrl(listing.imageUrl, {width: 160}, imageConfig)) || art(listing)) : '')
   let fellBack = false
-  let protect = $state(s.withEscrow && escrowable)
+  const provider = escrowable ? escrow.suggestedProvider(listing) : null
+  let protect = $state(escrowable && (s.withEscrow || escrow.canCheckout(listing)))
+  let otherProvider = $state(false)
+  // Stays the same for this form, so trying again never creates a second order.
+  const tradeId = escrowable ? escrow.newId() : ''
   let quantity = $state<number | undefined>(firstQuantity)
   let note: HTMLTextAreaElement, title: HTMLElement
-  const eligible = $derived.by(() => { void s.tools; return escrowable && escrow.canCheckout(listing) })
+  const total = $derived(escrowable && Number.isInteger(quantity) && quantity! > 0 ? escrow.total(listing, quantity!) : null)
+  const inOneStep = $derived(!!provider && !otherProvider && !!total)
 
   function editor(anchor: HTMLElement, value: ReturnType<typeof createDeliveryPlaceInput>) {
     anchor.before(value.element)
@@ -39,7 +44,7 @@
     const count = Number(quantity), message = note.value.trim()
     if (!Number.isInteger(count) || count < 1 || count > 999) { (event.currentTarget as HTMLFormElement).reportValidity(); return }
     void s.perform(async () => {
-      const draft = {quantity: count, note: message, ...(physical ? {fulfillment} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
+      const draft = {quantity: count, note: message, ...(physical ? {fulfillment} : {}), ...(physical && fulfillment === 'merchant-delivery' && places[0]?.readOptional() ? {deliverTo: places[0].readOptional()} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
       const saved = order => {
         if (selection) {
           s.basket?.consume([{id: listing.id, quantity: count}, ...extra.map(item => ({id: item.listing.id, quantity: item.quantity}))], selection.owner)
@@ -50,6 +55,7 @@
         s.announce('Order requested')
       }
       if (protect) {
+        if (inOneStep) return void await escrow.request(listing, draft, saved, tradeId)
         if (!escrow.canCheckout(listing)) escrow.enableCheckout(listing)
         await escrow.checkout(listing, draft, saved)
       } else saved(await account.messaging.requestOrder(listing, draft))
@@ -73,7 +79,7 @@
       </div>
     </div>
     <Person orders={s} pubkey={listing.author} label="Seller" />
-    {#each places as value}<span hidden use:editor={value}></span>{/each}
+    {#if places.length === 2}{#each places as value}<span hidden use:editor={value}></span>{/each}{/if}
     <label class="order-field" hidden={extra.length > 0}><span>Quantity</span><input bind:value={quantity} type="number" required min="1" max="999" step="1"></label>
     {#if extra.length}
       <div class="order-basket-items">
@@ -84,15 +90,30 @@
       <label class="order-field"><span>How would you like to receive your order?</span>
         <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option></select>
       </label>
-      {#if fulfillment === 'merchant-delivery'}<p class="small muted">Agree on the address and delivery cost privately with the seller.</p>
-      {:else if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
+      <div class="order-address" hidden={fulfillment !== 'merchant-delivery'}>
+        {#if places.length === 1}<span hidden use:editor={places[0]}></span>{/if}
+        <p class="small muted">Only the seller sees your address. Agree on the delivery cost with them in messages.</p>
+      </div>
+      {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
     {/if}
     <label class="order-field"><span>Message to the seller</span><textarea bind:this={note} value="" maxlength="2000" placeholder="Optional" rows="3"></textarea></label>
     {#if escrowable}
-      <label class="checkbox-label"><input type="checkbox" bind:checked={protect}><span>Use escrow</span></label>
-      {#if protect && !eligible}<p class="small muted">Choosing a provider turns on escrow for this profile.</p>{/if}
+      <fieldset class="order-protection">
+        <legend>Payment</legend>
+        <label class="order-choice"><input type="radio" name="protection" value={true} bind:group={protect}><span><strong>Protected payment</strong><span class="small muted">Your money is locked until you have your order. Something wrong? {provider && !otherProvider ? provider.name : 'An escrow provider'} helps settle it.</span></span></label>
+        {#if protect && provider && !otherProvider}
+          <div class="order-provider">
+            {#if provider.notice}<p class="small muted">{provider.notice}</p>{/if}
+            <button type="button" class="link-button" onclick={() => { otherProvider = true }}>Use another escrow provider</button>
+          </div>
+        {:else if protect && provider}
+          <div class="order-provider"><p class="small muted">You choose the provider next.</p><button type="button" class="link-button" onclick={() => { otherProvider = false }}>Use {provider.name}</button></div>
+        {/if}
+        <label class="order-choice"><input type="radio" name="protection" value={false} bind:group={protect}><span><strong>Pay the seller directly</strong><span class="small muted">Choose this only if you trust the seller. Nobody can help you get the money back.</span></span></label>
+      </fieldset>
     {/if}
-    <p class="small muted">The seller will confirm your request. No payment is taken here.</p>
-    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect ? (eligible ? 'Choose escrow provider' : 'Enable escrow and choose provider') : 'Request order'}</button>
+    {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
+    <p class="small muted">{protect ? 'You pay only after the seller accepts.' : 'The seller confirms your request first. No payment is taken here.'}</p>
+    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? 'Choose escrow provider' : 'Send order request'}</button>
   </form>
 {/if}

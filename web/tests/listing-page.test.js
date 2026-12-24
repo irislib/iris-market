@@ -153,12 +153,11 @@ test('card price and hidden menu update in place without recreating the photo el
   disposeCard(card);
 });
 
-test('available goods offers expose escrow alongside Buy, including before sign-in',()=>{
-  let chosen;
-  const item={...listing,escrow:{trade:'goods'}},action={onBuyWithEscrow:value=>chosen=value};
-  find(render(item,action),'Buy with escrow').click();assert.equal(chosen,item);
-  for(const extra of [{isPreview:true},{owner:item.author},{draftPreview:true}])assert(!find(render(item,{...action,...extra}),'Buy with escrow'));
-  for(const patch of [{side:'request'},{status:'sold'},{expiration:1},{escrow:undefined},{category:'transport'}])assert(!find(render({...item,...patch},action),'Buy with escrow'));
+test('available goods offers say a protected payment is possible, including before sign-in',()=>{
+  const item={...listing,escrow:{trade:'goods'}},shown=root=>/Protected payment available/.test(root.textContent);
+  assert(shown(render(item,{})));
+  for(const extra of [{isPreview:true},{owner:item.author},{draftPreview:true}])assert(!shown(render(item,extra)));
+  for(const patch of [{side:'request'},{status:'sold'},{expiration:1},{escrow:undefined},{category:'transport'}])assert(!shown(render({...item,...patch},{})));
 });
 
 test('variable listings display option chips and select the chosen variation',()=>{

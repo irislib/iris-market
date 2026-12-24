@@ -96,10 +96,20 @@ test('concurrent spends serialize and cannot use reserved or already spent proof
   assert.ok(result.every(item => item.status === 'rejected')); assert.equal(wallet.state().pending.length, 1); assert.equal(service.calls.swaps, 2);
 });
 
-test('two tabs cannot both commit an operation from the same encrypted snapshot', async () => {
+test('two tabs take turns with the same money and never spend it twice', async () => {
   const app = make(); await app.wallet.enable(); await app.wallet.receive(token(16)); const second = make(app.service, app.backend); await second.wallet.restore();
-  await app.wallet.send({ amount: 8, maxFee: 0 }); const swaps = app.service.calls.swaps;
-  await assert.rejects(second.wallet.send({ amount: 8, maxFee: 0 }), /another tab/); assert.equal(app.service.calls.swaps, swaps);
+  await app.wallet.send({ amount: 16, maxFee: 0 }); const swaps = app.service.calls.swaps;
+  await assert.rejects(second.wallet.send({ amount: 8, maxFee: 0 })); assert.equal(app.service.calls.swaps, swaps); assert.equal(second.wallet.state().balance, '0');
+  await second.wallet.receive(token(4)); assert.equal(second.wallet.state().balance, '4');
+  await app.wallet.reload(); assert.equal(app.wallet.state().balance, '4');
+});
+
+test('a wallet saved by another tab in the middle of an action is never overwritten', async () => {
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(16));
+  const { read, write } = app.backend; let interfere = true;
+  app.backend.write = async (next, expected) => { if (interfere) { interfere = false; const other = make(app.service, { read, write }); await other.wallet.restore(); await other.wallet.receive(token(1)); } return write(next, expected); };
+  const swaps = app.service.calls.swaps; await assert.rejects(app.wallet.send({ amount: 8, maxFee: 0 }), /another tab/i); assert.equal(app.service.calls.swaps, swaps + 1);
+  await app.wallet.reload(); assert.equal(app.wallet.state().balance, '17');
 });
 
 test('paid invoices claim once and recover an issued invoice after a lost mint response', async () => {

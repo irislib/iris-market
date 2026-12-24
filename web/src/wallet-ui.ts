@@ -21,6 +21,7 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
   return {
     open,
     openToken:(token:string,onReceived?:()=>void)=>synced(wallet.openToken(token,onReceived)),
+    collect:(token:string,order:OrderView)=>synced(wallet.collect(token,order)),
     payOrder:(order:OrderView,send:(token:string)=>Promise<void>,onDone:()=>void)=>synced(wallet.payOrder(order,send,onDone)),
     escrow:(request:EscrowAction)=>wallet.escrow(request),
     refreshDisplay:()=>{wallet.render();flushSync();},

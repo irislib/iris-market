@@ -15,7 +15,7 @@
 
   let {listing, options}: {listing: ListingPresentation; options: ListingPageOptions} = $props()
   const saved = $derived(options.saved ?? false)
-  const {onSave = () => {}, onBuy = () => {}, onBuyWithEscrow, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
+  const {onSave = () => {}, onBuy = () => {}, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
 
   const hero = heroImage(listing, {draftPreview, localImage})
   let showingOriginal = $state(false)
@@ -123,7 +123,6 @@
       {#snippet actions()}
         <div class="detail-actions">
           {#if showBuy}<button class="button primary" onclick={() => onBuy(listing)}>{bitcoin ? (listing.side === 'request' ? 'Message buyer' : 'Message seller') : listing.side === 'request' ? 'Respond' : 'Buy'}</button>{/if}
-          {#if showBuy && onBuyWithEscrow && offersGoodsEscrow(listing)}<button class="button secondary" onclick={() => onBuyWithEscrow(listing)}>Buy with escrow</button>{/if}
           {#if showBuy && onAddToBasket && !bitcoin && listing.side === 'offer' && String(listing.price ?? '') !== ''}
             {#if inBasket && onViewBasket}<button class="button secondary" onclick={() => onViewBasket()}>View basket</button>
             {:else}<button class="button secondary" onclick={() => { inBasket = onAddToBasket(listing) !== false }}>Add to basket</button>{/if}
@@ -141,6 +140,7 @@
           <button class="button secondary" aria-pressed={saved} onclick={() => onSave(listing)}>{saved ? '♥ Saved' : '♡ Save'}</button>
           {#if validListingId(listing.id)}<Share url={listingURL(listing.id)} {onToast} />{/if}
         </div>
+        {#if showBuy && !draftPreview && offersGoodsEscrow(listing)}<p class="small detail-protection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Zm-1.2 14.2-3.5-3.5 1.5-1.5 2 2 4.4-4.4 1.5 1.5-5.9 5.9Z"/></svg><span><strong>Protected payment available.</strong> Your money stays locked until you have your order.</span></p>{/if}
         {#if undiscovered}<p class="small muted detail-discovery-hint">People see listings from accounts followed in their network. Until someone follows you, share this listing’s link with the people you want to reach.</p>{/if}
       {/snippet}
       {#if listing.externalOrder}

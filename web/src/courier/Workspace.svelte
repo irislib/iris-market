@@ -35,7 +35,7 @@
       <button bind:this={typeButtons[index]} type="button" role="radio" aria-checked={w.type === key ? 'true' : 'false'} class:selected={w.type === key} tabindex={w.type === key ? 0 : -1} onclick={() => w.chooseType(key)} onkeydown={event => keydown(event, key)}>{label}</button>
     {/each}
   </div>
-  <label class="courier-area"><span>{v.section === 'service' ? 'Area name (optional)' : 'Area'}</span><input bind:this={w.area} type={v.section === 'service' ? 'text' : 'search'} maxlength="160" placeholder="City or area" autocomplete="off"></label>
+  <label class="courier-area"><span>{v.section === 'service' ? 'Where you work' : 'Area'}</span><input bind:this={w.area} type={v.section === 'service' ? 'text' : 'search'} maxlength="160" placeholder="City or area" autocomplete="off"></label>
   <button class="button secondary" type="submit" disabled={v.section === 'service' && v.preview} use:place={() => w.picker.element}>{v.section === 'service' ? 'Offer service' : 'Apply'}</button>
 </form>
 <p class="error small" role="alert">{w.notice}</p>
@@ -64,6 +64,7 @@
         </div>
       {/if}
     {:else if !v.rows.length}<h3>No matching requests</h3><p class="small muted">{v.filtered ? 'Try another area or a different transport type.' : 'Delivery and ride requests will appear here.'}</p>
+      {#if !v.filtered}<p class="small muted">Shops can also book you directly when you offer your own service.</p><button class="button secondary" type="button" onclick={() => w.openSection('service')}>Offer a service</button>{/if}
     {:else}
       <div class={o.renderListing ? 'listing-grid courier-grid' : 'orders-list courier-grid'}>{#each v.rows.slice(0, v.limit) as listing}{@render card(listing)}{/each}</div>
     {/if}

@@ -5,32 +5,48 @@
   const caption=s=>node('p',s,'esc-caption');
   const amount=(s,m)=>s.toLocaleString() + (E.isTestMint(m)?' test sats':' sats');
   const fiatPayment=f=>f.price+' '+f.currency+(f.method==='cash'?' in cash':' by bank transfer');
+  const day=at=>new Date(at*1000).toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'});
+  const RETRY=15000;
   function field(label,control){const l=node('label',label,'esc-field');l.append(control);return l;}
-  function mount(host,api,selection){
+  const row=(label,value)=>{const el=node('div',null,'esc-row');el.append(node('span',label),node('strong',value));return el;};
+  /** `inline` leaves out what the order page around it already shows. */
+  function mount(host,api,selection,{inline=false}={}){
     const order=selection.order;
-    let draft={amount:'',mint:'',provider:order?.provider||'',query:''}, recovered=false;
+    const draft={amount:'',mint:'',provider:order?.provider||'',query:'',changing:false};
     const pendingTradeId=selection.trade_id||E.uid();
-    let savedOrderId, discussionDraft='', discussionOpen=false, pendingComment, directory, directoryChecked=false;
-    let id=selection.trade_id, listingId=selection.listing_id, context, fee, checkedToken, pending=false, disposed=false, epoch=0, prompt, lastState='',error='';
+    const open={talk:false,trouble:false,details:false};
+    let savedOrderId, comment='', pendingComment, reason='', directory, directoryChecked=false;
+    let id=selection.trade_id, listingId=selection.listing_id, context, fee, pending=false, disposed=false, epoch=0, prompt='', lastState='', error='';
+    // What this screen has already checked, so automatic steps do not repeat themselves.
+    const seen={}; let auto={busy:false,error:'',at:0};
     const checked=()=>{if(disposed)throw Error('This trade has closed.');};
     const call=async(method,args={})=>{checked();const answer=await api(method,args);checked();return answer;};
-    const person=p=>context.names?.[p] || context.contacts.find(c=>c.id===p)?.name || p.slice(0,10)+'…'+p.slice(-4);
+    const suggested=()=>{const p=context.defaultProvider||globalThis.IrisEscrowDefault;return p && /^[0-9a-f]{64}$/.test(p.profile)?p:null;};
+    const person=p=>p===suggested()?.profile ? suggested().name : context.names?.[p] || context.contacts.find(c=>c.id===p)?.name || p.slice(0,10)+'…'+p.slice(-4);
+    const notice=p=>p===suggested()?.profile && suggested().notice ? caption(suggested().notice) : null;
     function button(label,action,secondary=false){const b=node('button',label,secondary?'esc-secondary':'esc-primary');b.type='button';b.disabled=pending;b.onclick=()=>run(action);return b;}
-    async function run(action){if(pending||disposed)return;pending=true;error='';const buttons=host.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
+    async function run(action){if(pending||disposed)return;pending=true;error='';host.querySelectorAll('button').forEach(b=>b.disabled=true);
       try{await action();}catch(e){error=e?.message||'This action could not be completed.';}
       finally{pending=false;if(!disposed)await render(true);}
     }
-    const row=(label,value)=>{const el=node('div',null,'esc-row');el.append(node('span',label),node('strong',value));return el;};
-    function banner(parent){if(!error)return;const note=node('p',error,'esc-error');note.setAttribute('role','alert');parent.append(note);
+    function walletButton(label='Open wallet'){const b=node('button',label,'esc-primary');b.type='button';b.onclick=()=>void call('openWallet').catch(()=>{});return b;}
+    function problem(parent,text){
+      if(!text)return;const note=node('p',text,'esc-error');note.setAttribute('role','alert');parent.append(note);
       // A missing or locked wallet is a step, not a dead end.
-      if(/Open Wallet/.test(error)){const open=node('button','Open wallet','esc-primary');open.type='button';open.onclick=()=>void call('openWallet').catch(()=>{});parent.append(open);}}
-    function actionBox(title,copy){const section=node('section',null,'esc-panel');section.append(node('h3',title),caption(copy));return section;}
-    function heading(title,subtitle){const h=node('header');h.append(node('p','PRIVATE TRADE','esc-eyebrow'),node('h2',title),caption(subtitle));return h;}
+      if(/Open Wallet/.test(text))parent.append(walletButton());
+    }
+    function panel(title,copy,cls=''){const section=node('section',null,'esc-panel '+cls);section.append(node('h3',title));if(copy)section.append(caption(copy));return section;}
+    function heading(title){const h=node('header');h.append(node('p','Protected payment','esc-eyebrow'),node('h2',title));return h;}
+    function fold(name,title){const box=node('details',null,'esc-panel');box.open=open[name];box.ontoggle=()=>{open[name]=box.open;};box.append(node('summary',title));return box;}
+    /** Money and refusals always take two taps, with the consequence spelled out in between. */
+    function ask(parent,key,{label,question,confirm,action,secondary=false}){
+      if(prompt!==key){parent.append(button(label,async()=>{prompt=key;},secondary));return;}
+      const box=node('div',null,'esc-confirm');box.append(node('p',question),button(confirm,async()=>{await action();prompt='';}),button('Not yet',async()=>{prompt='';},true));parent.append(box);
+    }
     async function state(){
-      context=await call('context');if(!context.enabled||!context.owner)throw Error('Enable escrow in Settings and sign in to use this trade.');
+      context=await call('context');if(!context.enabled||!context.owner)throw Error('Sign in to use this trade.');
       if(!id)return null;
-      const records=await call('records',{trade_id:id});
-      const trade=await E.project(records,id,context.owner);
+      const trade=await E.project(await call('records',{trade_id:id}),id,context.owner);
       if(!trade && order?.resume && context.allowFunding!==false)return null;
       if(!trade)throw Error('The private invitation has not reached this device yet.');
       return trade;
@@ -45,235 +61,275 @@
         }
         context.contacts=[...people.values()];
       }
-      const form=node('form',null,'esc-panel');
-      form.append(heading(l.title,order?'Choose an escrow provider for your order.':'Choose an escrow provider for this trade.'));
-      if(order)form.append(row('Quantity',String(order.quantity)));
-      const testMoney=E.isTestCurrency(l.currency);
+      const fixed=!!(order?.resume || savedOrderId), testMoney=E.isTestCurrency(l.currency);
+      const inSats=testMoney || ['SAT','SATS'].includes(l.currency?.toUpperCase());
+      const iris=suggested();
+      if(!draft.provider && !draft.changing && iris && iris.profile!==context.owner && iris.profile!==l.author)draft.provider=iris.profile;
+      const form=node('form',null,'esc-panel');if(!inline)form.append(heading(l.title));
+      const bitcoin=l.escrow?.trade==='bitcoin_fiat';
+      const fiat=bitcoin?fiatPayment({price:l.price,currency:l.currency,method:l.escrow.method}):'';
+      const other=person(l.author), how=node('ol',null,'esc-how');
+      for(const line of bitcoin
+        ? l.side==='offer' ? [other+' locks the bitcoin.','You pay '+fiat+'.','They release the bitcoin to you.'] : ['You lock the bitcoin.',other+' pays you '+fiat+'.','You release the bitcoin to them.']
+        : ['You pay, and the money is locked.','You get your order.','You release the money to '+other+'.'])how.append(node('li',line));
+      form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, the payer can take the money back.'));
+      if(order&&order.quantity>1)form.append(row('Quantity',String(order.quantity)));
       const sats=node('input');sats.type='number';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
-      if(l.escrow?.trade==='bitcoin_fiat'){
-        sats.value=String(l.escrow.sats);sats.readOnly=true;
-        const fiat=fiatPayment({price:l.price,currency:l.currency,method:l.escrow.method});
-        form.append(caption(l.side==='offer'?'You are buying bitcoin. Pay '+fiat+' after verifying the locked bitcoin.':'You are selling bitcoin. Collect '+fiat+' before authorizing its release.'));
-      }
-      else if((testMoney || ['SAT','SATS'].includes(l.currency?.toUpperCase()))&&Number.isSafeInteger(Number(l.price))&&Number(l.price)>0)sats.value=String(Number(l.price)*(order?.quantity||1));
+      let known=false;
+      if(bitcoin){sats.value=String(l.escrow.sats);known=true;}
+      else if(inSats&&Number.isSafeInteger(Number(l.price))&&Number(l.price)>0){sats.value=String(Number(l.price)*(order?.quantity||1));known=true;}
       // Other currencies start from the app's converted estimate; the buyer can change it.
-      else if(Number.isSafeInteger(l.sats_estimate)&&l.sats_estimate>0){sats.value=String(l.sats_estimate*(order?.quantity||1));form.append(caption('Converted from '+l.price+' '+l.currency+' at today’s rate. You can change it.'));}
+      else if(Number.isSafeInteger(l.sats_estimate)&&l.sats_estimate>0)sats.value=String(l.sats_estimate*(order?.quantity||1));
+      if(!known && draft.amount)sats.value=draft.amount;
       const mints=testMoney?context.mints.filter(E.isTestMint):context.mints;
-      if(testMoney && !mints.length)form.append(caption('This wallet has no supported test mint for this listing.'));
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
-      if(!sats.readOnly && draft.amount)sats.value=draft.amount;
       if(draft.mint && [...mint.options].some(o=>o.value===draft.mint))mint.value=draft.mint;
-      const search=node('input');search.type='search';search.placeholder='Name, npub or public key';search.value=draft.query;
-      search.autocomplete='off';search.spellcheck=false;
-      const matches=node('div',null,'esc-results'), selected=node('div',null,'esc-selected'), status=caption('');
-      const btn=node('button',order?'Request order with escrow':'Send private invitation','esc-primary');btn.type='submit';
-      const discover=button('Find public escrow services',async()=>{
-        directory=await call('discoverProviders',{listing_id:listingId});directoryChecked=true;
-      },true);
-      const fixed=!!(order?.resume || savedOrderId);
-      function choose(key){draft.provider=key;refresh();}
+      if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString()+(testMoney?' test sats':' sats')));
+      else{
+        form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
+        if(sats.value)form.append(caption('Converted from '+l.price+' '+l.currency+' at today’s rate. You can change it.'));
+      }
+      const chooser=node('section',null,'esc-provider');
+      const search=node('input');search.type='search';search.placeholder='Name or profile address';search.value=draft.query;search.autocomplete='off';search.spellcheck=false;
+      const matches=node('div',null,'esc-results'), status=caption('');
+      const submit=node('button',order?'Send order request':'Send invitation','esc-primary');submit.type='submit';
+      const choose=key=>{draft.provider=key;draft.changing=!key;refresh();};
+      const pick=(p,badge)=>{const b=node('button',null,'esc-person');b.type='button';b.append(node('strong',p.name),caption((badge?badge+' · ':'')+p.id.slice(0,10)+'…'+p.id.slice(-6)));b.onclick=()=>choose(p.id);return b;};
       function refresh(){
-        matches.replaceChildren();selected.replaceChildren();
-        const key=draft.provider;
-        btn.disabled=pending||!key||!mint.value;
+        chooser.replaceChildren(node('h3','Escrow provider'));
+        const key=draft.provider;submit.disabled=pending||!key||!mint.value;
         if(key){
-          const chosen=context.contacts.find(p=>p.id===key);
-          selected.append(row('Selected provider',chosen?.name||context.names?.[key]||'Profile address'),(()=>{const short=node('code',key.slice(0,10)+'…'+key.slice(-6));short.title=key;return short;})());
-          if(!fixed){const change=node('button','Change provider','esc-secondary');change.type='button';
-            change.onclick=()=>{choose('');search.focus();};selected.append(change);}
+          const line=node('div',null,'esc-chosen'), name=node('strong',person(key));name.title=key;line.append(name);
+          if(!fixed){const change=node('button','Change','esc-link');change.type='button';change.onclick=()=>{choose('');search.focus();};line.append(change);}
+          const entry=context.contacts.find(c=>c.id===key);
+          chooser.append(line,notice(key)||caption(entry?.mutual?'You both follow this provider.':'Choose someone you both trust. A provider and seller working together could take the money.'));
+          return;
         }
-        search.parentElement.hidden=!!key;matches.hidden=!!key;status.hidden=!!key;selected.hidden=!key;discover.hidden=!!key;
-        if(key)return;
-        const value=search.value.trim();
-        const results=E.candidates(context.contacts,context.owner,l.author,value);
-        status.textContent=results.length?'Choose a profile to invite.':value?'No matching profiles on this device. You can paste a profile address.':'Search by name, paste a public profile address, or look up public escrow services.';
-        if(directoryChecked && !results.length)status.textContent=value?'No matching provider found. Try a different name or paste an npub.':'No escrow services found on these relays. You can still invite someone by npub.';
-        for(const p of results.slice(0,8)){
-          const b=node('button',null,'esc-person');b.type='button';
-          const badges=[p.advertised?'Offers escrow':null,p.mutual?'You both follow':p.contact?'Private contact':null].filter(Boolean);
-          b.append(node('strong',p.name),caption((badges.length?badges.join(' · ')+' · ':'')+p.id.slice(0,10)+'…'+p.id.slice(-6)));
-          b.onclick=()=>choose(p.id);matches.append(b);
-        }
+        matches.replaceChildren();
+        const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile);
+        if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick({id:iris.profile,name:iris.name},'Suggested'));
+        for(const p of results.slice(0,8))matches.append(pick(p,p.advertised?'Offers escrow':p.mutual?'You both follow':p.contact?'Private contact':''));
         if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
-          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;});matches.append(use);
+          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
         }
+        status.textContent=matches.childElementCount?'':value||directoryChecked?'No provider found. Try another name or paste a profile address.':'Search by name, or look up people who offer escrow.';
+        status.hidden=!status.textContent;
+        chooser.append(field('Search',search),status,matches,button('Find people who offer escrow',async()=>{directory=await call('discoverProviders',{listing_id:listingId});directoryChecked=true;},true));
       }
-      search.oninput=()=>{draft.query=search.value;refresh();};
+      search.oninput=()=>{draft.query=search.value;const at=search.selectionStart;refresh();search.focus();search.setSelectionRange(at,at);};
       sats.oninput=()=>{draft.amount=sats.value;};mint.onchange=()=>{draft.mint=mint.value;};
-      form.append(field('Search escrow providers',search),status,matches,discover,selected,
-        field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats),field('Wallet service (mint)',mint),
-        caption('The merchant and provider can each decline. No funds move until all three people approve and the funder confirms payment.'),btn);
+      form.append(chooser);
+      if(!mints.length)form.append(caption('Your wallet can’t pay in this currency yet.'));
+      const more=fold('details','Payment details');more.append(field('Where the money is locked (mint)',mint));form.append(more);
+      form.append(submit,caption(bitcoin?'No money moves until everyone has accepted.':'You pay only after '+other+' accepts.'));
       refresh();
       form.onsubmit=e=>{e.preventDefault();void run(async()=>{
         const third=await call('profileKey',{value:draft.provider});
         const current=await call('listing',{id:listingId});
         if(current.event_id!==l.event_id)throw Error('The listing changed. Reopen the listing to review it.');
-        const d=E.dealFromListing(current,context.owner,third,mint.value,Number(sats.value));
-        const tradeId=pendingTradeId;
-        if(order){
-          savedOrderId=await call('createOrder',{listing_id:listingId,trade_id:tradeId,provider:third,quantity:order.quantity,note:order.note});
-          Object.assign(d,{order_id:savedOrderId,quantity:order.quantity});E.validateDeal(d);
-          await E.exactOrder(call,context.owner,tradeId,d);
-        }
-        await E.send(call,context.owner,tradeId,d,{action:'invite',deal:d});
-        id=tradeId;await E.join(call,context.owner,{id,d,dealHash:await E.hash(d)});
+        const sent=await E.propose(call,context.owner,{id:pendingTradeId,listing:current,provider:third,mint:mint.value,sats:Number(sats.value),order,onOrder:saved=>{savedOrderId=saved;}});
+        id=sent.id;
       });};
       return form;
     }
+    async function advance(t){
+      if(auto.busy||pending||disposed||auto.error&&Date.now()-auto.at<RETRY)return;
+      auto.busy=true;let moved;
+      try{moved=await E.advance(call,context.owner,t,seen);
+        if(!moved && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
+          fee=await E.wallet(call,t.id,'preview_fund',{terms:t.terms});moved='fee';
+        }
+        if(auto.error)moved||='recovered';auto.error='';
+      }catch(e){moved=auto.error!==e?.message;auto.error=e?.message||'Could not continue. Check your connection.';auto.at=Date.now();}
+      finally{auto.busy=false;}
+      if(moved&&!disposed&&!pending)await render(true);
+    }
+    const retry=()=>button('Try again',async()=>{auto.error='';auto.at=0;},true);
+    /** One card that says what happens now, for the person looking at it. */
+    function next(t){
+      const {d}=t, me=context.owner, order_=!!d.order_id;
+      const buyer=person(d.funder), seller=person(d.beneficiary), helper=person(d.provider), total=amount(d.sats,d.mint);
+      const say=(action,more)=>E.say(call,me,t,action,more);
+      const fresh=async()=>{const s=await state();if(!s||s.id!==t.id||s.dealHash!==t.dealHash||s.termsHash!==t.termsHash||s.declined!==t.declined)throw Error('The trade changed. Check it again.');return s;};
+      const decline=async()=>{const s=await fresh();if(s.token)throw Error('The money is already locked.');await say('decline');};
+      const others=set=>E.parties(d).filter(p=>!set(p)).map(p=>p===me?'you':person(p)).join(' and ');
+      /** Sign a payout someone else prepared. This is what actually moves the money. */
+      const sign=direction=>async()=>{
+        const s=await fresh(), swap=s.payouts[direction];
+        if(!swap)throw Error('Waiting for '+person(E.recipient(d,direction))+' to open Market.');
+        await E.sameKey(call,me,s);const token=await E.verify(call,s);
+        const out=await E.wallet(call,s.id,'cosign',{terms:s.terms,token,direction,recipient_key:s.joins[E.recipient(d,direction)].key,swap});
+        await say('cosign',{direction,swap:out.swap});
+        // Releasing the money says the order has arrived.
+        if(order_ && direction==='release' && me===d.buyer)await call('received',{id:d.order_id}).catch(()=>{});
+      };
+      const done=t.settled.release?'release':t.settled.refund?'refund':'';
+      if(t.declined)return panel(t.declined===me?'You declined':person(t.declined)+' declined','No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));
+      if(done){
+        const payee=E.recipient(d,done), box=panel(done==='release'?'Done':'Money returned',payee===me?total+' is in your wallet.':person(payee)+' has received '+total+'.','esc-now');
+        if(me!==d.provider && t.disputed && !t.rated){
+          const stars=node('select');for(let i=5;i>=1;i--){const o=node('option',i+(i===1?' star':' stars'));o.value=String(i);stars.append(o);}
+          box.append(field('How was '+helper+'?',stars),caption('Your rating is public. The trade and its amount stay private.'),button('Publish rating',async()=>{await call('rate',{profile:d.provider,rating:Number(stars.value),trade_id:t.id});await say('rated');},true));
+        }else if(t.rated)box.append(caption('Thanks for rating '+helper+'.'));
+        return box;
+      }
+      if(!t.joins[me]){
+        const provider=me===d.provider, selling=me===d.beneficiary;
+        const box=provider?panel('Can you help with this trade?','You step in only if '+buyer+' or '+seller+' asks for help. You never hold the money.','esc-now')
+          :selling?panel(order_?buyer+' wants to buy this':buyer+' wants to trade','They lock '+total+' before you hand anything over'+(d.fiat?', and release it when '+fiatPayment(d.fiat)+' arrives.':'. You get it when they confirm.'),'esc-now')
+          :panel(seller+' wants to trade','You lock '+total+(d.fiat?' and release it when '+fiatPayment(d.fiat)+' arrives.':'.'),'esc-now');
+        if(!provider){box.append(row('Escrow provider',helper));const about=notice(d.provider);if(about)box.append(about);}
+        if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
+        else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
+        else box.append(button(provider?'Accept':order_?'Accept order':'Accept trade',async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);}));
+        if(!inline || provider)ask(box,'decline',{label:'Decline',question:'Decline this trade?',confirm:'Decline',action:decline,secondary:true});
+        return box;
+      }
+      if(!t.terms){
+        const box=panel('Waiting for '+others(p=>t.joins[p])+' to accept','You don’t need to do anything. No money has moved.','esc-now');
+        if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});return box;
+      }
+      if(t.approved.size<3)return panel('Getting ready',t.approved.has(me)?'Waiting for '+others(p=>t.approved.has(p))+' to come online.':'Checking the order…','esc-now');
+      if(!t.token){
+        if(me!==d.funder)return panel('Waiting for '+buyer+' to pay',me===d.beneficiary?'Don’t hand anything over yet. We’ll tell you when the money is locked.':'You don’t need to do anything.','esc-now');
+        const box=panel('Pay '+total,'The money is locked, not sent. '+seller+' gets it only when you release it.','esc-now');
+        if(context.allowFunding===false){box.append(caption('Turn on escrow in Settings to pay.'));return box;}
+        if(fee){
+          if(fee.fee)box.append(row('Fee',amount(fee.fee,d.mint)));
+          box.append(button('Pay '+amount(fee.max_total,d.mint),async()=>{
+            const s=await fresh();if(s.token)throw Error('This is already paid.');
+            await E.sameKey(call,me,s);if(!order_)await E.exactListing(call,d);await E.exactOrder(call,me,t.id,d,true);E.fairDeadline(d);
+            const limit=fee.fee;fee=null;
+            const {token}=await E.wallet(call,s.id,'fund',{terms:s.terms,max_fee:limit});await say('funded',{token});
+          }));
+        }else if(auto.error)box.append(walletButton('Top up wallet'));
+        else box.append(caption('Checking your wallet…'));
+        if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});
+        return box;
+      }
+      const released=(t.cosigners.release||[]).length>0, returning=(t.cosigners.refund||[]).length>0;
+      if(released||returning){
+        const payee=E.recipient(d,released?'release':'refund');
+        const box=panel(released?'Money released':'Money on its way back',payee===me?'Your wallet is collecting '+total+'…':person(payee)+' collects '+total+' when they next open Market.','esc-now');
+        if(released && E.refundDue(t,me) && t.payouts.refund)ask(box,'late',{label:'Take the money back',question:seller+' never collected this money. Take it back?',confirm:'Take it back',action:async()=>E.collect(call,me,await fresh(),'refund',seen.token||t.token),secondary:true});
+        return box;
+      }
+      if(me===d.provider)return judge(t,{say,sign,buyer,seller});
+      let box;
+      if(me===d.funder){
+        box=t.disputed?panel(helper+' is looking into this','Say what happened under Messages. The money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
+          :panel('Paid and locked','Release the money when you have your order and it’s right.','esc-now');
+        ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':'I got it, release the money',question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed,action:sign('release')});
+        if(E.refundDue(t,me))ask(box,'timeout',{label:'Take the money back',question:'The refund date has passed. Only take the money back if you didn’t get what you paid for.',confirm:'Take '+total+' back',action:async()=>{const s=await fresh();if(!s.payouts.refund)await E.claim(call,me,s,'refund',await E.verify(call,s));await E.collect(call,me,await state(),'refund',seen.token||t.token);},secondary:true});
+      }else{
+        const safe=!!seen.token;
+        box=!safe?panel('Checking the payment…','Don’t hand anything over yet.','esc-now')
+          :t.disputed?panel(helper+' is looking into this','Say what happened under Messages. The money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :t.returnAsked?panel(buyer+' asks for the money back','Agree, talk it through, or ask '+helper+' to decide.','esc-now')
+          :d.fiat?panel('The bitcoin is locked','Send '+fiatPayment(d.fiat)+' now. '+buyer+' releases the bitcoin when it arrives.','esc-now')
+          :panel('Paid and locked, go ahead','Hand over the order. '+buyer+' releases the money when they have it.','esc-now');
+        if(safe && t.returnAsked)ask(box,'giveback',{label:'Give the money back',question:'Send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Give it back',action:sign('refund')});
+      }
+      if(me===d.funder && t.returnAsked)box.append(caption('You asked '+seller+' for the money back.'));
+      const soon=d.refund_at && !t.disputed && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
+      if(soon)box.append(caption('Still not released. If you handed the order over, ask for help before '+day(d.refund_at)+', or '+buyer+' can take the money back.'),button('Ask '+helper+' for help',async()=>{await say('dispute');open.talk=true;}));
+      else if(d.refund_at)box.append(caption(me===d.funder?'If nobody settles this by '+day(d.refund_at)+', you can take the money back.':t.disputed?'If nobody settles this by '+day(d.refund_at)+', '+buyer+' can take the money back.'
+        :'If '+buyer+' doesn’t release the money, ask '+helper+' for help before '+day(d.refund_at)+'. After that '+buyer+' can take it back.'));
+      else box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
+      return box;
+    }
+    function judge(t,{say,sign,buyer,seller}){
+      const {d}=t;
+      if(!t.disputed)return panel('Nothing to do right now','The money is locked. If '+buyer+' or '+seller+' asks for help, it shows up here.','esc-now');
+      const box=panel('Your help is needed','Read the messages, ask questions, then decide who gets '+amount(d.sats,d.mint)+'.','esc-now');
+      const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.oninput=()=>{reason=why.value;};
+      box.append(field('Your reason, shown to both',why));
+      for(const direction of ['release','refund']){
+        const to=person(E.recipient(d,direction));
+        if(!t.payouts[direction]){box.append(caption(to+' must open Market once before you can send them the money.'));continue;}
+        ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',secondary:direction==='refund',
+          action:async()=>{const text=reason.trim();if(!text)throw Error('Write a short reason first.');
+            await say('comment',{message_id:await E.hash([t.id,direction,text]),text});await sign(direction)();reason='';}});
+      }
+      return box;
+    }
+    function trouble(t){
+      const {d}=t, me=context.owner;
+      if(me===d.provider || !t.token || t.settled.release || t.settled.refund || Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
+      const box=fold('trouble','Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
+      if(me===d.funder && !t.returnAsked)box.append(button('Ask '+person(d.beneficiary)+' for my money back',()=>say('return'),true));
+      if(me===d.beneficiary && !t.returnAsked && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
+        const swap=t.payouts.refund;await E.sameKey(call,me,t);const token=await E.verify(call,t);
+        const out=await E.wallet(call,t.id,'cosign',{terms:t.terms,token,direction:'refund',recipient_key:t.joins[d.funder].key,swap});await say('cosign',{direction:'refund',swap:out.swap});}});
+      const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
+      if(!t.disputed && !soon)box.append(button('Ask '+helper+' for help',async()=>{await say('dispute');open.talk=true;},true),caption(helper+' reads what you both write, then decides who gets the money.'));
+      return box;
+    }
+    function talk(t){
+      const {d}=t, me=context.owner;
+      const room=fold('talk','Messages'+(t.messages.length?' ('+t.messages.length+')':''));
+      if(t.terms && !t.declined){
+        room.append(caption(E.parties(d).filter(p=>p!==me).map(person).join(' and ')+' can read these.'));
+        const log=node('div',null,'esc-log');log.setAttribute('aria-label','Trade messages');
+        for(const msg of t.messages){const line=node('div');line.append(node('strong',msg.author===me?'You':person(msg.author)),node('p',msg.text));log.append(line);}
+        const input=node('textarea');input.rows=2;input.maxLength=2000;input.value=comment;
+        const send=button('Send',async()=>{
+          const text=input.value.trim();if(!text || new TextEncoder().encode(text).length>2000)throw Error('Write a shorter message.');
+          if(pendingComment?.text!==text)pendingComment={message_id:E.uid(),text};
+          await E.say(call,me,t,'comment',pendingComment);comment='';pendingComment=null;
+        });
+        send.disabled=pending||!input.value.trim();
+        input.oninput=()=>{comment=input.value;send.disabled=pending||!input.value.trim();};
+        room.append(log,field('Message',input),send);
+      }
+      for(const peer of E.parties(d).filter(p=>p!==me && (!inline || p===d.provider)))room.append(button('Message only '+person(peer),()=>call('contact',{peer,trade_id:t.id}),true));
+      return room;
+    }
+    function details(t){
+      const {d}=t, me=context.owner, box=fold('details','Details'), who=p=>p===me?'You':person(p);
+      if(d.quantity>1)box.append(row('Quantity',String(d.quantity)));
+      box.append(row('Amount',amount(d.sats,d.mint)));
+      if(d.fiat)box.append(row('Paid with',fiatPayment(d.fiat)));
+      box.append(row('Buyer',who(d.buyer)),row('Seller',who(d.seller)),row('Escrow provider',who(d.provider)));
+      const about=notice(d.provider);if(about)box.append(about);
+      if(d.refund_at)box.append(row('Refund date',day(d.refund_at)));
+      box.append(row('Mint',new URL(d.mint).host),caption('Two of these three people must sign to move the money.'));
+      const identities=node('div',null,'esc-identities');for(const [role,key] of [['Buyer',d.buyer],['Seller',d.seller],['Provider',d.provider]])identities.append(row(role,key));box.append(identities);
+      return box;
+    }
     async function render(force=false){
-      const revision=++epoch;
+      const revision=++epoch, stale=()=>disposed||revision!==epoch;
       try{
-        const t=await state();if(disposed||revision!==epoch)return;
-        if(!t){if(!force&&host.childElementCount)return;const form=await start();if(disposed||revision!==epoch)return;banner(form);host.replaceChildren(form);return;}
-        const fingerprint=await E.hash([t.id,t.terms,t.tokens?.map(x=>x.length),t.disputed,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts||{}),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined,t.messages.map(m=>m.id)]);
-        if(!force&&fingerprint===lastState)return;lastState=fingerprint;
-        const {d}=t,me=context.owner, peers=E.parties(d);
-        const push=async(action,more={},source=t)=>E.send(call,me,source.id,d,{action,deal_hash:source.dealHash,terms_hash:source.termsHash,...more});
-        const current=async()=>{const s=await state();if(!s||s.id!==t.id||s.dealHash!==t.dealHash||s.termsHash!==t.termsHash||s.declined!==t.declined)throw Error('The trade changed. Review the latest terms.');return s;};
-        const ownKey=async()=>{const {key}=await E.wallet(call,t.id,'key');if(t.joins[me]?.key!==key)throw Error('Open the Iris wallet you used to join this trade.');};
-        const w=(op,extra={})=>E.wallet(call,t.id,op,{terms:t.terms,...extra});
-        const activeToken=()=>t.tokens?.includes(checkedToken)?checkedToken:t.token;
-        const checkFunds=async()=>{
-          const candidates=t.tokens?.length?t.tokens:[t.token].filter(Boolean);
-          let lastError;
-          for(const candidate of candidates){
-            try{await w('check',{token:candidate});checkedToken=candidate;return;}
-            catch(e){lastError=e;}
-          }
-          throw lastError||Error('The escrow payment could not be verified.');
-        };
-        const completed=t.settled.release?'release':t.settled.refund?'refund':null;
-        const container=node('div',null,'esc-trade');container.append(heading(d.title,me===d.provider?'Your escrow job':d.order_id?'Order with escrow':'Escrow agreement'));
-        const info=node('section',null,'esc-panel');
-        if(d.quantity)info.append(row('Quantity',String(d.quantity)));
-        info.append(row('Amount',amount(d.sats,d.mint)));
-        if(d.fiat)info.append(row('Fiat payment',d.fiat.price+' '+d.fiat.currency),row('Payment method',d.fiat.method==='cash'?'Cash in person':'Bank transfer'));
-        info.append(row('Paid by',d.funder===me?'You':person(d.funder)),row('Paid to',d.beneficiary===me?'You':person(d.beneficiary)),row('Provider',d.provider===me?'You':person(d.provider)),row('Mint',new URL(d.mint).host));
-        const identities=node('details',null,'esc-identities');identities.append(node('summary','Participant profiles'));
-        for(const [role,key] of [['Buyer',d.buyer],['Seller',d.seller],['Provider',d.provider]])identities.append(row(role,key));
-        info.append(identities);container.append(info);
-        let stage=completed?'Complete':t.token?'Settlement':t.approved.size===3?'Funding':'Agreement';
-        const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Trade progress');
-        for(const label of ['Agreement','Funding','Settlement','Complete']){const li=node('li',label);if(label===stage)li.setAttribute('aria-current','step');rail.append(li);}container.append(rail);
-        function box(title,copy){const section=actionBox(title,copy);container.append(section);return section;}
-        const decline=async()=>{
-          const fresh=await current();if(fresh.approved.has(me)||fresh.token)throw Error('You already approved these terms.');
-          await push('decline');
-        };
-        if(t.disputed && me===d.provider && !completed)box('Help requested','Read the trade discussion or contact either trader privately before deciding whether to co-sign a release or a refund.');
-        if(t.declined){
-          box('Invitation declined',(t.declined===me?'You declined':person(t.declined)+' declined')+' this invitation. No funds were locked.'+(d.order_id && me===d.buyer?' Cancel the request in Orders before choosing another provider.':''));
-        }else if(completed){
-          const payee=E.recipient(d,completed);
-          box(completed==='release'?'Payment released':'Payment refunded',me===payee?'The Iris wallet received the funds.':person(payee)+' confirmed receiving the funds in Iris.');
-          if(me!==d.provider && t.rated)box('Thanks for rating','Your rating of '+person(d.provider)+' is on their public profile.');
-          if(me!==d.provider && !t.rated){
-            const panel=box('Rate the provider','Your rating is public on the provider’s profile. The trade and its amount stay private.');
-            const stars=node('select');for(let i=5;i>=1;i--){const o=node('option',i+' '+(i===1?'star':'stars'));o.value=String(i);stars.append(o);}
-            panel.append(field('Rating',stars),button('Publish rating',async()=>{await call('rate',{profile:d.provider,rating:Number(stars.value),trade_id:t.id});await push('rated');},true));
-          }
-        }else if(!t.joins[me]){
-          const panel=box(me===d.provider?'Invitation to provide escrow':'Review the invitation',me===d.provider?'Review the two traders, total and mint. Accept only if you are willing to help with a dispute. You can review the final terms before funds move.':'Join to take part. Your Iris wallet prepares a private key for this trade, and you review the agreement before anyone pays.');
-          if(me===d.provider && context.canProvide===false)panel.append(caption('Open this job on a device that stores your profile key to accept it.'));
-          else if(!context.mints.includes(d.mint))panel.append(caption('This wallet does not support the proposed mint. Ask the traders to use a supported mint.'));
-          else panel.append(button(me===d.provider?'Accept job':me===d.seller && d.order_id?'Accept order and provider':me===d.maker?'Accept proposed provider':'Join trade',async()=>{const fresh=await current();if(fresh.declined)throw Error('This invitation was declined.');await E.join(call,me,fresh);}));
-          panel.append(button(me===d.provider?'Decline job':'Decline invitation',decline,true));
-        }else if(!t.terms){
-          const missing=peers.filter(p=>!t.joins[p]);const b=box('Waiting for participants',missing.map(person).join(' and ')+(missing.length===1?' still needs':' still need')+' to join.');b.append(button('Withdraw from invitation',decline,true));
-        }else if(!t.approved.has(me)){
-          const panel=box('Approve the agreement','Two of the three participants must sign to spend the payment. There is no automatic timeout refund.');
-          panel.append(button('Approve terms',async()=>{await current();await E.exactListing(call,d);await E.exactOrder(call,me,t.id,d,true);await ownKey();await push('approve');}),button('Decline terms',decline,true));
-        }else if(t.approved.size<3){
-          const missing=peers.filter(p=>!t.approved.has(p));box('Waiting for approval',missing.map(person).join(' and ')+(missing.length===1?' still needs':' still need')+' to approve the agreement.');
-        }else if(!t.token){
-          if(me===d.funder){
-            const panel=box('Fund escrow','Your Iris wallet will lock the payment at the agreed mint.');
-            if(fee)panel.append(row('Maximum wallet fee',amount(fee.fee,d.mint)),row('Maximum total',amount(fee.max_total,d.mint)));
-            if(recovered)panel.append(caption('Your wallet already made this payment. Share it with the others so they can check it.'));
-            panel.append(button(recovered?'Share saved payment':context.allowFunding===false?'Recover a saved payment':fee?'Confirm and fund escrow':'Review wallet fee',async()=>{
-              const s=await current();if(s.token)throw Error('Funding has already been shared.');
-              await ownKey();
-              const saved=await w('recover_funding');
-              if(saved.token){if(recovered){await push('funded',{token:saved.token});recovered=false;}else {recovered=true;fee=null;}return;}
-              if(context.allowFunding===false)throw Error('No saved payment found. Enable escrow in Settings to fund this trade.');
-              await E.exactListing(call,d);await E.exactOrder(call,me,t.id,d,true);
-              if(!fee){fee=await w('preview_fund');return;}
-              const result=await w('fund',{max_fee:fee.fee});await push('funded',{token:result.token});fee=null;
-            }));
-          }else box('Waiting for funding',person(d.funder)+' can now fund the agreed amount.');
-        }else{
-          const verified=!!checkedToken && (t.tokens?.includes(checkedToken) || checkedToken===t.token);
-          const panel=box(verified?'Funds verified':'Check the escrow payment',verified?'The mint confirmed the locked funds. Check again before handing over goods or sending fiat.':'The funder shared a locked payment. Check its signatures, amount and current status at the mint.');
-          panel.append(button(verified?'Check again':'Verify funds',checkFunds,true));
-          if(verified||Object.keys(t.payouts).length||Object.keys(t.payoutConflicts||{}).length){
-            for(const direction of ['release','refund']){
-              const payee=E.recipient(d,direction),toMe=payee===me,swap=t.payouts[direction];
-              const title=direction==='release'?'Release payment':'Refund payment';
-              const params={token:activeToken(),direction,recipient_key:t.joins[payee].key};
-              if(t.payoutConflicts?.[direction]){
-                box(title,'Conflicting payout requests were received for this direction. Discuss with the participants before settling.');
-              }else if(!swap && toMe && verified){
-                const b=box(title,direction==='release'?'Request payment after fulfilling your side of the trade.':'Request your funds back if the trade will not proceed.');
-                b.append(button(direction==='release'?'Request release':'Request refund',async()=>{await current();await ownKey();await checkFunds();const {swap}=await w('prepare',{...params,token:activeToken()});await push('payout',{direction,swap});},direction==='refund'));
-              }else if(swap){
-                const cosigned=t.cosigns[direction];
-                const cosignedByMe=(t.cosigners?.[direction]||[]).includes(me);
-                if(toMe && cosigned.length){
-                  const b=box(title,'A second signature is available. Your wallet can now collect the payment.');
-                  b.append(button(direction==='release'?'Receive payment':'Receive refund',async()=>{await current();await ownKey();if(!verified&&(t.tokens?.length??0)>1)await checkFunds();let error;
-                    for(const candidate of cosigned){try{await w('complete',{...params,token:activeToken(),swap:candidate});error=null;break;}catch(e){error=e;}}
-                    if(error)throw error;await push('settled',{direction});
-                  }));
-                }else if(!toMe && !cosignedByMe && (me!==d.provider||t.disputed)){
-                  const reminder=d.fiat && direction==='release' && me===d.funder?'Confirm you received '+fiatPayment(d.fiat)+' before signing.':'Check the trade before you approve.';
-                  const b=box(title,'Signing lets '+person(payee)+' receive '+amount(d.sats,d.mint)+'. '+reminder);
-                  const confirming=prompt===direction;
-                  b.append(button(confirming?'Confirm '+direction:'Review '+direction,async()=>{if(!confirming){prompt=direction;return;}
-                    await current();await checkFunds();await ownKey();const out=await w('cosign',{...params,token:activeToken(),swap});await push('cosign',{direction,swap:out.swap});prompt=null;
-                  },direction==='refund'));
-                }else box(title,cosigned.length?'Waiting for the recipient to collect the funds.':'Waiting for a second signature.');
-              }
-            }
-            if(!t.disputed && me!==d.provider)panel.append(button('Ask provider for help',()=>push('dispute'),true));
-            if(t.disputed)panel.append(caption('The provider has been asked to help. Discuss the outcome privately before signing.'));
-          }
+        const t=await state();if(stale())return;
+        if(!t){if(!force&&host.childElementCount)return;const form=await start();if(stale())return;problem(form,error);host.replaceChildren(form);return;}
+        const fingerprint=await E.hash([t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
+        if(stale())return;
+        if(force||fingerprint!==lastState){
+          lastState=fingerprint;
+          if(t.disputed && !t.settled.release && !t.settled.refund)open.talk=true;
+          const view=node('div',null,'esc-trade');if(!inline)view.append(heading(t.d.title));
+          const now=t.settled.release||t.settled.refund?3:t.token?2:t.approved.size===3?1:0;
+          const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
+          ['Accepted','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.min(now,2))li.setAttribute('aria-current','step');rail.append(li);});
+          const card=next(t);
+          problem(card,error||(!t.settled.release&&!t.settled.refund?auto.error:''));if(auto.error&&!error)card.append(retry());
+          view.append(card,rail);
+          const folds=node('div',null,'esc-folds');for(const part of [trouble(t),talk(t),details(t)])if(part)folds.append(part);
+          view.append(folds);
+          const typing=host.contains(document.activeElement)&&document.activeElement.tagName==='TEXTAREA'?[...host.querySelectorAll('textarea')].indexOf(document.activeElement):-1;
+          host.replaceChildren(view);
+          if(typing>=0){const input=view.querySelectorAll('textarea')[typing];input?.focus();input?.setSelectionRange(input.value.length,input.value.length);}
         }
-        if(t.terms && !t.declined){
-          const room=node('details',null,'esc-panel');room.open=discussionOpen||t.disputed;
-          room.ontoggle=()=>{discussionOpen=room.open;};
-          room.append(node('summary','Trade discussion'+(t.messages.length?' ('+t.messages.length+')':'')),
-            caption('Visible to the buyer, merchant and escrow provider.'));
-          const log=node('div',null,'esc-log');log.setAttribute('aria-label','Trade discussion messages');
-          if(!t.messages.length)log.append(caption('No messages here yet.'));
-          for(const msg of t.messages){
-            const line=node('div');line.append(node('strong',msg.author===me?'You':person(msg.author)),node('p',msg.text));log.append(line);
-          }
-          const input=node('textarea');input.rows=2;input.maxLength=2000;input.value=discussionDraft;
-          const send=button('Send to all three',async()=>{
-            const text=input.value.trim();if(!text || new TextEncoder().encode(text).length>2000)throw Error('Write a message of up to 2,000 bytes.');
-            if(pendingComment?.text!==text)pendingComment={message_id:E.uid(),text};
-            await push('comment',pendingComment);discussionDraft='';pendingComment=null;
-          });
-          send.disabled=pending || !input.value.trim();
-          input.oninput=()=>{discussionDraft=input.value;send.disabled=pending||!input.value.trim();};
-          room.append(log,field('Message all three',input),send);container.append(room);
-        }
-        const privateBox=box('Private messages','Only you and the person you choose will see that conversation.');
-        const contacts=me===d.provider?[d.buyer,d.seller]:[d.provider];
-        for(const peer of contacts){
-          const role=peer===d.provider?'provider':peer===d.buyer?'buyer':'seller';
-          privateBox.append(button('Message '+role+' privately',()=>call('contact',{peer,trade_id:t.id}),true));
-        }
-        const focused=host.contains(document.activeElement) && document.activeElement.tagName==='TEXTAREA';
-        banner(container);host.replaceChildren(container);
-        if(focused){const input=container.querySelector('textarea');input?.focus();input?.setSelectionRange(input.value.length,input.value.length);}
-
-      }catch(e){if(disposed||revision!==epoch)return;const box=actionBox('Trade unavailable',e?.message||'Try reopening this trade.');box.append(button('Try again',async()=>{}));host.replaceChildren(box);}
+        void advance(t);
+      }catch(e){if(stale())return;const box=panel('Can’t open this trade',e?.message||'Try reopening it.');box.append(button('Try again',async()=>{}));host.replaceChildren(box);}
     }
     void render(true);
+    // Dates pass and connections return without any new message arriving.
+    const timer=setInterval(()=>{if(!pending&&!disposed&&id&&!document.hidden)void render();},RETRY);
     // reload also redraws checkout, while the reader is not typing in it, so names that arrive later replace placeholders.
-    return {refresh:()=>{if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render();},close:()=>{disposed=true;epoch++;host.replaceChildren();}};
+    return {refresh:()=>{if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);host.replaceChildren();}};
   }
   globalThis.IrisEscrow.mount=mount;
 })();

@@ -65,13 +65,14 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       await new Promise(r=>setTimeout(r,100));
       await buyer.checkInvoice(invoice.id);
     }
-    for(const direction of ['release','refund']){
+    for(const [direction,path] of [['release','agreed'],['refund','agreed'],['refund','returned'],['refund','timeout']]){
       const trade_id=randomBytes(32).toString('hex'), key=w=>w.escrow({op:'key',trade_id}).then(r=>r.key);
       const buyer_key=await key(buyer), seller_key=await key(seller), providerKey=await key(provider);
       const identity=randomBytes(32);
       const profile=Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
       const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(trade_id,'hex'),Buffer.from(providerKey,'hex')])),identity);
-      const terms={mint:mint.url,sats:31,buyer_key,seller_key,provider:{key:providerKey,profile,signature}};
+      const refund_at=Math.floor(Date.now()/1000)+(path==='timeout'?4:3600);
+      const terms={mint:mint.url,sats:31,buyer_key,seller_key,provider:{key:providerKey,profile,signature},...(path==='agreed'?{}:{refund_at,refund_key:buyer_key})};
       const act=async(wallet,op,more={})=>{try{return await wallet.escrow({op,trade_id,terms,direction,...more});}catch(error){error.message=op+' '+error.message;throw error;}};
       assert.deepEqual(await act(buyer,'recover_funding'),{token:null});
       const quote=await act(buyer,'preview_fund');
@@ -96,18 +97,30 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       await assert.rejects(buyer.previewReclaimToken(fundingId),/ordinary/);
       const {amount}=await act(seller,'check',{token});
       assert.ok(amount>=31);
-      const recipient=direction==='release'?seller:buyer, signer=direction==='release'?buyer:provider;
+      const recipient=direction==='release'?seller:buyer, signer=direction==='release'?buyer:path==='returned'?seller:provider;
+      // The seller already asked for the payout, then agrees to a return.
+      if(path==='returned'){await seller.escrow({op:'prepare',trade_id,terms,direction:'release',token});assert.equal(seller.state().pending.length,0);}
       const recipient_key=await key(recipient);
       const prior=Number(recipient.state().balance);
       const {swap}=await act(recipient,'prepare',{token});
       assert.ok(!JSON.stringify(swap).includes('blinding'));
       assert.deepEqual((await act(recipient,'prepare',{token})).swap,swap);
       await assert.rejects(act(recipient,'complete',{token,swap}),/Two signatures/);
+      if(path==='timeout'){
+        await assert.rejects(seller.escrow({op:'check',trade_id,terms:{...terms,refund_at:refund_at+1},token}),/different/);
+        while(Date.now()/1000<=refund_at+1)await new Promise(r=>setTimeout(r,200));
+        await assert.rejects(seller.escrow({op:'complete',trade_id,terms,direction:'release',token,swap}));
+        assert.equal((await act(buyer,'complete',{token,swap})).received,amount);
+        assert.equal(Number(buyer.state().balance),prior+amount);
+        await assert.rejects(act(seller,'check',{token}),/already spent/);
+        continue;
+      }
       const mutated=structuredClone(swap);mutated.outputs[0].B_=providerKey;
       await assert.rejects(act(signer,'cosign',{token,swap:mutated,recipient_key}));
       await assert.rejects(act(signer,'cosign',{token,swap,recipient_key:await key(signer)}));
       const signed=(await act(signer,'cosign',{token,swap,recipient_key})).swap;
       assert.deepEqual((await act(signer,'cosign',{token,swap,recipient_key})).swap,signed);
+      if(path==='returned')await assert.rejects(seller.escrow({op:'prepare',trade_id,terms,direction:'release',token}),/already signed/);
       loseResponse=true;
       await assert.rejects(act(recipient,'complete',{token,swap:signed}));
       await recipient.destroy();

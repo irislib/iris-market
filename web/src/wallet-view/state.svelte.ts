@@ -39,6 +39,8 @@ export interface WalletOptions {
 
 const escrowLabels = {funding: 'Escrow deposit', payout: 'Escrow payout', refund: 'Escrow refund'}
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
+const invoiceLabels: Record<string, string> = {UNPAID: 'Waiting for payment', PENDING: 'Waiting for payment', PAID: 'Arriving', ISSUED: 'Received', EXPIRED: 'Expired'}
+const invoiceLabel = (state: string) => invoiceLabels[state.toUpperCase()] ?? state
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
 const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
 const MAX_PENDING_ORDER_TOKENS = 32
@@ -139,6 +141,7 @@ export class WalletView {
   private receiveQuote: any
   private receiveToken = ''
   private invoiceId: string | undefined
+  private claiming: Promise<void> | undefined
   private polling = false
   private pendingToken = ''
   private walletRevision = 0
@@ -293,14 +296,15 @@ export class WalletView {
       history: (state.history || []).slice(0, 40).map(item => ({
         item,
         label: escrowLabels[item.escrow] || typeLabels[item.type] || 'Transfer',
-        detail: new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Reclaimed' : item.state),
+        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Reclaimed' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
         amount: amountOf(item),
         showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !!client?.getToken,
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
         share: !!onShare && !isTestMint(item.mint || state.selectedMint || '') && ['lightning', 'melt'].includes(item.type) && item.state === 'complete',
       })),
-      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + item.state})),
+      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
       invoice: this.currentInvoice(),
+      invoiceLabel: invoiceLabel(this.currentInvoice()?.state ?? ''),
       disabled: this.busy || (!shared && !!state.busy),
     }
   })
@@ -335,7 +339,7 @@ export class WalletView {
       const presentation = request ? lightningPresentation(request) : undefined
       this.invoicePresented = !!presentation; this.invoiceImage = presentation?.image || ''; this.invoiceUri = presentation?.uri || ''
     }
-    this.invoiceShown = !!invoice
+    this.invoiceShown = !!invoice && invoice.state.toUpperCase() !== 'ISSUED'
     this.version++
     if (ready && this.dialog.open && this.pendingToken) {
       this.receiveText = this.pendingToken; this.pendingToken = ''; this.receiveToken = ''; this.receiveQuote = null
@@ -357,8 +361,21 @@ export class WalletView {
       this.enableReadOnly = true; this.addMintHidden = true
       this.client = module.createCashuWallet({allowedMints: this.supportedMints, developerMint: this.developerMint, onChange: value => { this.wallet = value; this.render() }})
       await this.client.restore(); this.wallet = this.client.state(); this.render()
+      void this.claimInvoices()
+      const returned = () => { if (document.visibilityState === 'visible' && this.client) void (this.client.state().status === 'disabled' ? this.client.restore() : this.client.reload()).then(() => this.claimInvoices()).catch(() => {}) }
+      document.addEventListener('visibilitychange', returned); window.addEventListener('focus', returned)
     })()
     try { await this.loading } catch (cause) { this.loading = null; this.error(cause) }
+  }
+
+  /** People often pay a top-up from another app; collect whatever was paid while this page was away. */
+  private claimInvoices(): Promise<void> {
+    return this.claiming ??= (async () => {
+      if (this.client?.state().status !== 'ready') return
+      const recent = Date.now() / 1000 - 86400
+      for (const invoice of (this.client.state().invoices ?? []).filter(item => !['ISSUED', 'EXPIRED'].includes(item.state.toUpperCase()) && (!item.expiresAt || item.expiresAt > recent)).slice(-5))
+        await this.client.checkInvoice(invoice.id).catch(() => {})
+    })().finally(() => { this.claiming = undefined })
   }
 
   private async checkLegacyLocalVault() {
@@ -494,6 +511,35 @@ export class WalletView {
     const revision = this.walletRevision
     await this.open(); if (revision !== this.walletRevision || !this.dialog.open) return
     this.enableMint = order.payment.mint; this.render()
+    void this.quoteOrder()
+  }
+
+  /** Shows the fee straight away, so paying takes one tap. */
+  private async quoteOrder() {
+    const order = this.paymentOrder, payment = order?.payment
+    if (!payment || this.useShared || this.wallet.status !== 'ready' || this.paymentQuote) return
+    if (this.wallet.history?.some(item => item.id === 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount)) return
+    await this.payCurrentOrder()
+  }
+
+  /** Receives a payment for an order without leaving it. Trying again finishes the same payment. */
+  async collect(token: string, order: OrderView) {
+    if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
+    const payment = order.payment
+    if (!payment || order.escrowTradeId) throw new Error('This order has no payment to collect.')
+    const {getTokenMetadata} = await import('@cashu/cashu-ts')
+    const info = getTokenMetadata(token), mint = payment.mint.replace(/\/+$/, '')
+    if (info.unit !== 'sat' || info.mint.replace(/\/+$/, '') !== mint || BigInt(info.amount.toString()) < BigInt(payment.amount)) throw new Error('This payment is different from what you asked for. Check it under Payment details.')
+    await this.load()
+    if (this.useShared) {
+      await this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId())
+      void this.refreshSharedSnapshot(); return
+    }
+    if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
+    if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then collect the payment.')
+    if (!this.client.state().mints?.some(item => item.url === mint)) await this.client.addMint(mint)
+    await this.client.receive(token, {operationId: 'order-collect:' + order.id})
+    this.wallet = this.client.state()
   }
 
   backToOrder() { const done = this.paymentDone; this.dialog.hide(); done?.() }
@@ -789,14 +835,18 @@ export class WalletView {
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     await this.load()
     const shared = this.sharedHelper
-    if (shared && this.client && this.client.state().status === 'disabled') {
+    // Choosing a protected payment is reason enough to have a wallet; an existing one is never replaced.
+    if (this.client && this.client.state().status === 'disabled' && (shared || request.op === 'key')) {
       const mintUrl = request.terms?.mint && this.supportedMints.includes(request.terms.mint)
         ? request.terms.mint
-        : this.supportedMints[0]
+        : this.developerMint || this.supportedMints[0]
       await this.client.enable({mintUrl})
       this.wallet = this.client.state()
     }
     if (!this.client || this.client.state().status !== 'ready') throw new Error('Open Wallet and enable or unlock it to use escrow.')
+
+    // A top-up paid a moment ago may still be waiting to be collected.
+    if (request.op === 'preview_fund' && Number(this.client.state().mints?.find(mint => mint.url === request.terms?.mint)?.balance ?? 0) < Number(request.terms?.sats)) await this.claimInvoices()
 
     if (shared && request.terms?.mint) {
       const mintUrl = normalizeMintUrl(request.terms.mint)

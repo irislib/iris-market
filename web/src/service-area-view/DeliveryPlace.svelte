@@ -4,7 +4,7 @@
   let {place: p, address = ''}: {place: DeliveryPlaceState; address?: string} = $props()
 </script>
 
-<label><span>{p.label}</span><input bind:this={p.input} type="text" maxlength="500" required autocomplete="off" placeholder="Address or meeting point" value={address} aria-label={`${p.label} address or meeting point`} oninput={p.searchAddress}></label>
+<label><span>{p.title}</span><input bind:this={p.input} type="text" maxlength="500" required={!p.optional} autocomplete="off" placeholder="Address or meeting point" value={address} aria-label={`${p.label} address or meeting point`} oninput={p.searchAddress}></label>
 <div class="service-area-suggestions" role="group" aria-label={`${p.label} suggestions`}>
   {#each p.suggestions as suggestion}<button class="button secondary" type="button" onclick={suggestion.choose}>{suggestion.label}</button>{/each}
 </div>
@@ -13,7 +13,7 @@
   <button class="text-button" type="button" hidden={!p.point} onclick={() => p.clear()}>Clear map point</button>
 </div>
 <p class="small muted" role="status">{p.status}</p>
-<details bind:this={p.details} ontoggle={p.openMap}>
+<details bind:this={p.details} ontoggle={p.openMap} hidden={p.plain}>
   <summary>Map</summary>
   <p class="small muted">Choose a point, or move the map and use its center.</p>
   <div class="service-area-map" bind:this={p.canvas}></div>

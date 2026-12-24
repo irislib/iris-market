@@ -10,7 +10,7 @@ export function createDeliveryPlaceInput(options:DeliveryPlaceInputOptions) {
   const place=new DeliveryPlaceState(root,options);
   const view=mount(DeliveryPlace,{target:root,props:{place,address:options.value?.address??''}});flushSync();
   return {
-    element:root,read:place.read,
+    element:root,read:place.read,readOptional:place.readOptional,
     searchAddress(){place.searchAddress();flushSync();},
     async showMap(){const opening=place.showMap();flushSync();await opening;flushSync();},
     setValue(next:Place){place.setValue(next);flushSync();},

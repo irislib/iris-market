@@ -4,7 +4,12 @@ import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
 
 export interface DeliveryPlaceInputOptions {
-  label: string; value?: DeliveryPlace; onChange?: (value: DeliveryPlace) => void; onDraftChange?: (value: DeliveryPlace) => void
+  label: string
+  /** Shown above the field in place of `label`. */
+  title?: string
+  /** Leaves out the map; the address is what matters. */
+  plain?: boolean
+  optional?: boolean; value?: DeliveryPlace; onChange?: (value: DeliveryPlace) => void; onDraftChange?: (value: DeliveryPlace) => void
   createMap?: typeof createMarketMap
   geolocation?: Pick<Geolocation, 'getCurrentPosition'>
   searchPlaces?: (query: string) => Promise<{name: string; displayName?: string; context?: string; lat: number; lng: number}[]>
@@ -19,6 +24,9 @@ export class DeliveryPlaceState {
   mapReady = $state(false)
 
   readonly label: string
+  readonly optional: boolean
+  readonly title: string
+  readonly plain: boolean
   readonly root: HTMLElement
   // Keeps the last mounted field: read() still works after destroy, as callers may read a closed form.
   private field: HTMLInputElement | undefined
@@ -45,6 +53,9 @@ export class DeliveryPlaceState {
     this.root = root
     this.options = options
     this.label = options.label
+    this.optional = options.optional ?? false
+    this.title = options.title ?? options.label
+    this.plain = options.plain ?? false
     this.point = options.value?.coordinates ? [...options.value.coordinates] as Coordinates : undefined
     this.placeLabel = options.value?.label ?? options.label
     this.source = options.searchPlaces ? null : createPlaceSearch()
@@ -60,6 +71,7 @@ export class DeliveryPlaceState {
     if (!address || address.length > 500) { this.input.focus?.(); throw new Error(`Enter the ${this.label.toLowerCase()} address or meeting point.`) }
     return this.draft(address)
   }
+  readOptional = (): DeliveryPlace | undefined => this.input.value.trim() ? this.read() : undefined
   private stopLocating() { this.locationTicket++; this.locateBusy = false }
   private changed() {
     this.overlay?.setCenters(this.point ? {pickup: this.point} : {})

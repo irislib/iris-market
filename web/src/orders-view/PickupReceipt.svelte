@@ -2,20 +2,20 @@
   import type {OrderView} from '../orders.ts'
   import type {OrdersState} from './state.svelte.ts'
   import {dateTime} from './format.ts'
+  import {nameFor} from '../people.ts'
   import HandoffCode from './HandoffCode.svelte'
-  let {orders,order}:{orders:OrdersState;order:OrderView}=$props()
+  /** `action` is what the person does at the handover; `receipt` keeps the signed record, folded away. */
+  let {orders,order,part}:{orders:OrdersState;order:OrderView;part:'action'|'receipt'}=$props()
   const receipt=$derived(order.pickupReceipt),role=$derived(order.pickupReceiptRole)
+  // Releasing protected money already says the buyer has the order; the signed receipt is an extra.
+  const folded=$derived(!!order.escrowTradeId && role==='collector')
   const active=$derived(order.status==='accepted'||order.status==='in-transit')
   let busy=$state(false),error=$state(''),stale=$state(false)
   $effect(()=>{
     const until=receipt && receipt.confirmedAt==null?(receipt.collectedAt+120)*1000-Date.now():undefined
     stale=until!=null && until<=0
-    if(until>0){const timer=setTimeout(()=>{stale=true},until);return ()=>clearTimeout(timer)}
+    if(until>0 && part==='action'){const timer=setTimeout(()=>{stale=true;orders.render()},until);return ()=>clearTimeout(timer)}
   })
-  async function readAcknowledgment(code:string) {
-    if(!code.startsWith('iris-handoff:2:pickup:'))throw Error('Ask for the signed pickup acknowledgment.')
-    return orders.account.messaging.checkOrderHandoff(order.id,'pickup',code)
-  }
   async function act(confirm=false) {
     if(busy)return
     busy=true;error=''
@@ -27,57 +27,52 @@
     finally{busy=false}
   }
 </script>
-<section class="pickup-receipt" aria-labelledby="pickup-receipt-heading">
-  <h3 id="pickup-receipt-heading">Pickup receipt</h3>
-  {#if receipt?.state==='confirmed'}
-    <p role="status"><strong>Pickup confirmed</strong></p>
-    <p class="small">Collector acknowledged · {dateTime(receipt.collectedAt)}</p>
-    <p class="small">Merchant confirmed · {dateTime(receipt.confirmedAt)}</p>
-    <HandoffCode {orders} label="Show receipt QR" imageLabel="Signed pickup receipt"
-      description="Share this signed receipt only with someone involved in this pickup."
-      showCode={()=>orders.account.messaging.showPickupReceipt(order.id)} />
-  {:else if role}
-    {#if receipt}
-      <p>Collector acknowledged · {dateTime(receipt.collectedAt)}</p>
-    {/if}
-    {#if role==='collector' && active}
-      {#if !receipt || stale}
-        <p class="small">{stale?'The acknowledgment expired before confirmation.':'Acknowledge when you receive the item.'}</p>
-        <button class="button primary" type="button" disabled={busy} onclick={()=>act()}>{stale?'Renew acknowledgment':'Acknowledge pickup'}</button>
-      {:else}
-        <p class="small" role="status">Waiting for merchant confirmation.</p>
-        <HandoffCode {orders} label="Show pickup QR" imageLabel="Signed pickup acknowledgment" expires
-          description="Show the merchant if either device is offline. Valid for two minutes."
-          showCode={()=>orders.account.messaging.acknowledgeOrderPickup(order.id)} />
-      {/if}
-    {:else if role==='merchant' && active}
-      {#if receipt && !stale}
+{#if part==='action'}
+  {#if active && receipt?.state!=='confirmed' && (role==='merchant' || (role==='collector' && !folded && (!receipt || !order.deliveryRequest)))}
+    <div class="order-actions pickup-receipt">
+      {#if role==='merchant' && receipt && !stale}
         <button class="button primary" type="button" disabled={busy} onclick={()=>act(true)}>Confirm handover</button>
+      {:else if role==='merchant'}
+        <HandoffCode {orders} label="Scan pickup code" readCode={value=>orders.account.messaging.checkOrderHandoff(order.id,'pickup',value)} />
+      {:else if !receipt}
+        <button class="button primary" type="button" disabled={busy} onclick={()=>act()}>I’ve collected it</button>
+      {:else}{@render unconfirmed()}{/if}
+    </div>
+  {/if}
+{:else}
+  {#if receipt?.state==='confirmed' || (role && role!=='merchant' && active)}
+    <details class="pickup-receipt-fold"><summary>Pickup receipt</summary>
+      {#if receipt?.state==='confirmed'}
+        <p role="status"><strong>Pickup confirmed</strong></p>
+        <p class="small">Collected · {dateTime(receipt.collectedAt)}</p>
+        <p class="small">Handed over · {dateTime(receipt.confirmedAt)}</p>
+        <HandoffCode {orders} label="Show receipt QR" imageLabel="Signed pickup receipt"
+          description="Share this signed receipt only with someone involved in this pickup."
+          showCode={()=>orders.account.messaging.showPickupReceipt(order.id)} />
       {:else}
-        <p class="small">{stale?'Ask the collector to acknowledge pickup again.':'Waiting for the collector to acknowledge pickup.'}</p>
-        <HandoffCode {orders} label="Scan pickup acknowledgment" readCode={readAcknowledgment} />
-      {/if}
-    {:else if role==='observer' && !receipt}
-      <p class="small">The signed receipt will appear here after pickup.</p>
-    {/if}
-    {#if role!=='merchant'}
-      <details><summary>Receive receipt offline</summary>
+        <p class="small">{receipt?`Waiting for ${nameFor(order.deliveryRequest?.collection?.merchant ?? order.seller)} to confirm the handover.`:'It appears here after the handover. If a phone is offline, scan it from the other person’s screen.'}</p>
+        {#if role==='collector' && receipt}{@render unconfirmed()}
+        {:else if folded}<button class="button secondary" type="button" disabled={busy} onclick={()=>act()}>I’ve collected it</button>{/if}
         <HandoffCode {orders} label="Scan receipt QR" readCode={value=>orders.account.messaging.verifyPickupReceipt(order.id,value)} />
-      </details>
-    {/if}
+      {/if}
+    </details>
   {/if}
   {#each order.previousPickupReceipts??[] as previous (previous.reference)}
-    <details><summary>Earlier pickup · {dateTime(previous.confirmedAt)}</summary>
-      <p class="small">Collector acknowledged · {dateTime(previous.collectedAt)}</p>
-      <p class="small">Merchant confirmed · {dateTime(previous.confirmedAt)}</p>
+    <details class="pickup-receipt-fold"><summary>Earlier pickup · {dateTime(previous.confirmedAt)}</summary>
+      <p class="small">Collected · {dateTime(previous.collectedAt)}</p>
+      <p class="small">Handed over · {dateTime(previous.confirmedAt)}</p>
       <HandoffCode {orders} label="Show earlier receipt QR" imageLabel="Earlier signed pickup receipt"
         showCode={()=>orders.account.messaging.showPickupReceipt(order.id,previous.reference)} />
     </details>
   {/each}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-</section>
-<style>
-  .pickup-receipt { display:grid;justify-items:start;gap:.45rem; }
-  .pickup-receipt p,.pickup-receipt h3 { margin:0; }
-  details summary {cursor:pointer}
-</style>
+{/if}
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+
+{#snippet unconfirmed()}
+  {#if stale}<button class="button secondary" type="button" disabled={busy} onclick={()=>act()}>Ask for the receipt again</button>
+  {:else}
+    <HandoffCode {orders} label="Show pickup receipt" imageLabel="Signed pickup acknowledgment" expires
+      description="Only needed if a phone is offline. Valid for two minutes."
+      showCode={()=>orders.account.messaging.acknowledgeOrderPickup(order.id)} />
+  {/if}
+{/snippet}

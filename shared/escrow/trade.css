@@ -1,4 +1,5 @@
-.esc-root { --ec-bg:#fff; --ec-ink:#16281e; --ec-muted:#4b6155; --ec-line:#cfdbd2; --ec-green:#24593c; color:var(--ec-ink); background:var(--ec-bg); border-radius:1.1rem; font:16px/1.5 system-ui,sans-serif; max-width:38rem; margin:0 auto; padding:1.25rem; overflow-wrap:anywhere; box-sizing:border-box; }
+/* Follows the host app's colors when it defines them. */
+.esc-root { --ec-bg:var(--bg,#fff); --ec-ink:var(--ink,#16281e); --ec-muted:var(--muted,#4b6155); --ec-line:var(--line,#cfdbd2); --ec-green:#24593c; --ec-red:#9b3131; --ec-primary:var(--accent,#215639); --ec-on:var(--on-accent,#fff); color:var(--ec-ink); background:var(--ec-bg); border-radius:1.1rem; font:16px/1.5 system-ui,sans-serif; max-width:38rem; margin:0 auto; padding:1.25rem; overflow-wrap:anywhere; box-sizing:border-box; }
 .esc-root * {box-sizing:border-box}
 .esc-root h2,.esc-root h3,.esc-root p {margin:0}
 .esc-root h2 {font-size:clamp(1.5rem,4vw,2.15rem);line-height:1.2;letter-spacing:-.035em}
@@ -6,21 +7,21 @@
 .esc-trade,.esc-panel,.esc-root header {display:grid;gap:.72rem}
 .esc-trade {gap:1rem}
 .esc-panel {border:1px solid var(--ec-line); border-radius:1rem; background:var(--ec-bg); padding:1rem}
-.esc-eyebrow {color:var(--ec-green);font-size:.7rem;font-weight:700;letter-spacing:.12em}
+.esc-eyebrow {color:var(--ec-green);font-size:.85rem;font-weight:650}
 .esc-caption,.esc-row span {color:var(--ec-muted);font-size:.9rem}
 .esc-row {display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
 .esc-row strong {font-size:.94rem;text-align:end}
 .esc-field {color:var(--ec-ink);display:grid;gap:.3rem;font-size:.9rem;font-weight:600}
 .esc-field input,.esc-field select {width:100%;font:inherit;background:var(--ec-bg);color:inherit;border:1px solid var(--ec-line);border-radius:.6rem;min-height:44px;min-width:0;padding:.55rem .7rem}
 .esc-primary,.esc-secondary {font:600 .95rem/1.3 system-ui,sans-serif;padding:.7rem 1rem;border-radius:.7rem;min-height:44px;cursor:pointer}
-.esc-primary {color:white;background:#215639;border:1px solid #215639}
-.esc-secondary {color:var(--ec-green);background:var(--ec-bg);border:1px solid var(--ec-line)}
+.esc-primary {color:var(--ec-on);background:var(--ec-primary);border:1px solid var(--ec-primary)}
+.esc-secondary {color:var(--ec-ink);background:var(--ec-bg);border:1px solid var(--ec-line)}
 .esc-root button:disabled {opacity:.6}
 .esc-progress {display:flex;gap:.3rem;list-style:none;margin:0;padding:0}
 .esc-progress li {flex:1;color:var(--ec-muted);font-size:.68rem;border-top:3px solid var(--ec-line);padding-top:.3rem}
-.esc-progress li[aria-current] {color:var(--ec-green);font-weight:700;border-color:var(--ec-green)}
-.esc-error {padding:.65rem .8rem;border:1px solid #a34545;border-radius:.55rem;color:#9b3131}
-@media (prefers-color-scheme:dark){.esc-root {--ec-bg:#17281f;--ec-line:#44584c;--ec-ink:#f2f6f0;--ec-muted:#b3c5b8;--ec-green:#b2dfc1}.esc-error{color:#ffc6c3}}
+.esc-progress li[aria-current] {color:var(--ec-ink);font-weight:700}
+.esc-error {padding:.65rem .8rem;border:1px solid currentColor;border-radius:.55rem;color:var(--ec-red)}
+@supports (color:light-dark(#000,#fff)) {.esc-root {--ec-bg:var(--bg,light-dark(#fff,#17281f));--ec-ink:var(--ink,light-dark(#16281e,#f2f6f0));--ec-muted:var(--muted,light-dark(#4b6155,#b3c5b8));--ec-line:var(--line,light-dark(#cfdbd2,#44584c));--ec-green:light-dark(#24593c,#a9dcbb);--ec-red:light-dark(#9b3131,#ffc6c3)}}
 
 .esc-root [hidden] { display:none !important }
 
@@ -33,6 +34,23 @@
 .esc-selected code {overflow-wrap:anywhere;font-size:.77rem}
 .esc-log {max-height:18rem;overflow-y:auto}
 .esc-log p {white-space:pre-wrap}
-.esc-root details.esc-panel > :not(summary) {margin-top:.65rem}
+.esc-root details.esc-panel {display:block;padding:0 1rem}
+.esc-root details.esc-panel > summary {display:flex;align-items:center;justify-content:space-between;min-height:48px;list-style:none;font-weight:600}
+.esc-root details.esc-panel > summary::-webkit-details-marker {display:none}
+.esc-root details.esc-panel > summary::after {content:'';width:.5rem;height:.5rem;margin-inline-end:.2rem;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-2px,-2px);opacity:.6}
+.esc-root details.esc-panel[open] > summary::after {transform:rotate(225deg) translate(-2px,-2px)}
+.esc-root details.esc-panel > :not(summary) {margin-bottom:.75rem}
+.esc-folds {border:1px solid var(--ec-line);border-radius:1rem;background:var(--ec-bg)}
+.esc-folds > details.esc-panel {border:0;border-radius:0;background:none}
+.esc-folds > details.esc-panel + details.esc-panel {border-top:1px solid var(--ec-line)}
 .esc-root details summary {cursor:pointer}
 .esc-field textarea {font:inherit;resize:vertical;background:var(--ec-bg);color:inherit;border:1px solid var(--ec-line);border-radius:.6rem;padding:.55rem}
+
+.esc-now {border-color:var(--ec-green);border-width:2px}
+.esc-now h3 {font-size:1.2rem}
+.esc-how {margin:0;padding-inline-start:1.3rem;display:grid;gap:.25rem}
+.esc-provider {display:grid;gap:.5rem}
+.esc-chosen {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.esc-link {font:600 .95rem/1.3 system-ui,sans-serif;color:var(--ec-green);background:none;border:0;min-height:44px;padding:0 .4rem;cursor:pointer;text-decoration:underline}
+.esc-confirm {display:grid;gap:.55rem;padding:.8rem;border-radius:.7rem;background:color-mix(in srgb,var(--ec-green) 9%,var(--ec-bg))}
+.esc-progress li.done {border-color:var(--ec-green)}

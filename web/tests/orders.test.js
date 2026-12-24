@@ -408,6 +408,51 @@ test('merchant arranges a separate, private delivery only for a buyer who chose 
   assert.equal((await own.a.book.requestDelivery(own.id,transport,destination)).buyer,buyer);
 });
 
+test('a delivery address reaches only the seller, never a courier, and only when the seller delivers',async()=>{
+ const a=await book(buyer),b=await book(seller),deliverTo={label:'Delivery',address:'Home street 1',coordinates:[24.9,60.1]};
+ assert.throws(()=>a.book.request(listing,{fulfillment:'pickup',deliverTo}),/seller delivers/);
+ assert.throws(()=>a.book.request(listing,{fulfillment:'merchant-delivery',deliverTo:{label:'',address:'x'.repeat(501)}}),/address/);
+ const order=await a.book.request(listing,{fulfillment:'merchant-delivery',deliverTo});
+ await b.book.receive(rumorFor(a.book,'request'),buyer);assert.deepEqual(b.book.state()[0].deliverTo,deliverTo);
+ await b.book.update(order.id,{status:'accepted'});await b.book.update(order.id,{shipment:{stops:[{id:'pickup',courierPubkey:courier}]}});
+ assert(!JSON.stringify(rumorFor(b.book,'route',courier)).includes('Home street'));
+ // A seller on an older version leaves the address out of what it sends back; the buyer keeps theirs.
+ const raw=rumorFor(b.book,'route',buyer),old=decodeOrder(raw);delete old.snapshot.deliverTo;
+ assert(await a.book.receive({...raw,tags:raw.tags.map(tag=>tag[0]===ORDER_TAG?[ORDER_TAG,tag[1],JSON.stringify(old)]:tag)},seller));assert.deepEqual(a.book.state()[0].deliverTo,deliverTo);
+});
+
+test('a courier’s taps carry the route and the goods order along, and a declined job frees the order',async()=>{
+ const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey)=>{for(const job of from.book.jobs().filter(job=>job.recipient===(to===a?buyer:to===b?seller:courier))){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
+ const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};
+ const order=await a.book.request(listing,{fulfillment:'merchant-delivery',deliverTo:home});await pass(a,b,buyer);await b.book.update(order.id,{status:'accepted'});
+ const at=(who,id)=>who.book.state().find(item=>item.id===id);
+ const declined=await b.book.requestDelivery(order.id,service,home,pickup);await pass(b,c,seller);
+ await assert.rejects(b.book.requestDelivery(order.id,service,home,pickup),/already been requested/);
+ await c.book.update(declined.id,{status:'cancelled'});await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),true);
+ assert.equal(at(b,order.id).deliveryOrderId,undefined);assert.equal(at(b,order.id).pickupAuthorization,undefined);
+ const job=await b.book.requestDelivery(order.id,service,home,pickup);await pass(b,c,seller);await c.book.update(job.id,{status:'accepted'});
+ assert.deepEqual(at(c,job.id).shipment.stops.map(stop=>[stop.id,stop.address,stop.status]),[['pickup','Shop counter','pending'],['destination','Home street 1','pending']]);
+ await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),false);
+ await c.book.update(job.id,{status:'in-transit'});assert.equal(at(c,job.id).shipment.stops[0].status,'completed');
+ await pass(c,b,courier);await b.book.followDeliveries();await pass(b,a,seller);assert.equal(at(a,order.id).status,'in-transit');
+ await c.book.update(job.id,{status:'delivered'});assert(at(c,job.id).shipment.stops.every(stop=>stop.status==='completed'));
+ await pass(c,b,courier);await b.book.followDeliveries();assert.equal(await b.book.followDeliveries(),false,'repeating it changes nothing');await pass(b,a,seller);assert.equal(at(a,order.id).status,'delivered');
+});
+
+test('protected orders and buyers who book the courier keep their own say about arrival',async()=>{
+ const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey,key)=>{for(const job of from.book.jobs().filter(job=>job.recipient===key)){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
+ const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};
+ const at=(who,id)=>who.book.state().find(item=>item.id===id);
+ for(const mode of ['merchant-delivery','buyer-courier']){
+  const escrow=mode==='merchant-delivery',goods=escrow?{...listing,escrow:{trade:'goods'}}:listing,organizer=escrow?b:a,key=escrow?seller:buyer;
+  const order=await a.book.request(goods,{fulfillment:mode,...(escrow?{escrowTradeId:'e'.repeat(64),escrowProvider:outsider}:{})});await pass(a,b,buyer,seller);await b.book.update(order.id,{status:'accepted'});
+  if(!escrow)await b.book.update(order.id,{shipment:{stops:[{id:'counter',...pickup}]}});await pass(b,a,seller,buyer);
+  const job=await organizer.book.requestDelivery(order.id,service,home,escrow?pickup:undefined);await pass(organizer,c,key,courier);
+  await c.book.update(job.id,{status:'accepted'});await c.book.update(job.id,{status:'delivered'});await pass(c,organizer,courier,key);await organizer.book.followDeliveries();
+  assert.equal(at(organizer,order.id).status,escrow?'in-transit':'accepted');
+ }
+});
+
 test('fulfillment can be chosen only for physical goods, including every item in a basket',async()=>{
   const a=await book(buyer);
   for(const patch of [{category:' Services '},{category:'digital'},{tags:['courier']},{category:'transport',escrow:{trade:'goods'}}]){
@@ -475,7 +520,7 @@ test('buyer-arranged pickup shares a two-signature receipt over fresh merchant/c
   await m.confirmOrderPickup(product.id);
   await waitFor(()=>view(a,product.id).pickupReceipt?.state==='confirmed' && view(c,delivery.id).pickupReceipt?.state==='confirmed');
   assert.equal(await a.showPickupReceipt(product.id),await c.showPickupReceipt(delivery.id));
-  assert.equal(view(a,product.id).status,'accepted');assert.equal(view(a,product.id).payment,undefined);
+  await waitFor(()=>view(a,product.id).status==='in-transit'&&view(a,delivery.id).status==='in-transit');assert.equal(view(a,product.id).payment,undefined);
   assert(!c.state().orders.some(o=>o.id===product.id));
   assert(![m,c].some(x=>x.state().conversations.some(chat=>chat.pubkey===(x===m?courier:merchant) && chat.messages.length)));
   assert(!JSON.stringify(bus.frames).includes('iris-market/pickup-'));

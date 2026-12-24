@@ -25,6 +25,7 @@ import { createOrderBook, isOrderMessage, isPickupMessage } from '../orders.ts';
 import type { Event, UnsignedEvent, VerifiedEvent } from 'nostr-tools';
 import type { NostrPublishContext, Rumor, OnEventMeta, UserRecord } from 'nostr-double-ratchet';
 import type { Vault } from './vault.ts';
+import type {TabTurn} from './tabs.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
@@ -35,7 +36,7 @@ export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:numbe
 export interface MessagingState {retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
-interface MessagingOptions {developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
+interface MessagingOptions {turn?:Pick<TabTurn,'acquire'>;developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
 interface SignerLoginOptions {password?:string;bunkerLink?:string;signal?:AbortSignal;onConnectionLink?:(url:string)=>void;onAuthUrl?:(url:string)=>void;onCommitting?:()=>void}
 type PublicationContext=NostrPublishContext&{recipientDeviceOwnerPubkey?:string;recipientDevicePubkey?:string;wireDeadline?:number};
 
@@ -126,7 +127,7 @@ export function messageProjection(rumor:Rumor, from:string, meta:OnEventMeta, ow
 }
 
 /** Public account identity and per-device chat key follow the active Iris Chat NDR runtime. */
-export function createMessaging({ developerMint, getRelays=()=>[], getPublicRelays=getRelays, onChange = () => {}, vault = createVault(),
+export function createMessaging({ turn, developerMint, getRelays=()=>[], getPublicRelays=getRelays, onChange = () => {}, vault = createVault(),
   transportFactory = () => createPrivateTransport(getRelays), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr,
   sharedSigner = (pubkey:string) => (isSharedLoginEnabled() ? sharedLogin.createNip07Signer(pubkey) : undefined) }:MessagingOptions = {}) {
   let account:AccountRecord,runtime:NdrRuntime,transport:PrivateTransport,outbox:ReturnType<typeof createPersistentNostrOutbox>,ownerSecret:Uint8Array,signer:AccountSigner,controller:AbortController,postingRemote:RemoteSigner,postingTransport:PrivateTransport,generation = 0;
@@ -165,7 +166,8 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     const participants=new Set([order.buyer,order.seller,...order.shipment.stops.map(stop=>stop.courierPubkey).filter(Boolean)]);
     return participants.has(account?.owner)&&participants.has(peer);
   };
-  const notify = () => onChange(state());
+  let paused:Promise<unknown>|undefined, resuming:Promise<unknown>|undefined, held:MessagingState|undefined;
+  const notify = () => onChange(held ?? state());
   const report = () => { if (status !== 'ready') return; error = 'Some messages are waiting for a connection.'; notify(); };
   const check = attempt => { if (attempt !== generation) throw new Error('Account changed.'); };
   const requireReady = () => { if (!account || status !== 'ready') throw new Error('Sign in to continue.'); };
@@ -496,7 +498,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         // A transport/device key or a claimed JSON field never grants order roles.
         if (projection && !projection.message.mine && rumor.tags.some(t => t[0] === 'p' && t[1] !== account.owner)) return;
         const accepted = projection && HEX.test(senderOwner ?? '') ? await orders?.receive(rumor, senderOwner, senderDevice) : null;
-        if(accepted)await pruneOrderQueues();
+        if(accepted){await pruneOrderQueues();followDeliveries();}
         if (accepted && !accepted.location) {await saveMessage(projection.pubkey, { ...projection.message, orderId: accepted.orderId,context:orderContext(accepted.orderId),system:true });if(!projection.message.mine&&senderOwner===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);}
         return;
       }
@@ -523,6 +525,10 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       try {
         const latest = await fetchSignerRoster(account.owner, getRelays(), controller.signal, transport);
         if (latest) { observeAuthorization(latest); await runtime.applyVerifiedAppKeysEvent(latest); }
+        else if (account.freshOwner && account.mode==='local') {
+          // Created on this device, yet no server has ever seen its approval: announce it again.
+          observeAuthorization(account.proof); await queuePublic(account.proof as VerifiedEvent);
+        }
         else if (!authorizationChecked) chatStatus = 'pending';
       } catch { if (!authorizationChecked) chatStatus = 'pending'; }
     }
@@ -604,7 +610,9 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
         // authorizes this device; server acknowledgement only confirms delivery.
         const draft=prepareSignerAuthorization(account.owner,getPublicKey(Uint8Array.from(account.deviceSecret)),null);
         const proof=validateSignerAuthorization(draft,await signing(draft));check(attempt);
-        account={...account,proof,installed:true};await vault.put('market/account',account);check(attempt);
+        account={...account,proof,installed:true};
+        // Saved with its place in the queue: closing the page in between would leave a device nobody can reach.
+        await vault.putMany([['market/account',account],[`market/public/${proof.id}`,proof]]);check(attempt);
         await queuePublic(proof);await startRuntime({justAuthorized:true});
       } else if (!account.proof || account.installed===false) {
         if (!enrollmentSigner && account.mode==='extension') {
@@ -638,7 +646,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       } else await startRuntime();
       check(attempt);
       for(const pubkey of new Set([...conversations.keys(),...(orders?.pickupPeers()??[])]))void runtime?.setupUser(pubkey).catch(report);
-      void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();
+      followDeliveries();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();
     })().catch(()=>{if(attempt===generation&&status==='ready'){chatStatus='pending';notify();}}).finally(()=>{if(attempt===generation)activation=undefined;});
     return activation;
   }
@@ -706,6 +714,11 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     })().catch(report).finally(()=>{if(attempt===generation)syncingMatches=undefined;});
     return syncingMatches;
   }
+  /** Passes a courier's progress on to the goods order. State decides what is left to do, so repeating it is harmless. */
+  function followDeliveries() {
+    const attempt=generation,book=orders;
+    void book?.followDeliveries().then(changed=>{if(changed&&attempt===generation)void syncOrders();}).catch(report);
+  }
   async function syncOrders() {
     if(syncingOrders || !orders || !canSend())return syncingOrders;
     const attempt=generation,book=orders,activeRuntime=runtime,attempted=new Set();
@@ -759,7 +772,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     publicQueue=new Map();
     for(const key of await vault.list('market/public/')){const event=verifiedPrivateEvent(await vault.get(key));if(event&&event.pubkey===account.owner&&(publicAccountEvent(event)||(event.kind===37368&&event.id===account.proof?.id)))publicQueue.set(event.id,event);}
     profilePatch=await vault.get<{name:string;picture?:string}>('market/profile-patch');
-    check(attempt);status='ready';error='';chatStatus='connecting';notify();scheduleBackground();
+    check(attempt);status='ready';error='';chatStatus='connecting';held=undefined;notify();scheduleBackground();
     if(account.mode==='extension'&&!signer){const nip07=extension();if(nip07)void nip07.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>nip07.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
     if(account.mode==='shared'&&!signer){const shared=sharedSigner(account.owner);if(shared)void shared.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>shared.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
     return state();
@@ -793,7 +806,32 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
       localSecret?.fill(0);
     }
   };
-  return {
+  /** Closes everything that belongs to the open account except the unlocked storage. */
+  async function stop({keepSigner=false}={}) {
+    generation++; controller?.abort();
+    const closing = outbox?.close(); runtime?.close(); transport?.close();
+    // Writes from before another tab took over cannot be saved here; that tab has the newer data.
+    await Promise.allSettled([closing, messageWrites, vault.flush(), orders?.flush(), controls?.flush(), matches?.flush(), tradeBook?.flush()]);
+    ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined; messageWrites = Promise.resolve();
+    matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
+    authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;
+    if(!keepSigner){postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;}
+  }
+  /** Catches up with what another tab saved, then runs the account here again. */
+  function resume():Promise<unknown> {
+    if(!paused)return resuming??Promise.resolve();
+    const stopped=paused;
+    return resuming=(async()=>{
+      await stopped;await turn?.acquire();
+      const owner=account?.owner;
+      await vault.refresh();
+      if((await vault.get<AccountRecord>('market/account'))?.owner!==owner)throw new Error('A different profile is open in another tab. Reload this page.');
+      // Keep the last view on screen until the saved one is ready.
+      held=state();
+      try{await stop({keepSigner:true});paused=undefined;await openLocal();}finally{held=undefined;}
+    })().finally(()=>{resuming=undefined;});
+  }
+  const client = {
     state,
     sellerNotices:()=>accountNotices,
     async refreshHistory(){if(status==='ready')await updateRetention();},
@@ -891,14 +929,20 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     },
     async reconnect() {
       requireReady();
-      generation++; controller?.abort();
-      const closing = outbox?.close(); runtime?.close(); transport?.close();
-      await closing; await messageWrites; await vault.flush();
-      ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined;
-      await orders?.flush();await controls?.flush();await matches?.flush();await tradeBook?.flush();matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
-      authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;
+      await stop();
+      paused=undefined;
       return openLocal();
     },
+    paused:()=>!!paused,
+    /** Stops this tab's account while another tab uses it. What is on screen stays readable. */
+    pause():Promise<unknown> {
+      if(resuming)return resuming.catch(()=>{}).then(()=>client.pause());
+      if(status!=='ready'||paused)return paused??Promise.resolve();
+      return paused=(async()=>{generation++;controller?.abort();clearTimeout(retryTimer);retryTimer=undefined;
+        const closing=outbox?.close();runtime?.close();transport?.close();for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();
+        await Promise.allSettled([closing,messageWrites]);await vault.pause();})();
+    },
+    resume,
     async connectExtensionSigner() {
       requireReady();
       const nip07 = extension();
@@ -1005,7 +1049,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     },
     tradeSteps(){requireReady();return tradeBook.rows(true);},
     async sendTradeStep(peers:string[],step:Parameters<typeof tradeBook.send>[1],operationId:string){
-      requireChat();if(!canSend())throw Error('Approve this device before sending a trade update.');
+      requireChat(); // Saved now and sent once this device is ready, like every other private update.
       if(['invite','join'].includes(step.action) && !marketplaceToolEnabled('escrow',account.owner))throw Error('Enable escrow in Settings to start or join a trade.');
       await tradeBook.send(peers,step,operationId);notify();scheduleBackground();
     },
@@ -1053,6 +1097,7 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     },
     exportKey() { if (!ownerSecret) throw new Error('Your account key is held by your signer.'); return nip19.nsecEncode(ownerSecret); },
     async lock() {
+      if(paused||resuming){await resuming?.catch(()=>{});await paused;paused=undefined;}
       generation++;clearTimeout(expiryTimer);accountNotices=undefined;clearTimeout(retryTimer);retryTimer=undefined;enrollmentRemote?.close();enrollmentRemote=undefined;activation=syncing=syncingProfile=undefined; postingRemote?.close(); postingTransport?.close(); postingRemote = postingTransport = undefined; controller?.abort(); const closing = outbox?.close(); runtime?.close(); transport?.close();
       await closing;
       await messageWrites; await orders?.flush();await controls?.flush();await matches?.flush();await tradeBook?.flush(); await vault.flush(); vault.lock();
@@ -1061,4 +1106,16 @@ export function createMessaging({ developerMint, getRelays=()=>[], getPublicRela
     },
     async destroy() { await this.lock(); },
   };
+  // A click in a paused tab also brings it back; let that finish before acting on saved data.
+  for(const name of ['send','react','setChatTimer','requestOrder','requestDelivery','updateOrder','archiveOrder','acknowledgeOrderPickup','confirmOrderPickup','showPickupReceipt','verifyPickupReceipt','showOrderHandoff','checkOrderHandoff','publishSignedEvent','publishSignedEvents','publishEvent','updateProfile','sendTradeStep','privateMatch','privateMatchSend','open','setRetention','setReceiptPreferences'] as const) {
+    const run=client[name] as (...args:unknown[])=>Promise<unknown>;
+    (client as Record<string,unknown>)[name]=async(...args:unknown[])=>{
+      if(paused||resuming){
+        await resume();
+        if(['send','react','sendTradeStep','setChatTimer'].includes(name))for(let waited=0;waited<5000&&!canSend();waited+=50)await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      return run.apply(client,args);
+    };
+  }
+  return client;
 }

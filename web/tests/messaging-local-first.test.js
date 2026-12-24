@@ -183,3 +183,22 @@ test('sending to a new contact returns a durable queued message while discovery 
   assert.equal(message()?.text,'Can you deliver this?');
   assert.equal(message()?.delivery,'queued');
 });
+
+test('a new device is reachable even when the page closed right after sign-up', {timeout:3000}, async t=>{
+  // The approval and its place in the send queue are saved in one step.
+  const silent=silentNetwork(),fresh=createVault({backend:memoryBackend()}),writes=[];
+  const watched={...fresh,put:(key,value)=>{writes.push([key]);assert.ok(key!=='market/account'||!value.proof||writes.some(keys=>keys.includes(`market/public/${value.proof.id}`)),'approval saved without queueing it');return fresh.put(key,value);},
+    putMany:rows=>{writes.push(rows.map(([key])=>key));return fresh.putMany(rows);}};
+  const first=make(watched,silent);t.after(()=>first.destroy());
+  await first.createAccount();await waitFor(()=>first.state().canSend);
+  assert.ok(writes.some(keys=>keys.includes('market/account')&&keys.some(key=>key.startsWith('market/public/'))));
+  // A profile that already lost its approval announces it again.
+  const key=generateSecretKey(),owner=getPublicKey(key),device=generateSecretKey(),published=[];
+  const proof=finalizeEvent(prepareSignerAuthorization(owner,getPublicKey(device),null),key);
+  const vault=createVault({backend:memoryBackend()});
+  await vault.create({'market/account':{owner,mode:'local',installed:true,freshOwner:true,proof,ownerSecret:Array.from(key),deviceSecret:Array.from(device)}});vault.lock();
+  const network={factory:()=>({query:async()=>({events:[],complete:true,sources:[{complete:true}]}),subscribe:()=>({close(){}}),publish:async event=>{published.push(event.id);return {remoteAccepted:true};},close(){}})};
+  const app=make(vault,network);t.after(()=>app.destroy());
+  await app.restore();
+  await waitFor(()=>app.state().canSend&&published.includes(proof.id));
+});

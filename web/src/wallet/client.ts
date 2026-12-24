@@ -1,5 +1,5 @@
 import { createVault, indexedDbVaultBackend } from '../messaging/vault.ts';
-import { EscrowError, requireEscrow, escrowRoot, escrowSigner, policy, binding, tokenBinding, validTradeId, requireEscrowMint, checkFunding, template, transcript, signatures, sign, applySignatures, validateSwap } from './escrow.ts';
+import { EscrowError, requireEscrow, escrowRoot, escrowSigner, policy, binding, tokenBinding, validTradeId, requireEscrowMint, refundOpen, checkFunding, template, transcript, signatures, sign, applySignatures, validateSwap } from './escrow.ts';
 import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint} from './mints.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
@@ -17,7 +17,7 @@ interface WalletOperation {escrow?:EscrowRecord;id:string;type:OperationType;min
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean}
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
-interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string}
+interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
 
 export const DEFAULT_MINT = 'https://mint.coinos.io';
 const MAX_AMOUNT = 2_100_000_000_000_000n;
@@ -79,8 +79,11 @@ function validateData(raw:unknown, developerMint?:string):WalletData {
   return value;
 }
 
+/** Wallet actions in different tabs take turns, so two tabs never spend the same money. */
+const oneTabAtATime = <T>(action:() => Promise<T>):Promise<T> => typeof window !== 'undefined' && globalThis.navigator?.locks ? navigator.locks.request('iris-market-cashu', action) as Promise<T> : action();
+
 /** Independent of Nostr identity. Every money mutation journals exact outputs before contacting a mint. */
-export function createCashuWallet({ onChange = () => {}, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint }:WalletOptions = {}) {
+export function createCashuWallet({ onChange = () => {}, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint, alone = oneTabAtATime }:WalletOptions = {}) {
   let data:WalletData, status = 'disabled', error = '', password = false, busy = false, destroyed = false;
   let queue = Promise.resolve(), activeOperationId;
   const wallets = new Map<string,Wallet>(), seeds = new Set<Uint8Array>();
@@ -100,22 +103,26 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     if (operation.type === 'send') return 'funding';
     return operation.escrow.direction === 'refund' ? 'refund' : 'payout';
   };
+  /** A payout nobody else has signed is a request, not money on its way; the order shows it. */
+  const awaitingEscrow = (operation:WalletOperation) => !!operation.escrow && operation.type === 'receive' && operation.phase === 'escrow-proposed';
   const publicState = ():WalletState => {
     const mints = (data?.mints || []).map(mint => ({ url: mint.url, supported: isSupported(mint.url), balance: sum(mint.proofs.filter(item => item.state === 'ready').map(item => item.proof)).toString(), reserved: sum(mint.proofs.filter(item => item.state === 'reserved').map(item => item.proof)).toString() }));
     return { status, busy, error, password, selectedMint: data?.selectedMint || '', balance: mints.find(mint => mint.url === data?.selectedMint)?.balance || '0', mints,
       reviewRequired: !!data?.reviewRequired,
       invoices: (data?.invoices || []).map(invoice => ({ id: invoice.id, mint: invoice.mint, request: invoice.quote.request, amount: invoice.amount, state: invoice.state, expiresAt: invoice.quote.expiry })),
-      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation) })).reverse(),
-      pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'Check the mint to finish this operation.' })) };
+      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation) })).reverse(),
+      pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'Check the mint to finish this operation.' })) };
   };
   const emit = () => { if (!destroyed) onChange(publicState()); };
   const assertReady = () => { if (status !== 'ready' || !data) fail('Unlock your wallet first.'); };
+  /** Another tab may have used the wallet since; start every action from what is saved. */
+  const catchUp = async () => { if (status === 'ready' && await vault.refresh()) data = validate(await vault.get('wallet')); };
   const serial = fn => {
     const result = queue.then(async () => {
       if (destroyed) fail('Wallet is closed.');
       busy = true; error = ''; emit();
-      try { return await fn(); }
-      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Wallet data changed in another tab. Reload before continuing.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
+      try { return await alone(async () => { await catchUp(); return fn(); }); }
+      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
       finally { busy = false; emit(); }
     });
     queue = result.catch(() => {}); return result;
@@ -362,9 +369,11 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           if(previous.state!=='complete')requireEscrow(Number.isSafeInteger(request.max_fee) && Number(previous.fee)<=request.max_fee, 'Review the funding fee before trying again.');
           return {token:(await attempt(previous,true)).token};
         }
+        const held=sum(spendable(terms.mint));
+        requireEscrow(held>=BigInt(terms.sats), 'You need '+(BigInt(terms.sats)-held).toLocaleString()+' more sats in your wallet to pay this.');
         await requireEscrowMint(wallet);
         const preview=await wallet.prepareSwapToSend(terms.sats,spendable(terms.mint),{includeFees:true},
-          {send:{type:'p2pk',options:{pubkey:keys,requiredSignatures:2,sigFlag:'SIG_ALL'}}});
+          {send:{type:'p2pk',options:{pubkey:keys,requiredSignatures:2,sigFlag:'SIG_ALL',...(terms.refund_at===undefined?{}:{locktime:terms.refund_at,refundKeys:[terms.refund_key]})}}});
         // Charge the exact debit including mint input fees and any sats added for the recipient's redemption.
         const debit=preview.inputs.reduce((sum,p)=>sum+p.amount.toNumber(),0) - preview.keepOutputs.reduce((sum,o)=>sum+o.blindedMessage.amount.toNumber(),0);
         const fee=debit-terms.sats;
@@ -381,8 +390,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       const prior=known.find(row=>row.type==='receive'), tokenId=tokenBinding(token);
       if(op!=='check'){
         requireEscrow(direction==='release'||direction==='refund', 'Choose release or refund.');
-        requireEscrow(!prior || prior.escrow.direction===direction && prior.escrow.token===tokenId, 'This wallet already prepared a different payout.');
-        requireEscrow(!vote || vote.direction===direction && vote.token===tokenId, 'This wallet already signed a different payout.');
+        // Asking for your own payout never stops you from giving the money back.
+        const givingUp=op==='cosign' && prior?.phase==='escrow-proposed' && prior.escrow.direction!==direction;
+        requireEscrow(!prior || (prior.escrow.direction===direction || givingUp) && prior.escrow.token===tokenId, 'This wallet already prepared a different payout.');
+        requireEscrow(op==='complete' || !vote || vote.direction===direction && vote.token===tokenId, 'This wallet already signed a different payout.');
       }
       if(op==='complete' && prior?.state==='complete'){
         requireEscrow(swap && prior.escrow.signed && transcript(swap)===transcript(prior.escrow.signed), 'The settlement does not match your receipt.');
@@ -410,20 +421,22 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       }
       validateSwap(wallet,swap,proofs,amount);
       if(op==='cosign'){
-        requireEscrow(!prior && keys.slice(0,2).includes(recipient) && pubkey!==recipient &&
+        requireEscrow(prior?.escrow.direction!==direction && keys.slice(0,2).includes(recipient) && pubkey!==recipient &&
           signatures(swap,keys).length===1 && signatures(swap,[recipient]).length===1, 'The receiving trader must sign these outputs first.');
         const signed=sign(swap,key);
         await commit(next=>{
           next.escrowVotes ??= {};
           requireEscrow(Object.keys(next.escrowVotes).length<1024,'Wallet signing history is full.');
           next.escrowVotes[trade]={trade,terms:fingerprint,token:tokenId,direction,signed};
+          const own=prior && next.ops.find(row=>row.id===prior.id);if(own)own.state='cancelled';
         });
         return {swap:signed};
       }
-      requireEscrow(op==='complete' && prior && signatures(swap,keys).length>=2, 'Two signatures and your original payout are required.');
+      requireEscrow(op==='complete' && prior && (signatures(swap,keys).length>=2 || direction==='refund' && refundOpen(terms,pubkey) && signatures(swap,[pubkey]).length===1),
+        'Two signatures and your original payout are required.');
       const preview=applySignatures(deserializeSwapPreview(prior.swap),swap);
       if(prior.phase==='escrow-proposed'){
-        await commit(next=>{const record=next.ops.find(row=>row.id===prior.id); record.swap=serializeSwapPreview(preview);record.phase='escrow-signed';record.escrow.signed=structuredClone(swap);});
+        await commit(next=>{const record=next.ops.find(row=>row.id===prior.id); record.swap=serializeSwapPreview(preview);record.phase='escrow-signed';record.state='pending';record.escrow.signed=structuredClone(swap);});
       }
       await attempt(operation(prior.id),true);
       return {received:amount};
@@ -442,6 +455,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     }),
     unlock: passphrase => serial(async () => { if (!await vault.unlock(passphrase)) fail('Enable a wallet first.'); data = validate(await vault.get('wallet')); status = 'ready'; password = (await vault.status()).password; return publicState(); }),
     lock: () => serial(async () => { await vault.flush(); clear(); }),
+    /** Shows what another tab changed, without starting a wallet action. */
+    reload: () => { const result = queue.then(async () => { if (destroyed || status !== 'ready') return; await catchUp(); emit(); }); queue = result.catch(() => {}); return result; },
     destroy: async () => { await queue; clear(); destroyed = true; },
     addMint: url => serial(async () => { assertReady(); return add(url); }),
     selectMint: url => serial(async () => { assertReady(); url = normalize(url); mintData(url); await commit(next => { next.selectedMint = url; }); return publicState(); }),

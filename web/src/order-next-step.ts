@@ -1,0 +1,59 @@
+import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
+
+/** What happens next in an order, for one person in it. The native apps use the same texts and test cases. */
+export type NextStepKey = keyof typeof steps;
+export interface NextStep {key:NextStepKey; yours:boolean; title:string; detail:string}
+interface OrderFacts {
+  status:string; fulfillment?:string; escrowTradeId?:string;
+  /** The buyer's money for a protected order is locked. */
+  locked?:boolean; payment?:{status:string}|null;
+  /** The buyer's payment for this order is in the messages, and the seller has not confirmed it yet. */
+  paymentSent?:boolean;
+  deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
+  /** Status of the courier's own job, known only to the person who booked them. */
+  courierStatus?:string;
+  /** Left out when an acknowledgment has expired. */
+  pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
+}
+
+export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
+  const {status, fulfillment, payment} = order, buyer = role === 'buyer';
+  const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
+  if (status === 'cancelled') return 'cancelled';
+  if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
+  const sent = payment?.status === 'requested' && !!order.paymentSent;
+  if (status === 'delivered') {
+    // Finished is not the same as paid: a courier is often paid at the end.
+    if (!order.escrowTradeId && payment?.status === 'requested') return sent ? buyer ? 'wait-collect' : 'collect-payment' : buyer ? 'pay' : 'wait-late-payment';
+    if (order.deliveryRequest && !payment && !buyer) return 'ask-late-payment';
+    return buyer ? 'done-buyer' : 'done-seller';
+  }
+  if (order.deliveryRequest) {
+    if (status === 'requested') return buyer ? 'job-wait-accept' : 'job-decide';
+    if (sent) return buyer ? 'wait-collect' : 'collect-payment';
+    if (buyer) return payment?.status === 'requested' ? 'pay' : status === 'accepted' ? 'job-wait-pickup' : 'job-moving';
+    return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
+  }
+  if (status === 'requested') return buyer ? 'wait-accept' : 'decide';
+  if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
+  if (buyer && fulfillment === 'pickup' && order.pickupReceipt) return 'wait-handover';
+  if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && !order.escrowTradeId) return 'confirm-arrival';
+  if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
+  if (order.escrowTradeId && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
+  if (sent) return buyer ? 'wait-collect' : 'collect-payment';
+  if (payment?.status === 'requested') return buyer ? 'pay' : 'wait-payment';
+  if (courier && order.courierStatus === 'requested') return 'wait-courier-accept';
+  if (courier) return buyer ? 'wait-courier' : 'hand-to-courier';
+  if (fulfillment === 'buyer-courier' && !stops) return buyer ? 'wait-pickup-address' : 'add-pickup-address';
+  if (!payment && !order.locked) return buyer ? 'wait-payment-request' : 'ask-payment';
+  if (fulfillment === 'buyer-courier') return buyer ? 'book-courier' : 'wait-courier-booking';
+  if (fulfillment === 'pickup') return buyer ? 'pickup-go' : stops ? 'wait-pickup' : 'pickup-ready';
+  return buyer ? 'wait-send' : 'send';
+}
+
+export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
+  const key = nextStepKey(order, role);
+  if (!key) return;
+  const {yours, title, detail} = steps[key], named = (text:string) => text.replaceAll('{other}', () => other);
+  return {key, yours, title:named(title), detail:named(detail)};
+}

@@ -15,7 +15,7 @@ export interface CourierListing {
   location?:string; price?:string|number; currency?:string; status?:string; expiration?:number|null; createdAt?:number; serviceAreas?:ServiceAreas|null;
 }
 export interface CourierServiceDraft {
-  side:'offer'; category:'transport'; title:string; description:string; location:string; price:''; tags:string[]; serviceAreas:ServiceAreas;
+  side:'offer'; category:'transport'; title:string; description:string; location:string; price:''; tags:string[]; serviceAreas?:ServiceAreas;
 }
 export interface CourierFeedOptions {
   getListings:()=>readonly CourierListing[];
@@ -43,11 +43,13 @@ export function courierListings(listings:readonly CourierListing[], {type='parce
 export function courierServiceDraft(type:CourierType, area:string,serviceAreas?:ServiceAreas):CourierServiceDraft {
   const location=area.trim();
   if(!validType(type)||Array.from(location).length>160||/[\u0000-\u001f\u007f]/.test(location))throw new Error('Enter a valid area name.');
-  if(!serviceAreas?.pickup)throw new Error('Choose a pickup area.');
-  if(!serviceAreas.destination)throw new Error('Choose a destination area.');
-  const checked={pickup:validateServiceArea(serviceAreas.pickup),destination:validateServiceArea(serviceAreas.destination)};
+  // A named place is enough to be found; boundaries on the map make it exact.
+  if(!serviceAreas&&!location)throw new Error('Enter a city or area, or choose one on the map.');
+  if(serviceAreas&&!serviceAreas.pickup)throw new Error('Choose a pickup area.');
+  if(serviceAreas&&!serviceAreas.destination)throw new Error('Choose a destination area.');
+  const checked=serviceAreas&&{pickup:validateServiceArea(serviceAreas.pickup),destination:validateServiceArea(serviceAreas.destination)};
   const title=type==='parcel'?'Deliveries':type==='passenger'?'Rides':'Deliveries and rides';
-  return {side:'offer',category:'transport',title,description:`${title}${location?` in ${location}`:''}.`,location,price:'',tags:['courier',...(type!=='passenger'?['parcel']:[]),...(type!=='parcel'?['passenger']:[])],serviceAreas:checked};
+  return {side:'offer',category:'transport',title,description:`${title}${location?` in ${location}`:''}.`,location,price:'',tags:['courier',...(type!=='passenger'?['parcel']:[]),...(type!=='parcel'?['passenger']:[])],...(checked?{serviceAreas:checked}:{})};
 }
 export function courierJobs(orders:readonly OrderView[], owner?:string):OrderView[] {
   if(!owner)return[];

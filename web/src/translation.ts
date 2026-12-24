@@ -189,7 +189,7 @@ export function translationFields(values: readonly string[], render: (values: re
       signal.throwIfAborted();
       if (detection === 'unavailable' || (!downloadsAllowed && detection !== 'available')) { control.hidden = true; return; }
       if (!detector && detection !== 'available' && !manual) {
-        waitingForModel = true; button('Check language'); return;
+        waitingForModel = true; button('Translate'); return;
       }
       const recognizer = await getDetector();
       signal.throwIfAborted();

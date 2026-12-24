@@ -26,10 +26,11 @@ export interface DeliveryRequest {pickup:DeliveryPlace;destination:DeliveryPlace
 export interface PickupAuthorization {courierPubkey:string;reference:string}
 export interface OrderPayment {mint:string;amount:string;unit:'sat';status:'requested'|'received'}
 export interface OrderEscrow {escrowTradeId?:string;escrowProvider?:string}
-export interface OrderRequestOptions extends OrderEscrow {quantity?:number;note?:string;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;
+export interface OrderRequestOptions extends OrderEscrow {quantity?:number;note?:string;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;deliverTo?:DeliveryPlace;
   /** Further listings from the same seller, ordered together. */
   basket?:Array<{listing:OrderListing;quantity:number}>}
-export interface Order extends OrderEscrow {recipientHandoff?:HandoffKey;payment?:OrderPayment;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;pickupAuthorization?:PickupAuthorization;id:string;buyer:string;seller:string;items:OrderItem[];note:string;status:OrderStatus;createdAt:number;updatedAt:number;shipment:Shipment;routeId:string}
+/** `deliverTo` is where the seller should bring the order; only the buyer and the seller ever see it here. */
+export interface Order extends OrderEscrow {deliverTo?:DeliveryPlace;recipientHandoff?:HandoffKey;payment?:OrderPayment;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;pickupAuthorization?:PickupAuthorization;id:string;buyer:string;seller:string;items:OrderItem[];note:string;status:OrderStatus;createdAt:number;updatedAt:number;shipment:Shipment;routeId:string}
 export interface OrderView extends Order {previousPickupReceipts?:{reference:string;collectedAt:number;confirmedAt:number}[];pickupReceiptRole?:PickupRole;pickupReceipt?:PickupView;handoffs:HandoffAction[];sourceOrderId?:string;deliveryOrderId?:string;archived:boolean;role:'buyer'|'seller'|'courier'|null;sync:'queued'|'sent';locationFresh:boolean}
 export interface OrderListing {id:string;category?:string;tags?:readonly string[];eventId?:string;imageUrl?:string;author:string;title:string;price:string|number;currency:string;side?:string;status?:string;expiration?:number;escrow?:{trade:string};externalOrder?:unknown}
 type CheckoutListing = Pick<OrderListing,'side'|'escrow'|'externalOrder'|'category'|'tags'|'expiration'|'status'>;
@@ -143,8 +144,9 @@ function validateSnapshot(raw:unknown,options:OrderValidationOptions={}):Order {
   });
   if(!statusValues.includes(value.status)||!Number.isSafeInteger(value.createdAt)||value.createdAt<0||!Number.isSafeInteger(value.updatedAt)||value.updatedAt<value.createdAt)fail('Invalid order state.');
   if(value.fulfillment!=null && (value.deliveryRequest || !['merchant-delivery','pickup','buyer-courier'].includes(value.fulfillment)))fail('Choose a valid order fulfillment method.');
+  if(value.deliverTo!==undefined && value.fulfillment!=='merchant-delivery')fail('Only an order the seller delivers has a delivery address.');
   if(value.recipientHandoff!==undefined && !value.fulfillment && !value.deliveryRequest?.collection)fail('Recipient handoff requires a goods order or a booked delivery.');
-  return {...escrow,...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
+  return {...escrow,...(value.deliverTo!==undefined?{deliverTo:deliveryPlace(value.deliverTo)}:{}),...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
 }
 const immutable = (order:Order) => JSON.stringify([order.id,order.buyer,order.seller,order.items,order.note,order.createdAt,order.deliveryRequest,order.escrowTradeId,order.escrowProvider]);
 // Older clients must not silently interpret an escrow checkout as direct payment.
@@ -419,6 +421,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         delete shared.snapshot.escrowTradeId;
         delete shared.snapshot.escrowProvider;
         delete shared.snapshot.recipientHandoff;
+        delete shared.snapshot.deliverTo;
       }
       const tags=[['p',peer],[ORDER_TAG,wireVersion(shared),JSON.stringify(shared)],['ms',String(event.at*1000)]];
       if(event.action==='location'&&event.payload!==null)tags.push(['expiration',String(event.at+LOCATION_TTL)]);
@@ -458,6 +461,42 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     }else next.records[index]=record;
     enqueue(next,record,event);retryPickups(next);await persist(next);return project(record);
   });
+  const find=(id:string)=>data.records.find(record=>record.order.id===id);
+  const setStatus=(id:string,status:OrderStatus)=>local(id,'status',{status});
+  /** One tap by the courier or driver also keeps the route in step, so nobody fills in stops by hand. */
+  async function moveJob(id:string,status:OrderStatus):Promise<OrderView> {
+    const job=find(id)?.order,mine=job?.deliveryRequest&&job.seller===owner&&!terminal(job);
+    if(mine&&['in-transit','delivered'].includes(status)&&job.status!=='requested'){
+      const passed=status==='delivered'?job.shipment.stops:job.shipment.stops.slice(0,-1).slice(0,1);
+      for(const stop of passed)if(stop.status!=='completed')await local(id,'stop',{stopId:stop.id,status:'completed'});
+    }
+    const updated=await setStatus(id,status);
+    if(!mine||status!=='accepted'||job.shipment.stops.length||job.shipment.trackingUrl)return updated;
+    const {pickup,destination}=job.deliveryRequest;
+    return local(id,'route',shipment({stops:[{...pickup,id:'pickup'},{...destination,id:'destination'}].map(place=>({...place,label:place.label||(place.id==='pickup'?'Pickup':'Destination'),status:'pending'}))}));
+  }
+  /**
+   * The person who booked a courier has both the goods order and the courier's job.
+   * Their app passes the courier's progress on to the goods order, and frees the
+   * order for another courier when one turns the job down before collecting.
+   */
+  async function followDeliveries():Promise<boolean> {
+    let changed=false;
+    for(const {order:{id},deliveryOrderId} of [...data.records]){
+      const order=find(id)?.order,job=deliveryOrderId&&find(deliveryOrderId)?.order;
+      if(!job||!order||terminal(order)||deliveryOrganizer(order)!==owner)continue;
+      if(job.status==='cancelled'&&find(job.id).pickup?.proof.confirmedAt==null){
+        if(order.pickupAuthorization)await local(id,'pickup',null);
+        await serial(async()=>{const next=copy(data);delete next.records.find(record=>record.order.id===id).deliveryOrderId;await persist(next);});
+        changed=true;continue;
+      }
+      // Only the seller's word moves the goods order; a buyer who booked the courier confirms the arrival themself.
+      if(order.seller!==owner||!['in-transit','delivered'].includes(job.status))continue;
+      if(order.status==='accepted'){await setStatus(id,'in-transit');changed=true;}
+      if(job.status==='delivered'&&!order.escrowTradeId){await setStatus(id,'delivered');changed=true;}
+    }
+    return changed;
+  }
   const isUnsolicitedRequest=(record:OrderRecord)=>record.order.buyer!==owner&&record.order.status==='requested'&&!record.order.payment&&!record.order.pickupAuthorization&&!record.order.routeId&&!record.order.shipment.stops.length&&!record.deliveryOrderId&&!record.sourceOrderId&&!(record.checkedHandoffs?.length);
   const evictUnsolicited=(records:OrderRecord[],peer?:string)=>{
     const idx=records.findIndex(record=>isUnsolicitedRequest(record)&&(!peer||record.order.buyer===peer));
@@ -481,14 +520,14 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       for(const record of data.records)for(const id of record.checkedHandoffs??[])checked.add(id);
     },
     flush:()=>writes,
-    request(listing:OrderListing,{quantity=1,note='',deliveryRequest:delivery,fulfillment,basket,...selected}:OrderRequestOptions={}){
+    request(listing:OrderListing,{quantity=1,note='',deliveryRequest:delivery,fulfillment,deliverTo,basket,...selected}:OrderRequestOptions={}){
       if(!listing||listing.side==='request'||listing.status==='sold'||listing.expiration&&listing.expiration<=now())fail('Choose an available selling listing.');
       const escrow=escrowAttachment(selected,owner,listing.author);
       if(fulfillment && (!goodsCheckout(listing) || basket?.some(item=>!goodsCheckout(item.listing))))fail('Delivery choices are available for physical goods.');
       if(escrow.escrowTradeId && (listing.externalOrder || listing.escrow?.trade!=='goods'))fail('This listing does not offer escrow for orders.');
       const item=(value:OrderListing,count:number)=>({id:value.id,title:value.title,price:value.price,currency:value.currency,quantity:count,...(/^[a-f0-9]{64}$/.test(value.eventId??'')?{eventId:value.eventId}:{}),...(orderImage(value.imageUrl)?{image:value.imageUrl}:{})});
       for(const extra of basket??[])if(!extra?.listing||extra.listing.author!==listing.author||extra.listing.side==='request'||extra.listing.status==='sold'||extra.listing.expiration&&extra.listing.expiration<=now())fail('A basket item is no longer available from this seller.');
-      const order=snapshot({...escrow,fulfillment,...(fulfillment?{recipientHandoff:createRecipientKey(handoffKeys)}:{}),id:`${owner}:${crypto.randomUUID()}`,buyer:owner,seller:listing.author,items:[item(listing,quantity),...(basket??[]).map(extra=>item(extra.listing,extra.quantity))],...(delivery?{deliveryRequest:delivery}:{}),note,status:'requested',createdAt:now(),updatedAt:now(),shipment:{stops:[]},routeId:''});
+      const order=snapshot({...escrow,fulfillment,...(deliverTo?{deliverTo}:{}),...(fulfillment?{recipientHandoff:createRecipientKey(handoffKeys)}:{}),id:`${owner}:${crypto.randomUUID()}`,buyer:owner,seller:listing.author,items:[item(listing,quantity),...(basket??[]).map(extra=>item(extra.listing,extra.quantity))],...(delivery?{deliveryRequest:delivery}:{}),note,status:'requested',createdAt:now(),updatedAt:now(),shipment:{stops:[]},routeId:''});
       return local(order.id,'request',order,true);
     },
     requestDelivery(sourceOrderId:string,serviceListing:OrderListing,destination:DeliveryPlace,merchantPickup?:DeliveryPlace){return serial(async()=>{
@@ -512,22 +551,34 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       authorization.snapshot=snapshot(updated.order);request.snapshot=snapshot(delivery.order);
       enqueue(next,updated,authorization);enqueue(next,delivery,request);retryPickups(next);await persist(next);return project(delivery);
     });},
-    acknowledgeOrderPickup(id:string){return serial(async()=>{
-      const next=copy(data),{record,ctx,matches}=receiptOrder(next,id,'collector',true),prior=currentPickup(record,ctx);
-      if(prior?.confirmedAt!=null)fail('Pickup already confirmed.');
-      if(prior?.collectedAt>=now()-120)return receiptQR(prior);
-      const proof=await signCollection(ctx,now(),handoffKeys);
-      storePickup(matches,proof);enqueuePickup(next,record,proof,[ctx.merchant]);await persist(next);
-      return receiptQR(proof);
-    });},
-    confirmOrderPickup(id:string){return serial(async()=>{
-      const next=copy(data),{record,ctx,matches}=receiptOrder(next,id,'merchant',true),partial=currentPickup(record,ctx);
-      if(!partial)fail('Wait for the collector to acknowledge pickup.');
-      if(partial.confirmedAt!=null)return project(record);
-      const complete=await signRelease(ctx,partial,now(),handoffKeys);
-      storePickup(matches,complete);enqueuePickup(next,record,complete,[ctx.collector,record.order.buyer]);await persist(next);
-      return project(record);
-    });},
+    async acknowledgeOrderPickup(id:string){
+      const code=await serial(async()=>{
+        const next=copy(data),{record,ctx,matches}=receiptOrder(next,id,'collector',true),prior=currentPickup(record,ctx);
+        if(prior?.confirmedAt!=null)fail('Pickup already confirmed.');
+        if(prior?.collectedAt>=now()-120)return receiptQR(prior);
+        const proof=await signCollection(ctx,now(),handoffKeys);
+        storePickup(matches,proof);enqueuePickup(next,record,proof,[ctx.merchant]);await persist(next);
+        return receiptQR(proof);
+      });
+      const job=find(id).order;
+      if(job.deliveryRequest&&job.status==='accepted')await moveJob(id,'in-transit');
+      return code;
+    },
+    async confirmOrderPickup(id:string){
+      const confirmed=await serial(async()=>{
+        const next=copy(data),{record,ctx,matches}=receiptOrder(next,id,'merchant'),partial=currentPickup(record,ctx);
+        if(partial?.confirmedAt!=null)return project(record);
+        if(!pickupActive(record.order))fail('Pickup receipt unavailable for this order.');
+        if(!partial)fail('Wait for the collector to acknowledge pickup.');
+        const complete=await signRelease(ctx,partial,now(),handoffKeys);
+        storePickup(matches,complete);enqueuePickup(next,record,complete,[ctx.collector,record.order.buyer]);await persist(next);
+        return project(record);
+      });
+      // A buyer who collects in person has the goods now; protected money still waits for their release.
+      if(confirmed.fulfillment==='pickup')return confirmed.escrowTradeId?confirmed:setStatus(id,'delivered');
+      return confirmed.status==='accepted'?setStatus(id,'in-transit'):confirmed;
+    },
+    followDeliveries,
     showPickupReceipt(id:string,reference?:string){
       check();const record=data.records.find(row=>row.order.id===id);
       if(!record)fail('Order not found.');
@@ -603,7 +654,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if('location' in patch)return local(id,'location',patch.location===null?null:{stopId:text(patch.location.stopId,80,'stop ID'),coordinates:coordinates(patch.location.coordinates)});
       if('stopId' in patch)return local(id,'stop',{stopId:text(patch.stopId,80,'stop ID'),status:patch.status});
       if('shipment' in patch)return local(id,'route',shipment(patch.shipment));
-      if('status' in patch)return local(id,'status',{status:patch.status});
+      if('status' in patch)return moveJob(id,patch.status);
       fail('Choose an order update.');
     },
     archive(id,archived){return serial(async()=>{const next=copy(data),record=next.records.find(item=>item.order.id===id);if(!record)fail('Order not found.');record.archived=!!archived;await persist(next);return project(record);});},

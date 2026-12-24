@@ -31,6 +31,8 @@ fn terms(trade: EventId) -> Terms {
             trade.to_bytes(),
             SecretKey::generate().public_key(),
         ),
+        refund_at: None,
+        refund_key: None,
     }
 }
 #[test]

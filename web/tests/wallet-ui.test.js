@@ -12,7 +12,7 @@ function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={}}={}
  const page=document.createElement('main');document.body.append(page);
  let state={status,selectedMint:mint,balance,mints:status==='ready'?[{url:mint,supported:true,balance}]:[],history:[],invoices:[],pending:[]},onChange;
  const calls={send:[],add:[],receive:[],enable:[],estimates:[],preview:[]},tokens=new Map();
- const client={state:()=>state,restore:async()=>state,destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
+ const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
  const ui=setupWallet({page,isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
  t.after(()=>{window.dispatchEvent(new window.Event('pagehide'));page.remove();});return{ui,calls,client,field:id=>page.querySelector('#'+id),state};
 }
@@ -112,4 +112,23 @@ test('Activity identifies escrow deposits, payouts and refunds and keeps bearer-
  assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Escrow deposit','Escrow payout','Escrow refund','Sent']);
  for(const row of rows.slice(0,3))assert.deepEqual(buttons(row).map(el=>el.textContent),[]);
  assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show token','Reclaim payment']);
+});
+
+test('a top-up paid in another app is collected on return and before saying there is not enough money',async t=>{
+ let paid=false;const checks=[],asked=[];
+ const {ui,state}=fixture(t,{balance:'0',overrides:{checkInvoice:async id=>{checks.push(id);if(paid){state.mints[0].balance='50';state.invoices[0].state='ISSUED';}},escrow:async()=>{asked.push(state.mints[0].balance);if(state.mints[0].balance==='0')throw Error('You need 24 more sats');return{fee:1};}}});
+ state.invoices.push({id:'old',mint:TEST_MINT,amount:'50',request:'x',state:'UNPAID',expiresAt:Date.now()/1000+600},{id:'done',mint:TEST_MINT,amount:'1',request:'x',state:'ISSUED'});
+ const preview={op:'preview_fund',trade_id:'t',terms:{mint:TEST_MINT,sats:24}};
+ await assert.rejects(ui.escrow(preview),/24 more/);paid=true;
+ assert.deepEqual(await ui.escrow(preview),{fee:1});assert.deepEqual([...new Set(checks)],['old']);assert.deepEqual(asked,['0','50']);
+});
+
+test('collecting an order payment needs the agreed mint and at least the agreed amount, and can be retried',async t=>{
+ const received=[];const {ui,calls}=fixture(t,{status:'disabled',overrides:{receive:async(value,options)=>{received.push(options.operationId);if(received.length===1)throw Error('offline');}}});
+ const paid=(amount,mint=TEST_MINT)=>({id:'one',payment:{status:'requested',mint,amount}});
+ await assert.rejects(ui.collect(token(TEST_MINT),paid('129')),/different from what you asked for/);
+ await assert.rejects(ui.collect(token('https://other.example'),paid('128')),/different from what you asked for/);
+ assert.equal(calls.enable.length,0);
+ await assert.rejects(ui.collect(token(TEST_MINT),paid('128')),/offline/);await ui.collect(token(TEST_MINT),paid('128'));
+ assert.deepEqual(received,['order-collect:one','order-collect:one']);assert.deepEqual(calls.enable,[TEST_MINT]);
 });

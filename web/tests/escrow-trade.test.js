@@ -157,3 +157,103 @@ test('post-funding conflicting steps and spoofed cosigns cannot brick a funded t
   assert.deepEqual(afterProvider.cosigners.release,[buyer,provider]);
   assert.equal(afterProvider.cosigns.release.length,2);
 });
+
+// Three people, each with their own device, exchanging real steps through a shared log.
+function threePeople({refund_at}={}){
+  const order_id=buyer+':20000000-0000-4000-8000-000000000001';
+  const deal={...E.dealFromListing(listing,buyer,provider,mint,50,{refund_at}),order_id,quantity:1};
+  const order={id:order_id,buyer,seller,listing_id:listing.id,provider,trade_id:id,quantity:1,status:'requested'};
+  const keys={[buyer]:key(4),[seller]:key(5),[provider]:key(6)}, log=[], spent=[], clock={at:1000};
+  const signed={}, calls=[];
+  const api=who=>async(method,args)=>{
+    calls.push([who,method,args.op]);
+    if(method==='listing')return listing;
+    if(method==='order')return order;
+    if(method==='certificate')return {profile:provider,key:args.key,signature:'0'.repeat(128)};
+    if(method==='acceptOrder'){order.status='accepted';return true;}
+    if(method==='returned'){assert.equal(who,buyer);assert.equal(args.id,order_id);order.status='cancelled';return true;}
+    if(method==='send'){for(const peer of args.peers)log.push({from:who,to:peer,step:args.step,created_at:clock.at});return true;}
+    if(method==='wallet'){
+      if(args.op==='key')return {key:keys[who]};
+      if(args.op==='recover_funding')return {token:signed.paid??null};
+      if(args.op==='check'){assert.equal(args.token,'locked');return {amount:50,fee:0};}
+      if(args.op==='prepare')return {swap:{inputs:[{who}],outputs:[{to:who}]}};
+      if(args.op==='cosign')return {swap:{...args.swap,by:who}};
+      if(args.op==='complete'){spent.push([who,args.direction]);return {received:50};}
+    }
+    throw Error('Unexpected '+method+' '+args.op);
+  };
+  const view=who=>E.project(log.filter(r=>r.from===who||r.to===who).map(r=>({mine:r.from===who,peer:r.from===who?r.to:r.from,created_at:r.created_at,step:r.step})),id,who);
+  const seen={[buyer]:{},[seller]:{},[provider]:{}};
+  const settle=async()=>{for(let i=0;i<12;i++){let moved=false;for(const who of [buyer,seller,provider])if(await E.advance(api(who),who,await view(who),seen[who]))moved=true;if(!moved)return;}assert.fail('The trade never settled down');};
+  const cosign=async(who,direction)=>{const t=await view(who);await E.say(api(who),who,t,'cosign',{direction,swap:t.payouts[direction]});};
+  const agree=async()=>{
+    await E.send(api(buyer),buyer,id,deal,{action:'invite',deal});
+    for(const who of [buyer,seller,provider])await E.join(api(who),who,await view(who));
+    await settle();
+  };
+  const pay=async()=>{signed.paid='locked';await E.say(api(buyer),buyer,await view(buyer),'funded',{token:'locked'});await settle();};
+  return {api,view,settle,cosign,agree,pay,order,log,spent,calls,clock,deal};
+}
+const soon=()=>Math.floor(Date.now()/1000)+30*86400;
+
+test('people only accept, pay and release; every other step happens by itself',async()=>{
+  const p=threePeople({refund_at:soon()});
+  await p.agree();
+  let t=await p.view(buyer);
+  assert.equal(t.approved.size,3);assert.equal(t.token,undefined);
+  assert.equal(t.terms.refund_key,key(4));assert.equal(t.terms.refund_at,p.deal.refund_at);
+  await p.pay();
+  t=await p.view(seller);
+  assert.ok(t.payouts.release && t.payouts.refund);
+  assert.deepEqual(p.spent,[],'nothing moves without a decision');
+  await p.cosign(buyer,'release');await p.settle();
+  assert.deepEqual(p.spent,[[seller,'release']]);
+  for(const who of [buyer,seller,provider])assert.equal((await p.view(who)).settled.release,true);
+  assert.ok(!p.calls.some(([,,op])=>op==='fund'||op==='cosign'),'automatic steps never pay or give money away');
+});
+test('a seller can give the money back at any time, and the buyer collects it by itself',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'return');
+  assert.equal((await p.view(seller)).returnAsked,true);
+  await p.cosign(seller,'refund');await p.settle();
+  assert.deepEqual(p.spent,[[buyer,'refund']]);
+  assert.equal((await p.view(seller)).settled.refund,true);
+  assert.equal(p.order.status,'cancelled','a refunded order is over');
+});
+test('the payer can take the money back alone only after the agreed date',async()=>{
+  const past=Math.floor(Date.now()/1000)-60, p=threePeople({refund_at:soon()});
+  await p.agree();await p.pay();
+  let t=await p.view(buyer);
+  assert.equal(E.refundDue(t,buyer),false);
+  await assert.rejects(E.collect(p.api(buyer),buyer,t,'refund','locked'),/second signature/);
+  assert.equal(E.refundDue({d:{...t.d,refund_at:past}},buyer),true);
+  assert.equal(E.refundDue({d:{...t.d,refund_at:past}},seller),false);
+  // A receipt dated before the refund date does not prove anything.
+  await E.say(p.api(buyer),buyer,t,'settled',{direction:'refund'});
+  assert.equal((await p.view(seller)).settled.refund,false);
+  p.clock.at=p.deal.refund_at+1;
+  p.log.pop();p.log.pop();
+  await E.say(p.api(buyer),buyer,t,'settled',{direction:'refund'});
+  assert.equal((await p.view(seller)).settled.refund,true);
+});
+test('cancelling an unpaid order also withdraws from the trade',async()=>{
+  const p=threePeople({refund_at:soon()});
+  await p.agree();p.order.status='cancelled';await p.settle();
+  assert.equal((await p.view(provider)).declined,buyer);assert.deepEqual(p.spent,[]);
+});
+
+test('nobody can be hurried into a trade where the payer could take the money back early',async()=>{
+  for(const refund_at of [Math.floor(Date.now()/1000)+3600,Math.floor(Date.now()/1000)+400*86400]){
+    const p=threePeople({refund_at});
+    await assert.rejects(p.agree(),/too soon|too long/);
+  }
+  assert.throws(()=>E.validateDeal({...d,refund_at:-1}),/refund date/);
+});
+test('a provider can move the money only after someone asks for help',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await p.cosign(provider,'refund');await p.settle();
+  assert.deepEqual(p.spent,[]);
+  await E.say(p.api(seller),seller,await p.view(seller),'dispute');await p.settle();
+  assert.deepEqual(p.spent,[[buyer,'refund']]);
+});

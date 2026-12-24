@@ -9,6 +9,8 @@ pub(super) struct Receipts<'a> {
     approved: HashMap<(&'a str, &'a str), &'a str>,
     observed: HashSet<Marker<'a>>,
     updated: HashSet<&'a str>,
+    /// When each person last said they took a refund.
+    refunded: HashMap<(&'a str, &'a str, &'a str, PublicKey), u64>,
     declined: HashSet<(&'a str, &'a str, PublicKey)>,
     consented: HashSet<(&'a str, &'a str, PublicKey)>,
 }
@@ -18,6 +20,7 @@ impl<'a> Receipts<'a> {
             approved: HashMap::new(),
             observed: HashSet::new(),
             updated: HashSet::new(),
+            refunded: HashMap::new(),
             declined: HashSet::new(),
             consented: HashSet::new(),
         };
@@ -53,6 +56,11 @@ impl<'a> Receipts<'a> {
                 .as_str()
                 .filter(|d| matches!(*d, "release" | "refund"))
                 .unwrap_or("");
+            if action == "settled" && direction == "refund" {
+                receipts
+                    .refunded
+                    .insert((id, deal, terms, actor), r.created_at);
+            }
             receipts
                 .observed
                 .insert((id, deal, terms, action, actor, direction));
@@ -99,7 +107,14 @@ impl<'a> Receipts<'a> {
             if has("payout", payee, direction)
                 && has("settled", payee, direction)
                 && (has("cosign", other, direction)
-                    || disputed && has("cosign", provider, direction))
+                    || disputed && has("cosign", provider, direction)
+                    // After the refund date the payer needs no second signature.
+                    || direction == "refund"
+                        && d["refund_at"].as_u64().is_some_and(|end| {
+                            self.refunded
+                                .get(&(id, digest.as_str(), *terms, funder))
+                                .is_some_and(|at| *at > end)
+                        }))
             {
                 return Some(direction);
             }

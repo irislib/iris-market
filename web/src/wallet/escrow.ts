@@ -16,6 +16,9 @@ export interface EscrowTerms {
   buyer_key: string;
   seller_key: string;
   provider: {profile: string; key: string; signature: string};
+  /** From this time the person who paid can take the money back alone. Agreements from before this rule have neither field. */
+  refund_at?: number;
+  refund_key?: string;
 }
 interface Input {id:string; amount:number; secret:string; C:string; witness?:string}
 interface Output {id:string; amount:number; B_:string}
@@ -54,22 +57,26 @@ export function policy(terms:EscrowTerms, tradeId:string) {
   requireEscrow(validTradeId(terms.provider.profile) && !keys.some(k => k.slice(2)===terms.provider.profile) &&
     schnorrVerifyDigest(terms.provider.signature, sha256(concatBytes(certificate,hexToBytes(tradeId),hexToBytes(terms.provider.key))),terms.provider.profile),
     'The provider did not authorize this escrow key.');
+  requireEscrow((terms.refund_at===undefined)===(terms.refund_key===undefined) && (terms.refund_at===undefined ||
+    Number.isSafeInteger(terms.refund_at) && terms.refund_at>0 && keys.slice(0,2).includes(terms.refund_key)), 'Invalid escrow refund time.');
   return keys;
 }
 export function binding(terms:EscrowTerms) {
-  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([terms.mint,terms.sats,terms.buyer_key,terms.seller_key,terms.provider.profile,terms.provider.key]))));
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([terms.mint,terms.sats,terms.buyer_key,terms.seller_key,terms.provider.profile,terms.provider.key,...(terms.refund_at===undefined?[]:[terms.refund_at,terms.refund_key])]))));
 }
+/** True once the payer may take the money back without a second signature. */
+export const refundOpen = (terms:EscrowTerms,pubkey:string,now=Date.now()/1000) => terms.refund_at!==undefined && terms.refund_key===pubkey && now>terms.refund_at;
 export const tokenBinding = (token:string) => bytesToHex(sha256(utf8ToBytes(token)));
 export async function requireEscrowMint(wallet:Wallet) {
   const info = await wallet.mint.getInfo();
   requireEscrow([7,9,10,11,12].every(n=>info.nuts?.[n]?.supported===true), 'This mint does not support verified escrow payments.');
 }
-function validateLock(secret:string, [buyer,seller,provider]:string[]) {
+function validateLock(secret:string, [buyer,seller,provider]:string[], terms:EscrowTerms) {
+  const canonical=[['pubkeys',seller,provider],['n_sigs','2'],['sigflag','SIG_ALL'],...(terms.refund_at===undefined?[]:[['locktime',String(terms.refund_at)],['refund',terms.refund_key]])].map(t=>JSON.stringify(t));
   const parsed = JSON.parse(secret);
   const lock = parsed?.[1];
   requireEscrow(Array.isArray(parsed) && parsed.length===2 && parsed[0]==='P2PK' && typeof lock.nonce==='string' &&
-    lock.data===buyer && Array.isArray(lock.tags) && lock.tags.length===3, 'The payment has different spending conditions.');
-  const canonical=[['pubkeys',seller,provider],['n_sigs','2'],['sigflag','SIG_ALL']].map(t=>JSON.stringify(t));
+    lock.data===buyer && Array.isArray(lock.tags) && lock.tags.length===canonical.length, 'The payment has different spending conditions.');
   requireEscrow(canonical.every(t=>lock.tags.some(tag=>JSON.stringify(tag)===t)), 'The payment has different spending conditions.');
   return JSON.stringify(lock.tags);
 }
@@ -80,7 +87,7 @@ export async function checkFunding(wallet:Wallet, terms:EscrowTerms, tradeId:str
   requireEscrow(decoded.mint===terms.mint && decoded.unit==='sat' && proofs.length>0 && proofs.length<=128 &&
     new Set(proofs.map(p=>p.secret)).size===proofs.length && new Set(proofs.map(p=>p.id)).size<=8, 'This payment does not match the agreed mint or unit.');
   const keys=policy(terms, tradeId);
-  requireEscrow(new Set(proofs.map(p=>validateLock(p.secret, keys))).size===1, 'All escrow proofs must carry the same lock.');
+  requireEscrow(new Set(proofs.map(p=>validateLock(p.secret, keys, terms))).size===1, 'All escrow proofs must carry the same lock.');
   await wallet.ensureOperableKeysets(proofs.map(p=>p.id));
   requireEscrow(proofs.every(p=>wallet.getKeyset(p.id).unit==='sat' && wallet.getKeyset(p.id).verify()), 'The mint returned an invalid sat keyset.');
   requireEscrow((await wallet.verifyMintSignatures(proofs,{require:true})).valid.length===proofs.length, 'The mint signature on the escrow payment is invalid.');

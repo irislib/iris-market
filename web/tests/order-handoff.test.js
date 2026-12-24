@@ -172,7 +172,7 @@ test('self pickup accepts a private acknowledgment without camera, confirms once
   await assert.rejects(a.book.verifyPickupReceipt(id,qr));await a.book.verifyPickupReceipt(id,full);
   assert.equal(view(a,id).pickupReceipt.state,'confirmed');await sendPickup(b,a,'pickup-receipt');assert.equal(await a.book.showPickupReceipt(id),full);
   const again=await open(a,a.vault);assert.equal(await again.book.showPickupReceipt(id),full);
-  assert.equal(view(again,id).status,'accepted');assert.equal(view(again,id).payment,undefined);
+  assert.equal(view(b,id).status,'delivered','handing it over finishes a direct pickup');assert.equal(view(again,id).status,'accepted');assert.equal(view(again,id).payment,undefined);
 });
 
 test('independent courier and buyer obtain a private receipt for both booking arrangements, including reordered delivery',async()=>{
@@ -200,7 +200,7 @@ test('independent courier and buyer obtain a private receipt for both booking ar
     const other=organizer===a?b:a;await deliver(organizer,other,'pickup');
     assert.equal(view(b,id).pickupReceipt,undefined);assert.equal(view(a,id).previousPickupReceipts[0].reference,oldRef);
     assert.equal(await a.book.showPickupReceipt(id,oldRef),proof);assert.throws(()=>a.book.showPickupReceipt(id));await a.book.verifyPickupReceipt(id,proof);
-    await assert.rejects(b.book.checkHandoff(id,'pickup',intent));assert.equal(view(a,id).status,'accepted');
+    await assert.rejects(b.book.checkHandoff(id,'pickup',intent));assert.equal(view(b,id).status,'in-transit');assert.equal(view(c,separate.id).status,'in-transit');
     const freshOrder=await a.book.request(product(b),{fulfillment:mode});await deliver(a,b,'request');
     await b.book.update(freshOrder.id,{status:'accepted'});await deliver(b,a,'status');
     await organizer.book.update(freshOrder.id,{pickupAuthorization:{courierPubkey:c.owner,reference:oldRef}});

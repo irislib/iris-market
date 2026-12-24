@@ -77,11 +77,13 @@ impl Terms {
             );
             let request = cashu::Nut10SecretRequest::from(parsed);
             ensure!(
-                request.tags.as_ref().is_some_and(|tags| tags.len() == 3
+                request.tags.as_ref().is_some_and(|tags| tags.len()
+                    == if self.refund_at.is_some() { 5 } else { 3 }
                     && tags.iter().all(|t| matches!(
                         t.first().map(String::as_str),
                         Some("n_sigs" | "pubkeys" | "sigflag")
-                    ))),
+                    ) || self.refund_at.is_some()
+                        && matches!(t.first().map(String::as_str), Some("locktime" | "refund")))),
                 "Unexpected escrow lock tags"
             );
             if let Some(expected) = &first {
@@ -231,6 +233,8 @@ mod tests {
             buyer_key: key(0),
             seller_key: key(1),
             provider: Provider::authorize(&nostr::Keys::generate(), trade_id, key(2)),
+            refund_at: None,
+            refund_key: None,
         };
         let req = t.payment_request(EventId::all_zeros(), trade_id).unwrap();
         writeln!(input, "{req}").unwrap();

@@ -17,6 +17,16 @@
   }
   const uid = () => [...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('');
   const parties = d => [d.buyer,d.seller,d.provider];
+  // After this long without an outcome the payer can take the money back alone.
+  const DAY=86400, REFUND_DAYS=30, MIN_REFUND_DAYS=14, MAX_REFUND_DAYS=90;
+  const now=()=>Math.floor(Date.now()/1000);
+  const refundTime=()=>now()+REFUND_DAYS*DAY;
+  // A short deadline would let the payer take the money back after receiving the goods.
+  function fairDeadline(d){
+    if(d.refund_at===undefined)return;
+    insist(d.refund_at-now()>=MIN_REFUND_DAYS*DAY,'The payer could take the money back too soon. Start a new order.');
+    insist(d.refund_at-now()<=MAX_REFUND_DAYS*DAY,'The money would stay locked for too long. Start a new order.');
+  }
   const recipient = (d, direction) => direction === 'release' ? d.beneficiary : d.funder;
   function validateDeal(d) {
     insist(d && ['buyer','seller','provider','funder','beneficiary','maker','taker','revision'].every(k=>typeof d[k]==='string' && hex.test(d[k])), 'This invitation contains an invalid profile or listing revision.');
@@ -30,6 +40,7 @@
     }
     const url=new URL(d.mint);
     insist((url.protocol==='https:' || (url.protocol==='http:' && url.hostname==='127.0.0.1' && !!url.port)) && !url.username && !url.password && !url.hash && !url.search && url.href.replace(/\/$/,'')===d.mint,'Choose a mint supported by this wallet.');
+    if(d.refund_at!==undefined)insist(Number.isSafeInteger(d.refund_at) && d.refund_at>0,'This invitation has an invalid refund date.');
     if(d.fiat)insist(typeof d.fiat==='object' && typeof d.fiat.price==='string' && /^\d{1,12}(?:\.\d{1,2})?$/.test(d.fiat.price) && /^[A-Z]{3}$/.test(d.fiat.currency) && ['bank_transfer','cash'].includes(d.fiat.method),'The fiat quote is invalid.');
     return d;
   }
@@ -42,7 +53,7 @@
           (url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port));
     } catch { return false; }
   }
-  function dealFromListing(l, taker, provider, mint, sats) {
+  function dealFromListing(l, taker, provider, mint, sats, {refund_at}={}) {
     insist(l && l.escrow && ['goods','bitcoin_fiat'].includes(l.escrow.trade), 'This listing does not offer escrow.');
     insist(l.status==='active' && (!l.expires_at || l.expires_at>Math.floor(Date.now()/1000)), 'This listing has closed or expired.');
     insist(!isTestCurrency(l.currency) || isTestMint(mint), 'Choose a test mint for this test-money listing.');
@@ -50,12 +61,12 @@
     if(bitcoin) insist(sats===l.escrow.sats,'Use the bitcoin amount on the listing.');
     const buyer=l.side==='request'?l.author:taker, seller=l.side==='request'?taker:l.author;
     return validateDeal({listing_id:l.id,revision:l.event_id,maker:l.author,taker,buyer,seller,provider,
-      funder:bitcoin?seller:buyer,beneficiary:bitcoin?buyer:seller,title:l.title,sats,mint,
+      funder:bitcoin?seller:buyer,beneficiary:bitcoin?buyer:seller,title:l.title,sats,mint,...(refund_at===undefined?{}:{refund_at}),
       ...(bitcoin?{fiat:{price:l.price,currency:l.currency,method:l.escrow.method}}:{})});
   }
   async function exactListing(api,deal,latest=true) {
     const listing=await api('listing',{id:deal.listing_id,latest});
-    const expected=dealFromListing(listing,deal.taker,deal.provider,deal.mint,deal.sats);
+    const expected=dealFromListing(listing,deal.taker,deal.provider,deal.mint,deal.sats,deal);
     if(deal.order_id)Object.assign(expected,{order_id:deal.order_id,quantity:deal.quantity});
     if(!deal.fiat)delete expected.fiat; // Existing proposals already bind the full signed revision.
     insist(equal(deal,expected), 'The listing changed. Start a new trade from the current listing.');
@@ -79,6 +90,8 @@
       .sort((a,b)=>rank(b)-rank(a)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
   }
   const actor=(r,owner)=>r.mine?owner:r.peer;
+  const termsFrom=(d,joins)=>({mint:d.mint,sats:d.sats,buyer_key:joins[d.buyer].key,seller_key:joins[d.seller].key,provider:joins[d.provider].provider,
+    ...(d.refund_at===undefined?{}:{refund_at:d.refund_at,refund_key:joins[d.funder].key})});
   const validJoin=(s,who,d)=>spendingKey.test(s.key) && !parties(d).includes(s.key.slice(2)) && (who!==d.provider || (s.provider?.profile===d.provider && s.provider?.key===s.key && /^[0-9a-f]{128}$/.test(s.provider?.signature)));
   async function project(records,id,owner) {
     const rows=records.filter(r=>r.step?.v===1 && r.step.trade_id===id);
@@ -114,7 +127,7 @@
       if(parties(d).every(p=>joinLists[p].length>0)){
         for(const b of joinLists[d.buyer])for(const s of joinLists[d.seller])for(const pr of joinLists[d.provider]){
           if(new Set([b.key.slice(2),s.key.slice(2),pr.key.slice(2)]).size!==3)continue;
-          const candidateTerms={mint:d.mint,sats:d.sats,buyer_key:b.key,seller_key:s.key,provider:pr.provider};
+          const candidateTerms=termsFrom(d,{[d.buyer]:b,[d.seller]:s,[d.provider]:pr});
           const candidateHash=await hash(candidateTerms);
           const matching=relevant.filter(r=>r.step.terms_hash===candidateHash);
           const approvedBy=new Set(matching.filter(r=>r.step.action==='approve').map(r=>actor(r,owner)));
@@ -129,13 +142,15 @@
     }
     const ready=parties(d).every(k=>joins[k]);
     if(ready)insist(new Set(parties(d).map(p=>joins[p].key.slice(2))).size===3,'Each participant needs an independent spending key.');
-    const terms=ready ? {mint:d.mint,sats:d.sats,buyer_key:joins[d.buyer].key,seller_key:joins[d.seller].key,provider:joins[d.provider].provider} : null;
+    const terms=ready ? termsFrom(d,joins) : null;
     const termsHash=ready ? await hash(terms) : '';
     const final=relevant.filter(r=>ready && r.step.terms_hash===termsHash);
     const approved=new Set(final.filter(r=>r.step.action==='approve').map(r=>actor(r,owner)));
     // An approval supersedes an earlier decline on a second device. A late decline
     // must never strand a payment made after all three people approved.
-    const declined=parties(d).find(p=>!approved.has(p) && relevant.some(r=>actor(r,owner)===p && r.step.action==='decline'));
+    const latest=(p,action)=>Math.max(-1,...relevant.filter(r=>actor(r,owner)===p && r.step.action===action).map(r=>r.created_at??0));
+    const paid=approved.size===3 && final.some(r=>r.step.action==='funded' && actor(r,owner)===d.funder && typeof r.step.token==='string');
+    const declined=parties(d).find(p=>!approved.has(p) ? latest(p,'decline')>=0 : !paid && latest(p,'decline')>=Math.max(0,latest(p,'approve')));
     const discussion=new Map();
     for(const r of relevant){
       const s=r.step, who=actor(r,owner);
@@ -171,10 +186,13 @@
         const distinct = new Map(second.map(r=>[actor(r,owner),r.step.swap]));
         cosigns[direction]=[...distinct.values()];
         cosigners[direction]=[...distinct.keys()];
-        settled[direction]=second.length>0 && final.some(r=>r.step.action==='settled' && r.step.direction===direction && actor(r,owner)===payee);
+        // Once the refund date has passed the payer needs no second signature.
+        const alone=r=>direction==='refund' && d.refund_at!==undefined && r.created_at>d.refund_at;
+        settled[direction]=final.some(r=>r.step.action==='settled' && r.step.direction===direction && actor(r,owner)===payee && (second.length>0 || alone(r)));
       }
     }
-    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,
+    const returnAsked=!!token && final.some(r=>r.step.action==='return' && actor(r,owner)===d.funder);
+    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,returnAsked,
       rated:final.some(r=>r.step.action==='rated' && actor(r,owner)===owner)};
   }
   async function send(api, owner, id, deal, payload) {
@@ -185,11 +203,93 @@
   const wallet=(api,id,op,more={})=>api('wallet',{trade_id:id,op,...more});
   async function join(api,owner,t){
     await exactListing(api,t.d,owner!==t.d.taker);
+    fairDeadline(t.d);
     const order=await exactOrder(api,owner,t.id,t.d);
     const {key}=await wallet(api,t.id,'key');
     const provider=owner===t.d.provider ? await api('certificate',{key,trade_id:t.id}) : undefined;
     if(owner===t.d.seller && order?.status==='requested')await api('acceptOrder',{id:order.id,trade_id:t.id,provider:t.d.provider});
     await send(api,owner,t.id,t.d,{action:'join',deal_hash:t.dealHash,key,...(provider?{provider}:{})});
+  }
+  const refundDue=(t,owner,at=now())=>t.d.funder===owner && t.d.refund_at!==undefined && at>t.d.refund_at;
+  const say=(api,owner,t,action,more={})=>send(api,owner,t.id,t.d,{action,deal_hash:t.dealHash,terms_hash:t.termsHash,...more});
+  async function sameKey(api,owner,t){
+    const {key}=await wallet(api,t.id,'key');
+    insist(t.joins[owner]?.key===key,'Open the Iris wallet you used to join this trade.');
+  }
+  async function verify(api,t){
+    let failure;
+    for(const token of t.tokens){try{await wallet(api,t.id,'check',{terms:t.terms,token});return token;}catch(e){failure=e;}}
+    throw failure||Error('The escrow payment could not be verified.');
+  }
+  /** Asks for the money in one direction. Nothing moves until someone else signs it. */
+  async function claim(api,owner,t,direction,token){
+    const {swap}=await wallet(api,t.id,'prepare',{terms:t.terms,token,direction,recipient_key:t.joins[owner].key});
+    await say(api,owner,t,'payout',{direction,swap});
+    return swap;
+  }
+  async function collect(api,owner,t,direction,token){
+    let failure;
+    const signed=t.cosigns[direction]?.length ? t.cosigns[direction] : direction==='refund' && refundDue(t,owner) ? [t.payouts.refund] : [];
+    for(const swap of signed.filter(Boolean)){
+      try{await wallet(api,t.id,'complete',{terms:t.terms,token,direction,recipient_key:t.joins[owner].key,swap});await say(api,owner,t,'settled',{direction});return;}
+      catch(e){failure=e;}
+    }
+    throw failure||Error('A second signature is still missing.');
+  }
+  /**
+   * Takes the steps that need no decision: confirming agreed terms, checking the locked
+   * payment, asking for your own money and collecting it once someone else has signed.
+   * Never pays, releases or gives back money. Returns the action taken, if any.
+   */
+  async function advance(api,owner,t,seen={}){
+    const {d}=t;
+    if(t.settled.refund && d.order_id && owner===d.buyer){await api('returned',{id:d.order_id}).catch(()=>{});return;}
+    if(t.declined || !t.joins[owner] || t.settled.release || t.settled.refund)return;
+    if(owner!==d.provider && d.order_id && !t.token){
+      const order=await api('order',{id:d.order_id});
+      // Cancelling the order also tells the provider that no payment is coming.
+      if(order?.status==='cancelled'){await say(api,owner,t,'decline');return 'decline';}
+    }
+    if(!t.terms)return;
+    if(!t.approved.has(owner)){
+      if(owner!==d.provider && d.order_id){
+        const order=await api('order',{id:d.order_id});
+        if(!order || !['accepted','in-transit','delivered'].includes(order.status))return;
+      }
+      fairDeadline(d);
+      await exactOrder(api,owner,t.id,d,true);await sameKey(api,owner,t);
+      await say(api,owner,t,'approve');return 'approve';
+    }
+    if(t.approved.size<3)return;
+    if(!t.token){
+      if(owner!==d.funder || seen.recovered)return;
+      const saved=await wallet(api,t.id,'recover_funding',{terms:t.terms});
+      seen.recovered=true;
+      if(!saved.token)return;
+      await say(api,owner,t,'funded',{token:saved.token});return 'funded';
+    }
+    if(owner===d.provider)return;
+    const direction=owner===d.beneficiary?'release':'refund';
+    if(t.payoutConflicts[direction])return;
+    if(t.cosigns[direction]?.length){
+      await collect(api,owner,t,direction,seen.token||t.token);return 'settled';
+    }
+    if(!seen.token || !t.tokens.includes(seen.token))seen.token=await verify(api,t);
+    const gave=t.cosigners[direction==='release'?'refund':'release']?.includes(owner);
+    if(!t.payouts[direction] && !gave){await claim(api,owner,t,direction,seen.token);return 'payout';}
+  }
+  /** Creates the order and invites the seller and the provider. Retrying with the same id repeats nothing. */
+  async function propose(api,owner,{id,listing,provider,mint,sats,order,onOrder}){
+    const d=dealFromListing(listing,owner,provider,mint,sats,{refund_at:refundTime()});
+    if(order){
+      const order_id=await api('createOrder',{listing_id:listing.id,trade_id:id,provider,quantity:order.quantity,note:order.note});
+      onOrder?.(order_id);Object.assign(d,{order_id,quantity:order.quantity});validateDeal(d);
+      await exactOrder(api,owner,id,d);
+    }
+    await send(api,owner,id,d,{action:'invite',deal:d});
+    const t={id,d,dealHash:await hash(d)};
+    await join(api,owner,t);
+    return t;
   }
   function list(records, owner) {
     const items=new Map(),joined=new Set(records.filter(r=>r.mine && r.step?.action==='join').map(r=>r.step.trade_id));
@@ -200,5 +300,5 @@
     }
     return [...items.values()].reverse();
   }
-  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,list};
+  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,list,advance,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
 })();

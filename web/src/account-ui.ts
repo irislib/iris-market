@@ -36,7 +36,10 @@ export function setupAccount(options:AccountOptions) {
   document.getElementById('account-button')!.onclick=()=>showAccount();document.getElementById('inbox-tab')!.onclick=showInbox;
   const messaging=c.messaging;
   initSharedLoginFlag();
-  c.restored=isPreview()?Promise.resolve(c.renderAccount()):messaging.restore().then(value=>{c.state=value as AccountState;c.renderAccount();if(c.pendingInvite)c.showAccount();}).catch(error=>{c.fail(error);if(c.pendingInvite)c.showAccount();});
+  c.restored=isPreview()?Promise.resolve(c.renderAccount()):(c.turn?.start({
+    onYield:async()=>{await c.restored;await messaging.pause();},
+    onReturn:()=>messaging.paused()?messaging.resume():c.state.status==='signed-out'?messaging.restore():undefined,
+  })??Promise.resolve()).then(()=>messaging.restore()).then(value=>{c.state=value as AccountState;c.renderAccount();if(c.pendingInvite)c.showAccount();}).catch(error=>{c.fail(error);if(c.pendingInvite)c.showAccount();});
   if(!isPreview())void c.restored.then(async()=>{
     if(c.state.status==='signed-out'){
       await c.loadGuest();c.renderAccount();
@@ -101,7 +104,7 @@ export function setupAccount(options:AccountOptions) {
       // Bridge blocked, offline, or slow: keep guest browsing or restored session usable.
     }
   }).catch(()=>{});
-  window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();messaging.destroy();});
+  window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();void messaging.destroy().finally(()=>c.turn?.close());});
   const api={ messaging, restored:c.restored, refreshGuestHistory:async()=>{await c.loadGuest();if(c.state.status==='signed-out')c.renderInbox();}, state:()=>c.state, showAccount, showInbox, openChat:(pubkey:string,settings?:Parameters<AccountController['openChat']>[1])=>c.openChat(pubkey,settings), composeMessage:(text:string)=>c.composeMessage(text), hideInbox:()=>c.inbox.hide(), closeAccount:()=>c.account.hide(), hideAccount:()=>c.account.hide(), onReady:(listener:()=>void)=>c.readyListeners.add(listener), onState:(listener:(state:AccountState)=>void)=>{c.stateListeners.add(listener);return()=>c.stateListeners.delete(listener)} };
   setupMarketplaceFlags(api);
   setupPrivateMatches(api,options.getMatchListings??(()=>[]),c.inbox);

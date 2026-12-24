@@ -49,6 +49,9 @@ struct Journal {
     terms: Option<Terms>,
     funding: Option<Funding>,
     choice: Option<Choice>,
+    /// This wallet's own payout request, kept after it agreed to give the money back.
+    #[serde(default)]
+    withdrawn: Option<Choice>,
     received: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
@@ -74,7 +77,7 @@ impl Funding {
             .context("Fee overflow")
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Choice {
     token_hash: [u8; 32],
     direction: String,
@@ -271,8 +274,16 @@ impl Wallet {
                 "Choose release or refund"
             )
         }
+        // Signing the other way never costs you money someone else agreed to give you.
+        let own = |row: &Journal| {
+            [&row.choice, &row.withdrawn]
+                .into_iter()
+                .flatten()
+                .find(|c| c.output_secrets.is_some() && c.direction == direction)
+                .cloned()
+        };
         if a.op == "complete" && row.received.is_some() {
-            let choice = row.choice.as_ref().context("Missing original settlement")?;
+            let choice = own(&row).context("Missing original settlement")?;
             ensure!(
                 direction == choice.direction
                     && choice.token_hash == <[u8; 32]>::from(Sha256::digest(token.as_bytes()))
@@ -286,10 +297,7 @@ impl Wallet {
         }
         // A mint may already have executed this exact settlement before a crash.
         if a.op == "complete" {
-            let choice = row
-                .choice
-                .as_ref()
-                .context("Prepare the recipient payout first")?;
+            let choice = own(&row).context("Prepare the recipient payout first")?;
             ensure!(
                 choice.output_secrets.is_some()
                     && choice.direction == direction
@@ -301,13 +309,14 @@ impl Wallet {
             ensure!(same_tx(&choice.swap, signed), "The signed payout changed");
             ensure!(
                 has_signature(signed, key)
-                    && [terms.buyer_key, terms.seller_key, terms.provider.key]
+                    && ([terms.buyer_key, terms.seller_key, terms.provider.key]
                         .into_iter()
-                        .any(|k| k != key && has_signature(signed, k)),
+                        .any(|k| k != key && has_signature(signed, k))
+                        || direction == "refund" && terms.refund_open(key, crate::listing::now())),
                 "A second participant must sign this payout"
             );
             let credited = self
-                .complete_escrow(terms, &client, &wallet, choice, signed)
+                .complete_escrow(terms, &client, &wallet, &choice, signed)
                 .await?;
             row.received = Some(credited);
             self.escrow_save(id, &row).await?;
@@ -336,6 +345,15 @@ impl Wallet {
             a.recipient_key.is_none_or(|stated| stated == recipient),
             "Chosen recipient does not match the receiving wallet"
         );
+        // Asking for your own payout never stops you from giving the money back.
+        if a.op == "cosign"
+            && row
+                .choice
+                .as_ref()
+                .is_some_and(|own| own.output_secrets.is_some() && own.direction != direction)
+        {
+            row.withdrawn = row.choice.take();
+        }
         if let Some(chosen) = &row.choice {
             ensure!(
                 chosen.direction == direction

@@ -4,6 +4,9 @@ const MAX_TEXT = 16_000, MAX_TOKENS = 4;
 const TOKEN_PATTERN = /(?<![A-Za-z0-9_/:?=&-])(?:cashu:)?(cashu[AB][A-Za-z0-9_-]+={0,2})(?![A-Za-z0-9_=-])/g;
 export const containsCashu = text => typeof text === 'string' && /cashu[AB][A-Za-z0-9_-]/.test(text);
 
+/** The payment tokens written in a message, unchecked. */
+export const cashuTokens = (text:string) => typeof text === 'string' && text.length <= MAX_TEXT ? [...text.matchAll(TOKEN_PATTERN)].map(match => match[1]) : [];
+
 /** Local parsing only. Metadata does not prove a token is valid or unspent. */
 export async function cashuParts(text) {
   if (typeof text !== 'string' || text.length > MAX_TEXT || !containsCashu(text)) return [{type:'text',text:String(text ?? '')}];

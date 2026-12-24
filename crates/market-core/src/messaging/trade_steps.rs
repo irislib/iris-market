@@ -13,7 +13,7 @@ const MAX_PENDING_ROWS: usize = 128;
 const MAX_ROWS: usize = 2048;
 const ACTIONS: &[&str] = &[
     "invite", "join", "approve", "funded", "payout", "cosign", "settled", "dispute", "rated",
-    "decline", "comment",
+    "decline", "comment", "return",
 ];
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -80,6 +80,9 @@ impl Record {
                 .filter(|n| (1..=1_000_000_000_000).contains(n))
             {
                 public["sats"] = sats.into();
+            }
+            if let Some(at) = deal["refund_at"].as_u64().filter(|at| *at > 0) {
+                public["refund_at"] = at.into();
             }
             if let Some(q) = deal["quantity"].as_u64().filter(|n| (1..=999).contains(n)) {
                 public["quantity"] = q.into();

@@ -8,8 +8,10 @@ import { element as node } from '../dom.ts';
 import { setupCourierWorkspace, type CourierFeedOptions } from '../courier-ui.ts';
 import { nextTransportStop } from '../transport-job.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
-import type { OrderView } from '../orders.ts';
+import type { DeliveryPlace, OrderView } from '../orders.ts';
 import { orderArrival } from '../order-arrival.ts';
+import { orderNextStep } from '../order-next-step.ts';
+import { containsCashu } from '../cashu-content.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
 
@@ -17,6 +19,8 @@ export interface OrdersOptions {
   escrow?:ReturnType<typeof import('../escrow-trade-ui.ts').setupEscrowTrade>;
   onPay?:(order:OrderView)=>unknown;
   onReceiveToken?:(token:string,orderId:string)=>unknown;
+  /** Puts the buyer's payment into this person's wallet; fails when it does not match what they asked for. */
+  onCollect?:(token:string,order:OrderView)=>Promise<void>;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
   isPreview?:()=>boolean;
   onProfile?:(key:string)=>void;
@@ -35,7 +39,7 @@ export interface OrdersOptions {
   imageFor?:(item:any)=>string|undefined;
 }
 
-type View = 'history'|'detail'|'review'|'route'|'delivery'|'payment';
+type View = 'history'|'detail'|'review'|'route'|'delivery'|'payment'|'pickup-place';
 interface Sharing {orderId:string;stopId:string;owner:string;lastAt:number;sending:boolean;watch?:number;timeout?:ReturnType<typeof setTimeout>}
 const formViews = ['route', 'delivery', 'payment'];
 
@@ -128,10 +132,25 @@ export class OrdersState {
   role(order) { return order.buyer === this.owner() ? 'buyer' : order.seller === this.owner() ? 'seller' : 'courier'; }
   ownStop(order) { return nextTransportStop(order, this.owner()); }
   price(item) { return this.formatPrice(item); }
+  courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
+  /** Payments the buyer has sent in messages for an order that still waits for one. */
+  payments(order:OrderView) {
+    const role = this.role(order);
+    if (order.escrowTradeId || order.payment?.status !== 'requested' || role === 'courier') return [];
+    const peer = role === 'buyer' ? order.seller : order.buyer;
+    return (this.data.conversations?.find(thread => thread.pubkey === peer)?.messages || []).filter(message => message.mine === (role === 'buyer') && message.context?.order_id === order.id && containsCashu(message.text));
+  }
+  /** What this person does or waits for next; undefined while a protected payment is being settled. */
+  nextStep(order:OrderView) {
+    if (order.escrowTradeId && this.escrow?.stopped?.(order)) return;
+    const role = this.role(order), receipt = order.pickupReceipt;
+    const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
+    return orderNextStep({...order, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, paymentSent: this.payments(order).length > 0, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order)}, role, nameFor(role === 'buyer' ? order.seller : order.buyer));
+  }
   announce(text:string) { this.announcement = text; }
 
   card(order):HTMLElement {
-    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
+    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:terminal(order) && !order.payment ? undefined : this.nextStep(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
   }
   openProfile(pubkey:string) { this.dialog.hide(); this.onProfile(pubkey); }
   clearEditors() { for (const editor of this.editors) editor.destroy(); this.editors = []; }
@@ -167,6 +186,12 @@ export class OrdersState {
     this.selected = order.id; this.view = 'detail'; this.error = ''; this.render(); if (this.dialog.open) this.onNavigate(order.id);
   }
   showTab(key:string) { this.autoTab = false; this.tab = key; this.error = ''; this.render(); if (this.dialog.open) this.onNavigate(undefined, this.tab); }
+  /** An empty tab nobody picked gives way to one that has something in it, news first. */
+  private leaveEmptyTab() {
+    if (!this.autoTab || this.data.status !== 'ready' || this.filteredOrders(this.tab).length || this.tab === 'purchases' && this.basket?.count()) return;
+    const tabs = ['purchases', 'sales', ...(this.escrow?.showJobs() ? ['escrow'] : [])];
+    this.tab = tabs.find(tab => this.tabUnread(tab)) ?? tabs.find(tab => tab !== 'escrow' && this.filteredOrders(tab).length) ?? this.tab;
+  }
   requestReady(intent) {
     if (this.isPreview()) { this.pending = undefined; this.error = 'Switch to the live market to place an order.'; this.view = 'history'; this.render(); if (!this.dialog.open) this.dialog.showModal(); return false; }
     if (this.data.status !== 'ready') { this.pending = intent; if (!this.restoring) this.account.showAccount(); return false; }
@@ -174,10 +199,11 @@ export class OrdersState {
   }
   open(id?:string, section?:string) {
     if (['purchases', 'sales', 'deliveries', 'archived', 'escrow'].includes(section)) this.tab = section;
-    this.autoTab = !section && !id;
+    this.autoTab = !id && (!section || section === 'purchases');
     this.data = this.account.state();
     // Opening Orders from its badge shows the unread order rather than an empty tab.
     if (!section && !id && !this.tabUnread(this.tab)) this.tab = ['purchases', 'sales', ...(this.escrow?.showJobs() ? ['escrow'] : [])].find(tab => this.tabUnread(tab)) ?? (['purchases', 'sales'].includes(this.tab) ? this.tab : 'purchases');
+    this.leaveEmptyTab();
     const guestBasket = !this.isPreview() && !id && this.tab === 'purchases' && this.data.status === 'signed-out' && this.basket?.count();
     if (!guestBasket && !(this.courierUI && this.tab === 'deliveries' && !id) && !this.requestReady({ type: 'history', id, section })) return;
     const order = id && this.orders().find(item => item.id === id);
@@ -190,6 +216,16 @@ export class OrdersState {
     if (!this.requestReady({ type: 'buy', listing: value, basketSelection, withEscrow })) return;
     this.basketSelection = basketSelection; this.withEscrow = withEscrow;
     this.stopLocation(); this.dropMap(); this.listing = value; this.view = 'review'; this.selected = undefined; this.error = ''; this.render(); if (!this.dialog.open) this.dialog.showModal();
+  }
+  private placeValue(place?:Partial<DeliveryPlace>) { return place?.address ? {value:{label:place.label ?? '', address:place.address, ...(place.coordinates ? {coordinates:place.coordinates} : {})}} : {}; }
+  /** The address this person used last, from their own orders on this device. */
+  usedPlace(kind:'delivery'|'pickup'):Partial<DeliveryPlace>|undefined {
+    const owner = this.owner(), orders = [...this.orders()].sort((a, b) => b.createdAt - a.createdAt);
+    if (kind === 'delivery') return orders.find(order => order.buyer === owner && order.deliverTo)?.deliverTo;
+    for (const order of orders) {
+      if (order.buyer === owner && order.deliveryRequest?.collection?.merchant === owner) return order.deliveryRequest.pickup;
+      if (order.seller === owner && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && order.shipment.stops[0]?.address) return order.shipment.stops[0];
+    }
   }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
   sections():[string,string][] {
@@ -261,15 +297,18 @@ export class OrdersState {
     this.syncUnread();
     if (this.view !== 'history' || this.tab !== 'deliveries') this.courierUI?.hide();
     if (!this.escrow?.showJobs() && this.tab === 'escrow') this.tab = 'purchases';
-    if (this.view === 'route') { const order = this.current(); if (!order || order.seller !== this.owner() || terminal(order)) this.view = 'detail'; }
+    if (this.view === 'route' || this.view === 'pickup-place') { const order = this.current(); if (!order || order.seller !== this.owner() || terminal(order)) this.view = 'detail'; }
     if (this.view === 'detail' && !this.current()) { this.showHistory(); return; }
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
     if (this.view === 'review' && this.listing?.category === 'transport') this.editors = [createDeliveryPlaceInput({label:'Pickup'}), createDeliveryPlaceInput({label:'Destination'})];
+    // Typed home addresses stay on this device until the order is sent, so nothing is looked up while typing.
+    else if (this.view === 'review' && this.listing) this.editors = [createDeliveryPlaceInput({label:'Delivery', title:'Delivery address', plain:true, optional:true, searchPlaces:async () => [], ...this.placeValue(this.usedPlace('delivery'))})];
+    if (this.view === 'pickup-place') this.editors = [createDeliveryPlaceInput({label:'Pickup', title:'Pickup address', plain:true, searchPlaces:async () => [], ...this.placeValue(this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'))})];
     if (this.view === 'delivery' && this.current() && this.courier) {
       const order = this.current(), stops = order.shipment.stops;
-      const place = (label:string, stop?:OrderView['shipment']['stops'][number]) => createDeliveryPlaceInput({label, ...(stop?.address ? {value:{label, address:stop.address, coordinates:stop.coordinates}} : {})});
-      this.editors = [...(order.seller === this.owner() ? [place('Pickup', stops[0])] : []), place('Destination', stops.length > 1 ? stops.at(-1) : undefined)];
+      const place = (label:string, value?:Partial<DeliveryPlace>) => createDeliveryPlaceInput({label, ...this.placeValue(value && {...value, label})});
+      this.editors = [...(order.seller === this.owner() ? [place('Pickup', stops[0] ?? this.usedPlace('pickup'))] : []), place('Destination', stops.length > 1 ? stops.at(-1) : order.deliverTo)];
     }
     this.renders++;
     flushSync();
@@ -284,10 +323,9 @@ export class OrdersState {
     const sharedStop = sharing && order?.shipment?.stops?.find(stop => stop.id === sharing.stopId && stop.status !== 'completed' && (order.seller === this.owner() || stop.courierPubkey === this.owner()));
     if (sharing && (!order || terminal(order) || !sharedStop || order.archived || document.visibilityState === 'hidden')) this.stopLocation();
     if (this.pending && this.data.status === 'ready') { const intent = this.pending; this.pending = undefined; this.account.closeAccount?.(); if (intent.type === 'buy') this.buy(intent.listing, intent.basketSelection, intent.withEscrow); else this.open(intent.id, intent.section); return; }
-    // Orders that arrive after opening move an empty, unpicked tab to the one with news.
-    if (this.autoTab && this.dialog.open && this.view === 'history' && !this.filteredOrders(this.tab).length) { const next = ['purchases', 'sales'].find(tab => this.tabUnread(tab)); if (next) this.tab = next; }
+    if (this.dialog.open && this.view === 'history') this.leaveEmptyTab();
     // Preserve typing while private updates arrive in the background.
-    if (this.dialog.open && !['review', 'route', 'delivery', 'payment'].includes(this.view)) this.render();
+    if (this.dialog.open && !['review', 'route', 'delivery', 'payment', 'pickup-place'].includes(this.view)) this.render();
   }
   refreshCourier() {
     if (this.dialog.open && this.view === 'delivery') { this.providers++; flushSync(); return; }

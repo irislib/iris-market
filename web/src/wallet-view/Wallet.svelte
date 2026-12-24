@@ -127,7 +127,7 @@
       <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Lightning invoice QR code" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
       <label>Lightning invoice<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>
       <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open in wallet</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy invoice</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
-      <p id="wallet-invoice-state" class="small muted" role="status">{view.invoice?.state ?? ''}</p>
+      <p id="wallet-invoice-state" class="small muted" role="status">{view.invoiceLabel}</p>
     </div>
     <div id="wallet-saved-invoices">{#each view.invoices as row}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
     <form id="wallet-receive-form" hidden={w.receiveFormHidden} oninput={() => w.receiveEdited()} onsubmit={submit(() => void w.reviewReceive())}>

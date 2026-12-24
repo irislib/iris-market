@@ -14,6 +14,7 @@ import {createChatDrafts} from '../chat-drafts.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
 import {createMessaging} from '../messaging/client.ts'
+import {createTabTurn, type TabTurn} from '../messaging/tabs.ts'
 import {personFor, warmProfiles, resetPeople} from '../people.ts'
 import qrcode from 'qrcode-generator'
 import {normalizePublicKey} from '../social.ts'
@@ -103,6 +104,8 @@ export class AccountController {
   readonly readyListeners = new Set<() => void>()
   readonly stateListeners = new Set<(state: AccountState) => void>()
   readonly options: Defaulted
+  /** Decides which open tab runs the account. */
+  readonly turn: TabTurn | undefined
   readonly messaging: ReturnType<typeof createMessaging>
   restored: Promise<unknown>
   // Surfaces and the few elements read or focused imperatively.
@@ -125,7 +128,8 @@ export class AccountController {
     this.pendingInvite = incoming?.invite ?? null
     if (incoming) history.replaceState(null, '', incoming.cleanURL)
     const {getRelays, getPublicRelays} = this.options
-    this.messaging = (options.createMessaging ?? createMessaging)({developerMint: configuredLocalTestMint(), getRelays, getPublicRelays, onChange: value => this.changed(value as AccountState)})
+    this.turn = options.createMessaging || this.options.isPreview() ? undefined : createTabTurn()
+    this.messaging = (options.createMessaging ?? createMessaging)({turn: this.turn, developerMint: configuredLocalTestMint(), getRelays, getPublicRelays, onChange: value => this.changed(value as AccountState)})
   }
 
   get preview() { return this.options.isPreview() }

@@ -41,8 +41,9 @@
               </span>
               <span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span>
             </div>
-            {#if s.escrow && item.listing.author !== s.owner() && offersGoodsEscrow(item.listing)}
-              <button type="button" class="text-button" aria-label={'Buy ' + item.listing.title + ' with escrow'} onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {group.items.length > 1 ? item.listing.title + ' ' : ''}with escrow</button>
+            <!-- A protected payment covers one item; checkout already offers it when the basket holds only that. -->
+            {#if group.items.length > 1 && s.escrow && item.listing.author !== s.owner() && offersGoodsEscrow(item.listing)}
+              <button type="button" class="text-button" onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {item.listing.title} with protected payment</button>
             {/if}
           {/each}
           {#if group.items.length > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice({items: group.items.map(item => ({...item.listing, quantity: item.quantity}))}, value => s.price(value))}</span></p>{/if}

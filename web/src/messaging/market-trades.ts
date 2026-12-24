@@ -9,7 +9,7 @@ export const TRADE_TAG = 'iris-market/escrow-trade';
 const legacyStore = 'market/private-trade-tools/v1';
 const maxStep = 64 * 1024, maxPendingStep = 4 * 1024;
 const maxRows = 2048, maxPendingRows = 128, maxJobs = 256;
-const actions = new Set(['invite', 'join', 'approve', 'funded', 'payout', 'cosign', 'settled', 'dispute', 'rated', 'decline', 'comment']);
+const actions = new Set(['invite', 'join', 'approve', 'funded', 'payout', 'cosign', 'settled', 'dispute', 'rated', 'decline', 'comment', 'return']);
 const dealStrings = ['order_id', 'listing_id', 'revision', 'title', 'maker', 'taker', 'buyer', 'seller', 'funder', 'beneficiary', 'provider', 'mint'];
 const now = () => Math.floor(Date.now() / 1000);
 const utf8 = new TextEncoder();
@@ -19,7 +19,7 @@ type Step = {v:1; trade_id:string; action:string; [name:string]:unknown};
 type Row = {id:string; peer:string; mine:boolean; created_at:number; step:Step; operation_id:string};
 type Job = {peer:string; rumor:Rumor; expires?:number};
 type Data = {v:1; rows:Row[]; jobs:Job[]};
-type Deal = {buyer:string; seller:string; provider:string; taker:string; funder:string; beneficiary:string};
+type Deal = {buyer:string; seller:string; provider:string; taker:string; funder:string; beneficiary:string; refund_at?:number};
 const protocol = (globalThis as unknown as {IrisEscrow:{
   hash(value:unknown):Promise<string>;canonical(value:unknown):string;validateDeal(value:unknown):Deal;
 }}).IrisEscrow;
@@ -50,6 +50,7 @@ function invitation(step:Step, actor:string, owner:string):Deal | undefined {
 // Only an authenticated recipient receipt corroborated by another signer gets an inbox hint.
 function receiptHints(rows:Row[], owner:string) {
   const declined=new Set<string>(),consented=new Set<string>();
+  const refunds:[string,string,string,number][]=[];
   const approved=new Map<string,string>(), observed=new Set<string>(),outcomes=new Set<string>();
   for(const r of rows){
     const s=r.step;
@@ -59,6 +60,7 @@ function receiptHints(rows:Row[], owner:string) {
     if(!isId(s.terms_hash))continue;
     if(s.action==='approve')consented.add(decision);
     const key=s.trade_id+s.deal_hash, actor=r.mine?owner:r.peer;
+    if(s.action==='settled' && s.direction==='refund')refunds.push([key,s.terms_hash,actor,r.created_at]);
     if(r.mine&&s.action==='approve')approved.set(key,s.terms_hash);
     if(s.action==='settled' || s.action==='dispute')outcomes.add(s.trade_id);
     const direction=s.direction==='refund'||s.direction==='release'?s.direction:'';
@@ -73,10 +75,12 @@ function receiptHints(rows:Row[], owner:string) {
     const has=(action:string,actor:string,direction='')=>observed.has([key,terms,action,actor,direction].join('/'));
     if(!has('funded',d.funder))return;
     const disputed=has('dispute',d.buyer)||has('dispute',d.seller);
+    const late=new Set(refunds.filter(([k,h,who,at])=>k===key && h===terms && who===d.funder && d.refund_at!==undefined && at>d.refund_at).map(([k,h])=>k+h));
     for(const direction of ['release','refund']){
       const payee=direction==='release'?d.beneficiary:d.funder, other=direction==='release'?d.funder:d.beneficiary;
       const second=has('cosign',other,direction)||(has('cosign',d.provider,direction)&&disputed);
-      if(second && has('payout',payee,direction) && has('settled',payee,direction))return direction;
+      const alone=direction==='refund' && late.has(key+terms);
+      if((second || alone) && has('payout',payee,direction) && has('settled',payee,direction))return direction;
     }
     if(disputed)return 'disputed';
   };
@@ -91,6 +95,7 @@ function summary(row:Row,receipt:(row:Row)=>string|undefined):Row {
       if (typeof text === 'string' && utf8.encode(text).length <= 2048) deal[field] = text;
     }
     if (typeof value.sats === 'number' && Number.isSafeInteger(value.sats) && value.sats > 0 && value.sats <= 1e12) deal.sats = value.sats;
+    if(typeof value.refund_at==='number' && Number.isSafeInteger(value.refund_at) && value.refund_at>0)deal.refund_at=value.refund_at;
     if(typeof value.quantity==='number' && Number.isInteger(value.quantity) && value.quantity>=1 && value.quantity<=999)deal.quantity=value.quantity;
     step.deal = deal;
     const outcome=receipt(row);if(outcome)step.outcome=outcome;

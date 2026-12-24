@@ -47,7 +47,8 @@ test('service draft keeps area explicit and public, with shared listing tags and
   }
   assert.equal(courierServiceDraft('parcel','',serviceAreas).location,'');
   for(const area of ['x'.repeat(161),'a\nb'])assert.throws(()=>courierServiceDraft('parcel',area,serviceAreas),/area name/);
-  assert.throws(()=>courierServiceDraft('parcel','Helsinki'),/pickup area/);
+  assert.equal(courierServiceDraft('parcel','Helsinki').location,'Helsinki');assert(!('serviceAreas' in courierServiceDraft('parcel','Helsinki')));
+  assert.throws(()=>courierServiceDraft('parcel',''),/city or area/);
   assert.throws(()=>courierServiceDraft('parcel','Helsinki',{pickup}),/destination area/);
   assert.throws(()=>courierServiceDraft('unknown','Helsinki'));
 });
@@ -85,9 +86,9 @@ test('public feed refresh leaves area input mounted and typing does not apply a 
 test('announcing opens a draft only on explicit submit; existing service edit uses original listing',()=>{
   const f=fixture(),mine=listing('my-service',['courier','passenger'],{author:courier,side:'offer'});f.setRows([mine]);
   find(f.root,'Rides').click();find(f.root,'My service').click();assert.equal(f.announced.length,0);
+  submit(f.root);assert.equal(f.announced.length,0);assert(find(f.root,'Enter a city or area, or choose one on the map.'));
   const area=areaInput(f.root);area.value='Helsinki';f.ui.refresh();assert.equal(f.announced.length,0);
-  submit(f.root);
-  assert.equal(f.announced.length,0);assert(find(f.root,'Choose a pickup area.'));f.picker.setValue(serviceAreas);
+  f.picker.setValue(serviceAreas);
   submit(f.root);
   assert.equal(f.announced.length,1);assert.equal(f.announced[0].location,'Helsinki');assert.deepEqual(f.announced[0].tags,['courier','passenger']);
   find(f.root,'Edit listing').click();assert.ok(f.edited[0]===mine);find(f.root,'My reviews').click();assert.deepEqual(f.reviewed,[courier]);f.ui.destroy();

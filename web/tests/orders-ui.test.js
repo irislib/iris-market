@@ -22,14 +22,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup)=>{deliveries.push({id,service,destination,pickup});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({account,page,escrow,basket,onPay:order=>payments.push(order),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({account,page,escrow,basket,onCollect,onPay:order=>payments.push(order),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -109,7 +109,7 @@ test('completed-job review actions pass only the chosen public profile, never pr
 test('ordinary buyer order books a separate courier after reviewing private destination, preserving input across feed refresh',async()=>{
   const service={id:'courier-item',author:courier,title:'Parcel delivery',side:'offer',category:'transport',tags:['parcel'],price:'8',currency:'TESTSAT'};
   const f=fixture({buyerView:true,offers:[service]});try{
-    f.ui.open('job');assert(find(f.page,'Arrange delivery'));find(f.page,'Arrange delivery').click();
+    f.ui.open('job');assert(find(f.page,'Book a courier'));find(f.page,'Book a courier').click();
     const address=all(f.page).find(el=>el.getAttribute('aria-label')==='Destination address or meeting point');address.value='A private meeting point';
     f.ui.refreshCourier();assert.equal(address.value,'A private meeting point');assert(address.isConnected);
     const choose=all(f.page).find(el=>el.tagName==='BUTTON'&&el.className.includes('order-service-option'));choose.click();
@@ -121,33 +121,110 @@ test('ordinary buyer order books a separate courier after reviewing private dest
 test('payment uses the normal order action and keeps test funds visibly distinct',()=>{
   const f=fixture({buyerView:true,payment:{amount:'16',mint:'https://testnut.cashu.space',unit:'sat',status:'requested'}});try{
     f.ui.open('job');assert(find(f.page,'16 test sats'));assert(find(f.page,'testnut.cashu.space · Test money · no bitcoin value'));find(f.page,'Pay').click();assert.deepEqual(f.payments,[f.job]);
-    f.job.payment.status='received';f.setState({});assert(find(f.page,'Payment received'));assert.equal(find(f.page,'Pay'),undefined);
+    f.job.payment.status='received';f.setState({});assert(find(f.page,'Paid'));assert.equal(find(f.page,'Pay'),undefined);
+    f.setState({ownerPubkey:seller});f.ui.open('job');assert(find(f.page,'Payment received'));
   }finally{f.cleanup();}
 });
 
 
-test('escrow checkout preserves the draft, requests no direct order, and responds to a flag change',async()=>{
-  let enabled=true,requests=[];
-  const escrow={canCheckout:()=>enabled,showJobs:()=>enabled,checkout:async(l,draft)=>{requests.push(draft);}};
+const camera=()=>({id:seller+':camera',author:seller,title:'Camera',price:'20',currency:'SATS',status:'active',side:'offer',escrow:{trade:'goods'}});
+const choose=(form,label)=>{const radio=[...form.querySelectorAll('input[type=radio]')].find(el=>el.closest('label').textContent.includes(label));radio.click();return radio;};
+const enter=(field,value)=>{field.value=value;field.dispatchEvent(new window.Event('input',{bubbles:true}));flushSync();};
+
+test('checkout sends a protected order in one step with the suggested provider and shows what it does and does not do',async()=>{
+  const requests=[],direct=[];
+  const escrow={showJobs:()=>false,canCheckout:()=>true,newId:()=>'t'.repeat(64),total:(l,n)=>20*n,suggestedProvider:()=>({profile:courier,name:'Iris Escrow',notice:'Run by AI. No guarantee.'}),
+    request:async(l,draft,saved,id)=>{requests.push({draft,id});if(requests.length===1)throw Error('Try again.');},checkout:()=>assert.fail('not needed')};
+  const f=fixture({buyerView:true,escrow,requestOrder:async(l,draft)=>{direct.push(draft);return f.job;}});try{
+    f.ui.buy(camera());const form=f.page.querySelector('form.order-review');
+    assert(form.querySelector('input[type=radio]').checked);assert(find(form,'Run by AI. No guarantee.'));
+    enter(form.querySelector('input[type=number]'),'3');form.querySelector('textarea').value='Pickup on Saturday';
+    assert(find(form,'Send order request'));submit(form);await settle();submit(f.page.querySelector('form.order-review'));await settle();
+    // Trying again repeats the same order.
+    assert.deepEqual(requests.map(r=>r.id),['t'.repeat(64),'t'.repeat(64)]);
+    assert.deepEqual(requests[1].draft,{quantity:3,note:'Pickup on Saturday',fulfillment:'merchant-delivery'});assert.equal(direct.length,0);
+    choose(form,'Pay the seller directly');assert(!find(form,'Run by AI. No guarantee.'));submit(form);await settle();
+    assert.equal(requests.length,2);assert.equal(direct.length,1);
+  }finally{f.cleanup();}
+});
+
+test('checkout without a suggested provider keeps the draft and lets the buyer choose one',async()=>{
+  let enabled=false;const requests=[];
+  const escrow={showJobs:()=>enabled,canCheckout:()=>enabled,enableCheckout:()=>{enabled=true;},newId:()=>'t',total:()=>20,suggestedProvider:()=>null,request:()=>assert.fail('nobody to ask'),checkout:async(l,draft)=>{requests.push(draft);}};
   const f=fixture({buyerView:true,escrow});try{
-    f.ui.buy({id:seller+':camera',author:seller,title:'Camera',price:'20',currency:'SATS',status:'active',side:'offer',escrow:{trade:'goods'}});
-    const form=all(f.page).find(el=>el.className==='order-review'),inputs=all(form);
-    const quantity=inputs.find(el=>el.type==='number'),note=inputs.find(el=>el.tagName==='TEXTAREA'),protect=inputs.find(el=>el.type==='checkbox');
-    assert(!protect.checked);quantity.value='3';quantity.dispatchEvent(new window.Event('input',{bubbles:true}));note.value='Pickup on Saturday';protect.checked=true;protect.dispatchEvent(new window.Event('change',{bubbles:true}));flushSync();
-    assert(find(form,'Choose escrow provider'));submit(form);await settle();
-    assert.deepEqual(requests,[{quantity:3,note:'Pickup on Saturday',fulfillment:'merchant-delivery'}]);assert(find(f.page,'Choose escrow provider').parentElement===form);
-    enabled=false;window.dispatchEvent(new window.Event('market-tools-change'));
-    assert.equal(protect.checked,true);assert.equal(quantity.value,'3');assert(find(form,'Enable escrow and choose provider'));
+    f.ui.buy(camera());const form=f.page.querySelector('form.order-review');
+    assert(find(form,'Send order request'));choose(form,'Protected payment');enter(form.querySelector('input[type=number]'),'3');
+    window.dispatchEvent(new window.Event('market-tools-change'));
+    assert.equal(form.querySelector('input[type=number]').value,'3');assert(find(form,'Choose escrow provider'));submit(form);await settle();
+    assert.equal(enabled,true);assert.deepEqual(requests,[{quantity:3,note:'',fulfillment:'merchant-delivery'}]);
   }finally{f.cleanup();}
 });
 
-test('linked orders expose escrow and suppress direct payment for both traders',()=>{
-  const escrow={showJobs:()=>false,linked:()=>{const button=document.createElement('button');button.textContent='Open escrow';return button;}};
-  for(const owner of [buyer,seller]){const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},escrow});try{
-    f.job.escrowTradeId='d'.repeat(64);f.job.escrowProvider=courier;f.setState({ownerPubkey:owner});f.ui.open('job');
-    assert(find(f.page,'Open escrow'));assert(!find(f.page,'Pay'));assert(!find(f.page,'Confirm payment received'));
-    delete f.job.payment;f.job.status='requested';f.setState({});assert(!find(f.page,'Request payment'));assert(!find(f.page,'Accept order'));
+test('orders with a protected payment show it in place, suppress direct payment and hold the handover until the money is locked',()=>{
+  let locked=false,shown=[];
+  const escrow={showJobs:()=>false,locked:()=>locked,attach:(host,id)=>{shown.push(id);host.textContent='Live payment';return ()=>{host.textContent='';};}};
+  for(const owner of [buyer,seller]){locked=false;const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},escrow});try{
+    f.job.escrowTradeId='d'.repeat(64);f.job.escrowProvider=courier;f.job.fulfillment='merchant-delivery';f.setState({ownerPubkey:owner});f.ui.open('job');
+    assert(find(f.page,'Live payment'));
+    for(const label of ['Pay','Confirm payment received','Mark on the way','Mark delivered','Mark received'])assert(!find(f.page,label),label);
+    locked=true;f.setState({});
+    assert.equal(!!find(f.page,'Mark on the way'),owner===seller);assert(!find(f.page,'Mark received'),'releasing the money says it arrived');
+    delete f.job.payment;f.job.status='requested';locked=false;f.setState({});assert(!find(f.page,'Request payment'));assert(!find(f.page,'Accept order'));
   }finally{f.cleanup();}}
+});
+
+test('a direct payment shows as paid to the buyer and is collected and confirmed in one tap by the seller',async()=>{
+  const collected=[],text='cashuBpayment',f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');}});
+  const thread=mine=>[{pubkey:mine?seller:buyer,messages:[{mine,text,context:{order_id:'job'}},{mine,text:'cashuBother',context:{order_id:'another'}}]}];
+  try{
+    f.ui.open('job');assert(find(f.page,'Pay'));
+    f.setState({conversations:thread(true)});assert(!find(f.page,'Pay'),'never invite paying twice');assert.match(f.page.querySelector('.order-next h3').textContent,/^You’ve paid /);
+    f.setState({ownerPubkey:seller,conversations:thread(false)});f.ui.open('job');
+    assert.match(f.page.querySelector('.order-next h3').textContent,/ has paid$/);
+    find(f.page,'Collect 10 test sats').click();await settle();assert.equal(f.updates.length,0,'only confirmed after the money arrived');assert(find(f.page,'Offline'));
+    find(f.page,'Collect 10 test sats').click();await settle();
+    assert.deepEqual(collected,[text,text]);assert.equal(f.updates.at(-1).patch.payment.status,'received');
+  }finally{f.cleanup();}
+});
+
+test('the delivery address is asked once, kept private to the seller and reused for the courier',async()=>{
+  const requests=[],offer={id:courier+':delivery',author:courier,title:'Parcel service',side:'offer',category:'transport',tags:['parcel'],price:'3',currency:'EUR'};
+  const goods={id:seller+':jam',author:seller,title:'Jam',price:'20',currency:'EUR',side:'offer',category:'food'};
+  const f=fixture({buyerView:true,offers:[offer],requestOrder:async(l,draft)=>{requests.push(draft);return f.job;}}),address=()=>f.page.querySelector('[aria-label="Delivery address or meeting point"]');
+  try{
+    f.ui.buy(goods);assert(!address().required);submit(f.page.querySelector('form.order-review'));await settle();assert(!('deliverTo' in requests[0]));
+    f.ui.buy(goods);enter(address(),'Home street 1');submit(f.page.querySelector('form.order-review'));await settle();assert.deepEqual(requests[1].deliverTo,{label:'Delivery',address:'Home street 1'});
+    f.job.fulfillment='merchant-delivery';f.job.deliverTo={label:'Delivery',address:'Home street 1'};f.job.shipment.stops=[];f.setState({});
+    f.ui.buy(goods);assert.equal(address().value,'Home street 1','remembered from the last order');
+    f.setState({ownerPubkey:seller});f.ui.open('job');assert(find(f.page,'Home street 1'));find(f.page,'Book a courier').click();
+    assert.equal(f.page.querySelector('[aria-label="Destination address or meeting point"]').value,'Home street 1');
+  }finally{f.cleanup();}
+});
+
+test('a seller adds just a pickup address when the buyer collects or sends a courier',async()=>{
+  const f=fixture({buyerView:true});try{
+    f.job.fulfillment='buyer-courier';f.job.shipment.stops=[];f.setState({});f.ui.open('job');assert.match(f.page.querySelector('.order-next h3').textContent,/pickup address$/);assert(!find(f.page,'Add pickup address'));
+    f.setState({ownerPubkey:seller});f.ui.open('job');find(f.page,'Add pickup address').click();
+    enter(f.page.querySelector('[aria-label="Pickup address or meeting point"]'),'Shop door');submit(f.page.querySelector('.order-route-form'));await settle();
+    const [stop]=f.updates.at(-1).patch.shipment.stops;assert.equal(stop.label,'Pickup');assert.equal(stop.address,'Shop door');assert.equal(stop.status,'pending');
+  }finally{f.cleanup();}
+});
+
+test('Orders opens where something is waiting, and stays on a tab the person picked',()=>{
+  let jobs=0;const escrow={showJobs:()=>jobs>0,attention:()=>jobs,jobs(){}};
+  const f=fixture({buyerView:true,escrow}),selected=()=>f.page.querySelector('.orders-tabs [aria-pressed=true],.orders-tabs [aria-current=page],.orders-tabs [aria-current=true]').textContent;try{
+    f.setState({ownerPubkey:seller});f.ui.open(undefined,'purchases');assert.match(selected(),/^Sales/);
+    find(f.page,'Purchases').click();f.setState({});assert.match(selected(),/^Purchases/);
+    f.setState({orders:[]});f.ui.open(undefined,'purchases');assert.match(selected(),/^Purchases/);
+    jobs=1;f.setState({orders:[]});assert.match(selected(),/^Escrow jobs/);
+  }finally{f.cleanup();}
+});
+
+test('an ordinary order says whose turn it is and what to do',()=>{
+  const f=fixture({buyerView:true});try{
+    f.job.status='requested';f.ui.open('job');assert(f.page.querySelector('.order-next h3').textContent.startsWith('Waiting for '));assert(!f.page.querySelector('.order-next').classList.contains('yours'));
+    f.setState({ownerPubkey:seller});f.ui.open('job');assert(f.page.querySelector('.order-next h3').textContent.endsWith(' wants to order this'));assert(f.page.querySelector('.order-next').classList.contains('yours'));
+  }finally{f.cleanup();}
 });
 
 test('provider jobs are reachable from Orders, including after the ordinary orders list is empty',()=>{
@@ -205,21 +282,20 @@ test('direct Buy leaves the basket intact and group checkout consumes only revie
   } finally { f.cleanup(); window.localStorage.clear(); }
 });
 
-test('a single item can enter protected checkout from a one-item or multi-item basket',async()=>{
-  const basket=createBasket(window.localStorage,()=>buyer), camera={id:seller+':camera',author:seller,title:'Camera',price:'5',currency:'EUR',side:'offer',escrow:{trade:'goods'}};
-  const jam={...camera,id:seller+':jam',title:'Jam',escrow:undefined};
+test('one item of a larger basket can be bought with a protected payment; the rest stays',async()=>{
+  const basket=createBasket(window.localStorage,()=>buyer), item=camera(), jam={...item,id:seller+':jam',title:'Jam',escrow:undefined};
   let enabled=false, chosen, direct=0;
-  const escrow={showJobs:()=>enabled,canCheckout:()=>enabled,enableCheckout:()=>{enabled=true},checkout:async(listing,draft,saved)=>{chosen={listing,draft,saved}}};
+  const escrow={showJobs:()=>enabled,canCheckout:()=>enabled,enableCheckout:()=>{enabled=true},newId:()=>'t',total:()=>40,suggestedProvider:()=>null,checkout:async(listing,draft,saved)=>{chosen={listing,draft,saved}}};
   const f=fixture({basket,buyerView:true,escrow,requestOrder:()=>{direct++}});
   try {
-    basket.add(camera,2);f.ui.open(undefined,'purchases');
-    find(f.page,'Buy with escrow').click();assert(find(f.page,'Enable escrow and choose provider'));assert.equal(enabled,false);
-    find(f.page,'← Orders').click();basket.add(jam);f.ui.open(undefined,'purchases');
-    find(f.page,'Buy Camera with escrow').click();submit(f.page.querySelector('form.order-review'));await settle();
-    assert.equal(enabled,true);assert.equal(chosen.listing.id,camera.id);assert.equal(chosen.draft.quantity,2);assert.equal(chosen.draft.basket,undefined);
+    basket.add(item,2);f.ui.open(undefined,'purchases');assert(!find(f.page,'Buy Camera with protected payment'),'checkout offers it');
+    basket.add(jam);f.ui.open(undefined,'purchases');
+    find(f.page,'Buy Camera with protected payment').click();assert(find(f.page,'Choose escrow provider'));assert.equal(enabled,false);
+    submit(f.page.querySelector('form.order-review'));await settle();
+    assert.equal(enabled,true);assert.equal(chosen.listing.id,item.id);assert.equal(chosen.draft.quantity,2);assert.equal(chosen.draft.basket,undefined);
     assert.equal(basket.count(),3);assert.equal(direct,0);
-    basket.add(camera);chosen.saved(f.job);await settle();
-    assert.deepEqual(basket.items().map(i=>[i.listing.id,i.quantity]),[[camera.id,1],[jam.id,1]]);
+    basket.add(item);chosen.saved(f.job);await settle();
+    assert.deepEqual(basket.items().map(i=>[i.listing.id,i.quantity]),[[item.id,1],[jam.id,1]]);
   } finally {f.cleanup();window.localStorage.clear();}
 });
 
@@ -228,8 +304,8 @@ test('merchant booking starts without a route, asks for both places and filters 
   const f=fixture({buyerView:true,offers:[offer,{...offer,id:buyer+':delivery',author:buyer,title:'Buyer service'}]});
   try {
     f.job.fulfillment='merchant-delivery';f.job.shipment.stops=[];f.setState({ownerPubkey:buyer});f.ui.open('job');
-    assert(!find(f.page,'Arrange delivery'));f.setState({ownerPubkey:seller});f.ui.open('job');
-    find(f.page,'Arrange delivery').click();assert(!find(f.page,'Buyer service'));assert.equal(f.deliveries.length,0);
+    assert(!find(f.page,'Book a courier'));f.setState({ownerPubkey:seller});f.ui.open('job');
+    find(f.page,'Book a courier').click();assert(!find(f.page,'Buyer service'));assert.equal(f.deliveries.length,0);
     const input=label=>f.page.querySelector('[aria-label="'+label+' address or meeting point"]');
     input('Pickup').value='Shop door';input('Destination').value='Agreed meeting point';f.ui.refreshCourier();
     f.page.querySelector('.order-service-option').click();assert(find(f.page,'This courier will receive the pickup and destination. Your buyer receives the courier’s identity and pickup code.'));
@@ -244,7 +320,7 @@ test('empty courier discovery reports its real state and merchants can save just
   const f=fixture({buyerView:true,pagination:()=>({loading}),loadMore:()=>new Promise(done=>{moreDone=done})});
   try {
     f.job.fulfillment='merchant-delivery';f.job.shipment.stops=[];f.setState({ownerPubkey:seller});f.ui.open('job');
-    find(f.page,'Arrange delivery').click();assert(find(f.page,'No parcel delivery services found yet.'));
+    find(f.page,'Book a courier').click();assert(find(f.page,'No parcel delivery services found yet.'));
     find(f.page,'More services').click();await settle();assert(find(f.page,'Looking for delivery services…'));
     moreDone();await settle();assert(find(f.page,'No parcel delivery services found yet.'));
     loading=true;f.ui.refreshCourier();assert(find(f.page,'Looking for delivery services…'));loading=false;f.ui.refreshCourier();
@@ -253,11 +329,11 @@ test('empty courier discovery reports its real state and merchants can save just
     form.querySelector('input[type=url]').value='https://carrier.example/track/123';submit(form);await settle();
     assert.deepEqual(f.updates,[{id:'job',patch:{shipment:{stops:[],trackingUrl:'https://carrier.example/track/123'}}}]);
     f.job.shipment=f.updates[0].patch.shipment;f.setState({});f.ui.open('job');
-    assert(find(f.page,'Track with carrier'));assert(!find(f.page,'Arrange delivery'));assert(!find(f.page,'Delivery or collection details are not set yet.'));
+    assert(find(f.page,'Track with carrier'));assert(!find(f.page,'Book a courier'));assert(!find(f.page,'Delivery or collection details are not set yet.'));
     find(f.page,'Edit delivery').click();assert.equal(f.page.querySelectorAll('.order-route-stop').length,0);
   } finally {f.cleanup();}
   const b=fixture({buyerView:true});try {
-    b.ui.open('job');find(b.page,'Arrange delivery').click();assert(find(b.page,'No parcel delivery services found yet.'));assert(!find(b.page,'Use my own carrier'));
+    b.ui.open('job');find(b.page,'Book a courier').click();assert(find(b.page,'No parcel delivery services found yet.'));assert(!find(b.page,'Use my own carrier'));
   }finally{b.cleanup();}
 });
 
@@ -270,29 +346,56 @@ test('delivery choices and private collection show the matching manual pickup co
     const privacy='Share the destination only with your delivery provider.';
     assert.deepEqual(Array.from(choice.options,option=>option.textContent),['Seller arranges delivery','I’ll pick it up','I’ll arrange my own delivery']);
     assert.equal(choice.value,'merchant-delivery');assert(!find(form,privacy));
-    assert(!form.querySelector('.delivery-place-input'));
+    assert(!form.querySelector('.delivery-place-input input').required);
     submit(form);await settle();assert.equal(draft.fulfillment,'merchant-delivery');assert.equal(draft.deliveryRequest,undefined);
 
     const reference='abcd1234-0056';
-    f.job.fulfillment='buyer-courier';f.job.pickupAuthorization={courierPubkey:courier,reference};
+    f.job.status='accepted';f.job.fulfillment='buyer-courier';f.job.pickupAuthorization={courierPubkey:courier,reference};
     f.setState({ownerPubkey:seller});f.ui.open('job');
-    assert(find(f.page,'Buyer arranges delivery'));assert(find(f.page,'Authorized courier'));assert(find(f.page,'Manual pickup code · ABCD1234'));
-    assert(!find(f.page,'Arrange delivery'));
+    assert(find(f.page,'ABCD1234'));assert([...f.page.querySelectorAll('.order-participants')].some(node=>node.textContent.includes('Courier')));
+    assert(!find(f.page,'Book a courier'));
     f.job.seller=courier;delete f.job.fulfillment;delete f.job.pickupAuthorization;
     f.job.deliveryRequest={pickup:{label:'Shop',address:'Shop counter'},destination:{label:'Destination',address:'Agreed place'},collection:{merchant:seller,reference}};
     f.setState({ownerPubkey:courier});f.ui.open('job');
-    assert(find(f.page,'Manual pickup code · ABCD1234 · show this to the merchant'));
+    assert(find(f.page,'ABCD1234'));
   } finally {f.cleanup();}
+});
+
+test('a courier has one place to go and one thing to tap at each stage',async()=>{
+  const f=fixture({buyerView:true}),primary=()=>[...f.page.querySelectorAll('.order-next .button.primary')].map(node=>node.textContent.trim());
+  try{
+    Object.assign(f.job,{buyer:seller,seller:courier,status:'accepted',pickupReceiptRole:'collector',fulfillment:undefined,handoffs:[],
+      deliveryRequest:{pickup:{label:'Pickup',address:'Shop counter'},destination:{label:'Destination',address:'Home street 1'},collection:{merchant:seller,reference:'abcd1234-0056'}},
+      shipment:{stops:[{id:'pickup',label:'Pickup',address:'Shop counter',status:'pending'},{id:'destination',label:'Destination',address:'Home street 1',status:'pending'}]}});
+    f.setState({ownerPubkey:courier});f.ui.open('job');
+    assert.deepEqual(primary(),['I’ve collected it']);assert(find(f.page.querySelector('.order-leg'),'Shop counter'));assert(!f.page.querySelector('.transport-next-stop'));
+    for(const gone of ['Mark on the way','Mark delivered','Complete stop','Edit delivery'])assert(!find(f.page,gone),gone);
+    f.job.status='in-transit';f.job.shipment.stops[0].status='completed';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
+    assert.deepEqual(primary(),['Mark delivered']);assert(find(f.page.querySelector('.order-leg'),'Home street 1'));assert(!find(f.page,'Cancel order'));
+    find(f.page,'Mark delivered').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'delivered'});
+    // A ride has nothing to collect or sign for.
+    delete f.job.pickupReceiptRole;delete f.job.pickupReceipt;delete f.job.deliveryRequest.collection;f.job.status='accepted';f.job.shipment.stops[0].status='pending';f.setState({});
+    assert.deepEqual(primary(),['Start the trip']);
+  }finally{f.cleanup();}
+});
+
+test('cancelling a paid order first says that the money does not come back by itself',async()=>{
+  const f=fixture({buyerView:true});try{
+    f.job.status='accepted';f.job.payment={mint:'https://testnut.cashu.space',amount:'5',unit:'sat',status:'received'};f.setState({});f.ui.open('job');
+    const before=f.updates.length;find(f.page,'Cancel order').click();await settle();assert.equal(f.updates.length,before);assert.match(f.page.textContent,/Cancelling doesn’t return your money/);
+    find(f.page,'Keep order').click();await settle();assert.doesNotMatch(f.page.textContent,/Cancelling doesn’t return/);
+    find(f.page,'Cancel order').click();await settle();find(f.page,'Cancel anyway').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'cancelled'});
+  }finally{f.cleanup();}
 });
 
 test('pickup receipts distinguish the collector, the merchant, and earlier handovers in the order',()=>{
   const f=fixture({buyerView:true});try{
-    f.job.pickupReceiptRole='collector';f.ui.open('job');assert(find(f.page,'Acknowledge pickup'));
+    f.job.pickupReceiptRole='collector';f.ui.open('job');assert(find(f.page,'I’ve collected it'));
     f.job.pickupReceiptRole='merchant';f.job.pickupReceipt={state:'awaiting-confirmation',collectedAt:Math.floor(Date.now()/1000)};f.setState({});
     assert(find(f.page,'Confirm handover'));assert.equal(find(f.page,'Pickup confirmed'),undefined);
     f.job.pickupReceiptRole='observer';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
     assert(find(f.page,'Pickup confirmed'));assert(find(f.page,'Show receipt QR'));assert.equal(find(f.page,'Confirm handover'),undefined);
     f.job.previousPickupReceipts=[{reference:'original',collectedAt:5,confirmedAt:20}];delete f.job.pickupReceipt;f.setState({});
-    assert.equal(find(f.page,'Pickup confirmed'),undefined);assert(f.page.textContent.includes('Earlier pickup'));assert(find(f.page,'Receive receipt offline'));
+    assert.equal(find(f.page,'Pickup confirmed'),undefined);assert(f.page.textContent.includes('Earlier pickup'));assert(find(f.page,'Scan receipt QR'));
   }finally{f.cleanup();}
 });

@@ -234,8 +234,18 @@ pub struct Terms {
     pub buyer_key: PublicKey,
     pub seller_key: PublicKey,
     pub provider: Provider,
+    /// From this time the payer can take the money back alone. Agreements from
+    /// before this rule have neither field and keep their original lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refund_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refund_key: Option<PublicKey>,
 }
 impl Terms {
+    /// True once `key` may take the money back without a second signature.
+    pub(crate) fn refund_open(&self, key: PublicKey, now: u64) -> bool {
+        self.refund_key == Some(key) && self.refund_at.is_some_and(|at| now > at)
+    }
     pub fn conditions(&self, trade_id: [u8; 32]) -> Result<SpendingConditions> {
         ensure!((1..=MAX_SATS).contains(&self.sats), "Invalid escrow amount");
         let mint = url::Url::parse(&self.mint).context("Invalid escrow mint")?;
@@ -252,12 +262,22 @@ impl Terms {
             "Use a canonical HTTPS mint URL without credentials, query or trailing slash"
         );
         self.provider.verify(trade_id)?;
+        ensure!(
+            match (self.refund_at, self.refund_key) {
+                (None, None) => true,
+                (Some(at), Some(key)) => at > 0 && [self.buyer_key, self.seller_key].contains(&key),
+                _ => false,
+            },
+            "Invalid escrow refund time"
+        );
         let lock = SpendingConditions::new_p2pk(
             self.buyer_key,
             Some(Conditions {
                 pubkeys: Some(vec![self.seller_key, self.provider.key]),
                 num_sigs: Some(2),
                 sig_flag: SigFlag::SigAll,
+                locktime: self.refund_at,
+                refund_keys: self.refund_key.map(|key| vec![key]),
                 ..Default::default()
             }),
         );

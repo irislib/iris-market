@@ -103,6 +103,8 @@ async fn native_wallet_escrow_interoperates_with_browser_both_directions() -> Re
             buyer_key: if browser_is_funder { wk } else { nk },
             seller_key: if browser_is_funder { nk } else { wk },
             provider,
+            refund_at: None,
+            refund_key: None,
         };
         let fund = json!({"terms":terms,"max_fee":7});
         let payment = if browser_is_funder {
@@ -133,6 +135,73 @@ async fn native_wallet_escrow_interoperates_with_browser_both_directions() -> Re
             "Cross-wallet payment failed"
         );
     }
+    // A return the seller agrees to after asking for the payout, then a payer
+    // who takes the money back alone once the agreed time has passed.
+    for returned in [true, false] {
+        let id = if returned { "a1" } else { "b2" }.repeat(32);
+        let native_action = |op: &str, mut data: Value| {
+            data["op"] = op.into();
+            data["trade_id"] = id.clone().into();
+            let w = &native;
+            async move {
+                Ok::<Value, anyhow::Error>(serde_json::from_str(
+                    &w.escrow(&data.to_string()).await?,
+                )?)
+            }
+        };
+        let web_key: PublicKey =
+            serde_json::from_value(web.action("key", json!({}), &id)?["key"].clone())?;
+        let native_key: PublicKey =
+            serde_json::from_value(native_action("key", json!({})).await?["key"].clone())?;
+        let payer = if returned { web_key } else { native_key };
+        let refund_at = crate::listing::now() + if returned { 3600 } else { 6 };
+        let terms = Terms {
+            mint: mint.clone(),
+            sats: 21,
+            buyer_key: payer,
+            seller_key: if returned { native_key } else { web_key },
+            provider: Provider::authorize(
+                &nostr::Keys::generate(),
+                crate::escrow::parse_trade_id(&id)?,
+                SecretKey::generate().public_key(),
+            ),
+            refund_at: Some(refund_at),
+            refund_key: Some(payer),
+        };
+        let fund = json!({"terms":terms,"max_fee":7});
+        let payment = if returned {
+            web.action("fund", fund, &id)?
+        } else {
+            native_action("fund", fund).await?
+        };
+        let action = |direction: &str, recipient: PublicKey| json!({"terms":terms,"token":payment["token"],"direction":direction,"recipient_key":recipient});
+        let received = if returned {
+            native_action("prepare", action("release", native_key)).await?;
+            let mut data = action("refund", web_key);
+            data["swap"] = web.action("prepare", data.clone(), &id)?["swap"].clone();
+            data["swap"] = native_action("cosign", data.clone()).await?["swap"].clone();
+            ensure!(
+                native_action("prepare", action("release", native_key))
+                    .await
+                    .is_err(),
+                "The seller kept a claim after agreeing to the return"
+            );
+            web.action("complete", data, &id)?
+        } else {
+            web.action("check", action("release", web_key), &id)?;
+            let mut data = action("refund", native_key);
+            data["swap"] = native_action("prepare", data.clone()).await?["swap"].clone();
+            ensure!(
+                native_action("complete", data.clone()).await.is_err(),
+                "The payer took the money back early"
+            );
+            while crate::listing::now() <= refund_at + 1 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            native_action("complete", data).await?
+        };
+        ensure!(received["received"].as_u64().is_some_and(|s| s >= 21));
+    }
     Ok(())
 }
 #[tokio::test]
@@ -158,6 +227,8 @@ async fn native_wallet_escrow_fund_reopen_release_and_replay() -> Result<()> {
             [0xabu8; 32],
             public(&provider).await?,
         ),
+        refund_at: None,
+        refund_key: None,
     };
     buyer.top_up(&mint, 256).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);

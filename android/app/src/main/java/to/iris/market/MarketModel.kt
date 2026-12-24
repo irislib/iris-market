@@ -230,7 +230,7 @@ data class PersonalHomeSummary(
 }
 data class MarketSnapshot(
     val chatRetention:LocalChatRetention=LocalChatRetention(),
-    val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val demo: Boolean = false, val status: String = "Opening your market…",
+    val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val otherDevices: Boolean = false, val demo: Boolean = false, val status: String = "Opening your market…",
     val error: String? = null, val query: String = "", val side: String = "offer",
     val listings: List<Listing> = emptyList(), val savedCount: Int = 0,
     val settings: String = "{}", val conversations: List<Conversation> = emptyList(),
@@ -277,7 +277,7 @@ data class MarketSnapshot(
                 escrowDefault = o.optJSONObject("escrow_default")?.let(EscrowDefault::parse), used = o.optJSONObject("used")?.let(UsedPlaces::parse) ?: UsedPlaces(),
                 published = o.optJSONObject("published")?.let(Listing::parse),
                 escrowInvites = escrowCards(o), escrowRevision = o.optJSONArray("trade_steps")?.length() ?: 0,
-                publicKey = o.optString("public_key"), canSign = o.optBoolean("can_sign"), messagingReady = o.optBoolean("messaging_ready"), demo = o.optBoolean("demo"),
+                publicKey = o.optString("public_key"), canSign = o.optBoolean("can_sign"), messagingReady = o.optBoolean("messaging_ready"), otherDevices = o.optBoolean("other_devices"), demo = o.optBoolean("demo"),
                 status = o.optString("status", "Ready"), error = o.optional("error"), revision = o.optLong("revision"), aiMessage = o.optional("ai_message"), aiTestResult=o.optJSONObject("ai_test_result")?.let {NativeAITestResult.parse(it)},
                 query = o.optString("query"), side = o.optString("side", "offer"),
                 chatRetention=o.optJSONObject("chat_retention")?.let { LocalChatRetention(it.optString("mode","follow"),if(it.isNull("seconds"))null else it.getLong("seconds")) } ?: LocalChatRetention(),

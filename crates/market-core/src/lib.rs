@@ -108,6 +108,30 @@ pub(crate) struct State {
     home_linear: home_linear::HomeLinearTracker,
 }
 impl State {
+    /// Runs a messaging change. A device approved by it says at once how others can write to it:
+    /// a restored profile opens before its approval arrives.
+    fn with_registration<T>(
+        &mut self,
+        change: impl FnOnce(&mut messaging::Messaging) -> messaging::MessagingResult<T>,
+    ) -> messaging::MessagingResult<T> {
+        let chat = self
+            .messaging
+            .as_mut()
+            .ok_or_else(|| "Private chat unavailable".to_string())?;
+        let registered = chat.is_registered();
+        let done = change(chat)?;
+        if !registered && let Some(contact) = chat.registered_contact_event()? {
+            self.store
+                .queue_event(&contact)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(done)
+    }
+    /// Takes in a private event, and says whether it changed anything.
+    pub(crate) fn receive_private(&mut self, event: &nostr::Event) -> bool {
+        self.with_registration(|chat| chat.receive(event)).is_ok()
+    }
+
     fn home_linear_scope(&self) -> String {
         if self.demo {
             "preview".into()
@@ -604,6 +628,10 @@ impl State {
                     .messaging
                     .as_ref()
                     .is_some_and(|messaging| messaging.can_send()),
+                other_devices: self
+                    .messaging
+                    .as_ref()
+                    .is_some_and(|messaging| messaging.has_other_devices()),
                 needs_chat_device_approval: self.owner_keys.is_some()
                     && !self.profile_name_required
                     && self
@@ -2253,10 +2281,7 @@ impl Market {
                 // Keep the exact proof queued across restarts before updating the
                 // private engine. Delivery and relay acknowledgements run separately.
                 s.store.queue_event(&proof)?;
-                s.messaging
-                    .as_mut()
-                    .unwrap()
-                    .ingest_authorization(&proof)
+                s.with_registration(|chat| chat.ingest_authorization(&proof))
                     .map_err(anyhow::Error::msg)
             });
             let succeeded = result.is_ok();
@@ -2899,5 +2924,76 @@ fn qr_modules(text: &str) -> Option<Vec<Vec<bool>>> {
     {
         let _ = text;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nostr::{Kind, PublicKey};
+
+    #[test]
+    fn a_restored_profile_can_be_reached_as_soon_as_its_device_is_approved() {
+        let (owner, device) = (Keys::generate(), Keys::generate());
+        let directory = tempfile::tempdir().unwrap();
+        store::Store::open(&directory.path().join("market.sqlite"))
+            .unwrap()
+            .save_settings(&model::Settings {
+                relays: vec![],
+                ..Default::default()
+            })
+            .unwrap();
+        let app = Market::open_identity(
+            directory.path(),
+            owner.public_key(),
+            Some(owner.clone()),
+            device.clone(),
+            None,
+            false,
+        )
+        .unwrap();
+        let contacts = |state: &State| {
+            let invite = Kind::from(iris_chat_protocol::INVITE_EVENT_KIND as u16);
+            let queued = state.store.pending().unwrap();
+            queued
+                .into_iter()
+                .filter(|e| e.kind == invite)
+                .collect::<Vec<_>>()
+        };
+        let roster = |devices: &[PublicKey], at| {
+            identity::prepare_registration(owner.public_key(), devices[0], &[], at)
+                .unwrap()
+                .sign_with_keys(&owner)
+                .unwrap()
+        };
+        let mut state = app.state.lock().unwrap();
+        let time = nostr::Timestamp::now().as_secs();
+        assert!(state.receive_private(&roster(&[Keys::generate().public_key()], time - 1)));
+        assert!(
+            contacts(&state).is_empty(),
+            "this device is not approved yet"
+        );
+        let approval = roster(&[device.public_key()], time);
+        assert!(state.receive_private(&approval));
+        let queued = contacts(&state);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].pubkey, device.public_key());
+        state.store.acknowledge(&queued[0].id.to_hex()).unwrap();
+        state.receive_private(&approval);
+        assert!(contacts(&state).is_empty(), "said once");
+        assert!(!state.messaging.as_ref().unwrap().has_other_devices());
+        let both = identity::prepare_registration(
+            owner.public_key(),
+            Keys::generate().public_key(),
+            std::slice::from_ref(&approval),
+            time,
+        )
+        .unwrap()
+        .sign_with_keys(&owner)
+        .unwrap();
+        assert!(state.receive_private(&both));
+        assert!(state.messaging.as_ref().unwrap().has_other_devices());
+        drop(state);
+        app.shutdown();
     }
 }

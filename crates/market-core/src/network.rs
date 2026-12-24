@@ -512,9 +512,7 @@ async fn run_private_inner(
                             if s.profiles.ingest(q.event.as_event().clone()).is_ok() {
                                 s.revision += 1;
                             }
-                        } else if let Some(m) = s.messaging.as_mut()
-                            && m.receive(q.event.as_event()).is_ok()
-                        {
+                        } else if s.receive_private(q.event.as_event()) {
                             s.revision += 1;
                             wake.notify_waiters();
                         }

@@ -84,7 +84,8 @@ import org.json.JSONObject
             }
             else if (orders.isEmpty() && sectionOrders.isNotEmpty()) item(key = "period") { EmptyView("No orders in this period", "Choose another period to see earlier orders.", Icons.Filled.CalendarMonth) }
             else if (orders.isEmpty() && !basketShown) item(key = "empty") {
-                EmptyView(if (tab == OrderList.ARCHIVED) "Nothing archived" else "No ${tab.label.lowercase()} yet", when (tab) {
+                val elsewhere = state.otherDevices && (tab == OrderList.PURCHASES || tab == OrderList.SALES)
+                EmptyView(if (tab == OrderList.ARCHIVED) "Nothing archived" else "No ${tab.label.lowercase()} yet", if (elsewhere) "New orders appear here. Orders from before you signed in on this device stay on your other one." else when (tab) {
                     OrderList.PURCHASES -> "Your orders appear here."
                     OrderList.SALES -> "Order requests for your listings appear here."
                     OrderList.TRANSPORT -> "Deliver parcels or drive people, with your own prices and hours. Jobs you take appear here."

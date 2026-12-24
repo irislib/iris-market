@@ -506,10 +506,22 @@ impl Messaging {
     /// account open, including linked devices that cannot publish listings.
     /// Legacy owner=device profiles remain private until an explicit action.
     pub fn registered_contact_event(&mut self) -> MessagingResult<Option<Event>> {
-        if self.engine.signed_local_device_authorization() != Some(true) {
+        if !self.is_registered() {
             return Ok(None);
         }
         self.public_contact_event().map(Some)
+    }
+    /// The owner uses more than this device. Orders stay on the device that made them.
+    pub(crate) fn has_other_devices(&self) -> bool {
+        let heads = self.state.authorization_heads.get(&self.owner.to_hex());
+        heads.into_iter().flatten().any(|event| {
+            iris_chat_protocol::AppKeys::from_event(event)
+                .is_ok_and(|keys| keys.get_all_devices().len() > 1)
+        })
+    }
+    /// The owner's signed device list names this device.
+    pub(crate) fn is_registered(&self) -> bool {
+        self.engine.signed_local_device_authorization() == Some(true)
     }
 
     /// Fetch this filter through its own anonymous discovery connection. The

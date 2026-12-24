@@ -23,13 +23,19 @@ class MarketFlowsTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("listingFilters").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("listingFilters").performClick()
         if(compose.onAllNodesWithTag("resetPhotoFilter").filter(isEnabled()).fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("resetPhotoFilter").performClick()
-        compose.onNodeWithTag("hasPhotosFilter").assertIsOn().performClick()
+        // Nothing in the preview has a photo, so the photo filter must not empty the first page.
+        compose.onNodeWithTag("hasPhotosFilter").assertIsOff()
         compose.onNodeWithText("Done").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Selling").assertIsSelected()
         compose.onNodeWithText("Everything").assertDoesNotExist()
     }
     @After fun close() { activity.close() }
+    private fun openSettings() {
+        compose.onNodeWithContentDescription("Menu").performClick()
+        compose.onNode(hasText("Settings") and hasClickAction()).performClick()
+    }
+    private fun chosenExpiry(label: String) = compose.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("listingExpiry")))
     private fun capture(name: String) {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -85,7 +91,7 @@ class MarketFlowsTest {
         compose.onNodeWithText("A ride across town").assertIsDisplayed()
         capture("saved-buying-request")
         compose.onNodeWithContentDescription("Unsave A ride across town").performClick()
-        compose.onNodeWithText("Browse").performClick()
+        compose.onNodeWithText("Home").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Selling").assertIsSelected()
     }
@@ -108,13 +114,14 @@ class MarketFlowsTest {
         compose.onNodeWithContentDescription("Create listing").performClick()
         compose.onNodeWithTag("listingExpiry").assertDoesNotExist()
         compose.onNodeWithText("More options").performScrollTo().performClick()
-        compose.onNodeWithTag("listingExpiry").performScrollTo().assertTextContains("90 days").performClick()
+        compose.onNodeWithTag("listingExpiry").performScrollTo()
+        chosenExpiry("90 days").performClick()
         compose.onNodeWithText("1 week").performClick()
-        compose.onNodeWithTag("listingExpiry").assertTextContains("1 week")
+        chosenExpiry("1 week").assertExists()
         capture("relative-expiry-week")
-        compose.onNodeWithTag("listingExpiry").performClick()
+        chosenExpiry("1 week").performClick()
         compose.onNodeWithText("Never").performClick()
-        compose.onNodeWithTag("listingExpiry").assertTextContains("Never")
+        chosenExpiry("Never").assertExists()
         compose.onNodeWithTag("reviewListing").performScrollTo().assertIsNotEnabled()
     }
     @Test fun creationIsExplicitlyDisabledInPreview() {
@@ -125,30 +132,30 @@ class MarketFlowsTest {
         compose.onNodeWithText("Preview mode: publishing is turned off.").assertExists()
     }
     @Test fun aiSandboxInputsStaySeparateFromFeed() {
-        compose.onNodeWithText("You").performClick()
-        compose.onNode(hasText("Settings") and hasClickAction()).performClick()
+        openSettings()
+        compose.onNode(hasText("AI settings") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("Test search").performScrollTo().performTextReplacement("human edible products")
         compose.onNodeWithText("Example listing").performScrollTo().performTextReplacement("Fresh apples. Fresh eating apples from our orchard, sold by the kilogram.")
         compose.onNodeWithTag("aiSandboxTest").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithTag("aiSandboxResult").assertDoesNotExist()
         capture("ai-sandbox-editable-preview")
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { it() }
-        compose.waitUntil(5_000) {compose.onAllNodes(hasText("Settings") and hasClickAction().not()).fetchSemanticsNodes().isEmpty()}
-        compose.onNode(hasText("Settings") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) {compose.onAllNodesWithText("Test search").fetchSemanticsNodes().isEmpty()}
+        compose.onNode(hasText("AI settings") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("Test search").performScrollTo().assertTextContains("bicycle")
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { it() }
-        compose.onNodeWithText("Browse").performClick()
+        compose.onNodeWithText("Home").performClick()
         compose.onNodeWithText("A little more green").assertExists()
     }
     @Test fun aiSettingsAndAppearancePersist() {
-        compose.onNodeWithText("You").performClick()
+        openSettings()
         compose.onNodeWithText("Dark").performClick().assertIsSelected()
         activity.recreate()
-        compose.onNodeWithText("You").performClick()
+        openSettings()
         compose.onNodeWithText("Dark").assertIsSelected()
         compose.onNodeWithText("Light").performClick().assertIsSelected()
         compose.onNodeWithText("System").performClick().assertIsSelected()
-        compose.onNode(hasText("Settings") and hasClickAction()).performClick()
+        compose.onNode(hasText("AI settings") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("Interests").assertDoesNotExist()
         compose.onNodeWithText("Save settings").assertDoesNotExist()
         val providerLabels = NativePreferences.providers.map { it.label }
@@ -156,8 +163,8 @@ class MarketFlowsTest {
         compose.onNode(providerButton).performScrollTo().performClick()
         compose.onAllNodesWithText("Groq · free quota").onLast().performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> dismiss() }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Settings").fetchSemanticsNodes().size == 1 }
-        compose.onNode(hasText("Settings") and hasClickAction()).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("AI settings").fetchSemanticsNodes().size == 1 }
+        compose.onNode(hasText("AI settings") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("Groq · free quota").assertExists()
         capture("provider-autosaved")
         compose.onNode(providerButton).performScrollTo().performClick()
@@ -168,7 +175,7 @@ class MarketFlowsTest {
         compose.onNode(providerButton).performScrollTo().performClick()
         compose.onAllNodesWithText("On device · Gemma 4").onLast().performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> dismiss() }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Settings").fetchSemanticsNodes().size == 1 }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("AI settings").fetchSemanticsNodes().size == 1 }
     }
     @Test fun profileAndSharedSearchKeepPreviewOffline() {
         compose.onNodeWithText("A little more green").performClick()
@@ -204,7 +211,9 @@ class MarketFlowsTest {
         val enabled=compose.onNodeWithTag("enableAI")
         if(enabled.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ToggleableState]!=androidx.compose.ui.state.ToggleableState.On) enabled.performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { it() }
-        compose.onNodeWithTag("resultView").performClick()
+        compose.waitUntil(5_000) {compose.onAllNodesWithText("Test search").fetchSemanticsNodes().isEmpty()}
+        // The choice is remembered, so an earlier run may have left all results on.
+        if(compose.onAllNodesWithText("Show AI selected").fetchSemanticsNodes().isEmpty()) compose.onNodeWithTag("resultView").performClick()
         compose.onNodeWithTag("resultView").assertTextContains("Show AI selected")
         val search=compose.onNode(hasSetTextAction())
         search.performTextInput("no-such-preview-listing-783")
@@ -216,15 +225,18 @@ class MarketFlowsTest {
     @Test fun homePhotoDefaultKeepsSearchAndSavedWithoutPhotos() {
         compose.onNodeWithTag("listingFilters").performClick()
         compose.onNodeWithTag("listingFiltersSheet").assertExists()
-        compose.onNodeWithTag("hasPhotosFilter").assertIsOff()
+        compose.onNodeWithTag("hasPhotosFilter").assertIsOff().performClick().assertIsOn()
         compose.onNodeWithText("Reset").assertIsEnabled().performClick()
-        compose.onNodeWithTag("hasPhotosFilter").assertIsOn()
-        compose.onNodeWithText("Reset").assertIsNotEnabled()
+        compose.onNodeWithTag("hasPhotosFilter").assertIsOff()
+        compose.onNodeWithTag("hasPhotosFilter").performClick().assertIsOn()
         compose.onNodeWithTag("listingFiltersSheet").assertExists()
         capture("filters-sheet-automatic-photos")
         compose.onNodeWithText("Done").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isEmpty() }
-        capture("home-photo-default-no-placeholder-tiles")
+        capture("home-photo-filter-offers-the-others")
+        // Someone who asked for photos is told there are others, and can see them with one tap.
+        compose.onNodeWithText("Show them").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextInput("green")
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isNotEmpty() }
@@ -250,7 +262,7 @@ class MarketFlowsTest {
         compose.onNodeWithText("Continue").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("What should we call you?").fetchSemanticsNodes().isEmpty() }
         activity.recreate()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("Browse").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Home").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("What should we call you?").assertDoesNotExist()
     }
 

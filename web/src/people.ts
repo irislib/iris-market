@@ -39,7 +39,7 @@ export function createAvatar(key, { size = 28 } = {}) {
 export function createUserName(key) {
   const label = document.createElement('span'); label.className = 'user-name'; label.dataset.personName = key; label.textContent = nameFor(key); return label;
 }
-export function createUserRow(key, { onClick, href, size = 28, className = '' }: {onClick?:(event:MouseEvent)=>void;href?:string;size?:number;className?:string} = {}) {
+export function createUserRow(key, { onClick, href, size = 28, className = '', labelled = true }: {onClick?:(event:MouseEvent)=>void;href?:string;size?:number;className?:string;labelled?:boolean} = {}) {
   const row = href ? document.createElement('a') : document.createElement(onClick ? 'button' : 'span');
   if(href)(row as HTMLAnchorElement).href=href;
   row.className = `user-row ${className}`.trim(); row.dataset.person = key;
@@ -50,14 +50,16 @@ export function createUserRow(key, { onClick, href, size = 28, className = '' }:
       if(href)event.preventDefault();
       onClick(event);
     };
-    row.setAttribute('aria-label', `View profile: ${nameFor(key)}`);
+    // A row that opens something else is named by what it shows.
+    if (labelled) row.setAttribute('aria-label', `View profile: ${nameFor(key)}`);
+    else row.dataset.ownLabel = '';
   }
   warmProfiles([key]); return row;
 }
 export function refreshPeople() {
   for (const image of document.querySelectorAll<HTMLImageElement>('[data-person-avatar]')) paintAvatar(image, personFor(image.dataset.personAvatar));
   for (const label of document.querySelectorAll<HTMLElement>('[data-person-name]')) label.textContent = nameFor(label.dataset.personName);
-  for (const row of document.querySelectorAll<HTMLButtonElement>('button[data-person],a[data-person]')) row.setAttribute('aria-label', `View profile: ${nameFor(row.dataset.person)}`);
+  for (const row of document.querySelectorAll<HTMLButtonElement>('button[data-person]:not([data-own-label]),a[data-person]:not([data-own-label])')) row.setAttribute('aria-label', `View profile: ${nameFor(row.dataset.person)}`);
   for (const row of document.querySelectorAll<HTMLElement>('.user-row[data-person]')) paintRelationship(row);
 }
 function paintRelationship(row:HTMLElement) {

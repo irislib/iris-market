@@ -11,6 +11,7 @@ import type {Surface} from '../surface.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
 import {createUnreadTracker, conversationNotifications, readingSurface} from '../notifications.ts'
 import {createChatDrafts} from '../chat-drafts.ts'
+import {containsCashu, parsePaymentNote} from '../cashu-content.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
 import {createMessaging} from '../messaging/client.ts'
@@ -43,18 +44,24 @@ export type AccountView = {
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean
 }
-export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean}
+export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string}
 export type InboxView = {
   revision: number; threadMode: boolean; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
   messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean
+}
+/** The newest message in one line. Money in a message is named, never shown as a code. */
+function messagePreview(message?: {text?: string; mine?: boolean}) {
+  if (!message) return ''
+  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+  return text && message.mine ? 'You: ' + text : text
 }
 const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, guest: false, rows: [], escrow: null, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
 
 // Matches the markup before the first render point.
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
   passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, postingSignerHidden: true, canSign: false, sharedAccounts: [], devices: [],
-  retentionDisabled: false, retentionText: 'Message retention', receipts: {delivered: true, seen: true}, receiptsDisabled: false}
+  retentionDisabled: false, retentionText: 'Message history', receipts: {delivered: true, seen: true}, receiptsDisabled: false}
 const profileCopy = (value: unknown) => String(value).replace(/\baccounts\b/gi, 'profiles').replace(/\baccount\b/gi, 'profile')
 
 /** Owns the profile dialog and Messages state; components render the snapshots taken at each render point. */
@@ -74,6 +81,7 @@ export class AccountController {
   /** Filters conversations by person name, thread title or message text. */
   chatSearch = $state('')
   /** Your invitation for New chat: the link and a local QR image. */
+  newChat = $state(false)
   invitePanel = $state<{url: string; qr: string} | null>(null)
   sendDisabled = $state(false)
   sendHidden = $state(false)
@@ -181,6 +189,20 @@ export class AccountController {
     const visibleIds = this.area ? visibleChatMessageIds(this.inbox, this.area) : []
     this.unread.update(this.state.status === 'ready' && !this.preview ? this.state.ownerPubkey : null, conversationNotifications(this.state.conversations), visible ? this.selected : null, visibleIds)
   }
+  private orderUpdatesRead = new Set<string>()
+  /** An open order shows its updates, so they are no longer new here. What people typed stays unread. */
+  orderOpened(orderId: string) {
+    if (this.state.status !== 'ready' || this.preview) return
+    for (const c of this.state.conversations) {
+      const ids = c.messages.filter(m => m.system && !m.mine && m.orderId === orderId && !this.orderUpdatesRead.has(m.id)).map(m => m.id).slice(-128)
+      if (!ids.length) continue
+      for (const id of ids) this.orderUpdatesRead.add(id)
+      this.syncUnread()
+      if (!this.unread.unread(c.pubkey, ids)) continue
+      this.unread.read(c.pubkey, ids)
+      void this.messaging.markSeen(c.pubkey, ids).catch(() => {})
+    }
+  }
   scheduleSeen = () => {
     if (this.readFrame !== undefined) return
     this.readFrame = requestAnimationFrame(() => {
@@ -209,7 +231,7 @@ export class AccountController {
       sharedAccounts: this.sharedAccounts.map(account => ({pubkey: account.pubkey, name: account.name, label: account.name?.trim() || profileLabel(account.pubkey)})),
       devices: state.devices.map((device, index) => ({pubkey: device.pubkey, label: device.current ? 'This device' : `Linked device ${index + 1}`, revocable: !device.current && !!state.canSign})),
       retentionDisabled: this.preview || !(ready || state.status === 'signed-out' && !!guestNotices),
-      retentionText: 'Message retention · ' + retentionLabel(ready ? state.retention ?? follow : this.guestPolicy),
+      retentionText: 'Message history · ' + retentionLabel(ready ? state.retention ?? follow : this.guestPolicy),
       receipts: {delivered: state.receiptPreferences?.delivered !== false, seen: state.receiptPreferences?.seen !== false}, receiptsDisabled: !ready,
     }
     this.accountVersion++
@@ -234,8 +256,11 @@ export class AccountController {
       const query = this.chatSearch.trim().toLowerCase()
       return groups.filter(group => !query || [personFor(c.pubkey).name, threadMode ? this.contextTitle(group.context) : '', ...group.messages.map(m => m.text ?? '')].some(value => String(value ?? '').toLowerCase().includes(query)))
         .map(group => ({pubkey: c.pubkey, key: group.key, context: group.context, pressed: selected === c.pubkey && this.selectedThreadKey === group.key,
-        title: threadMode ? this.contextTitle(group.context) : undefined, unread: !!this.unread.unread(c.pubkey, group.messages.map(m => m.id))}))
-    })
+        title: threadMode ? this.contextTitle(group.context) : undefined, unread: !!this.unread.unread(c.pubkey, group.messages.map(m => m.id)),
+        at: group.messages.at(-1)?.createdAt, preview: messagePreview(group.messages.at(-1))}))
+    }).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+    // A narrow screen shows either the list or one conversation.
+    this.inbox.classList.toggle('chat-open', !!selected)
     const context = this.selectedContext
     const allMessages = display.find(c => c.pubkey === selected)?.messages || []
     const noticeOnly = allMessages.length > 0 && allMessages.every(m => m.id.startsWith('notice-'))
@@ -246,7 +271,7 @@ export class AccountController {
       else if (context?.listing) person.listingNote = this.contextTitle(context)
       if (!guest && !noticeOnly) {
         const seconds = state.chatTimers?.[selected]?.seconds ?? null
-        person.timer = {seconds, label: 'Conversation timer · ' + durationLabel(seconds), disabled: !state.canSend, description: localTimerDescription(state.retention ?? follow) + ' Each participant can keep their own copies.'}
+        person.timer = {seconds, label: 'Disappearing messages · ' + durationLabel(seconds), disabled: !state.canSend, description: localTimerDescription(state.retention ?? follow, seconds)}
       }
     }
     const messages = this.selectedThreadKey !== '*' ? allMessages.filter(m => messageThreadKey(m) === this.selectedThreadKey) : allMessages
@@ -329,7 +354,11 @@ export class AccountController {
   }
   async openChat(pubkey: string, {draft, context}: {draft?: string; context?: MessageContext} = {}) {
     if (this.preview) throw new Error('Switch to the live market to send messages.')
-    this.selectChat(normalizePublicKey(pubkey), draft, context)
+    const peer = normalizePublicKey(pubkey)
+    // Without a subject, show everything with this person instead of an empty general thread.
+    const earlier = context ? [] : this.state.conversations.find(c => c.pubkey === peer)?.messages ?? []
+    const everything = this.threadMode && earlier.length > 0 && !earlier.some(m => messageThreadKey(m) === 'general')
+    this.selectChat(peer, draft, context, everything ? '*' : undefined)
     if (this.state.status === 'signed-out' && !draft && this.options.guestNotices) {
       await this.loadGuest()
       if (this.guestRows.some(c => c.pubkey === this.selected)) { await this.showInbox(); return }
@@ -470,20 +499,21 @@ export class AccountController {
   copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.accountStatus = 'Backup key copied. Store it privately.' }).catch(() => {}) }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */
   showInvitePanel() {
-    if (this.invitePanel) { this.invitePanel = null; return }
     if (this.state.status !== 'ready') { this.showAccount(); return }
+    this.newChat = !this.newChat
+    if (!this.newChat) { this.invitePanel = null; return }
     void this.withBusy(async () => {
       const url = await this.messaging.inviteUrl()
       const qr = qrcode(0, 'M'); qr.addData(url); qr.make()
-      this.invitePanel = {url, qr: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.createSvgTag({cellSize: 4, margin: 16, scalable: true}))}
+      if (this.newChat) this.invitePanel = {url, qr: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.createSvgTag({cellSize: 4, margin: 16, scalable: true}))}
     }).catch(() => {})
   }
   shareInvite() {
     const url = this.invitePanel?.url; if (!url) return
     if (navigator.share) void navigator.share({title: 'Chat with me on Iris Market', url}).catch(() => {})
-    else void navigator.clipboard.writeText(url).then(() => { this.chatError = 'Invitation link copied.' }).catch(() => {})
+    else void navigator.clipboard.writeText(url).then(() => { this.chatStatus = 'Invitation link copied.' }).catch(() => {})
   }
-  copyInvite() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.inviteUrl()); this.accountStatus = 'Private invitation copied.' }).catch(() => {}) }
+  copyInvite() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.inviteUrl()); this.accountStatus = this.chatStatus = 'Private invitation copied.' }).catch(() => {}) }
   revoke(pubkey: string) { return this.withBusy(() => this.messaging.revokeDevice(pubkey)).catch(() => {}) }
 
   // Messages settings.
@@ -503,6 +533,14 @@ export class AccountController {
   }
 
   // Messages actions.
+  /** Back to the list of conversations. What was typed stays with its conversation. */
+  leaveChat() {
+    if (!this.selected) return
+    this.drafts.select('', this.chatText); this.chatText = ''; this.chatError = ''
+    this.selected = null; this.selectedContext = undefined
+    if (this.inbox.open) this.options.onMessagePage()
+    this.renderInbox()
+  }
   chooseRow(row: ChatRowView) { this.selectChat(row.pubkey, undefined, row.context, row.key); this.renderInbox() }
   setThreadMode(mode: boolean) {
     this.threadMode = mode
@@ -514,7 +552,7 @@ export class AccountController {
     const input = this.chatRecipient.trim(); this.chatError = ''
     ;(async () => {
       this.selectChat(input.includes('://') ? await this.messaging.acceptInvite(input) : normalizePublicKey(input))
-      await this.messaging.open(this.selected); this.chatRecipient = ''; this.renderInbox()
+      await this.messaging.open(this.selected); this.chatRecipient = ''; this.newChat = false; this.invitePanel = null; this.renderInbox()
     })().catch(error => { this.chatError = error.message })
   }
   send() {

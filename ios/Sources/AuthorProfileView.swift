@@ -21,6 +21,7 @@ struct AuthorProfileView: View {
     @State private var selection: String?
     @State private var selectedListing: MarketListing?
     @State private var page = UUID()
+    @State private var chat: NewChat?
     private let onClose: (() -> Void)?
     init(author: String, onClose: (() -> Void)? = nil) { _author = State(initialValue: author); self.onClose = onClose }
     private var profile: PublicMarketProfile? { store.snapshot.profile?.person.author == author ? store.snapshot.profile : nil }
@@ -35,6 +36,12 @@ struct AuthorProfileView: View {
                                 UserName(person: profile.person).font(.title2.weight(.semibold))
                                 Text(profile.person.connection.followDistance == nil ? "No known connections" : profile.person.connection.description).font(.caption).foregroundStyle(MarketTheme.muted)
                             }
+                        }
+                        if author != store.snapshot.publicKey {
+                            Button {
+                                store.command(["type": "contact", "author": author]) { if $0 { chat = .person(author) } }
+                            } label: { Label("Message", systemImage: "bubble.left.fill") }
+                                .buttonStyle(PrimaryButton(dark: false)).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("messageProfile")
                         }
                         if !profile.about.isEmpty { MarketTranslation(fields: [ProfileText.linked(profile.about)]) { Text($0[0]).font(.body).textSelection(.enabled) } }
                         if let website = profile.website, let url = URL(string: website) { Link(website, destination: url).font(.subheadline).lineLimit(2) }
@@ -99,6 +106,7 @@ struct AuthorProfileView: View {
                     ToolbarItem(placement: .cancellationAction) { if !history.isEmpty { Button("Back") { switchAuthor(history.removeLast()) } } }
                     ToolbarItem(placement: .confirmationAction) { MarketDoneButton { if let onClose { onClose() } else { dismiss() } } }
                 }
+                .marketPage(item: $chat) { NewChatView(chat: $0) }
                 .marketPage(item: $selectedListing) { listing in ListingDetailView(listing: listing).marketSheetScope() }
                 .task(id: author) { store.showProfile(author, on: page) }
                 .onDisappear { cancelFollowers(); store.leaveProfile(on: page) }

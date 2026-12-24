@@ -79,10 +79,8 @@ import org.json.JSONObject
     LaunchedEffect(settingsJSON, key, replaceKey) { delay(650); if(settingsJSON != originalSettingsJSON || replaceKey) { latestSave(); replaceKey = false } }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=24.dp).padding(bottom=30.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Icon(Icons.Filled.Settings,null,tint=Forest);Spacer(Modifier.width(10.dp));Text("Settings",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+            Icon(Icons.Filled.Settings,null,tint=Forest);Spacer(Modifier.width(10.dp));Text("AI settings",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
         }
-        ChatTimerControl(state,model)
-        HorizontalDivider()
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("AI search",modifier=Modifier.weight(1f),fontWeight=FontWeight.Medium)
             Switch(checked=enabled,onCheckedChange={enabled=it},modifier=Modifier.testTag("enableAI"))

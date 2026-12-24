@@ -64,8 +64,8 @@ class MerchantNoticeTest {
                 val listing = snapshot.listings.firstOrNull { it.id == id }
                 MarketTheme(false) {
                     Box(Modifier.fillMaxSize().systemBarsPadding()) {
-                        if(settingsOpen.value) SettingsView(snapshot,model,false) { settingsOpen.value=false }
-                        else if (listing != null) ListingDetail(listing, false, model, false, null, {}, {}, {})
+                        if(settingsOpen.value) androidx.compose.foundation.layout.Column { ChatTimerControl(snapshot,model) }
+                        else if (listing != null) ListingDetail(listing, false, model, false, null, {}, {})
                     }
                 }
             }
@@ -85,7 +85,7 @@ class MerchantNoticeTest {
             }
             compose.waitUntil(30_000) { model.state.value.conversations.flatMap {it.messages}.count {it.id.startsWith("notice-")} == 1 }
             compose.runOnUiThread {settingsOpen.value=true}
-            compose.onNodeWithText("Message retention").performClick()
+            compose.onNodeWithText("Message history").performClick()
             compose.onNodeWithTag("chatTimerMode").performClick()
             compose.onNodeWithText("Delete all messages on this device after…").performClick()
             compose.onNodeWithTag("chatTimerDuration").performTextReplacement("75")

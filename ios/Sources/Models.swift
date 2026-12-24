@@ -96,6 +96,10 @@ extension MarketSnapshot {
     /// This person already has a listing where people find them as a provider.
     var offersEscrow: Bool { listings.contains { $0.mine && $0.tags?.contains("escrow-provider") == true } }
     /// How many orders and escrow jobs wait for this person.
+    /// Conversations whose newest message from the other person has not been opened.
+    var unreadThreads: Int {
+        conversations.reduce(0) { count, conversation in count + Dictionary(grouping: conversation.messages, by: \.threadKey).values.filter(\.hasUnread).count }
+    }
     var waitingForMe: Int { orders.filter(\.waitsForMe).count + escrowJobs.filter(\.needsProvider).count }
     var escrowCards: [EscrowCard] {
         let rows = tradeSteps ?? []
@@ -329,12 +333,19 @@ struct MarketMessageContext: Codable, Hashable {
     static func order(_ id: String) -> Self { .init(threadId: String(id.split(separator: ":").last ?? Substring(id)), orderId: id) }
     var key: String { orderId.map { "order:" + $0 } ?? "thread:" + threadId }
 }
+extension Array where Element == MarketMessage {
+    var hasUnread: Bool { last { !$0.mine }?.unread == true }
+}
+
 struct MarketMessage: Decodable, Identifiable, Hashable {
     let id: String
     let text: String
     let mine: Bool
     let createdAt: Int64
     let delivery: String?
+    var unread: Bool? = nil
+    /// Written by an order as it moves along, not typed by a person.
+    var update: Bool? = nil
     var reactions: [NativeMessageReaction]? = nil
     let orderId: String?
     var context: MarketMessageContext? = nil

@@ -6,13 +6,14 @@ import TimerDialog from './account/TimerDialog.svelte';
 export function retentionLabel(policy: Retention) {
   if (policy.mode === 'keep') return 'Keep all messages on this device';
   if (policy.mode === 'expire') return 'Delete all messages on this device after ' + durationLabel(policy.seconds);
-  return 'Follow the conversation timer';
+  return 'As set in each chat';
 }
 
-export function localTimerDescription(policy: Retention) {
-  if (policy.mode === 'keep') return 'This device keeps sent and received messages.';
-  if (policy.mode === 'expire') return 'This device deletes sent and received messages after ' + durationLabel(policy.seconds) + '.';
-  return 'This device follows the conversation timer.';
+/** Says what happens to this chat's messages, only when something does. */
+export function localTimerDescription(policy: Retention, seconds: number|null) {
+  if (policy.mode === 'expire') return 'This device deletes all messages after ' + durationLabel(policy.seconds) + '.';
+  if (!seconds) return '';
+  return policy.mode === 'keep' ? 'This device keeps all messages anyway.' : 'The other person can still keep a copy.';
 }
 
 export type TimerEditor = {policy: Retention; save: (policy: Retention) => Promise<void>}

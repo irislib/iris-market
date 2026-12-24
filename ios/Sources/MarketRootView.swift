@@ -14,7 +14,7 @@ struct MarketRootView: View {
     @State private var composeAfterName = false
     /// Set when a listing was just posted, until its page opens.
     @State private var published: MarketListing?
-    @State private var exit: ListingExit?
+    @State private var toOrders = false
     @State private var liveID: String?
     @State private var transport = false
     @State private var wallet = false
@@ -36,7 +36,7 @@ struct MarketRootView: View {
     private func startListing() {
         if needsName { composeAfterName = true; store.requestProfileSetup() } else { compose = true }
     }
-    private func waiting(_ item: MarketTab) -> Int { item == .orders ? store.snapshot.waitingForMe : 0 }
+    private func waiting(_ item: MarketTab) -> Int { item == .orders ? store.snapshot.waitingForMe : item == .inbox ? store.snapshot.unreadThreads : 0 }
     private func showPublished() {
         guard let listing = published else { return }
         published = nil; liveID = listing.id; selected = listing
@@ -111,7 +111,7 @@ struct MarketRootView: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Image(systemName: item.symbol).font(.system(size: 19, weight: .medium)).frame(height: 24)
-                                    .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item)).offset(x: 13, y: -5) } }
+                                    .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you").offset(x: 13, y: -5) } }
                                 Text(item.rawValue).font(.system(size: 10, weight: tab == item ? .semibold : .medium))
                             }.foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted.opacity(0.85))
                                 .frame(maxWidth: .infinity).padding(.top, 13).padding(.bottom, 8)
@@ -126,23 +126,23 @@ struct MarketRootView: View {
             .sheet(isPresented: $wallet) { WalletView().marketSheetScope() }
             .sheet(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
             .sheet(isPresented: $compose, onDismiss: showPublished) { NewListingView(published: $published).marketListingEditorSheetScope() }
-            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit).marketSheetScope() }
+            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders).marketSheetScope() }
             .onAppear { openPushRoute() }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
-            .onChange(of: exit) { value in leaveListing(value) }
+            .onChange(of: toOrders) { value in leaveListing(value) }
             .onChange(of: scenePhase) { _ in openPushRoute() }
             .onChange(of: store.snapshot.revision) { _ in openPushRoute() }
             .onChange(of: store.activeSheetCount) { _ in openPushRoute() }
             .alert("Unable to complete action", isPresented: Binding(get: { store.alert != nil && store.activeSheetCount == 0 }, set: { if !$0 { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
     }
-    /// Someone ordered, opened the basket or wrote to the seller from a listing.
-    private func leaveListing(_ value: ListingExit?) {
-        guard let value else { return }
-        exit = nil
+    /// Someone ordered or opened the basket from a listing.
+    private func leaveListing(_ value: Bool) {
+        guard value else { return }
+        toOrders = false
         #if os(macOS)
         desktopNavigation.reset()
         #endif
-        tab = value == .contact ? .inbox : .orders
+        tab = .orders
     }
     #if os(macOS)
     private var desktopBody: some View {
@@ -183,7 +183,7 @@ struct MarketRootView: View {
             NavigationStack {
                 Group {
                     if let listing = selected {
-                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
+                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
                     } else {
                         switch tab {
                         case .browse: BrowseView(selected: $selected, query: searchText, side: $browseSide, photoFilter: $photoFilter, desktopSearch: desktopSearchBar)
@@ -213,7 +213,7 @@ struct MarketRootView: View {
                 openPushRoute()
             }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
-            .onChange(of: exit) { value in leaveListing(value) }
+            .onChange(of: toOrders) { value in leaveListing(value) }
     }
     private var desktopSearchBar: DesktopMarketSearchBar {
         DesktopMarketSearchBar(query: searchText, submit: submitDesktopSearch)
@@ -242,7 +242,7 @@ struct MarketRootView: View {
             if item == .saved { store.filter(query: "", side: "all") }
             else if item == .browse { resetBrowse() }
         } label: {
-            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item)) } }.font(.system(size: 14, weight: tab == item ? .semibold : .regular))
+            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you") } }.font(.system(size: 14, weight: tab == item ? .semibold : .regular))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 11)
                 .foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted)
                 .background(tab == item ? MarketTheme.mint : .clear, in: RoundedRectangle(cornerRadius: 10))

@@ -12,9 +12,8 @@ struct CourierWorkspaceView: View {
     @State private var order: TransportOrderSelection?
     @State private var compose = false
     @State private var published: MarketListing?
-    @State private var exit: ListingExit?
+    @State private var toOrders = false
     @State private var liveID: String?
-    @State private var inbox = false
     @State private var previousFilter: (query: String, side: String, ai: Bool, network: Bool?)?
     /// Someone who came to offer a service and has none yet wants the form itself.
     @State private var opensForm: Bool
@@ -98,14 +97,10 @@ struct CourierWorkspaceView: View {
                     if let previousFilter { store.filter(query: previousFilter.query, side: previousFilter.side, aiSearch: previousFilter.ai, networkOnly: previousFilter.network) }
                     #endif
                 }
-                .onChange(of: exit) { value in
-                    if value == .contact { inbox = true } else if value == .orders { section = "jobs" }
-                    exit = nil
-                }
-                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit).marketSheetScope() }
+                .onChange(of: toOrders) { value in if value { section = "jobs"; toOrders = false } }
+                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders).marketSheetScope() }
                 .marketPage(item: $order) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
                 .marketPage(isPresented: $compose, onDismiss: { liveID = published?.id; selected = published; published = nil }) { NewListingView(transport: type, published: $published).marketListingEditorSheetScope() }
-                .marketPage(isPresented: $inbox) { MarketNavigationContainer { InboxView().navigationTitle("Inbox").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { inbox = false } } } }.marketSheetScope() }
         }
     }
     private func jobCard(_ job: MarketOrder) -> some View {

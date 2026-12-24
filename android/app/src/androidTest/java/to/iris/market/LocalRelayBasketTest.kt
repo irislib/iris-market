@@ -79,7 +79,7 @@ class LocalRelayBasketTest {
                         val shown = screen.value
                         val acceptedSale = sale.value
                         if (acceptedSale != null) OrderDetail(acceptedSale, snapshot.copy(publicKey = acceptedSale.seller), model, false, {}) {}
-                        else if (shown != null) ListingDetail(shown, false, model, false, null, {}, {}, {}, viewBasket = { screen.value = null })
+                        else if (shown != null) ListingDetail(shown, false, model, false, null, {}, {}, viewBasket = { screen.value = null })
                         else OrdersView(snapshot, model, false) { opened = it }
                     }
                 }

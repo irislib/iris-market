@@ -3,18 +3,17 @@ import SwiftUI
 struct MarketRetention: Decodable, Equatable {
     var mode = "follow"
     var seconds: Int64?
-    var description: String {
-        switch mode {
-        case "keep": return "This device keeps sent and received messages."
-        case "expire": return "This device deletes sent and received messages after " + chatDuration(seconds) + "."
-        default: return "This device follows the conversation timer."
-        }
+    /// What happens to a chat's messages here, said only when something does.
+    func description(chat timer: Int64?) -> String? {
+        if mode == "expire" { return "This device deletes all messages after " + chatDuration(seconds) + "." }
+        guard timer != nil else { return nil }
+        return mode == "keep" ? "This device keeps all messages anyway." : "The other person can still keep a copy."
     }
     var label: String {
         switch mode {
         case "keep": return "Keep all messages on this device"
         case "expire": return "Delete all messages on this device after " + chatDuration(seconds)
-        default: return "Follow the conversation timer"
+        default: return "As set in each chat"
         }
     }
 }
@@ -36,9 +35,9 @@ struct ChatTimerControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Button { editing = true } label: {
-                Label(peer == nil ? "Message retention" : "Conversation timer · " + chatDuration(shared), systemImage: "timer")
+                Label(peer == nil ? "Message history" : "Disappearing messages · " + chatDuration(shared), systemImage: "timer")
             }.disabled(store.demo || store.busy || (peer != nil && !store.snapshot.messagingReady))
-            Text(peer == nil ? policy.label : policy.description + " Each participant can keep their own copies.").font(.caption).foregroundStyle(MarketTheme.muted)
+            if let detail = peer == nil ? policy.label : policy.description(chat: shared) { Text(detail).font(.caption).foregroundStyle(MarketTheme.muted) }
         }
         .sheet(isPresented:$editing) { ChatTimerEditor(peer:peer, policy:policy, shared:shared).environmentObject(store) }
     }
@@ -66,14 +65,14 @@ private struct ChatTimerEditor: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
-            Text(peer == nil ? "Message retention" : "Conversation timer").font(.headline)
-            Text(peer == nil ? "Applies to all sent and received messages in every chat for this profile on this device. Deleted messages cannot be restored." : "This timer applies to new messages for both participants. Each person can keep all messages or choose another duration on their own device.").font(.subheadline)
-            Picker(peer == nil ? "On this device" : "Shared timer",selection:$mode){
+            Text(peer == nil ? "Message history" : "Disappearing messages").font(.headline)
+            Text(peer == nil ? "For every chat on this device. Deleted messages can’t be restored." : "New messages disappear for both of you after this time. Either of you can still keep a copy.").font(.subheadline)
+            Picker(peer == nil ? "On this device" : "Messages disappear",selection:$mode){
                 if peer == nil {
-                    Text("Follow the conversation timer").tag("follow")
+                    Text("As set in each chat").tag("follow")
                     Text("Keep all messages on this device").tag("keep")
                     Text("Delete all messages on this device after…").tag("expire")
-                } else { Text("Off").tag("off");Text("Expire new messages after…").tag("expire") }
+                } else { Text("Off").tag("off");Text("After…").tag("expire") }
             }.pickerStyle(.menu)
             if mode=="expire" { HStack {
                 TextField("Duration",text:$amount).marketField()

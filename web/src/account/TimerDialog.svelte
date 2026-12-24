@@ -7,16 +7,16 @@
   // The editor is opened for one config and removed when it closes.
   const initial = config
   const local = 'policy' in initial
-  const name = local ? 'Message retention' : 'Conversation timer'
+  const name = local ? 'Message history' : 'Disappearing messages'
   const choices = local
-    ? [['follow', 'Follow the conversation timer'], ['keep', 'Keep all messages on this device'], ['expire', 'Delete all messages on this device after…']]
-    : [['off', 'Off'], ['expire', 'Expire new messages after…']]
+    ? [['follow', 'As set in each chat'], ['keep', 'Keep all messages on this device'], ['expire', 'Delete all messages on this device after…']]
+    : [['off', 'Off'], ['expire', 'After…']]
   const units = [['Days', 86400], ['Hours', 3600], ['Minutes', 60], ['Seconds', 1]] as const
   const current = 'policy' in initial ? (initial.policy.mode === 'expire' ? initial.policy.seconds : null) : initial.seconds
   const base = current ? units.find(([, n]) => current % n === 0)[1] : 86400
   const copy = local
-    ? 'Applies to all sent and received messages in every chat for this profile on this device. Deleted messages cannot be restored.'
-    : 'This timer applies to new messages for both participants. Each person can keep all messages or choose a different duration on their own device.'
+    ? 'For every chat on this device. Deleted messages can’t be restored.'
+    : 'New messages disappear for both of you after this time. Either of you can still keep a copy.'
 
   let mode = $state<string>('policy' in initial ? initial.policy.mode : initial.seconds ? 'expire' : 'off')
   let amount = $state<number | null>(current ? current / base : 1)

@@ -1,5 +1,6 @@
 package to.iris.market
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -48,6 +49,12 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
     val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
     val wallet by session.state.collectAsState()
     DisposableEffect(session) { onDispose { session.close() } }
+    // An open order shows its updates, so they are no longer new in Messages either.
+    val read = remember(owner, order.id) { mutableSetOf<String>() }
+    LaunchedEffect(owner, order.id, state.conversations) {
+        val ids = state.conversations.flatMap { it.messages }.filter { it.unread && it.update && it.orderId == order.id && it.id !in read }.map { it.id }.take(256)
+        if (ids.isNotEmpty() && !state.demo) { read += ids; model.markMessagesRead(ids) { if (!it) read -= ids.toSet() } }
+    }
     val blocked = busy || state.demo || wallet.busy
     val payments = remember(order, state.conversations, owner) { order.payments(owner, state.conversations) }
     val paid = order.payment?.status == "received" || payments.isNotEmpty()
@@ -81,6 +88,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
         }
     }
     val back = { page = null }
+    BackHandler(page != null, back)
     when (page) {
         OrderPage.Chat -> { val c = state.conversations.firstOrNull { it.id == other } ?: Conversation(other, "Conversation", emptyList())
             ConversationView(c.copy(messages = c.messages.filter { it.threadKey == "order:" + order.id }), state.person(other), model, busy, openOrder,

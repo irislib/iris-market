@@ -3,6 +3,7 @@ package to.iris.market
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -141,8 +142,8 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                             else if (index == 0) model.filter("", "offer")
                         }
                     }, icon = {
-                        val waiting = if (index == 3) state.waitingForMe else 0
-                        BadgedBox(badge = { if (waiting > 0) Badge(Modifier.semantics { contentDescription = if (waiting == 1) "1 order waits for you" else "$waiting orders wait for you" }, containerColor = Action, contentColor = OnInk) { Text("$waiting") } }) { Icon(icon, label, Modifier.size(23.dp)) }
+                        val waiting = when (index) { 2 -> state.unreadThreads; 3 -> state.waitingForMe; else -> 0 }
+                        BadgedBox(badge = { if (waiting > 0) Badge(Modifier.semantics { contentDescription = if (index == 2) { if (waiting == 1) "1 unread conversation" else "$waiting unread conversations" } else if (waiting == 1) "1 order waits for you" else "$waiting orders wait for you" }, containerColor = Action, contentColor = OnInk) { Text("$waiting") } }) { Icon(icon, label, Modifier.size(23.dp)) }
                     }, label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Ink, selectedTextColor = Ink,
                             indicatorColor = Mint, unselectedIconColor = Muted, unselectedTextColor = Muted))
@@ -198,6 +199,8 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                     }
                 }
             }
+            // Back leads home first; only from there does it leave the app.
+            BackHandler(tab != 0) { model.consumePushRoute(); model.filter("", "offer"); tab = 0 }
             when (tab) {
                 0 -> BrowseView(state, model, busy, selected = { selected = it }, settings = { settings = true }, photoFilter=photoFilter, changePhotoFilter={photoFilter=it})
                 1 -> SavedView(state, model, selected = { selected = it })
@@ -234,12 +237,12 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
         val variations = state.listingVariations?.takeIf { it.groupId == listing.variationGroupId && it.choices.isNotEmpty() }
         ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, inbox={ selected = null; transport = null; tab = 2 }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = { selected = null })
+            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = { selected = null })
         }
     }
     profileAuthor?.let { author ->
         ModalBottomSheet(onDismissRequest={profileAuthor=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Cream) {
-            PublicProfileView(author,state,model,openListing={profileAuthor=null;selected=it}, message={ target -> model.command(org.json.JSONObject().put("type","contact").put("author",target)) { profileAuthor=null; reviewListing=null; tab=2 } }) { profileAuthor=null }
+            PublicProfileView(author,state,model,openListing={profileAuthor=null;selected=it}, message={ target -> model.openConversation(target) }) { profileAuthor=null }
         }
     }
     reviewListing?.let { listing ->

@@ -1,16 +1,14 @@
 import SwiftUI
 
-/// What someone did in a listing that continues elsewhere in the app.
-enum ListingExit { case contact, orders }
-
 struct ListingDetailView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let listing: MarketListing
     var justPublished = false
-    /// Where to go once this listing has closed.
-    var exit: Binding<ListingExit?>? = nil
+    /// Set when an order or the basket continues in Orders.
+    var toOrders: Binding<Bool>? = nil
+    @State private var chat: NewChat?
     #if os(macOS)
     var desktopSearch: DesktopMarketSearchBar? = nil
     var onDesktopBack: (() -> Void)? = nil
@@ -102,10 +100,19 @@ struct ListingDetailView: View {
         dismiss()
     }
     /// A basket orders several listings from one seller together; once added, it opens the basket.
+    /// Opens a private conversation with the person who posted this.
+    private func messageButton(_ label: String, dark: Bool = true) -> some View {
+        Button {
+            store.command(["type": "contact", "author": current.author, "listing_id": current.id]) { success in
+                if success { chat = .about(current, snapshot: store.snapshot) }
+            }
+        } label: { Label(label, systemImage: "bubble.left.fill") }
+            .buttonStyle(PrimaryButton(dark: dark)).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("privateEnquiry")
+    }
     @ViewBuilder private var basketButton: some View {
         if store.inBasket(current) {
-            Button { closeListing(); exit?.wrappedValue = .orders } label: { Label(exit == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
-                .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(exit == nil).accessibilityIdentifier("viewBasket")
+            Button { closeListing(); toOrders?.wrappedValue = true } label: { Label(toOrders == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
+                .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(toOrders == nil).accessibilityIdentifier("viewBasket")
         } else {
             Button { store.addToBasket(current) } label: { Label("Add to basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy).accessibilityIdentifier("addToBasket")
@@ -162,15 +169,10 @@ struct ListingDetailView: View {
                     } else if current.side == "offer" && !current.isBitcoinOffer {
                         // Buy is pinned at the bottom with the price (below), as on Android and shop apps.
                         if store.demo { Text("Ordering is unavailable in preview mode.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                        else { messageButton(current.isTransportService ? "Message" : "Message seller", dark: false) }
                     } else {
-                        Button {
-                            store.command(["type": "contact", "author": current.author, "listing_id": current.id]) { success in
-                                if success { closeListing(); exit?.wrappedValue = .contact }
-                            }
-                        } label: {
-                            Label("Private enquiry", systemImage: "bubble.left.fill")
-                        }.buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("privateEnquiry")
-                        Text(store.demo ? "Private enquiries are unavailable in preview mode." : "Your conversation stays private.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                        messageButton(!current.isBitcoinOffer ? "Respond" : current.side == "offer" ? "Message seller" : "Message buyer")
+                        Text(store.demo ? "Messages are unavailable in preview mode." : "Your conversation stays private.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                         Button("Connect with an invitation instead") { invitation = true }.font(.system(size: 12)).frame(maxWidth: .infinity)
                     }
                     if !store.demo && !current.mine && current.externalOrder == nil && current.side == "offer" {
@@ -192,7 +194,7 @@ struct ListingDetailView: View {
                 }
                 #if os(macOS)
                 // Only while this page is on top: a page above it would lose its own Back button.
-                .navigationBarBackButtonHidden(!(showEscrow || authorProfile || invitation || checkingOut))
+                .navigationBarBackButtonHidden(!(showEscrow || authorProfile || invitation || checkingOut || chat != nil))
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
                 .onAppear {
@@ -232,7 +234,8 @@ struct ListingDetailView: View {
                     if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
                 } }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
-                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); exit?.wrappedValue = .orders } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
+                .marketPage(item: $chat) { NewChatView(chat: $0) }
+                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); toOrders?.wrappedValue = true } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
         }
     }
 }

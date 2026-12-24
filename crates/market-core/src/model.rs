@@ -364,6 +364,12 @@ pub struct Message {
     #[serde(default)]
     pub created_at_ms: u64,
     pub delivery: String,
+    /// Someone else's message this profile has not opened yet, on any of its devices.
+    #[serde(default)]
+    pub unread: bool,
+    /// Written by an order as it moves along, not typed by a person.
+    #[serde(default)]
+    pub update: bool,
     #[serde(default)]
     pub reactions: Vec<crate::messaging::Reaction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

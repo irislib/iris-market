@@ -188,9 +188,12 @@ data class MessageContext(val threadId:String,val orderId:String?=null,val listi
         fun parse(value:JSONObject)=MessageContext(value.getString("thread_id"),value.optional("order_id"),value.optional("listing")) }
 }
 data class MessageReaction(val emoji:String,val count:Int,val reactedByMe:Boolean)
-data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false) {
+data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false) {
     val threadKey:String get()=orderId?.let { "order:$it" }?:context?.key?:"general"
 }
+/** The newest message from the other person has not been opened. */
+internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine}?.unread==true
+internal val MarketSnapshot.unreadThreads:Int get()=conversations.sumOf { c->c.messages.groupBy {it.threadKey}.values.count {it.hasUnread} }
 data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
 data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
 data class PersonalHomeSummary(
@@ -290,7 +293,7 @@ data class MarketSnapshot(
                     val c = cs.getJSONObject(i); val ms = c.optJSONArray("messages") ?: JSONArray()
                     Conversation(c.getString("id"), c.optString("name", "Conversation"),
                         (0 until ms.length()).map { j -> val m = ms.getJSONObject(j)
-                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
+                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),unread=m.optBoolean("unread"),update=m.optBoolean("update"),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
                 }, invite = o.optional("invite"), inviteQr = o.optJSONArray("invite_qr")?.let { rows -> (0 until rows.length()).map { y -> rows.getJSONArray(y).let { row -> (0 until row.length()).map { row.optBoolean(it) } } } }, aiSearch = o.optBoolean("ai_search"), sort = o.optString("sort", "suggested"),
                 liveLocationSupported = o.optBoolean("live_location_supported", false),
                 orders = o.optJSONArray("orders")?.let { a -> (0 until a.length()).map { MarketOrder.parse(a.getJSONObject(it)) } } ?: emptyList(),
@@ -1244,10 +1247,11 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     fun resetPersonalization() = command(JSONObject().put("type", "reset_personalization"))
     fun setActivePushContext(peerID:String?,threadID:String?) {activePushPeerID=peerID;activePushThreadID=threadID}
-    fun openConversation(peer: String, onOpen: () -> Unit) {
-        command(JSONObject().put("type", "contact").put("author", peer)) {
+    /** Opens the chat with someone; with a listing, the conversation about that listing. */
+    fun openConversation(peer: String, listing: String? = null, onOpen: () -> Unit = {}) {
+        command(JSONObject().put("type", "contact").put("author", peer).apply { listing?.let { put("listing_id", it) } }) {
             onOpen()
-            mutablePushRoute.value = NativePushRoute(peer)
+            mutablePushRoute.value = NativePushRoute(peer, listing = listing)
         }
     }
     /** A private-match chat already exists locally under its alias; it never contacts an account. */

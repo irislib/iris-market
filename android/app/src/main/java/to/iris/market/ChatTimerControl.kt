@@ -2,6 +2,8 @@ package to.iris.market
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -25,34 +27,36 @@ private fun duration(seconds:Long?):String {
     val summary=when(local.mode) {
         "keep"->"Keep all messages on this device"
         "expire"->"Delete all messages on this device after "+duration(local.seconds)
-        else->"Follow the conversation timer"
+        else->"As set in each chat"
     }
     TextButton(onClick={editing=true},enabled=!state.demo&&(peer==null || state.messagingReady)){
-        Text(if(peer==null)"Message retention" else "Conversation timer · "+duration(shared))
+        Text(if(peer==null)"Message history" else "Disappearing messages · "+duration(shared))
     }
-    val description=when(local.mode) {
-        "keep"->"This device keeps sent and received messages."
-        "expire"->"This device deletes sent and received messages after "+duration(local.seconds)+"."
-        else->"This device follows the conversation timer."
+    // What happens to a chat's messages here, said only when something does.
+    val detail=when {
+        peer==null->summary
+        local.mode=="expire"->"This device deletes all messages after "+duration(local.seconds)+"."
+        shared==null->null
+        else->if(local.mode=="keep") "This device keeps all messages anyway." else "The other person can still keep a copy."
     }
-    Text(if(peer==null)summary else "$description Each participant can keep their own copies.",color=Muted,style=MaterialTheme.typography.bodySmall)
+    detail?.let {Text(it,color=Muted,style=MaterialTheme.typography.bodySmall)}
     if(!editing)return
     val seconds=(if(peer==null)local.seconds else shared) ?: 86400L
     var unit by remember {mutableStateOf(units.first { seconds % it.second==0L }.second)}
     var number by remember {mutableStateOf((seconds/unit).toString())}
     var mode by remember {mutableStateOf(if(peer==null)local.mode else if(shared==null)"off" else "expire")}
     val value=number.toLongOrNull()?.takeIf {it>0 && it<=4294967295L/unit}?.times(unit)
-    val choices=if(peer==null) listOf("follow" to "Follow the conversation timer","keep" to "Keep all messages on this device","expire" to "Delete all messages on this device after…") else listOf("off" to "Off","expire" to "Expire new messages after…")
+    val choices=if(peer==null) listOf("follow" to "As set in each chat","keep" to "Keep all messages on this device","expire" to "Delete all messages on this device after…") else listOf("off" to "Off","expire" to "After…")
     var menu by remember {mutableStateOf(false)}
     var unitMenu by remember {mutableStateOf(false)}
-    AlertDialog(onDismissRequest={editing=false}, title={Text(if(peer==null)"Message retention" else "Conversation timer")},
+    AlertDialog(onDismissRequest={editing=false}, title={Text(if(peer==null)"Message history" else "Disappearing messages")},
         text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text(if(peer==null)"Applies to all sent and received messages in every chat for this profile on this device. Deleted messages cannot be restored." else "This timer applies to new messages for both participants. Each person can keep messages or choose another duration on their own device.")
-            Box { TextButton(modifier=Modifier.testTag("chatTimerMode"),onClick={menu=true}){Text(choices.first {it.first==mode}.second)}
+            Text(if(peer==null)"For every chat on this device. Deleted messages can’t be restored." else "New messages disappear for both of you after this time. Either of you can still keep a copy.")
+            Box { TextButton(modifier=Modifier.testTag("chatTimerMode"),onClick={menu=true}){Text(choices.first {it.first==mode}.second);Icon(Icons.Filled.ArrowDropDown,null)}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {choices.forEach { (id,label)-> DropdownMenuItem(text={Text(label)},onClick={mode=id;menu=false})}} }
             if(mode=="expire"){
                 OutlinedTextField(modifier=Modifier.testTag("chatTimerDuration"),value=number,onValueChange={number=it}, singleLine=true,label={Text("Duration")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
-                Box {TextButton(modifier=Modifier.testTag("chatTimerUnit"),onClick={unitMenu=true}){Text(units.first {it.second==unit}.first)}
+                Box {TextButton(modifier=Modifier.testTag("chatTimerUnit"),onClick={unitMenu=true}){Text(units.first {it.second==unit}.first);Icon(Icons.Filled.ArrowDropDown,null)}
                     DropdownMenu(expanded=unitMenu,onDismissRequest={unitMenu=false}){units.forEach{(label,n)-> DropdownMenuItem(text={Text(label)},onClick={unit=n;unitMenu=false})}}}
             }
         }},

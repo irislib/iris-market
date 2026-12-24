@@ -88,7 +88,7 @@ test('locked and ready profiles show unlock, devices and receipt settings',async
   assert.deepEqual([...surface.querySelectorAll('.device-row')].map(row=>row.textContent),['This device','Linked device 2Revoke']);
   const settings=document.querySelector('#preferences-dialog');
   assert.equal(byText(settings,'Messages').tagName,'SUMMARY');
-  assert.equal(byText(settings,'Message retention · Follow the conversation timer').disabled,false);
+  assert.equal(byText(settings,'Message history · As set in each chat').disabled,false);
   assert.deepEqual([...settings.querySelectorAll('input[type=checkbox]')].slice(0,2).map(input=>input.checked),[true,true]);
 });
 
@@ -107,13 +107,13 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
   assert.equal(rows.length,1);
   assert.equal(rows[0].querySelector('.chat-thread-title').textContent,'Conversation');
   assert.equal(rows[0].getAttribute('aria-pressed'),'false');
-  assert.equal(inbox.querySelector('.chat-empty').textContent,'Choose a conversation or enter a user ID.');
+  assert.equal(inbox.querySelector('.chat-empty').textContent,'Choose a conversation.');
   assert.equal(inbox.querySelector('#chat-send').hidden,true);
   rows[0].click();
   const selected=inbox.querySelector('#chat-list .chat-row');
   assert.equal(selected.getAttribute('aria-pressed'),'true');
   assert.equal(inbox.querySelector('#chat-person .user-row').dataset.person,peer);
-  assert.equal(byText(inbox.querySelector('#chat-person'),'Conversation timer · Off').disabled,true);
+  assert.equal(byText(inbox.querySelector('#chat-person'),'Disappearing messages · Off').disabled,true);
   const messages=[...inbox.querySelectorAll('#chat-messages .chat-message')];
   assert.deepEqual(messages.map(node=>node.dataset.messageId),['m1','m2']);
   assert.equal(messages[1].className,'chat-message mine');
@@ -134,6 +134,47 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
   assert.equal(storage.get('market-message-grouping'),'people');
   api.hideInbox();flushSync();
   assert.equal(inbox.querySelectorAll('.chat-message').length,0);
+});
+
+test('Messages puts the newest conversation first, says what it is about and leads back to the list',async()=>{
+  const now=Math.floor(Date.now()/1000),third='c'.repeat(64);
+  const text=(id,value,createdAt,extra={})=>({id,text:value,mine:false,createdAt,delivery:'received',reactions:[],...extra});
+  const conversations=[
+    {pubkey:peer,messages:[text('o1','Order placed',now-90*86400,{context:{thread_id:'order-1',order_id:'order-1'}})]},
+    {pubkey:third,messages:[text('q1','Is the lamp\nstill available?',now-5),text('q2','cashuBo2F0gaJhaUg',now-2,{mine:true})]},
+  ];
+  const {api}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations});await api.restored;await settle();
+  await api.showMessages();
+  const inbox=inboxSurface(),rows=()=>[...inbox.querySelectorAll('#chat-list .chat-row')];
+  assert.deepEqual(rows().map(row=>row.dataset.person),[third,peer]);
+  assert.equal(rows()[0].querySelector('.chat-row-preview').textContent,'You: Bitcoin');
+  assert.match(rows()[0].querySelector('.chat-row-time').textContent,/\d\d.\d\d/);
+  assert.equal(rows()[1].querySelector('.chat-row-preview').textContent,'Order placed');
+  assert.doesNotMatch(rows()[1].querySelector('.chat-row-time').textContent,/:/);
+  assert.equal(rows()[0].getAttribute('aria-label'),null);
+  assert.equal(inbox.classList.contains('chat-open'),false);
+  rows()[0].click();
+  assert.equal(inbox.classList.contains('chat-open'),true);
+  const draft=inbox.querySelector('#chat-text');draft.value='Half a thought';draft.dispatchEvent(new Event('input',{bubbles:true}));
+  inbox.querySelector('.chat-back').click();
+  assert.equal(inbox.classList.contains('chat-open'),false);
+  assert.equal(inbox.querySelectorAll('.chat-message').length,0);
+  rows()[0].click();assert.equal(draft.value,'Half a thought');
+  // Someone reached by name shows everything with them, not an empty thread.
+  await api.openChat(peer);
+  assert.deepEqual([...inbox.querySelectorAll('.chat-message')].map(node=>node.dataset.messageId),['o1']);
+  await api.showMessages();
+  assert.equal(inbox.classList.contains('chat-open'),false);
+});
+
+test('an opened order clears its own updates, never what someone wrote about it',async()=>{
+  const now=Math.floor(Date.now()/1000),order='order-1',context={thread_id:'t',order_id:order};
+  const line=(id,extra={})=>({id,text:id,mine:false,createdAt:now,delivery:'received',reactions:[],orderId:order,context,...extra});
+  const conversations=[{pubkey:peer,messages:[line('accepted',{system:true})]},{pubkey:'c'.repeat(64),messages:[line('sent',{system:true}),line('typed')]}];
+  const {api}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations});await api.restored;await settle();
+  api.orderOpened(order);await api.showMessages();
+  const unread=[...inboxSurface().querySelectorAll('#chat-list .chat-row')].map(row=>[row.dataset.person,!!row.querySelector('.unread-dot')]);
+  assert.deepEqual(unread,[[peer,false],['c'.repeat(64),true]]);
 });
 
 test('signed-out Messages asks for a profile first',async()=>{
@@ -160,11 +201,11 @@ test('seller notice control moves with listing renders and reflects queued state
   host.remove();
 });
 
-test('conversation timer editor validates and saves seconds, then removes itself',async()=>{
+test('disappearing messages editor validates and saves seconds, then removes itself',async()=>{
   const saved=[];
   editChatTimer({seconds:null,save:async value=>{saved.push(value);}});
   const dialog=document.querySelector('dialog.chat-timer-dialog');
-  assert.equal(dialog.getAttribute('aria-label'),'Conversation timer');
+  assert.equal(dialog.getAttribute('aria-label'),'Disappearing messages');
   const [mode,unit]=dialog.querySelectorAll('select');
   assert.equal(dialog.querySelector('.chat-timer-duration').hidden,true);
   mode.value='expire';mode.dispatchEvent(new Event('change',{bubbles:true}));flushSync();

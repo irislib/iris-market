@@ -45,10 +45,11 @@ enum MarketTheme {
 /// How many things wait for this person.
 struct MarketCountBadge: View {
     let count: Int
+    var meaning = "waiting for you"
     var body: some View {
         Text(count > 99 ? "99+" : String(count)).font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(MarketTheme.onAction)
             .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(MarketTheme.action, in: Capsule())
-            .accessibilityLabel("\(count) waiting for you")
+            .accessibilityLabel("\(count) \(meaning)")
     }
 }
 

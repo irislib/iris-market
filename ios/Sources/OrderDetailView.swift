@@ -35,6 +35,8 @@ struct OrderDetailView: View {
                     if paid { Text(order?.buyer == owner ? "Cancelling doesn’t return your money. Ask the seller to send it back first." : "Cancelling doesn’t return the money. Send it back to the buyer in messages first.") }
                 }
                 .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
+                .onAppear { store.readOrderUpdates(orderID) }
+                .onChange(of: store.snapshot.revision) { _ in store.readOrderUpdates(orderID) }
         }
     }
     private var pages: OrderDetailPages {

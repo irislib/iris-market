@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// The clock, with the date in front when the message is not from today.
+func messageMoment(_ seconds: Int64) -> String {
+    let date = Date(timeIntervalSince1970: Double(seconds)), time = date.formatted(date: .omitted, time: .shortened)
+    return Calendar.current.isDateInToday(date) ? time : date.formatted(.dateTime.day().month(.abbreviated)) + ", " + time
+}
+/// For lists: the clock today, the date before that.
+func messageTime(_ seconds: Int64) -> String {
+    let date = Date(timeIntervalSince1970: Double(seconds))
+    return Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month(.abbreviated))
+}
 private struct InboxThread: Identifiable {
     let conversation: MarketConversation
     let key: String
@@ -20,6 +30,29 @@ private func inboxContextTitle(_ context: MarketMessageContext?, snapshot: Marke
     let listings = snapshot.listings + (snapshot.savedListings ?? []) + (snapshot.profileListings?.listings ?? [])
     let title = listings.first(where: { $0.id == coordinate })?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return title.isEmpty ? "Listing inquiry" : title
+}
+
+/// A private conversation someone starts from a listing or a profile.
+struct NewChat: Identifiable, Hashable {
+    let peer: String
+    var context: MarketMessageContext?
+    var id: String { peer + "|" + (context?.key ?? "general") }
+    static func person(_ peer: String) -> Self { .init(peer: peer) }
+    /// Goes on with an earlier conversation about the same listing, or starts one.
+    static func about(_ listing: MarketListing, snapshot: MarketSnapshot) -> Self {
+        let reference = listing.id.hasPrefix("38383:") ? listing.id : "30402:" + listing.id
+        let earlier = snapshot.conversations.first { $0.id == listing.author }?.messages.last { $0.context?.listing == reference }?.context
+        return .init(peer: listing.author, context: earlier ?? .init(threadId: UUID().uuidString.lowercased(), listing: reference))
+    }
+}
+
+struct NewChatView: View {
+    @EnvironmentObject private var store: MarketStore
+    let chat: NewChat
+    var body: some View {
+        ConversationView(conversation: store.snapshot.conversations.first { $0.id == chat.peer } ?? MarketConversation(id: chat.peer, name: "Conversation", messages: []),
+            context: chat.context, threadKey: chat.context?.key ?? "general").marketSheetScope()
+    }
 }
 
 struct InboxView: View {
@@ -81,6 +114,7 @@ struct InboxView: View {
                     VStack(spacing: 0) {
                         ForEach(shownThreads) { thread in
                             Button { selected = thread } label: {
+                                HStack(alignment: .top, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     if isPrivateMatch(thread.conversation.id) {
                                         PrivateMatchRow(title: thread.conversation.name, subtitle: thread.messages.last?.text ?? "No messages")
@@ -88,7 +122,12 @@ struct InboxView: View {
                                     UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.text ?? "No messages", size: 48)
                                     }
                                     if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(title(thread)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
-                                }.padding(.vertical, 17)
+                                }
+                                VStack(alignment: .trailing, spacing: 9) {
+                                    if thread.latestActivity > 0 { Text(messageTime(thread.latestActivity)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                                    if thread.messages.hasUnread { Circle().fill(MarketTheme.action).frame(width: 9, height: 9).accessibilityElement().accessibilityLabel("Unread messages") }
+                                }.padding(.top, 5)
+                                }.padding(.vertical, 17).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             Divider().overlay(MarketTheme.line)
                         }
@@ -310,7 +349,7 @@ struct ConversationView: View {
     }
     private func messageFooter(_ message: MarketMessage) -> some View {
         HStack(spacing: 6) {
-            if message.createdAt > 0 { Text(Date(timeIntervalSince1970: Double(message.createdAt)), style: .time) }
+            if message.createdAt > 0 { Text(messageMoment(message.createdAt)) }
             if message.mine { Text(NativeMessagePresentation.delivery(message.delivery)) }
             Spacer(minLength: 4)
             if message.id.hasPrefix("notice-") { Text("Anonymous notice") } else if isMatch { EmptyView() } else {

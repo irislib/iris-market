@@ -396,6 +396,7 @@ final class MarketStore: ObservableObject {
         command(["type": "close_profile", "author": author])
     }
     private var profilePages: [UUID: String] = [:]
+    var orderUpdatesRead: Set<String> = []
     func command(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, completion: ((Bool) -> Void)? = nil) {
         runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, completion: completion)
     }
@@ -1136,6 +1137,18 @@ private struct NativeAccountBundle: Codable {
     func save() throws { try SecureStore.write(String(decoding: JSONEncoder().encode(self), as: UTF8.self), account: "account.\(ownerPublicKey)") }
 }
 
+extension MarketStore {
+    /// An open order shows its updates, so they are no longer new in Messages either.
+    func readOrderUpdates(_ orderID: String) {
+        guard ready, !demo else { return }
+        let messages: [MarketMessage] = snapshot.conversations.flatMap { $0.messages }
+        let updates = messages.filter { $0.orderId == orderID && $0.update == true && $0.unread == true }
+        let ids: [String] = Array(updates.map { $0.id }.filter { !orderUpdatesRead.contains($0) }.prefix(256))
+        guard !ids.isEmpty else { return }
+        orderUpdatesRead.formUnion(ids)
+        command(["type": "mark_messages_read", "message_ids": ids]) { [weak self] success in if !success { self?.orderUpdatesRead.subtract(ids) } }
+    }
+}
 extension MarketStore {
     /// Whether to ask this person to save their key.
     var asksForBackup: Bool { ProfileBackupReminder.due(snapshot.publicKey) && (try? profileBackupKey()) != nil }

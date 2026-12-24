@@ -85,6 +85,9 @@ pub struct Message {
     pub escrow: Option<crate::escrow::AgreementMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashu: Option<CashuPayment>,
+    /// Written by an order as it moves along, not typed by a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update: bool,
 }
 
 /// Parsing establishes structure and amount, not mint solvency or unspentness.
@@ -822,7 +825,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, reactions:Vec::new() });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, reactions:Vec::new(), update:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -841,6 +844,7 @@ impl Messaging {
                     escrow,
                     cashu: None,
                 reactions: Vec::new(),
+                update: false,
                 },
             )?;
             this.queue_effects(effects)
@@ -1185,6 +1189,7 @@ impl Messaging {
                     cashu: None,
                     escrow: None,
                     reactions: vec![],
+                    update: false,
                 });
             }
             if let Some(thread) = threads.get_mut(peer) {
@@ -1540,6 +1545,7 @@ impl Messaging {
                         escrow: None,
                         cashu: None,
                         reactions: Vec::new(),
+                        update: true,
                     },
                 )?;
             }
@@ -2124,7 +2130,8 @@ impl Messaging {
         {
             context = None;
         }
-        let order_id = if crate::orders::is_order_message(&inner) {
+        let update = crate::orders::is_order_message(&inner);
+        let order_id = if update {
             let sender_device = self.verify_sender_device(message.sender, message.sender_device)?;
             let Some((order_id, location)) = self.state.orders.receive(
                 &inner,
@@ -2173,6 +2180,7 @@ impl Messaging {
             escrow,
             cashu: None,
             reactions: Vec::new(),
+            update,
         };
         self.append(&peer.to_hex(), stored.clone())?;
         // Optional notification caching must never roll back a valid private message.
@@ -2543,6 +2551,7 @@ mod chronology_tests {
             escrow: None,
             cashu: None,
             reactions: Vec::new(),
+            update: false,
         }
     }
     #[test]

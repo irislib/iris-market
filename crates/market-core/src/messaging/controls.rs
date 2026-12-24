@@ -368,6 +368,15 @@ impl Messaging {
             Ok(())
         })
     }
+    /// Messages opened here, or on another device of this profile.
+    pub fn read_messages(&self) -> std::collections::HashSet<&str> {
+        self.state
+            .controls
+            .read
+            .iter()
+            .map(String::as_str)
+            .collect()
+    }
     pub fn mark_messages_read(&mut self, ids: &[String]) -> MessagingResult<()> {
         if ids.len() > MAX_TARGETS {
             return Err("Choose up to 256 messages".into());
@@ -391,14 +400,28 @@ impl Messaging {
                 this.queue_receipt(&peer, ids.clone(), true)?;
                 this.state.controls.read.extend(ids);
             }
-            if this.state.controls.read.len() > MAX_SEEN {
-                this.state
-                    .controls
-                    .read
-                    .drain(..this.state.controls.read.len() - MAX_SEEN);
-            }
+            this.trim_read();
             this.mark_notification_messages_read(ids)
         })
+    }
+    /// Another device of this profile opened these messages: they are no longer new here.
+    fn read_elsewhere(&mut self, peer: &str, mut ids: Vec<String>) -> MessagingResult<()> {
+        let Some(thread) = self.state.conversations.get(peer) else {
+            return Ok(());
+        };
+        ids.retain(|id| {
+            !self.state.controls.read.contains(id)
+                && thread.messages.iter().any(|m| !m.mine && m.id == *id)
+        });
+        self.state.controls.read.extend(ids.iter().cloned());
+        self.trim_read();
+        self.mark_notification_messages_read(&ids)
+    }
+    fn trim_read(&mut self) {
+        let read = &mut self.state.controls.read;
+        if read.len() > MAX_SEEN {
+            read.drain(..read.len() - MAX_SEEN);
+        }
     }
     pub(super) fn accept_control(
         &mut self,
@@ -430,7 +453,12 @@ impl Messaging {
             (_, None) => inner.content.as_str(),
             _ => return Ok(()),
         };
-        if kind == 15 && (author == self.owner.to_hex() || !matches!(content, "delivered" | "seen"))
+        let own_device = author == self.owner.to_hex();
+        if kind == 15
+            && !matches!(
+                (own_device, content),
+                (false, "delivered" | "seen") | (true, "seen")
+            )
         {
             return Ok(());
         }
@@ -498,6 +526,9 @@ impl Messaging {
         }
         if targets.is_empty() || targets.len() > MAX_TARGETS || (kind == 7 && targets.len() != 1) {
             return Ok(());
+        }
+        if kind == 15 && own_device {
+            return self.read_elsewhere(peer, targets);
         }
         let timestamps = tags
             .iter()
@@ -669,6 +700,7 @@ mod tests {
             escrow: None,
             cashu: None,
             reactions: Vec::new(),
+            update: false,
         }
     }
     fn rumor(author: PublicKey, kind: u16, target: &str, content: &str, ms: u64) -> UnsignedEvent {
@@ -714,6 +746,50 @@ mod tests {
                 assert!(!valid_emoji(text), "expected invalid emoji");
             }
         }
+    }
+    #[test]
+    fn a_message_opened_on_another_own_device_is_no_longer_new_here() {
+        let (_dir, owner, peer, mut m) = fixture();
+        let p = peer.public_key().to_hex();
+        let (theirs, mine, other) = ("33".repeat(32), "44".repeat(32), "55".repeat(32));
+        m.transaction(|m| {
+            m.append(&p, message(&theirs, false))?;
+            m.append(&p, message(&mine, true))?;
+            m.append(&p, message(&other, false))
+        })
+        .unwrap();
+        let from_own_device = |m: &mut Messaging, target: &str, content: &str| {
+            m.transaction(|m| {
+                m.apply_delivery(ProtocolDecryptedMessage {
+                    sender: owner.public_key(),
+                    sender_device: None,
+                    conversation_owner: Some(peer.public_key()),
+                    created_at_secs: now(),
+                    content: rumor(owner.public_key(), 15, target, content, millis()).as_json(),
+                    event_id: None,
+                })
+            })
+            .unwrap();
+        };
+        from_own_device(&mut m, &theirs, "delivered");
+        assert!(m.read_messages().is_empty());
+        from_own_device(&mut m, &theirs, "seen");
+        from_own_device(&mut m, &mine, "seen");
+        from_own_device(&mut m, &"66".repeat(32), "seen");
+        assert_eq!(
+            m.read_messages().into_iter().collect::<Vec<_>>(),
+            [theirs.as_str()]
+        );
+        // The other person already got the receipt from the device that was used.
+        assert!(
+            m.state
+                .controls
+                .jobs
+                .iter()
+                .all(|job| job.rumor.content != "seen")
+        );
+        m.mark_messages_read(std::slice::from_ref(&other)).unwrap();
+        assert_eq!(m.read_messages().len(), 2);
     }
     #[test]
     fn receipt_reaction_heads_replay_ownership_and_restart() {

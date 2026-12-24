@@ -26,7 +26,7 @@ import android.util.AtomicFile
 
 private fun JSONObject.optional(name:String):String? = if(isNull(name)) null else optString(name).takeIf {it.isNotBlank()}
 
-data class NativePushRoute(val peerID:String,val threadID:String?=null,val orderID:String?=null)
+data class NativePushRoute(val peerID:String,val threadID:String?=null,val orderID:String?=null,val listing:String?=null)
 /** Only authenticated local resolution supplies a route; transport fields are never UI text. */
 data class NativePushResolution(val show:Boolean,val notificationID:String,val messageID:String?,val route:NativePushRoute?) {
     companion object {

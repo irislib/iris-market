@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
 import androidx.lifecycle.Lifecycle
@@ -44,6 +45,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONObject
 
+private fun clock(date:java.util.Date)=java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(date)
+private fun shortDay(date:java.util.Date)=java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(),"dMMM"),java.util.Locale.getDefault()).format(date)
+/** For lists: the clock today, the date before that. */
+internal fun messageTime(seconds:Long)=java.util.Date(seconds*1000).let {if(android.text.format.DateUtils.isToday(it.time))clock(it) else shortDay(it)}
+/** Beside a message: the clock, with the date in front when it is not from today. */
+internal fun messageMoment(seconds:Long)=java.util.Date(seconds*1000).let {if(android.text.format.DateUtils.isToday(it.time))clock(it) else shortDay(it)+", "+clock(it)}
 private data class InboxThread(val conversation:Conversation,val key:String,val context:MessageContext?,val messages:List<Message>) {
     val id:String get()=conversation.id+"|"+key
     val latestActivity:Long get()=messages.maxOfOrNull {it.createdAt} ?: 0L
@@ -123,14 +130,18 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     LaunchedEffect(route,state.revision,visible,resumed){
         val pending=route
         if(visible&&resumed&&pending!=null&&pending.orderID==null&&state.conversations.any {it.id==pending.peerID}){
-            val key=pending.threadID?.let {"thread:$it"} ?: "general"
+            val messages=state.conversations.first {it.id==pending.peerID}.messages
+            // Goes on with an earlier conversation about the same listing, or starts one.
+            val about=pending.listing?.let { if(it.startsWith("38383:"))it else "30402:$it" }?.let { listing -> messages.lastOrNull {it.context?.listing==listing}?.context ?: MessageContext(java.util.UUID.randomUUID().toString(),listing=listing) }
+            val key=about?.key ?: pending.threadID?.let {"thread:$it"} ?: "general"
             selected=pending.peerID;selectedThread=key
-            selectedContext=state.conversations.first {it.id==pending.peerID}.messages.firstOrNull {it.threadKey==key}?.context ?: pending.threadID?.let {MessageContext(it)}
+            selectedContext=about ?: messages.firstOrNull {it.threadKey==key}?.context ?: pending.threadID?.let {MessageContext(it)}
             model.consumePushRoute()
         }
     }
     val conversation=state.conversations.firstOrNull{it.id==selected}
     if(conversation != null) {
+        BackHandler { selected=null }
         ConversationView(if(selectedThread=="*")conversation else conversation.copy(messages=conversation.messages.filter { it.threadKey==selectedThread }),state.people[conversation.id] ?: PublicPerson.unnamed(conversation.id),model,busy,openOrder,selectedContext,state.publicKey,selectedThread,visible,inboxContextTitle(selectedContext,state),openProfile){selected=null};return
     }
     Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
@@ -192,10 +203,16 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             items(shownThreads,key={it.id}) { thread ->
                 val c=thread.conversation
                 Surface(color=White,shape=RoundedCornerShape(20.dp),modifier=Modifier.fillMaxWidth().clickable{selected=c.id;selectedThread=thread.key;selectedContext=thread.context}) {
-                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         if(isPrivateMatch(c.id)) PrivateMatchRow(c.name,thread.messages.lastOrNull()?.text ?: "No messages")
                         else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.text ?: "No messages",47.dp)
                         if(groupByThreads&&!isPrivateMatch(c.id))Text(inboxContextTitle(thread.context,state),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=59.dp))
+                    }
+                    Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(top=3.dp)) {
+                        if(thread.latestActivity>0)Text(messageTime(thread.latestActivity),color=Muted,style=MaterialTheme.typography.labelSmall)
+                        if(thread.messages.hasUnread)Box(Modifier.size(9.dp).background(Action,CircleShape).semantics {contentDescription="Unread messages"})
+                    }
                     }
                 }
             }
@@ -259,7 +276,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                             else Text(m.text, style = MaterialTheme.typography.bodyLarge)
                             m.orderId?.let { id -> TextButton(onClick={openOrder(id)},colors=ButtonDefaults.textButtonColors(contentColor=if(m.mine) OnInk else Ink)) { Text("View order") } }
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                                if(m.createdAt>0)Text(java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(m.createdAt*1000)),style=MaterialTheme.typography.labelSmall)
+                                if(m.createdAt>0)Text(messageMoment(m.createdAt),style=MaterialTheme.typography.labelSmall)
                                 if(m.mine)Text(messageDeliveryLabel(m.delivery),style=MaterialTheme.typography.labelSmall)
                                 if(m.id.startsWith("notice-")) Text("Anonymous notice",style=MaterialTheme.typography.labelSmall) else if(!isMatch) Box {
                                     IconButton(onClick={reactionTarget=m.id},enabled=!busy,modifier=Modifier.size(28.dp)){Icon(Icons.Filled.AddReaction,"React to message",Modifier.size(16.dp))}
@@ -387,8 +404,10 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         }
         HorizontalDivider(color=Line)
         Row(Modifier.fillMaxWidth().clickable(onClick=settings).padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-            Icon(Icons.Filled.Settings,null,tint=Forest);Spacer(Modifier.width(12.dp));Text("Settings",Modifier.weight(1f));Icon(Icons.Filled.ChevronRight,null,tint=Muted)
+            Icon(Icons.Filled.Settings,null,tint=Forest);Spacer(Modifier.width(12.dp));Text("AI settings",Modifier.weight(1f));Icon(Icons.Filled.ChevronRight,null,tint=Muted)
         }
+        HorizontalDivider(color=Line)
+        Column { ChatTimerControl(state,model) }
         HorizontalDivider(color=Line)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Map storage", style = MaterialTheme.typography.titleMedium)

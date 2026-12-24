@@ -166,7 +166,7 @@ private fun PrivateMatchesDialog(book: JSONObject, state: MarketSnapshot, model:
                             }
                             else if (!row.isNull("contact")) {
                                 Text("You have been introduced.")
-                                TextButton({ model.openConversation(row.getString("contact"), close) }) { Text("Open private chat") }
+                                TextButton({ model.openConversation(row.getString("contact"), onOpen = close) }) { Text("Open private chat") }
                             }
                             else if (row.isNull("vote")) {
                                 Text("If you both agree, you’ll chat as private aliases. Your profile stays hidden unless you choose to share it.")

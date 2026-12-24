@@ -415,7 +415,7 @@ private fun BrowseViewModeControl(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null, variations: ListingVariations? = null, justPublished: Boolean = false, close: () -> Unit = {}, onSelectVariation: ((Listing) -> Unit)? = null) {
+@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, viewBasket:(()->Unit)?=null, variations: ListingVariations? = null, justPublished: Boolean = false, close: () -> Unit = {}, onSelectVariation: ((Listing) -> Unit)? = null) {
     val clipboard=LocalClipboardManager.current
     val context=LocalContext.current
     val link=remember(listing.id,demo) { if(demo||listing.externalOrder!=null) null else runCatching { listingLink(listing.id) }.getOrNull() }
@@ -506,7 +506,7 @@ private fun BrowseViewModeControl(
             }
             if(listing.externalOrder!=null) OutlinedButton(onClick={clipboard.setText(AnnotatedString(listing.externalOrder.link))},modifier=Modifier.weight(1f).height(51.dp)) { Text("Copy link") }
             else Button(enabled=!busy&&!demo&&!listing.mine,onClick={
-                if(listing.side=="offer" && !listing.isBitcoinOffer) buy() else model.command(JSONObject().put("type","contact").put("author",listing.author).put("listing_id",listing.id),inbox)
+                if(listing.side=="offer" && !listing.isBitcoinOffer) buy() else model.openConversation(listing.author,listing.id)
             },modifier=Modifier.weight(1.35f).height(51.dp),shape=RoundedCornerShape(15.dp)) {
                 Text(if(listing.isBitcoinOffer) (if(listing.side=="offer") "Message seller" else "Message buyer") else if(listing.side=="offer") NativeTransportType.classify(listing.tags)?.requestLabel ?: "Buy" else "Respond")
             }
@@ -521,8 +521,8 @@ private fun BrowseViewModeControl(
             else OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "add_to_basket").put("id", listing.id)) }, modifier = Modifier.fillMaxWidth().height(51.dp), shape = RoundedCornerShape(15.dp)) { Icon(Icons.Filled.ShoppingBasket, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add to basket") }
         }
         if(!listing.mine && !demo && listing.side=="offer" && !listing.isBitcoinOffer) TextButton(enabled=!busy,onClick={
-            model.command(JSONObject().put("type","contact").put("author",listing.author).put("listing_id",listing.id),inbox)
-        },modifier=Modifier.fillMaxWidth()) { Text("Message") }
+            model.openConversation(listing.author,listing.id)
+        },modifier=Modifier.fillMaxWidth()) { Text(if (NativeTransportType.classify(listing.tags) == null) "Message seller" else "Message") }
         if (!demo && !listing.mine && listing.externalOrder == null && listing.side == "offer")
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
         if(!listing.mine && !demo && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))

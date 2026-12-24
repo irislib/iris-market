@@ -507,6 +507,7 @@ impl State {
                         .convert(&item.price, &item.currency, &self.settings.currency, now);
             }
         }
+        let read = self.messaging.as_ref().map(|m| m.read_messages());
         let conversations = raw_conversations
             .into_iter()
             .filter(|c| {
@@ -515,35 +516,45 @@ impl State {
                     .as_ref()
                     .is_some_and(|m| m.only_trades_with(c))
             })
-            .map(|c| Conversation {
-                timer_seconds: self.messaging.as_ref().and_then(|m| m.chat_timer(&c.id)),
-                // An alias chat keeps its match label; it has no profile.
-                name: if messaging::is_match_chat(&c.id) {
-                    c.name
-                } else {
-                    people
-                        .get(&c.id)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| self.profiles.person(&c.id).name)
-                },
-                id: c.id,
-                messages: c
-                    .messages
-                    .into_iter()
-                    .map(|m| Message {
-                        context: m.context,
-                        id: m.id,
-                        text: m.text,
-                        mine: m.mine,
-                        created_at: m.created_at,
-                        created_at_ms: m.created_at_ms,
-                        delivery: m.delivery,
-                        reactions: m.reactions,
-                        order_id: m.order_id,
-                        escrow: m.escrow,
-                        cashu: m.cashu,
-                    })
-                    .collect(),
+            .map(|c| {
+                let private_match = messaging::is_match_chat(&c.id);
+                Conversation {
+                    timer_seconds: self.messaging.as_ref().and_then(|m| m.chat_timer(&c.id)),
+                    // An alias chat keeps its match label; it has no profile.
+                    name: if private_match {
+                        c.name
+                    } else {
+                        people
+                            .get(&c.id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| self.profiles.person(&c.id).name)
+                    },
+                    id: c.id,
+                    messages: c
+                        .messages
+                        .into_iter()
+                        .map(|m| Message {
+                            // Reading is not recorded for match chats.
+                            unread: !m.mine
+                                && !private_match
+                                && read
+                                    .as_ref()
+                                    .is_some_and(|read| !read.contains(m.id.as_str())),
+                            update: m.update,
+                            context: m.context,
+                            id: m.id,
+                            text: m.text,
+                            mine: m.mine,
+                            created_at: m.created_at,
+                            created_at_ms: m.created_at_ms,
+                            delivery: m.delivery,
+                            reactions: m.reactions,
+                            order_id: m.order_id,
+                            escrow: m.escrow,
+                            cashu: m.cashu,
+                        })
+                        .collect(),
+                }
             })
             .collect();
         let plan_pending = self.ai_search && !self.search_plan_applied && !self.search_plan_locked;

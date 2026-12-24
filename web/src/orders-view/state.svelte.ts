@@ -31,7 +31,7 @@ export interface OrdersOptions {
   onReview?:(key:string)=>void;
   courier?:CourierFeedOptions;
   searchPlaces?:DeliveryPlaceInputOptions['searchPlaces'];
-  onUnread?:(count:number)=>void;
+  onUnread?:(count:number)=>void; onOrderShown?:(id:string)=>void;
   page?:HTMLElement;
   onNavigate?:(id?:string,tab?:string)=>void;
   onClose?:()=>void;
@@ -164,6 +164,7 @@ export class OrdersState {
   syncUnread() {
     const visible = this.view === 'detail' && readingSurface(this.dialog);
     this.unread.update(this.data.status === 'ready' && !this.isPreview() ? this.data.ownerPubkey : null, orderNotifications(this.data.conversations, this.data.orders || []), visible ? this.selected : null);
+    if (visible && this.selected) this.options.onOrderShown?.(this.selected);
     const waiting = this.isPreview() ? 0 : (this.data.orders || []).filter(order => this.unread.unread(order.id) || this.waitsForMe(order)).length;
     if (waiting !== this.waiting) { this.waiting = waiting; this.options.onUnread?.(waiting); }
   }

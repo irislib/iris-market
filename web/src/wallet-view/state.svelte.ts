@@ -1,6 +1,6 @@
 import {element} from '../dom.ts'
 import {createVault, indexedDbVaultBackend} from '../messaging/vault.ts'
-import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
+import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintRefused, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
 import {lightningPresentation} from '../wallet/lightning-presentation.ts'
 import {formatPaymentNote} from '../cashu-content.ts'
 import type {OrderView} from '../orders.ts'
@@ -512,8 +512,8 @@ export class WalletView {
     this.closedMints = Object.fromEntries(mints.flatMap((mint, index) => states[index].open ? [] : [[mint, states[index].notice]]))
     this.version++
   }
-  private async insistOpen(mint: string) {
-    await this.learnMints()
+  private async insistOpen(mint: string) { await this.learnMints(); this.refuseClosed(mint) }
+  private refuseClosed(mint: string) {
     if (mint in this.closedMints) throw new Error('You can’t add money here right now. ' + (this.closedMints[mint] || 'Try again later.'))
   }
 
@@ -528,12 +528,26 @@ export class WalletView {
       const shared = this.sharedHelper, revision = this.walletRevision, adding = this.adding, sats = adding?.sats ?? Number(this.topUpAmount)
       if (!shared) return
       if (!Number.isSafeInteger(sats) || sats < 1) throw new Error('Enter how much to add, in whole sats.')
-      if (!adding) await this.learnMints()
-      const mint = validateSharedMintUrl(this.topUpMint, this.developerMint), walletId = shared.getSelectedWalletId()
-      await this.insistOpen(mint)
-      // The wallet makes codes only for mints it knows, and a new wallet knows none. The page names the mint.
-      await shared.getClient().addMint(mint, walletId)
-      const made = await shared.getClient().createMintInvoice(mint, sats, walletId)
+      await this.learnMints()
+      const walletId = shared.getSelectedWalletId()
+      const ask = async (mint: string) => {
+        // The wallet makes codes only for mints it knows, and a new wallet knows none. The page names the mint.
+        await shared.getClient().addMint(mint, walletId)
+        return shared.getClient().createMintInvoice(mint, sats, walletId)
+      }
+      let mint = '', made: Awaited<ReturnType<typeof ask>> | undefined
+      while (!made) {
+        mint = validateSharedMintUrl(this.topUpMint, this.developerMint)
+        this.refuseClosed(mint)
+        // A mint can describe itself and still refuse the rest, so the next one gets its turn.
+        made = await ask(mint).catch(error => {
+          if (this.developerMint) throw error
+          console.warn('Payment service refused:', mint, error)
+          mintRefused(mint)
+          this.closedMints = {...this.closedMints, [mint]: ''}
+          return undefined
+        })
+      }
       const topUp = {operationId: made.operationId, walletId, mint, sats, expiresAt: made.expiresAt ?? 0, request: made.invoice}
       // People often pay from another app, so the money is collected even if this page is gone by then.
       this.getPendingStorage()?.setItem(TOP_UP_KEY, JSON.stringify(topUp))

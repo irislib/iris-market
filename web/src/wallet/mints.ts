@@ -50,6 +50,10 @@ export function mintStatus(url: string, load: typeof fetch = globalThis.fetch): 
   seen.set(url, entry);
   return entry.status;
 }
+/** A mint can describe itself and still refuse the rest. New payments go elsewhere for a minute. */
+export function mintRefused(url: string) {
+  if (!isTestMint(url)) seen.set(url, {until: Date.now() + 60_000, status: Promise.resolve({open: false, notice: ''})});
+}
 /** Those of these mints that take no new money right now. */
 export async function closedMints(urls: string[]): Promise<string[]> {
   const states = await Promise.all(urls.map(url => mintStatus(url)));

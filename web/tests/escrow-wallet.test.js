@@ -137,3 +137,28 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
     }
   } finally {globalThis.fetch=fetchLocal;await mint.close();}
 });
+
+test('paying costs exactly what the person was quoted, whichever coins the wallet holds', {
+  skip: !process.env.MARKET_DEMO_MINT_BINARY && 'requires the pinned local test mint',
+},async()=>{
+  const mint=await startLocalTestMint(), wallets=[0,1,2].map(()=>openWallet(mint.url)), [buyer]=wallets;
+  try{
+    for(const wallet of wallets)await wallet.enable({mintUrl:mint.url});
+    // Several small top-ups leave a wallet with many small coins, where picks differ in cost.
+    for(const amount of [21,37,64,13,55,90]){
+      const before=buyer.state().balance, invoice=await buyer.createInvoice(amount), until=Date.now()+10000;
+      while(buyer.state().balance===before){assert.ok(Date.now()<until,'Local test top-up timed out');await new Promise(r=>setTimeout(r,50));await buyer.checkInvoice(invoice.id);}
+    }
+    for(let round=0;round<8;round++){
+      const trade_id=randomBytes(32).toString('hex'),[buyer_key,seller_key,providerKey]=await Promise.all(wallets.map(w=>w.escrow({op:'key',trade_id}).then(r=>r.key)));
+      const identity=randomBytes(32),profile=Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
+      const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(trade_id,'hex'),Buffer.from(providerKey,'hex')])),identity);
+      const terms={mint:mint.url,sats:24,buyer_key,seller_key,provider:{key:providerKey,profile,signature}};
+      const before=Number(buyer.state().balance),quote=await buyer.escrow({op:'preview_fund',trade_id,terms});
+      await buyer.escrow({op:'fund',trade_id,terms,max_fee:quote.fee});
+      const left=Number(buyer.state().balance);assert.ok(before-left<=quote.max_total,'never more than quoted');
+      const sent=await buyer.previewSend(3);await buyer.send({amount:3,maxFee:sent.fee});
+      assert.ok(left-Number(buyer.state().balance)<=Number(sent.maxTotal),'nor for a plain transfer');
+    }
+  } finally {for(const wallet of wallets)await wallet.destroy();await mint.close();}
+});

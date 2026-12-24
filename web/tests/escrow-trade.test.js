@@ -455,7 +455,7 @@ test('another device of the same person says where to continue, and never pays, 
   view=await screenOf(p,seller,{elsewhere:true,answers:other});await view.until(/Paid and locked/);
   assert.match(view.host.textContent,/on the device you accepted with to collect it when Bea Buyer releases it/);view.page.close();
   assert.equal(p.log.length,before,'nothing happens by itself on another device');
-  assert.ok(!view.calls.some(([,op])=>['fund','prepare','complete','cosign'].includes(op)));
+  assert.ok(!view.calls.some(([,op])=>['preview_fund','fund','prepare','complete','cosign'].includes(op)));
 });
 
 test('an order accepted on another device cannot be accepted again with a second key',async()=>{

@@ -317,12 +317,25 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     integer(metadata.amount); return { mint: normalize(metadata.mint), amount: metadata.amount.toString() };
   };
   const shortfall = (wallet, amount:number, proofs) => shortfallMessage(missingSats(amount, Number(sum(proofs)), proofs.length, Number(wallet.getKeyset?.().fee ?? 0)));
+  /**
+   * The coins behind each fee a person was shown, kept in memory only. Coins are picked at random and others
+   * can cost more, so a payment uses the ones it was quoted with while the wallet still has them all.
+   */
+  const quotes = new Map<string, Set<string>>();
+  const quotedCoins = (payment: string, url: string) => {
+    const all = spendable(url), quoted = quotes.get(payment), same = quoted ? all.filter(proof => quoted.has(proof.secret)) : [];
+    return quoted && same.length === quoted.size ? same : all;
+  };
+  const rememberQuote = (payment: string, coins: {secret: string}[]) => {
+    quotes.delete(payment); quotes.set(payment, new Set(coins.map(coin => coin.secret)));
+    if (quotes.size > 64) quotes.delete(quotes.keys().next().value!);
+  };
   const sendEstimate = (wallet, amount, proofs, includeFees = false) => {
     const receiverFee = includeFees ? BigInt(wallet.getFeesToInclude(amount).toString()) : 0n;
     const selected = wallet.selectProofsToSend(proofs, amount + receiverFee, true).send;
     const fee = BigInt(wallet.getFeesForProofs(selected).toString());
     if (!selected.length || sum(selected) < amount + receiverFee + fee) fail(shortfall(wallet, Number(amount), proofs));
-    return { fee, receiverFee };
+    return { fee, receiverFee, coins: selected };
   };
   const reclaimInputs=async operationId=>{
     assertReady();if(data.reviewRequired)fail('Refresh the restored wallet before reclaiming. Stop using its original copy.');
@@ -374,7 +387,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           if(previous.state!=='complete')requireEscrow(Number.isSafeInteger(request.max_fee) && Number(previous.fee)<=request.max_fee, 'Review the funding fee before trying again.');
           return {token:(await attempt(previous,true)).token};
         }
-        const held=spendable(terms.mint);
+        const held=op==='fund' ? quotedCoins(trade,terms.mint) : spendable(terms.mint);
         requireEscrow(sum(held)>=BigInt(terms.sats), shortfall(wallet,terms.sats,held));
         await requireEscrowMint(wallet);
         const preview=await wallet.prepareSwapToSend(terms.sats,held,{includeFees:true},
@@ -383,7 +396,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         const debit=preview.inputs.reduce((sum,p)=>sum+p.amount.toNumber(),0) - preview.keepOutputs.reduce((sum,o)=>sum+o.blindedMessage.amount.toNumber(),0);
         const fee=debit-terms.sats;
         requireEscrow(Number.isSafeInteger(debit) && fee>=0, 'Invalid escrow funding quote.');
-        if(op==='preview_fund')return {amount:terms.sats,fee,max_total:debit};
+        if(op==='preview_fund'){rememberQuote(trade,preview.inputs);return {amount:terms.sats,fee,max_total:debit};}
         requireEscrow(Number.isSafeInteger(request.max_fee) && fee<=request.max_fee, 'The fee changed. Review the funding amount again.');
         const record={...entry('send',terms.mint,terms.sats,fee),id:'escrow-fund-'+trade,escrow:{trade,terms:fingerprint},swap:serializeSwapPreview(preview)};
         await persistOperation(record);
@@ -484,12 +497,12 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       const preview = await wallet.prepareSwapToReceive(decoded), record = { ...entry('receive', info.mint, preview.amount, preview.fees), ...(operationId ? {id:operationId} : {}), swap: serializeSwapPreview(preview) };
       await persistOperation(record); return attempt(record);
     }),
-    previewSend: amount => serial(async () => { const url = selected(), value = integer(amount), wallet = await sdk(url), { fee } = sendEstimate(wallet, value, spendable(url)); return { amount: value.toString(), fee: fee.toString(), maxTotal: (value + fee).toString() }; }),
+    previewSend: amount => serial(async () => { const url = selected(), value = integer(amount), wallet = await sdk(url), { fee, coins } = sendEstimate(wallet, value, spendable(url)); rememberQuote(url + ' ' + value, coins); return { amount: value.toString(), fee: fee.toString(), maxTotal: (value + fee).toString() }; }),
     send: ({ amount, maxFee, operationId, idempotencyKey }: {amount:unknown;maxFee:unknown;operationId?:string;idempotencyKey?:string}) => serial(async () => {
       operationId = idempotencyKey || operationId;
       const url = selected(), value = integer(amount), limit = integer(maxFee, false), wallet = await sdk(url);
       if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'send' || previous.mint !== url || previous.amount !== value.toString()) fail('Operation identifier belongs to a different transfer.');if(previous.reclaimId||previous.state==='cancelled')fail('This token was reclaimed or is being reclaimed. Create a new transfer instead.'); return attempt(previous, true); } }
-      const preview = await wallet.prepareSwapToSend(value, spendable(url));
+      const preview = await wallet.prepareSwapToSend(value, quotedCoins(url + ' ' + value, url));
       if (BigInt(preview.fees.toString()) > limit) fail('The mint fee changed. Review the transfer again.');
       const record = { ...entry('send', url, value, preview.fees), ...(operationId ? {id:operationId} : {}), swap: serializeSwapPreview(preview) };
       await persistOperation(record); return attempt(record);
@@ -519,15 +532,16 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       const url = selected(); if (typeof invoice !== 'string' || invoice.length > 16_384 || !/^lnbc[0-9a-z]+$/i.test(invoice)) fail('Enter a mainnet Lightning invoice.');
       const wallet = await sdk(url), quote = await wallet.createMeltQuoteBolt11(invoice);
       if (quote.unit !== 'sat' || quote.request !== invoice || quote.state !== 'UNPAID' || quote.expiry <= now()) fail('This Lightning invoice is not payable.');
-      const value = integer(quote.amount), reserve = integer(quote.fee_reserve, false), { fee, receiverFee } = sendEstimate(wallet, value + reserve, spendable(url), true), totalFee = fee + receiverFee + reserve;
+      const value = integer(quote.amount), reserve = integer(quote.fee_reserve, false), { fee, receiverFee, coins } = sendEstimate(wallet, value + reserve, spendable(url), true), totalFee = fee + receiverFee + reserve;
       const record = { id: id(), mint: url, quote: json(quote), fee: totalFee.toString() };
+      rememberQuote(record.id, coins);
       await commit(next => { next.quotes = next.quotes.filter(item => item.quote.expiry > now()).slice(-127); next.quotes.push(record); });
       return { quoteId: record.id, amount: value.toString(), fee: totalFee.toString(), maxTotal: (value + totalFee).toString(), expiresAt: quote.expiry };
     }),
     payLightning: ({ quoteId, maxFee }) => serial(async () => {
       assertReady(); const quoted = data.quotes.find(item => item.id === quoteId); if (!quoted || quoted.quote.expiry <= now()) fail('This payment quote expired. Preview the invoice again.');
       if (data.ops.some(item => item.type === 'lightning' && (item.quote.quote === quoted.quote.quote || item.quote.request === quoted.quote.request))) fail('This invoice already has a payment. Check its status first.');
-      const wallet = await sdk(quoted.mint), quote = quoteFromJson(quoted.quote), limit = integer(maxFee, false), preview = await wallet.prepareSwapToSend(quote.amount.add(quote.fee_reserve), spendable(quoted.mint), { includeFees: true });
+      const wallet = await sdk(quoted.mint), quote = quoteFromJson(quoted.quote), limit = integer(maxFee, false), preview = await wallet.prepareSwapToSend(quote.amount.add(quote.fee_reserve), quotedCoins(quoteId, quoted.mint), { includeFees: true });
       const maximumFee = preview.sendOutputs.reduce((total, output) => total + BigInt(output.blindedMessage.amount.toString()), 0n) + BigInt(preview.fees.toString()) - BigInt(quote.amount.toString());
       if (maximumFee > limit) fail('The payment fee changed. Review the invoice again.');
       const record = { ...entry('lightning', quoted.mint, quote.amount, maximumFee), maxFee: limit.toString(), quote: quoted.quote, phase: 'split', swap: serializeSwapPreview(preview) };

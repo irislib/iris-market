@@ -356,6 +356,35 @@ test('anyone can add money from the wallet page, and an unknown mint waits for a
   assert.equal(wallet.made.length, 1); assert.match(field('wallet-top-up').textContent, /mint\.example holds the balance/);
 });
 
+test('a service that refuses to make a code is passed over, and people are never shown its error', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 }); // Refusals are long forgotten in the next test.
+  const {PAYMENT_MINTS, closedMints} = await import('../src/wallet/mints.ts');
+  const wallet = topUps(), { addMint } = wallet.clientOverrides, refusing = new Set([PAYMENT_MINTS[0]]), asked = [];
+  wallet.clientOverrides.addMint = async (mint) => { asked.push(mint); if (refusing.has(mint)) throw new Error('Failed to fetch keysets'); return addMint(mint); };
+  const { ui, field } = sharedFixture(t, wallet), add = async () => {
+    await ui.open(); await settle(); await click(field('wallet-add-money'));
+    const form = field('wallet-top-up-form'); form.elements.amount.value = '500'; form.elements.amount.dispatchEvent(new window.Event('input', { bubbles: true }));
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); await settle(); await settle();
+  };
+  await add();
+  assert.deepEqual(wallet.made.map(code => code.mintUrl), [PAYMENT_MINTS[1]]);
+  assert.match(field('wallet-top-up').textContent, new RegExp(new URL(PAYMENT_MINTS[1]).hostname + ' holds the balance'));
+
+  assert.deepEqual(await closedMints(PAYMENT_MINTS), [PAYMENT_MINTS[0]], 'a new order starts elsewhere too');
+  for (const mint of PAYMENT_MINTS) refusing.add(mint);
+  asked.length = 0; await add();
+  assert.deepEqual(asked, PAYMENT_MINTS.slice(1), 'each is asked once, and one that just refused is left alone'); assert.equal(wallet.made.length, 1);
+  assert.match(field('wallet-error').textContent, /You can’t add money here right now\. Try again later\./);
+});
+
+test('money for an order waits for the service that order uses', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const wallet = topUps(); wallet.clientOverrides.addMint = async () => { throw new Error('Failed to fetch keysets'); };
+  const { ui, field } = sharedFixture(t, wallet);
+  await ui.open({ sats: 113, mint: 'https://mint.chorus.community', then: () => {} }); await settle(); await settle();
+  assert.equal(wallet.made.length, 0); assert.match(field('wallet-error').textContent, /You can’t add money here right now\. Try again later\./);
+});
+
 test('a mint that shut its doors gets no new money, and people read why', async () => {
   const {mintStatus, readMint, closedMints, PAYMENT_MINTS, TEST_MINT} = await import('../src/wallet/mints.ts');
   const sat = [{method: 'bolt11', unit: 'sat'}], url = 'https://mint.example';

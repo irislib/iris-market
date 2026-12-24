@@ -166,7 +166,7 @@
       try{moved=await E.advance(call,context.owner,t,seen);
         // A payment that just passed its check is news, even when nothing had to be sent.
         if(seen.token!==known)moved||='checked';
-        if(!moved && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
+        if(!moved && !t.elsewhere && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
           fee=await E.wallet(call,t.id,'preview_fund',{terms:t.terms});moved='fee';
         }
         if(auto.error)moved||='recovered';auto.error='';auto.tries=0;

@@ -52,7 +52,7 @@ struct OrderArrangeDeliveryView: View {
                                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
                         }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
                     }
-                    Text(merchant ? "You pay for delivery separately. Confirm the address with the buyer in your order chat." : "You pay for delivery separately. The seller receives the courier’s profile and a pickup reference.").font(.caption).foregroundStyle(MarketTheme.muted)
+                    Text(merchant ? "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." : "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.").font(.caption).foregroundStyle(MarketTheme.muted)
                     MarketInlineError()
                     if let error { Text(error).foregroundStyle(.red).font(.caption) }
                     Button("Review delivery request") {

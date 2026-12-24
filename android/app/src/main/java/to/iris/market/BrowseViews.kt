@@ -482,7 +482,7 @@ private fun BrowseViewModeControl(
         }
         if(!demo&&listing.offersOrderEscrow) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
             Icon(Icons.Filled.VerifiedUser,null,Modifier.size(18.dp),tint=Forest);Spacer(Modifier.width(7.dp))
-            Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until you have your order.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
+            Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until ${if(listing.isTransport)"the job is done" else "you have your order"}.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
         }
         var expiryNow by remember(listing.id) { mutableStateOf(System.currentTimeMillis()/1000) }
         LaunchedEffect(listing.id) { while(true) { expiryNow=System.currentTimeMillis()/1000; kotlinx.coroutines.delay(60_000) } }

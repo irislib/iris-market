@@ -258,7 +258,7 @@ struct BasketCheckoutView: View {
     }
 }
 
-private struct OrderRow: View {
+struct OrderRow: View {
     let order: MarketOrder
     /// Who the order is with, so two orders for the same thing can be told apart.
     let person: String
@@ -359,7 +359,7 @@ struct OrderReviewView: View {
                     if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
                     if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity) }
-                    OrderPaymentTiming(protected: protected)
+                    OrderPaymentTiming(protected: protected, trip: listing.isTransportService)
                     MarketInlineError()
                     Button {
                         do {

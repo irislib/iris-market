@@ -6,7 +6,7 @@
   import {place} from '../svelte/place.ts'
   import {courierListingType, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import Person from './Person.svelte'
-  import {goodsCheckout, offersGoodsEscrow, type Fulfillment} from '../orders.ts'
+  import {goodsCheckout, offersOrderEscrow, type Fulfillment} from '../orders.ts'
   import {linePrice, orderPrice} from './summary.ts'
   import {profileURL} from '../routes.ts'
   import type {OrdersState} from './state.svelte.ts'
@@ -20,7 +20,7 @@
   const firstQuantity = lines[0]?.quantity ?? 1
   const extra = lines.slice(1)
   const places = [...s.editors]
-  const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersGoodsEscrow(listing))
+  const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersOrderEscrow(listing))
   const service = !!listing && isTransportService(listing)
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
   let addressMissing = $state(false)
@@ -103,10 +103,10 @@
       <label class="order-field"><span>How would you like to receive your order?</span>
         <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option><option value="">Agree in chat</option></select>
       </label>
-      <div class="order-address" hidden={fulfillment !== 'merchant-delivery'}>
+      <div class="order-address" hidden={fulfillment !== 'merchant-delivery'} oninput={() => { addressMissing = false }}>
         {#if places.length === 1}<span hidden use:editor={places[0]}></span>{/if}
         {#if addressMissing}<p class="error" role="alert">Add your delivery address, or choose another way to get your order.</p>{/if}
-        <p class="small muted">Only the seller sees your address. Agree on the delivery cost with them in messages.</p>
+        <p class="small muted">Only the seller, and the courier they book, see your address. Agree on the delivery cost with them in messages.</p>
       </div>
       {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
     {/if}
@@ -114,7 +114,7 @@
     {#if escrowable}
       <fieldset class="order-protection">
         <legend>Payment</legend>
-        <label class="order-choice"><input type="radio" name="protection" value={true} bind:group={protect}><span><strong>Protected payment</strong><span class="small muted">Your money is locked until you have your order. Something wrong? {provider && !otherProvider ? provider.name : 'An escrow provider'} helps settle it.</span></span></label>
+        <label class="order-choice"><input type="radio" name="protection" value={true} bind:group={protect}><span><strong>Protected payment</strong><span class="small muted">Your money is locked until {service ? 'the job is done' : 'you have your order'}. Something wrong? {provider && !otherProvider ? provider.name : 'An escrow provider'} helps settle it.</span></span></label>
         {#if protect && provider && !otherProvider}
           <div class="order-provider">
             {#if provider.notice}<p class="small muted">{provider.notice}</p>{/if}
@@ -124,12 +124,12 @@
         {:else if protect && provider}
           <div class="order-provider"><p class="small muted">You choose the provider next.</p><button type="button" class="link-button" onclick={() => { otherProvider = false }}>Use {provider.name}</button></div>
         {/if}
-        <label class="order-choice"><input type="radio" name="protection" value={false} bind:group={protect}><span><strong>Pay the seller directly</strong><span class="small muted">Choose this only if you trust the seller. Nobody can help you get the money back.</span></span></label>
+        <label class="order-choice"><input type="radio" name="protection" value={false} bind:group={protect}><span><strong>{service ? 'Pay them directly' : 'Pay the seller directly'}</strong><span class="small muted">Choose this only if you trust {service ? 'them' : 'the seller'}. Nobody can help you get the money back.</span></span></label>
       </fieldset>
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
     {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">Today’s exchange rate isn’t available right now. Next, you set the amount in sats.</p>{/if}
-    <p class="small muted">{protect ? 'You pay only after the seller accepts.' : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
+    <p class="small muted">{protect ? `You pay only after ${service ? 'they accept' : 'the seller accepts'}.` : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
     {#if s.error}<p class="error" role="alert">{s.error}</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? (provider && !otherProvider ? 'Continue' : 'Choose escrow provider') : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>

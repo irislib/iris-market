@@ -3,7 +3,8 @@ import '../../shared/escrow/trade.js';
 import '../../shared/escrow/screen.js';
 import {element as node} from './dom.ts';
 import {defaultEscrowProvider,saveMarketplaceTool} from './marketplace-flags.ts';
-import {offersGoodsEscrow} from './orders.ts';
+import {offersOrderEscrow} from './orders.ts';
+import {isTransportService} from './transport-type.ts';
 import {marketplaceToolEnabled} from './marketplace-tools.ts';
 import {normalizePublicKey} from './social.ts';
 import {escrowCandidates,loadProfileMetadata} from './profiles.ts';
@@ -69,7 +70,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'order':{
           const order=s.orders?.find(o=>o.id===args.id);
           if(!order||![order.buyer,order.seller].includes(owner))throw Error('The private order has not reached this device yet.');
-          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,quantity:order.items[0].quantity};
+          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,trip:!!order.deliveryRequest,quantity:order.items[0].quantity};
         }
         case 'acceptOrder':{
           const order=s.orders?.find(o=>o.id===args.id);
@@ -99,7 +100,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           if(activeTrade?activeTrade!==step.trade_id:step.action!=='invite'||step.deal?.listing_id!==selection.listing_id||step.deal?.taker!==owner)throw Error('Reopen the selected trade.');
           await a.messaging.sendTradeStep(args.peers,step,args.operation_id);activeTrade=step.trade_id;return true;
         }
-        case 'listing':{const l=await lookup(args.id,args.latest===true);if(!l)throw Error('Open the listing while connected, then return to the trade.');return {id:l.id,title:l.title,author:l.author,side:l.side,escrow:l.escrow,event_id:l.eventId,status:l.status,price:l.price,currency:l.currency,expires_at:l.expiration,sats_estimate:satsFor(l.price,l.currency)};}
+        case 'listing':{const l=await lookup(args.id,args.latest===true);if(!l)throw Error('Open the listing while connected, then return to the trade.');return {id:l.id,title:l.title,trip:isTransportService(l),author:l.author,side:l.side,escrow:l.escrow,event_id:l.eventId,status:l.status,price:l.price,currency:l.currency,expires_at:l.expiration,sats_estimate:satsFor(l.price,l.currency)};}
         case 'contact':{
           const trade=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade);
           if(!trade||args.peer===owner||![trade.deal.buyer,trade.deal.seller,trade.deal.provider].includes(args.peer))throw Error('Choose a participant in this trade.');
@@ -291,10 +292,10 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
   return {schedule,inbox,jobs,attention,locked,checking,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
-    canCheckout:(l:any)=>enabled() && offersGoodsEscrow(l) && l.author!==account()?.state().ownerPubkey,
+    canCheckout:(l:any)=>enabled() && offersOrderEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();
-      if(isPreview() || state?.status!=='ready' || listing.author===state.ownerPubkey || !offersGoodsEscrow(listing))throw Error('Choose an available offer from another seller.');
+      if(isPreview() || state?.status!=='ready' || listing.author===state.ownerPubkey || !offersOrderEscrow(listing))throw Error('Choose an available offer from another seller.');
       saveMarketplaceTool('escrow',true,state.ownerPubkey);
       window.dispatchEvent(new Event('market-tools-change'));
     },

@@ -14,7 +14,7 @@ import type { Coordinates, DeliveryPlace, OrderView } from '../orders.ts';
 import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
-import { orderNextStep } from '../order-next-step.ts';
+import { nothingLeft, orderNextStep } from '../order-next-step.ts';
 import { containsCashu } from '../cashu-content.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
@@ -169,7 +169,7 @@ export class OrdersState {
     if (waiting !== this.waiting) { this.waiting = waiting; this.options.onUnread?.(waiting); }
   }
   /** A finished order's status already says so. */
-  openStep(order:OrderView) { const step = this.nextStep(order); return step && ['done-buyer', 'done-seller', 'wait-late-request', 'cancelled'].includes(step.key) ? undefined : step; }
+  openStep(order:OrderView) { const step = this.nextStep(order); return nothingLeft(step?.key) ? undefined : step; }
   /** The next move is this person's, so Orders says so until they make it. */
   waitsForMe(order:OrderView) { return !order.archived && this.openStep(order)?.yours === true; }
   async perform(task:() => unknown) {

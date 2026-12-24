@@ -105,14 +105,16 @@ private fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<List
         Text("${jobs.count { it.status == "delivered" }} completed", color = Muted)
     }
     if (jobs.isEmpty()) EmptyView("No jobs yet", "Agree on work through a private enquiry. Assigned delivery stops appear here.", Icons.Filled.DirectionsCar)
+    // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
     jobs.forEach { job ->
-        Surface(color = White, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().clickable { open(job.id) }) {
+        if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.name.orEmpty()) { open(job.id) }
+        else Surface(color = White, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().clickable { open(job.id) }) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(job.title.ifBlank { "Transport job" }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                     Text(job.statusLabel, style = MaterialTheme.typography.labelMedium)
                 }
-                if (!job.terminal) job.shipment.stops.firstOrNull { it.status != "completed" && (job.seller == state.publicKey || it.courierPubkey == state.publicKey) }?.let { next ->
+                if (!job.terminal) job.shipment.stops.firstOrNull { it.status != "completed" && it.courierPubkey == state.publicKey }?.let { next ->
                     Text(next.label.ifBlank { "Next stop" }, fontWeight = FontWeight.Medium)
                     if (next.address.isNotBlank()) Text(next.address, color = Muted)
                     job.shipment.eta?.let { Text("Expected ${orderDate(it)}", color = Muted, style = MaterialTheme.typography.bodySmall) }

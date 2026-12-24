@@ -72,6 +72,7 @@
     {:else if !offers.length}<p class="small muted" role="status">No couriers found yet.</p>{/if}
     {#if courier.loadMore}<button type="button" class="button secondary" disabled={s.busy || loadingMore || pagination?.loading} onclick={more}>Show more couriers</button>{/if}
     {#if merchant && !offers.length}{@render action('Use my own carrier', () => s.openRoute(true))}{/if}
+    <p class="small muted">You pay the courier directly, apart from the order. Protected payment doesn’t cover the delivery.</p>
     {#if service}<p class="small muted">{merchant ? 'This courier will receive the pickup and destination. Your buyer receives the courier’s identity and pickup code.' : 'Only this courier receives your destination. The merchant receives their identity and a pickup reference.'}</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={!service || s.busy}>Request delivery</button>
     {@render action('Back to order', () => s.showDetail(order))}

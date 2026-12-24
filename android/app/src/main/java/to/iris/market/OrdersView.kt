@@ -114,7 +114,7 @@ import org.json.JSONObject
 }
 
 /** [person] tells two orders for the same thing apart. */
-@Composable private fun OrderRow(order: MarketOrder, person: String, open: () -> Unit) = Surface(Modifier.fillMaxWidth().clickable(onClick = open), color = White, shape = RoundedCornerShape(20.dp)) {
+@Composable internal fun OrderRow(order: MarketOrder, person: String, open: () -> Unit) = Surface(Modifier.fillMaxWidth().clickable(onClick = open), color = White, shape = RoundedCornerShape(20.dp)) {
     Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             order.displayImage?.let { OrderThumb(it) }

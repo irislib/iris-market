@@ -58,6 +58,7 @@
     const also = (label: string, run: () => void) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier')
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && !payments.length) add('Pay', () => { void onPay(source) }, true)
     if (!order.escrowTradeId && role === 'seller' && !['requested', 'cancelled'].includes(order.status) && !order.payment) add('Request payment', () => { s.changeView('payment'); s.render() }, ['ask-payment', 'ask-late-payment'].includes(step?.key))
     // Paid in cash or elsewhere: puts the finished job away.
     if (step?.key === 'ask-late-payment') add('Already paid', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, true); s.announce('Moved to Archived'); s.showHistory() }) })
@@ -76,10 +77,11 @@
       else if (order.pickupReceiptRole !== 'collector') add('Start the trip', () => s.update(order, {status: 'in-transit'}, 'Trip started'), true)
     }
     if (!held && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
-      const pickup = order.fulfillment === 'pickup', finish = () => s.update(order, {status: 'delivered'}, pickup ? 'Order collected' : driving ? 'Delivery finished' : 'Order delivered')
-      const label = pickup ? 'Mark collected' : role === 'buyer' ? 'Mark received' : 'Mark delivered'
+      const pickup = order.fulfillment === 'pickup', finish = () => s.update(order, {status: 'delivered'}, pickup ? 'Order collected' : driving ? 'Trip finished' : 'Order delivered')
+      // A driver finishes a trip; only a parcel is delivered.
+      const label = pickup ? 'Mark collected' : role === 'buyer' ? (order.deliveryRequest ? 'Confirm arrival' : 'Mark received') : driving && !order.deliveryRequest.collection ? 'Finish the trip' : 'Mark delivered'
       // Before anything has moved this is only a way out, such as when the other person never updates the order.
-      if (order.status === 'in-transit' || pickup) add(label, finish, !pickup && (role === 'buyer' || driving))
+      if (order.status === 'in-transit' || pickup) add(label, finish, !pickup && next?.key !== 'pay' && (role === 'buyer' || driving))
       else also(label, finish)
     }
     if (['buyer', 'seller'].includes(role)) also(order.deliveryRequest ? (role === 'buyer' ? 'Message courier' : 'Message customer') : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) })
@@ -204,7 +206,6 @@
       <h3>{order.payment.status !== 'received' ? 'Payment requested' : d.role === 'buyer' ? 'Paid' : 'Payment received'}</h3>
       <strong>{new Intl.NumberFormat().format(BigInt(order.payment.amount)) + ' ' + mintUnitLabel(order.payment.mint)}</strong>
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
-      {#if order.payment.status !== 'received' && d.role === 'buyer' && onPay && order.status !== 'cancelled' && !d.payments.length}{@render action('Pay', () => { void onPay(d.source) }, true)}{/if}
     </section>
   {/if}
   {#key s.renders}

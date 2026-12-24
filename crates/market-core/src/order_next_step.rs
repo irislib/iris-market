@@ -94,6 +94,7 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             Trouble::Refunded => pick("refunded-buyer", "refunded-seller"),
         });
     }
+    let job = order.delivery_request.is_some();
     let payment = order.payment.as_ref().map(|p| &p.status);
     let requested = payment == Some(&PaymentStatus::Requested);
     let sent = requested && facts.payment_sent;
@@ -101,7 +102,11 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     // The goods have arrived, but protected money waits until the buyer has checked them.
     let unreleased = escrow && facts.locked && !facts.released;
     if *status == Delivered && unreleased {
-        return Some(pick("check-arrival", "wait-release"));
+        return Some(if job {
+            pick("job-release", "job-wait-release")
+        } else {
+            pick("check-arrival", "wait-release")
+        });
     }
     if *status == Delivered {
         // Finished is not the same as paid: a courier is often paid at the end.
@@ -111,15 +116,29 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             } else {
                 pick("pay", "wait-late-payment")
             }
-        } else if order.delivery_request.is_some() && payment.is_none() {
+        } else if job && !escrow && payment.is_none() {
             pick("wait-late-request", "ask-late-payment")
+        } else if job && !buyer && (!escrow || facts.released) {
+            "job-paid"
         } else {
             pick("done-buyer", "done-seller")
         });
     }
     if let Some(request) = &order.delivery_request {
         return Some(if *status == Requested {
-            pick("job-wait-accept", "job-decide")
+            pick(
+                "job-wait-accept",
+                if escrow {
+                    "job-decide-protected"
+                } else {
+                    "job-decide"
+                },
+            )
+        } else if escrow && !facts.locked {
+            // Nobody sets off before the money is locked.
+            pick("job-lock", "job-check-lock")
+        } else if escrow && facts.checking && !buyer {
+            "job-verify"
         } else if sent {
             collect
         } else if buyer {
@@ -322,9 +341,13 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         }
     }
     if !held && moving && !(escrow && buyer) && !(driving && accepted) {
-        let label = match (pickup, buyer) {
-            (true, _) => "Mark collected",
-            (_, true) => "Mark received",
+        // A driver finishes a trip; only a parcel is delivered.
+        let job = order.delivery_request.as_ref();
+        let label = match (pickup, buyer, job.map(|job| job.collection.is_some())) {
+            (true, ..) => "Mark collected",
+            (_, true, Some(_)) => "Confirm arrival",
+            (_, true, None) => "Mark received",
+            (_, _, Some(false)) => "Finish the trip",
             _ => "Mark delivered",
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
@@ -332,7 +355,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         add(
             "finish",
             label,
-            shown && !pickup && (buyer || driving),
+            shown && !pickup && (buyer || driving) && step != "pay",
             !shown,
         );
     }

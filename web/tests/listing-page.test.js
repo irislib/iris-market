@@ -171,7 +171,9 @@ test('available goods offers say a protected payment is possible, including befo
   const item={...listing,escrow:{trade:'goods'}},shown=root=>/Protected payment available/.test(root.textContent);
   assert(shown(render(item,{})));
   for(const extra of [{isPreview:true},{owner:item.author},{draftPreview:true}])assert(!shown(render(item,extra)));
-  for(const patch of [{side:'request'},{status:'sold'},{expiration:1},{escrow:undefined},{category:'transport'}])assert(!shown(render({...item,...patch},{})));
+  for(const patch of [{side:'request'},{status:'sold'},{expiration:1},{escrow:undefined}])assert(!shown(render({...item,...patch},{})));
+  assert.match(render(item,{}).textContent,/stays locked until you have your order/);
+  assert.match(render({...item,category:'transport'},{}).textContent,/stays locked until the job is done/,'a ride or delivery has no order to receive');
 });
 
 test('variable listings display option chips and select the chosen variation',()=>{

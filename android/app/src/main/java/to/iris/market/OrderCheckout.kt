@@ -87,7 +87,7 @@ private class Receiving(state: MarketSnapshot) {
         if (listing.isTransport) { PrivateDeliveryPlaceField(pickup) { pickup = it }; PrivateDeliveryPlaceField(destination) { destination = it } }
         if (listing.isGoodsOffer) ReceivingChoice(receiving)
         if (offersEscrow) OrderPaymentChoiceView(payment, listing, quantity, state, openProfile)
-        OrderPaymentTiming(protected)
+        OrderPaymentTiming(protected, listing.isTransport)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)

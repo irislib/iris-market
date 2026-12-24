@@ -73,7 +73,7 @@ data class UsedPlaces(val delivery: OrderDeliveryPlace? = null, val pickup: Orde
 }
 data class PickupAuthorization(val courierPubkey:String,val reference:String)
 enum class OrderFulfillment(val wire: String, val statusLabel: String, val checkoutLabel: String = statusLabel, val checkoutNote: String? = null) {
-    MERCHANT_DELIVERY("merchant-delivery", "Seller arranges delivery", checkoutNote = "Only the seller sees your address."),
+    MERCHANT_DELIVERY("merchant-delivery", "Seller arranges delivery", checkoutNote = "Only the seller, and the courier they book, see your address."),
     PICKUP("pickup", "Pickup"),
     BUYER_COURIER("buyer-courier", "Buyer arranges delivery", "I’ll arrange my own delivery",
         "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference.");
@@ -149,10 +149,10 @@ data class MarketOrder(
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "wait-late-request", "cancelled") }
-    /** The next move is this person's, so the Orders tab says so. */
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "job-paid", "wait-late-request", "cancelled") }
     /** Protected money is still locked, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait")
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait")
+    /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
     val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && (it.protected || held && status != "in-transit") }
@@ -197,7 +197,7 @@ data class MarketOrder(
     }
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
-    val statusLabel: String get() = when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    val statusLabel: String get() = when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
     /** A courier's job in one line: how far, from where and to where. */
     val trip: String? get() {
         val request = deliveryRequest ?: return null

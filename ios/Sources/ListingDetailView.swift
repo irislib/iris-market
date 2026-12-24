@@ -136,7 +136,7 @@ struct ListingDetailView: View {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }
                             if !store.demo && current.offersOrderEscrow {
-                                Label { Text("**Protected payment available.** Your money stays locked until you have your order.") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
+                                Label { Text("**Protected payment available.** Your money stays locked until \(current.isTransportService ? "the job is done" : "you have your order").") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
                                     .font(.system(size: 14)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
                             if let terms = current.escrow?.bitcoinTerms { Text(terms).font(.subheadline).foregroundStyle(MarketTheme.muted) }

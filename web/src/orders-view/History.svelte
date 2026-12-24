@@ -4,7 +4,7 @@
   import type {OrdersState} from './state.svelte.ts'
   import {ORDER_PERIODS, ORDER_STATUS_FILTERS, orderTotals} from './summary.ts'
   import {linePrice, orderPrice} from './summary.ts'
-  import {offersGoodsEscrow} from '../orders.ts'
+  import {offersOrderEscrow} from '../orders.ts'
   import Person from './Person.svelte'
   import BackupReminder from './BackupReminder.svelte'
 
@@ -45,7 +45,7 @@
               <span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span>
             </div>
             <!-- A protected payment covers one item; checkout already offers it when the basket holds only that. -->
-            {#if group.items.length > 1 && s.escrow && item.listing.author !== s.owner() && offersGoodsEscrow(item.listing)}
+            {#if group.items.length > 1 && s.escrow && item.listing.author !== s.owner() && offersOrderEscrow(item.listing)}
               <button type="button" class="text-button" onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {item.listing.title} with protected payment</button>
             {/if}
           {/each}

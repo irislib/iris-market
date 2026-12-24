@@ -154,7 +154,7 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     ToolSwitch("Offer protected payment", when {
         !draft.protectedPayment -> "Money stays locked until the buyer has the order."
         !draft.offer -> "You lock the money first. The seller gets it when you have your order."
-        draft.servesArea -> "The customer’s money is locked before you start. You approve each order."
+        draft.servesArea -> "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first."
         else -> "The buyer’s money is locked before you hand anything over. You approve each order."
     }, draft.protectedPayment) { draft.protectedPayment = it }
     if (draft.protectedPayment && draft.bitcoinTrade) {
@@ -213,7 +213,7 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
         Text(draft.title.trim(), style = MaterialTheme.typography.headlineMedium)
         if (!draft.kind.knownService) ReviewLine("Listing", (if (draft.offer) "Selling" else "Buying") + if (bitcoin) " bitcoin" else "")
         if (draft.description.isNotBlank()) ReviewLine("Description", draft.description.trim())
-        ReviewLine(if (bitcoin) "Total fiat price" else if (draft.offer) "Price" else "Budget", if (draft.price.isBlank()) "Negotiable" else "${draft.price.trim()} ${draft.currency}")
+        ReviewLine(if (bitcoin) "Total fiat price" else if (draft.offer) "Price" else "Budget", if (draft.price.isBlank()) "Negotiable" else "${draft.price.trim()} ${if (draft.currency == "SATS") "sats" else draft.currency}")
         if (escrow) ReviewLine("Payment protection", if (bitcoin) "Escrow · ${draft.bitcoinAmount} sats · ${if (draft.fiatMethod == "cash") "Cash in person" else "Bank transfer"}" else "Protected payment offered")
         if (draft.kind.provider && state.escrowUi) ReviewLine("Escrow directory", "People can find you and privately invite you to a job.")
         if (!draft.kind.knownService) ReviewLine("Category", draft.category)

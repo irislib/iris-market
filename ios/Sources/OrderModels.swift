@@ -87,7 +87,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
         case "requested": return "Requested"
         case "accepted": return "Accepted"
         case "in-transit": return isPickup ? "Awaiting collection" : "On the way"
-        case "delivered": return isPickup ? "Collected" : "Delivered"
+        case "delivered": return deliveryRequest != nil ? "Done" : isPickup ? "Collected" : "Delivered"
         case "cancelled": return "Cancelled"
         default: return "Updating"
         }
@@ -104,12 +104,12 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
 
 /// What this person does or waits for next, worded by the core.
 extension MarketOrder {
-    /// The next move is this person's, so the Orders tab says so.
     /// Protected money is still locked, so the order must not be put away.
-    var moneyWaits: Bool { ["check-arrival", "wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait"].contains(nextStep?.key) }
+    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait"].contains(nextStep?.key) }
+    /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "job-paid", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {
@@ -174,7 +174,7 @@ enum MarketFulfillment: String, CaseIterable {
     var checkoutLabel: String { self == .buyerCourier ? "I’ll arrange my own delivery" : label }
     var checkoutNote: String? {
         switch self {
-        case .merchantDelivery: return "Only the seller sees your address."
+        case .merchantDelivery: return "Only the seller, and the courier they book, see your address."
         case .buyerCourier: return "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference."
         case .pickup: return nil
         }

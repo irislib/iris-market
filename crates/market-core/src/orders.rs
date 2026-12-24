@@ -471,12 +471,17 @@ fn transport_modes(tags: &[String]) -> (bool, bool) {
     (parcel || (courier && !passenger), passenger)
 }
 
+/// Someone offers rides or deliveries here, not goods.
+pub(crate) fn is_transport(listing: &crate::model::Listing) -> bool {
+    listing.category.trim().eq_ignore_ascii_case("transport")
+        || transport_modes(&listing.tags) != (false, false)
+}
+
 fn goods_checkout(listing: &crate::model::Listing) -> bool {
     let category = listing.category.trim().to_ascii_lowercase();
     listing.side == "offer"
         && listing.external_order.is_none()
-        && category != "transport"
-        && transport_modes(&listing.tags) == (false, false)
+        && !is_transport(listing)
         && (matches!(listing.escrow, Some(crate::escrow::Offer::Goods))
             || !matches!(
                 category.as_str(),

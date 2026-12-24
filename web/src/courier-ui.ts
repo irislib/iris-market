@@ -60,7 +60,7 @@ export function courierJobs(orders:readonly OrderView[], owner?:string):OrderVie
 /** Profile reviews remain general public reviews, with no order or private route attached. */
 export function orderReviewParticipants(order:OrderView,owner?:string):Array<{pubkey:string;label:string}> {
   if(!owner||order.status!=='delivered')return[];
-  const people=[{pubkey:order.buyer,label:'Customer'},{pubkey:order.seller,label:'Seller'},...order.shipment.stops.filter(stop=>stop.courierPubkey).map(stop=>({pubkey:stop.courierPubkey!,label:'Courier'}))];
+  const people=[{pubkey:order.buyer,label:'Customer'},{pubkey:order.seller,label:!order.deliveryRequest?'Seller':order.deliveryRequest.collection?'Courier':'Driver or courier'},...order.shipment.stops.filter(stop=>stop.courierPubkey).map(stop=>({pubkey:stop.courierPubkey!,label:'Courier'}))];
   if(!people.some(person=>person.pubkey===owner))return[];
   const seen=new Set([owner]);return people.filter(person=>{if(seen.has(person.pubkey))return false;seen.add(person.pubkey);return true;});
 }

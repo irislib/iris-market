@@ -116,7 +116,7 @@ export class ComposerState {
 
   /** Runs once the form is in the document: the trade tools insert their own controls into it. */
   attach() {
-    this.tradeTools = composerTradeTools(this.form)
+    this.tradeTools = composerTradeTools(this.form, () => this.escrowService ? 'escrow' : this.category === 'transport' ? 'transport' : 'goods')
     this.fields.category.value = 'other'
     this.resetExpiry()
     this.dialog.addEventListener('close', () => { this.pinRequest++; this.uploadController?.abort(); this.releasePreview(); this.areaPicker.hide() })
@@ -192,6 +192,7 @@ export class ComposerState {
   syncAreaEditor() {
     this.category = this.fields.category.value
     this.areaHidden = this.category !== 'transport' && !this.areaTouched && !this.editing?.serviceAreas
+    this.tradeTools?.sync(!!this.editing)
     flushSync()
     if (this.dialog.open && !this.reviewing && !this.areaHidden && this.areaEditor.open) void this.areaPicker.show(); else this.areaPicker.hide()
   }
@@ -385,6 +386,7 @@ export class ComposerState {
     for (const key of ['category', 'title', 'description', 'price', 'location']) fields[key].value = String(values[key] ?? '')
     const incomingTags = Array.isArray(values.tags) ? values.tags : String(values.tags || '').split(',')
     this.escrowService = incomingTags.includes('escrow-provider')
+    this.tradeTools.sync(!!this.editing)
     fields.transportType.value = values.category === 'transport' ? courierListingType({tags: incomingTags}) || '' : ''
     fields.tags.value = incomingTags.filter(tag => values.category !== 'transport' || !isTransportTag(tag)).join(', ')
     this.areaPicker.setValue(values.serviceAreas ?? null); this.areaTouched = Object.hasOwn(values, 'serviceAreas'); this.areaEditor.open = !!values.serviceAreas

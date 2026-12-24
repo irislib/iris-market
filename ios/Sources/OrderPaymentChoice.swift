@@ -37,7 +37,7 @@ struct OrderPaymentChoiceView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Payment").font(.headline)
             let helper = suggested.flatMap { choice.otherProvider ? nil : $0.name } ?? "An escrow provider"
-            option(true, "Protected payment", "Your money is locked until you have your order. Something wrong? \(helper) helps settle it.").accessibilityIdentifier("protectedPayment")
+            option(true, "Protected payment", "Your money is locked until \(listing.isTransportService ? "the job is done" : "you have your order"). Something wrong? \(helper) helps settle it.").accessibilityIdentifier("protectedPayment")
             if choice.protected, let suggested {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(choice.otherProvider ? "You choose the provider next." : suggested.notice).font(.caption).foregroundStyle(MarketTheme.muted)
@@ -50,7 +50,7 @@ struct OrderPaymentChoiceView: View {
                     }
                 }.padding(.horizontal, 6)
             }
-            option(false, "Pay the seller directly", "Choose this only if you trust the seller. Nobody can help you get the money back.").accessibilityIdentifier("directPayment")
+            option(false, listing.isTransportService ? "Pay them directly" : "Pay the seller directly", "Choose this only if you trust \(listing.isTransportService ? "them" : "the seller"). Nobody can help you get the money back.").accessibilityIdentifier("directPayment")
             if let error = choice.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
         }
         .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
@@ -90,8 +90,9 @@ extension View {
 /// When money moves, said before the button that sends the order.
 struct OrderPaymentTiming: View {
     let protected: Bool
+    var trip = false
     var body: some View {
-        Text(protected ? "You pay only after the seller accepts." : "The seller confirms your request first. No payment is taken here.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+        Text(protected ? "You pay only after \(trip ? "they accept" : "the seller accepts")." : "\(trip ? "They confirm" : "The seller confirms") your request first. No payment is taken here.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
     }
 }
 

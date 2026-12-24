@@ -472,7 +472,9 @@ impl crate::State {
             .convert(&listing.price, &listing.currency, "SATS", at)
             .map(|price| price.amount.round())
             .filter(|sats| (1.0..=MAX_SATS as f64).contains(sats));
+        let trip = crate::orders::is_transport(&listing);
         let mut result = serde_json::to_value(listing)?;
+        result["trip"] = trip.into();
         if let Some(sats) = estimate {
             result["sats_estimate"] = (sats as u64).into();
         }

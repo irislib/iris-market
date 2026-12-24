@@ -43,7 +43,10 @@ struct CourierWorkspaceView: View {
                         let jobs = self.jobs
                         HStack { Label("\(jobs.lazy.filter { !$0.terminal }.count) active", systemImage: "car.fill"); Spacer(); Text("\(jobs.lazy.filter { $0.status == "delivered" }.count) completed") }.font(.subheadline).foregroundStyle(MarketTheme.muted)
                         if jobs.isEmpty { MarketEmptyState(symbol: "car.fill", title: "No jobs yet", description: "Agree on work through a private enquiry. Assigned delivery stops appear here.") }
-                        ForEach(jobs) { job in jobCard(job) }
+                        ForEach(jobs) { job in
+                            // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
+                            if job.seller == store.snapshot.publicKey { Button { order = TransportOrderSelection(id: job.id) } label: { OrderRow(order: job, person: store.snapshot.people[job.other(store.snapshot.publicKey)]?.name ?? "") }.buttonStyle(.plain) } else { jobCard(job) }
+                        }
                     } else {
                         if section == "service" {
                             Button { compose = true } label: { Label("Offer deliveries or rides", systemImage: "plus.circle.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("announceTransport")
@@ -107,7 +110,7 @@ struct CourierWorkspaceView: View {
         Button { order = TransportOrderSelection(id: job.id) } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text(job.title.isEmpty ? "Transport job" : job.title).font(.headline); Spacer(); Text(job.statusLabel).font(.caption.weight(.semibold)) }
-                if let next = job.shipment.stops.first(where: { $0.status != "completed" && (job.seller == store.snapshot.publicKey || $0.courierPubkey == store.snapshot.publicKey) }), !job.terminal {
+                if let next = job.shipment.stops.first(where: { $0.status != "completed" && $0.courierPubkey == store.snapshot.publicKey }), !job.terminal {
                     Label(next.label.isEmpty ? "Next stop" : next.label, systemImage: "location.fill").font(.subheadline)
                     if !next.address.isEmpty { Text(next.address).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                     if let eta = job.shipment.eta { Text("Expected \(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(MarketTheme.muted) }

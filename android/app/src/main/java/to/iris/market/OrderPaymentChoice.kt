@@ -43,14 +43,14 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int): 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Payment", style = MaterialTheme.typography.titleMedium)
         val helper = suggested?.name?.takeUnless { choice.otherProvider } ?: "An escrow provider"
-        PaymentOption(choice.protected, "Protected payment", "Your money is locked until you have your order. Something wrong? $helper helps settle it.", Modifier.testTag("protectedPayment")) { choice.protected = true }
+        PaymentOption(choice.protected, "Protected payment", "Your money is locked until ${if (listing.isTransport) "the job is done" else "you have your order"}. Something wrong? $helper helps settle it.", Modifier.testTag("protectedPayment")) { choice.protected = true }
         if (choice.protected && suggested != null) Column(Modifier.padding(horizontal = 6.dp)) {
             Text(if (choice.otherProvider) "You choose the provider next." else suggested.notice, color = Muted, style = MaterialTheme.typography.bodySmall)
             if (!choice.otherProvider) TextButton(onClick = { openProfile(suggested.profile) }, contentPadding = PaddingValues(0.dp)) { Text("About ${suggested.name}") }
             TextButton(onClick = { choice.otherProvider = !choice.otherProvider }, contentPadding = PaddingValues(0.dp)) { Text(if (choice.otherProvider) "Use ${suggested.name}" else "Use another escrow provider") }
             if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) state.sats(listing, quantity)?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
         }
-        PaymentOption(!choice.protected, "Pay the seller directly", "Choose this only if you trust the seller. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.protected = false }
+        PaymentOption(!choice.protected, if (listing.isTransport) "Pay them directly" else "Pay the seller directly", "Choose this only if you trust ${if (listing.isTransport) "them" else "the seller"}. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.protected = false }
         choice.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }
@@ -64,8 +64,8 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int): 
     }
 
 /** When money moves, said before the button that sends the order. */
-@Composable internal fun OrderPaymentTiming(protected: Boolean) =
-    Text(if (protected) "You pay only after the seller accepts." else "The seller confirms your request first. No payment is taken here.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+@Composable internal fun OrderPaymentTiming(protected: Boolean, trip: Boolean = false) =
+    Text(if (protected) "You pay only after ${if (trip) "they accept" else "the seller accepts"}." else "${if (trip) "They confirm" else "The seller confirms"} your request first. No payment is taken here.", color = Muted, style = MaterialTheme.typography.bodyMedium)
 
 /** Sends the reviewed order with the suggested provider, then opens it. */
 @Composable internal fun OrderPaymentSender(choice: OrderPaymentChoice, model: MarketModel, onOrder: (String) -> Unit) {

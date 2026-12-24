@@ -1,5 +1,6 @@
 import { element as node } from '../dom.ts';
 import { nextTransportStop, transportProgress } from '../transport-job.ts';
+import { nothingLeft } from '../order-next-step.ts';
 import { date, orderStatusLabel } from './format.ts';
 import { orderPrice } from './summary.ts';
 import { createUserName, warmProfiles } from '../people.ts';
@@ -19,7 +20,7 @@ export function createOrderCard(order, {owner, deliveries, step, trip, unread, p
   }
   if (trip) text.append(node('span', trip, 'order-next-label'));
   // Whose move it is, without opening the order.
-  if (step && !['cancelled', 'done-buyer', 'done-seller', 'wait-late-request'].includes(step.key)) text.append(node('span', step.title, `order-card-step${step.yours ? ' yours' : ''}`));
+  if (step && !nothingLeft(step.key)) text.append(node('span', step.title, `order-card-step${step.yours ? ' yours' : ''}`));
   // Name the other person, so two orders for the same item can be told apart.
   const other = owner && order.seller === owner ? order.buyer : owner && order.buyer === owner ? order.seller : '';
   const meta = node('span', `${date(order.createdAt)}${order.items?.[0]?.quantity > 1 ? ` · ${order.items[0].quantity} items` : ''}`, 'small muted');

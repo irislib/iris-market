@@ -114,7 +114,7 @@ struct NewListingView: View {
                         Toggle("Offer protected payment", isOn: Binding(get: { escrowEnabled }, set: { offerEscrow = $0 })).accessibilityIdentifier("offerProtectedPayment")
                         if bitcoinTrade && escrowEnabled { bitcoinFields }
                     } footer: {
-                        if escrowEnabled { Text(servesArea && side == "offer" ? "The customer’s money is locked before you start. You approve each order." : side == "offer" ? "The buyer’s money is locked before you hand anything over. You approve each order." : "You lock the money first. The seller gets it when you have your order.") }
+                        if escrowEnabled { Text(servesArea && side == "offer" ? "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first." : side == "offer" ? "The buyer’s money is locked before you hand anything over. You approve each order." : "You lock the money first. The seller gets it when you have your order.") }
                     }
                 }
                 Section {
@@ -158,7 +158,7 @@ struct NewListingView: View {
                     Text(title).font(.title2.weight(.semibold))
                     if !knownService { reviewDetail("Listing", (side == "offer" ? "Selling" : "Buying") + (escrowEnabled && bitcoinTrade ? " bitcoin" : "")) }
                     if !description.isEmpty { reviewDetail("Description", description) }
-                    reviewDetail(escrowEnabled && bitcoinTrade ? "Total fiat price" : (side == "offer" ? "Price" : "Budget"), price.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Negotiable" : price + " " + currency)
+                    reviewDetail(escrowEnabled && bitcoinTrade ? "Total fiat price" : (side == "offer" ? "Price" : "Budget"), price.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Negotiable" : price + " " + (currency == "SATS" ? "sats" : currency))
                     if escrowEnabled {
                         reviewDetail("Payment protection", bitcoinTrade ? "Escrow · " + bitcoinAmount + " sats · " + (fiatMethod == "cash" ? "Cash in person" : "Bank transfer") : "Protected payment offered")
                     }

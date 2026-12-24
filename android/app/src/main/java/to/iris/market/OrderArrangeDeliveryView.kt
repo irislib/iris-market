@@ -67,7 +67,7 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
             OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "refresh")) }) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Look again") }
         }
         services.forEach { choice -> CourierChoice(choice, state, choice.id == selected) { selected = choice.id } }
-        Text(if (merchant) "You pay for delivery separately. Confirm the address with the buyer in your order chat." else "You pay for delivery separately. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Text(if (merchant) "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." else "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Review delivery request", Modifier.testTag("reviewCourierRequest"), enabled = !busy && allowed && service != null) {
             error = runCatching { if (merchant) pickup.json(); destination.json() }.exceptionOrNull()?.let { it.message ?: "Check the pickup and destination." }

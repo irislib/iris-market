@@ -20,6 +20,7 @@ mod order_next_step;
 pub mod orders;
 pub mod places;
 pub mod profile_listings;
+mod profile_names;
 pub mod profiles;
 pub mod public_cache;
 mod public_reconcile;
@@ -699,7 +700,7 @@ impl State {
                 .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),
             confirmed,
         };
-        let name = self.profiles.person(peer).name;
+        let name = self.profiles.called(peer);
         let held = order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.next_step = order_next_step::next_step(&view.order, &role, facts.clone(), &name);
         view.held = held;

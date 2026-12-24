@@ -51,6 +51,9 @@ pub struct Profile {
     pub error: Option<String>,
 }
 
+/// Stands in for a missing name; the apps show a generated one instead.
+const UNNAMED: &str = "Unnamed user";
+
 #[derive(Clone)]
 pub struct Profiles {
     events: BTreeMap<(String, u16), Event>,
@@ -468,6 +471,15 @@ impl Profiles {
             .and_then(|e| serde_json::from_str(&e.content).ok())
             .unwrap_or_default()
     }
+    /// The name the apps show, also for people who have not chosen one.
+    pub fn called(&self, author: &str) -> String {
+        let name = self.person(author).name;
+        if name == UNNAMED {
+            crate::profile_names::name(author)
+        } else {
+            name
+        }
+    }
     fn display_name(metadata: &serde_json::Value) -> String {
         text(metadata, "display_name", 100)
             .or_else(|| text(metadata, "name", 100))
@@ -475,7 +487,7 @@ impl Profiles {
                 !name.starts_with("npub1")
                     && !(name.len() == 64 && name.chars().all(|ch| ch.is_ascii_hexdigit()))
             })
-            .unwrap_or_else(|| "Unnamed user".into())
+            .unwrap_or_else(|| UNNAMED.into())
     }
 
     pub(crate) fn escrow_candidates(

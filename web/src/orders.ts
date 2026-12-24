@@ -40,8 +40,9 @@ export function goodsCheckout(listing:CheckoutListing) {
   return listing.side==='offer' && !listing.externalOrder && !isTransportService(listing)
     && (listing.escrow?.trade==='goods' || !['service','services','work','digital'].includes(category??''));
 }
-export function offersGoodsEscrow(listing:CheckoutListing) {
-  return listing.escrow?.trade==='goods' && goodsCheckout(listing) && listing.status!=='sold' && (!listing.expiration || listing.expiration>Date.now()/1000);
+/** Goods, services and trips alike: the seller offers to have the money locked first. */
+export function offersOrderEscrow(listing:CheckoutListing) {
+  return listing.escrow?.trade==='goods' && listing.side==='offer' && !listing.externalOrder && listing.status!=='sold' && (!listing.expiration || listing.expiration>Date.now()/1000);
 }
 export type OrderPatch={payment:OrderPayment}|{pickupAuthorization:PickupAuthorization|null}|{status:OrderStatus}|{shipment:Shipment}|{stopId:string;status:StopStatus}|{location:{coordinates:Coordinates;stopId:string}|null};
 type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:string;snapshot?:Order};

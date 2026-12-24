@@ -455,7 +455,7 @@ private struct EscrowWeb {
                     throw MarketRouteError.message("The linked order has not reached this device yet.")
                 }
                 return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id,
-                    "provider":provider, "trade_id":trade, "status":order.status, "quantity":item.quantity] as [String: Any]
+                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "quantity":item.quantity] as [String: Any]
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })

@@ -62,15 +62,6 @@ pub enum StopStatus {
     Arrived,
     Completed,
 }
-impl StopStatus {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Arrived => "arrived",
-            Self::Completed => "completed",
-        }
-    }
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1126,24 +1117,27 @@ fn message_text(event: &Envelope, order: &Order) -> String {
         ),
         "payment" => {
             if event.payload["status"] == "received" {
-                "Payment received (seller confirmation).".into()
+                "Payment confirmed.".into()
             } else {
                 "Payment requested.".into()
             }
         }
-        "pickup" => format!("Pickup authorization updated for {title}."),
+        "pickup" if event.payload.is_null() => format!("No courier is booked now: {title}."),
+        "pickup" => format!("A courier will pick up: {title}."),
         "route" => format!("Delivery details updated for {title}."),
-        "stop" => format!(
-            "Delivery stop {} for {title}.",
-            parse::<StopStatus>(event.payload["status"].clone())
-                .map(|v| v.label())
-                .unwrap_or("updated")
-        ),
+        "stop" => match parse::<StopStatus>(event.payload["status"].clone()) {
+            Ok(StopStatus::Arrived) => format!("The courier has arrived: {title}."),
+            Ok(StopStatus::Completed) if event.payload["stopId"] == "pickup" => {
+                format!("The courier has collected: {title}.")
+            }
+            Ok(StopStatus::Completed) => format!("The courier has finished a stop: {title}."),
+            _ => format!("Delivery details updated for {title}."),
+        },
         "location" => {
             if event.payload.is_null() {
                 "Location sharing stopped.".into()
             } else {
-                "Delivery location shared temporarily.".into()
+                "Live location shared for this delivery.".into()
             }
         }
         _ => format!(

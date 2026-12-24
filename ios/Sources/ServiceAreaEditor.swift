@@ -6,14 +6,14 @@ import CoreLocation
 struct ServiceAreaEditor: View {
     @Binding var areas: MarketServiceAreas?
     /// The name of a searched pickup place.
-    var onPlace: (String) -> Void = { _ in }
+    @Binding var place: String
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
     @State private var retry = 0
     var body: some View {
         MarketNavigationContainer {
             ZStack {
-                ServiceAreaContent(areas: $areas, onPlace: onPlace, retry: retry, onFailure: { failed = true })
+                ServiceAreaContent(areas: $areas, onPlace: { place = $0 }, retry: retry, onFailure: { failed = true })
                 if failed { MarketMapUnavailable { failed = false; retry += 1 } }
             }.navigationTitle("Service areas").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }

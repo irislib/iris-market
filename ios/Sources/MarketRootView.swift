@@ -14,6 +14,7 @@ struct MarketRootView: View {
     @State private var composeAfterName = false
     /// Set when a listing was just posted, until its page opens.
     @State private var published: MarketListing?
+    @State private var exit: ListingExit?
     @State private var liveID: String?
     @State private var transport = false
     @State private var wallet = false
@@ -124,14 +125,24 @@ struct MarketRootView: View {
             .sheet(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             .sheet(isPresented: $wallet) { WalletView().marketSheetScope() }
             .sheet(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
-            .sheet(isPresented: $compose, onDismiss: showPublished) { NewListingView { published = $0 }.marketListingEditorSheetScope() }
-            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { tab = .inbox }, onOrder: { tab = .orders }).marketSheetScope() }
+            .sheet(isPresented: $compose, onDismiss: showPublished) { NewListingView(published: $published).marketListingEditorSheetScope() }
+            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit).marketSheetScope() }
             .onAppear { openPushRoute() }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
+            .onChange(of: exit) { value in leaveListing(value) }
             .onChange(of: scenePhase) { _ in openPushRoute() }
             .onChange(of: store.snapshot.revision) { _ in openPushRoute() }
             .onChange(of: store.activeSheetCount) { _ in openPushRoute() }
             .alert("Unable to complete action", isPresented: Binding(get: { store.alert != nil && store.activeSheetCount == 0 }, set: { if !$0 { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
+    }
+    /// Someone ordered, opened the basket or wrote to the seller from a listing.
+    private func leaveListing(_ value: ListingExit?) {
+        guard let value else { return }
+        exit = nil
+        #if os(macOS)
+        desktopNavigation.reset()
+        #endif
+        tab = value == .contact ? .inbox : .orders
     }
     #if os(macOS)
     private var desktopBody: some View {
@@ -172,7 +183,7 @@ struct MarketRootView: View {
             NavigationStack {
                 Group {
                     if let listing = selected {
-                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { desktopNavigation.reset(); tab = .inbox }, onOrder: { desktopNavigation.reset(); tab = .orders }, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
+                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
                     } else {
                         switch tab {
                         case .browse: BrowseView(selected: $selected, query: searchText, side: $browseSide, photoFilter: $photoFilter, desktopSearch: desktopSearchBar)
@@ -187,7 +198,7 @@ struct MarketRootView: View {
                     }
                 }.buttonStyle(.plain).frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.paper)
                     .navigationTitle(selected != nil ? "Listing" : (tab == .browse && !store.snapshot.query.isEmpty ? "Search results" : tab.rawValue))
-                    .marketPage(isPresented: $compose, onDismiss: showPublished) { NewListingView { published = $0 }.marketListingEditorSheetScope() }
+                    .marketPage(isPresented: $compose, onDismiss: showPublished) { NewListingView(published: $published).marketListingEditorSheetScope() }
                     .marketPage(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             }.id(tab)
         }.id(desktopNavigation.generation).navigationSplitViewStyle(.balanced).environmentObject(desktopNavigation)
@@ -202,6 +213,7 @@ struct MarketRootView: View {
                 openPushRoute()
             }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
+            .onChange(of: exit) { value in leaveListing(value) }
     }
     private var desktopSearchBar: DesktopMarketSearchBar {
         DesktopMarketSearchBar(query: searchText, submit: submitDesktopSearch)

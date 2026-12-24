@@ -36,7 +36,11 @@
   const tradeId = escrowable ? escrow.newId() : ''
   let quantity = $state<number | undefined>(firstQuantity)
   let note: HTMLTextAreaElement, title: HTMLElement
-  const total = $derived(escrowable && Number.isInteger(quantity) && quantity! > 0 ? escrow.total(listing, quantity!) : null)
+  const counted = $derived(Number.isInteger(quantity) && quantity! > 0)
+  // Rates can arrive while checkout is open.
+  let looked = $state(0)
+  const total = $derived.by(() => { void looked; return escrowable && counted ? escrow.total(listing, quantity!) : null })
+  $effect(() => { if (!escrowable || !counted || total) return; const timer = setInterval(() => { looked++ }, 2000); return () => clearInterval(timer) })
   const inOneStep = $derived(!!provider && !otherProvider && !!total)
 
   function editor(anchor: HTMLElement, value: ReturnType<typeof createDeliveryPlaceInput>) {
@@ -124,8 +128,9 @@
       </fieldset>
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
+    {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">Today’s exchange rate isn’t available right now. Next, you set the amount in sats.</p>{/if}
     <p class="small muted">{protect ? 'You pay only after the seller accepts.' : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
     {#if s.error}<p class="error" role="alert">{s.error}</p>{/if}
-    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? 'Choose escrow provider' : service ? transportRequestLabel(listing) : 'Send order request'}</button>
+    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? (provider && !otherProvider ? 'Continue' : 'Choose escrow provider') : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>
 {/if}

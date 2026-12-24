@@ -120,7 +120,7 @@ struct OrdersView: View {
                 guard section == .purchases, let latest = store.snapshot.orders.filter({ !$0.archived }).max(by: { ($0.waitsForMe ? 1 : 0, $0.updatedAt) < ($1.waitsForMe ? 1 : 0, $1.updatedAt) }) else { return }
                 if let list = [MarketOrderList.purchases, .sales, .deliveries].first(where: { $0.contains(latest, owner: owner) }) { section = list }
             }
-            .marketPage(isPresented: $offerService, onDismiss: { newService = published; published = nil }) { NewListingView(providerService: true, onPublished: { published = $0 }).marketListingEditorSheetScope() }
+            .marketPage(isPresented: $offerService, onDismiss: { newService = published; published = nil }) { NewListingView(providerService: true, published: $published).marketListingEditorSheetScope() }
             .marketPage(item: $newService) { ListingDetailView(listing: $0).marketSheetScope() }
             .marketPage(item: $earning) { value in CourierWorkspaceView(section: value.id).marketSheetScope() }
             .marketPage(item: selection) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
@@ -129,7 +129,7 @@ struct OrdersView: View {
                 if let id = requestedOrder, !id.isEmpty { store.activeOrderID = id }
                 requestedOrder = nil
             }) {
-                if let seller = basketSeller { BasketCheckoutView(seller: seller) { requestedOrder = $0 }.marketSheetScope() }
+                if let seller = basketSeller { BasketCheckoutView(seller: seller, requested: $requestedOrder).marketSheetScope() }
             }
     }
 }
@@ -178,7 +178,7 @@ struct BasketCheckoutView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     let seller: String
-    let onRequested: (String) -> Void
+    @Binding var requested: String?
     @State private var note = ""
     @State private var fulfillment: MarketFulfillment? = .merchantDelivery
     @State private var deliverTo = MarketDeliveryPlace(label: "Delivery address")
@@ -237,21 +237,21 @@ struct BasketCheckoutView: View {
                             }
                             store.requestBasketOrder(seller: seller, note: note.trimmingCharacters(in: .whitespacesAndNewlines), fulfillment: goods ? fulfillment : nil, deliverTo: address(goods)) { id in
                                 guard let id else { return }
-                                onRequested(id); dismiss()
+                                requested = id; dismiss()
                             }
                         }.buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || payment.sending != nil || !store.snapshot.canSign).accessibilityIdentifier("requestBasketOrder")
                     } else if payment.sending == nil {
                         MarketEmptyState(symbol: "basket.fill", title: "Basket is empty", description: "Add listings from this seller to order them together.")
                     }
                     // Ordering empties the basket, so this stays outside of it until the request is sent.
-                    OrderPaymentSender(choice: payment) { onRequested($0); dismiss() }
+                    OrderPaymentSender(choice: payment) { requested = $0; dismiss() }
                 }.padding(24)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
                 .escrowProviderPage(payment)
                 .marketPage(item: $escrowReview, onDismiss: {
-                    if let createdOrderID { onRequested(createdOrderID); dismiss() }
+                    if let createdOrderID { requested = createdOrderID; dismiss() }
                 }) { review in
-                    MarketplaceEscrowView(listingID: review.id, checkout: review.checkout, onOrderCreated: { createdOrderID = $0 }).marketSheetScope()
+                    MarketplaceEscrowView(listingID: review.id, checkout: review.checkout, created: $createdOrderID).marketSheetScope()
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
@@ -323,7 +323,6 @@ struct OrderReviewView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     let listing: MarketListing
-    /// A binding, not a callback: a new callback on every redraw makes the Mac rebuild this page without end.
     @Binding var requested: Bool
     @State private var quantity = 1
     @State private var note = ""
@@ -388,7 +387,7 @@ struct OrderReviewView: View {
                 .marketPage(item: $checkout, onDismiss: {
                     if let createdOrderID { store.activeOrderID = createdOrderID; dismiss(); requested = true }
                 }) { review in
-                    MarketplaceEscrowView(listingID: listing.id, checkout: review, onOrderCreated: { createdOrderID = $0 }).marketSheetScope()
+                    MarketplaceEscrowView(listingID: listing.id, checkout: review, created: $createdOrderID).marketSheetScope()
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }

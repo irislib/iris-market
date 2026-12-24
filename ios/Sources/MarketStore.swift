@@ -386,6 +386,16 @@ final class MarketStore: ObservableObject {
     }
     private struct HandoffReply: Decodable { let handoffPass: String? }
     private struct PublishReply: Decodable { let published: MarketListing? }
+    /// Loads a public profile for a page. The Mac sidebar can build a page twice, so the profile closes with its last page.
+    func showProfile(_ author: String, on page: UUID) {
+        profilePages[page] = author
+        command(["type": "load_profile", "author": author])
+    }
+    func leaveProfile(on page: UUID) {
+        guard let author = profilePages.removeValue(forKey: page), !profilePages.values.contains(author) else { return }
+        command(["type": "close_profile", "author": author])
+    }
+    private var profilePages: [UUID: String] = [:]
     func command(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, completion: ((Bool) -> Void)? = nil) {
         runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, completion: completion)
     }

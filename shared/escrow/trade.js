@@ -191,8 +191,14 @@
         settled[direction]=final.some(r=>r.step.action==='settled' && r.step.direction===direction && actor(r,owner)===payee && (second.length>0 || alone(r)));
       }
     }
+    // What the provider decided alone, with the reason bound to that decision when it was signed.
+    let decision;
+    for(const direction of ['release','refund'])if(cosigners[direction]?.length && cosigners[direction].every(p=>p===d.provider)){
+      decision={direction,text:''};
+      for(const m of messages)if(m.author===d.provider && m.id===d.provider+':'+await hash([id,direction,m.text]))decision.text=m.text;
+    }
     const returnAsked=!!token && final.some(r=>r.step.action==='return' && actor(r,owner)===d.funder);
-    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,returnAsked,
+    return {id,d,dealHash,termsHash,joins,terms,approved,declined,messages,token,tokens,disputed,payouts,payoutConflicts,cosigns,cosigners,settled,decision,returnAsked,
       rated:final.some(r=>r.step.action==='rated' && actor(r,owner)===owner)};
   }
   async function send(api, owner, id, deal, payload) {

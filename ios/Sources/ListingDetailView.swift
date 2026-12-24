@@ -1,13 +1,16 @@
 import SwiftUI
 
+/// What someone did in a listing that continues elsewhere in the app.
+enum ListingExit { case contact, orders }
+
 struct ListingDetailView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let listing: MarketListing
     var justPublished = false
-    var onContact: (() -> Void)? = nil
-    var onOrder: (() -> Void)? = nil
+    /// Where to go once this listing has closed.
+    var exit: Binding<ListingExit?>? = nil
     #if os(macOS)
     var desktopSearch: DesktopMarketSearchBar? = nil
     var onDesktopBack: (() -> Void)? = nil
@@ -101,8 +104,8 @@ struct ListingDetailView: View {
     /// A basket orders several listings from one seller together; once added, it opens the basket.
     @ViewBuilder private var basketButton: some View {
         if store.inBasket(current) {
-            Button { closeListing(); onOrder?() } label: { Label(onOrder == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
-                .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(onOrder == nil).accessibilityIdentifier("viewBasket")
+            Button { closeListing(); exit?.wrappedValue = .orders } label: { Label(exit == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
+                .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(exit == nil).accessibilityIdentifier("viewBasket")
         } else {
             Button { store.addToBasket(current) } label: { Label("Add to basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy).accessibilityIdentifier("addToBasket")
@@ -162,7 +165,7 @@ struct ListingDetailView: View {
                     } else {
                         Button {
                             store.command(["type": "contact", "author": current.author, "listing_id": current.id]) { success in
-                                if success { closeListing(); onContact?() }
+                                if success { closeListing(); exit?.wrappedValue = .contact }
                             }
                         } label: {
                             Label("Private enquiry", systemImage: "bubble.left.fill")
@@ -229,7 +232,7 @@ struct ListingDetailView: View {
                     if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
                 } }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
-                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
+                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); exit?.wrappedValue = .orders } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
         }
     }
 }

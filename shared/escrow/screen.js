@@ -191,12 +191,18 @@
         if(order_ && direction==='release' && me===d.buyer)await call('received',{id:d.order_id}).catch(()=>{});
       };
       const done=t.settled.release?'release':t.settled.refund?'refund':'';
+      /** Both sides read who the provider decided for and why, before anything else. */
+      const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
+      const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
       if(t.declined)return panel(t.declined===me?'You declined':person(t.declined)+' declined','No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));
       if(done){
-        const payee=E.recipient(d,done), box=panel(done==='release'?'Done':'Money returned',payee===me?total+' is in your wallet.':person(payee)+' has received '+total+'.','esc-now');
+        const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+' is in your wallet.':person(payee)+' has received '+total+'.','esc-now');
+        why(box,done);
         if(me!==d.provider && t.disputed && !t.rated){
-          const stars=node('select');for(let i=5;i>=1;i--){const o=node('option',i+(i===1?' star':' stars'));o.value=String(i);stars.append(o);}
-          box.append(field('How was '+helper+'?',stars),caption('Your rating is public. The trade and its amount stay private.'),button('Publish rating',async()=>{await call('rate',{profile:d.provider,rating:Number(stars.value),trade_id:t.id});await say('rated');},true));
+          const stars=node('select');stars.append(node('option','Choose'));stars.options[0].value='';for(let i=5;i>=1;i--){const o=node('option',i+(i===1?' star':' stars'));o.value=String(i);stars.append(o);}
+          const publish=button('Publish rating',async()=>{await call('rate',{profile:d.provider,rating:Number(stars.value),trade_id:t.id});await say('rated');},true);
+          publish.disabled=!stars.value;stars.onchange=()=>{publish.disabled=!stars.value;};
+          box.append(field('How was '+helper+'?',stars),caption('Your rating is public. The trade and its amount stay private.'),publish);
         }else if(t.rated)box.append(caption('Thanks for rating '+helper+'.'));
         return box;
       }
@@ -237,7 +243,8 @@
       const released=(t.cosigners.release||[]).length>0, returning=(t.cosigners.refund||[]).length>0;
       if(released||returning){
         const payee=E.recipient(d,released?'release':'refund');
-        const box=panel(released?'Money released':'Money on its way back',payee===me?'Your wallet is collecting '+total+'…':person(payee)+' collects '+total+' when they next open Market.','esc-now');
+        const way=released?'release':'refund', box=panel(verdict(way)||(released?'Money released':'Money on its way back'),payee===me?'Your wallet is collecting '+total+'…':person(payee)+' collects '+total+' when they next open Market.','esc-now');
+        why(box,way);
         if(released && E.refundDue(t,me) && t.payouts.refund)ask(box,'late',{label:'Take the money back',question:seller+' never collected this money. Take it back?',confirm:'Take it back',action:async()=>E.collect(call,me,await fresh(),'refund',seen.token||t.token),secondary:true});
         return box;
       }

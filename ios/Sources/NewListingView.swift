@@ -38,14 +38,14 @@ struct NewListingView: View {
     }
     let providerService: Bool
     /// Opens the live listing, so its seller can look at it and share it.
-    private let onPublished: ((MarketListing) -> Void)?
+    private let published: Binding<MarketListing?>
     /// Opened to offer deliveries, rides or escrow, so what is being offered is already known.
     private var knownService: Bool { transportService || providerService }
     private let transportService: Bool
     private var servesArea: Bool { transport != nil && category == "Transport" }
     private var advertisingProvider: Bool { providerService && side == "offer" && store.snapshot.settings.escrowUi }
-    init(providerService: Bool = false, transport: NativeTransportType? = nil, onPublished: ((MarketListing) -> Void)? = nil) {
-        self.onPublished = onPublished
+    init(providerService: Bool = false, transport: NativeTransportType? = nil, published: Binding<MarketListing?>) {
+        self.published = published
         self.providerService = providerService
         transportService = transport != nil
         _transport = State(initialValue: transport)
@@ -139,7 +139,7 @@ struct NewListingView: View {
                     ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { entry = nil; UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissKeyboard") }
                     #endif
                 }
-            .marketPage(isPresented: $chooseServiceAreas) { ServiceAreaEditor(areas: $serviceAreas, onPlace: { location = $0 }).marketSheetScope() }
+            .marketPage(isPresented: $chooseServiceAreas) { ServiceAreaEditor(areas: $serviceAreas, place: $location).marketSheetScope() }
             #if !os(macOS)
             .marketPage(isPresented: $reviewPublish) { publicationReview.marketListingEditorSheetScope() }
             #endif
@@ -228,7 +228,7 @@ struct NewListingView: View {
         }
         store.publish(draft, expiry: expiry) { done, live in
             guard done else { return }
-            if let live { onPublished?(live) }
+            if let live { published.wrappedValue = live }
             dismiss()
         }
     }

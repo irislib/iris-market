@@ -199,6 +199,18 @@ test('checkout sends a protected order in one step with the suggested provider a
   }finally{f.cleanup();}
 });
 
+test('checkout without a rate says what comes next and continues in one step when the rate arrives',t=>{
+  t.mock.timers.enable({apis:['setInterval']});let rate;
+  const escrow={showJobs:()=>false,canCheckout:()=>true,newId:()=>'t'.repeat(64),total:()=>rate??null,suggestedProvider:()=>({profile:courier,name:'Iris Escrow'})};
+  const f=fixture({buyerView:true,escrow});try{
+    f.ui.buy({...camera(),price:'12',currency:'EUR'});const form=f.page.querySelector('form.order-review');
+    assert(find(form,'Continue'));assert(!find(form,'Choose escrow provider'));assert(form.textContent.includes('exchange rate isn’t available'));
+    find(form,'Use another escrow provider').click();assert(find(form,'Choose escrow provider'));find(form,'Use Iris Escrow').click();
+    rate=20000;t.mock.timers.tick(2000);flushSync();
+    assert(find(form,'Send order request'));assert(form.textContent.includes('sats at today’s rate'));assert(!form.textContent.includes('isn’t available'));
+  }finally{f.cleanup();}
+});
+
 test('checkout without a suggested provider keeps the draft and lets the buyer choose one',async()=>{
   let enabled=false;const requests=[];
   const escrow={showJobs:()=>enabled,canCheckout:()=>enabled,enableCheckout:()=>{enabled=true;},newId:()=>'t',total:()=>20,suggestedProvider:()=>null,request:()=>assert.fail('nobody to ask'),checkout:async(l,draft)=>{requests.push(draft);}};

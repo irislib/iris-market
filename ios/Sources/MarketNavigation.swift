@@ -15,6 +15,8 @@ struct MarketNavigationContainer<Content: View>: View {
 }
 
 extension View {
+    /// Give a page bindings, not callbacks. A callback never compares equal, so on macOS 26 a page that has one
+    /// is rebuilt on every navigation pass, which starts the next pass, and the window freezes.
     @ViewBuilder func marketPage<Destination: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Destination) -> some View {
         #if os(macOS)
         modifier(MarketPagePresentation(isPresented: isPresented, onDismiss: onDismiss, destination: content))

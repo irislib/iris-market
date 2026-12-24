@@ -277,6 +277,28 @@ test('a provider can move the money only after someone asks for help',async()=>{
   assert.deepEqual(p.spent,[[buyer,'refund']]);
 });
 
+test('both sides read who the provider decided for and why, and choose a rating themselves',async()=>{
+  const {settle,window}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await E.say(p.api(seller),seller,await p.view(seller),'dispute');await p.settle();
+  const reason='The photo shows a broken leg.',t=await p.view(provider),message_id=await E.hash([t.id,'refund',reason]);
+  await E.say(p.api(provider),provider,t,'comment',{message_id,text:reason});await p.cosign(provider,'refund');await p.settle();
+  await E.say(p.api(provider),provider,await p.view(provider),'comment',{message_id:E.uid(),text:'Thanks, both.'});
+  for(const [owner,title] of [[buyer,/Iris decided for you/],[seller,/Iris decided for Bea/]]){
+    const host=document.createElement('div'),api=p.api(owner);
+    const page=E.mount(host,async(method,args={})=>method==='context'?{owner,names:{[provider]:'Iris',[buyer]:'Bea'},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+      :method==='records'?p.log.filter(r=>r.from===owner||r.to===owner).map(r=>({mine:r.from===owner,peer:r.from===owner?r.to:r.from,created_at:r.created_at,step:r.step}))
+      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+    try{
+      for(let i=0;i<20 && !title.test(host.textContent);i++)await settle();
+      const now=host.querySelector('.esc-now');assert.match(now.textContent,title);assert.match(now.textContent,/broken leg/);assert.doesNotMatch(now.textContent,/Thanks, both/);
+      const stars=now.querySelector('select'),publish=[...now.querySelectorAll('button')].find(b=>b.textContent==='Publish rating');
+      assert.equal(stars.value,'');assert.equal(publish.disabled,true);
+      stars.value='2';stars.dispatchEvent(new window.Event('change'));assert.equal(publish.disabled,false);
+    }finally{page.close();}
+  }
+});
+
 test('reopening a paid order shows it is paid once the check is done, with nothing left to send',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();

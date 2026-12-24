@@ -22,7 +22,7 @@ struct MarketplaceFeatureFlags: View {
                 Button("Offer escrow services") { offeringEscrow = true }.font(.system(size: 14, weight: .semibold)).accessibilityIdentifier("offerEscrowServices")
             }
         }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
-            .marketPage(isPresented: $offeringEscrow, onDismiss: { selected = published; published = nil }) { NewListingView(providerService: true, onPublished: { published = $0 }).marketListingEditorSheetScope() }
+            .marketPage(isPresented: $offeringEscrow, onDismiss: { selected = published; published = nil }) { NewListingView(providerService: true, published: $published).marketListingEditorSheetScope() }
             .marketPage(item: $selected) { ListingDetailView(listing: $0).marketSheetScope() }
     }
 }

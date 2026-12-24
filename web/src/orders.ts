@@ -166,11 +166,11 @@ export const isOrderMessage = (rumor:Pick<OrderRumor,'tags'>) => rumor?.tags?.so
 export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   const title=order.items.length>1?`${order.items[0].title} and ${order.items.length-1} more`:order.items[0].title;
   if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.note?`\n${order.note}`:''}`;
-  if(event.action==='payment')return event.payload.status==='received'?'Payment received (seller confirmation).':'Payment requested.';
-  if(event.action==='pickup')return `Pickup authorization updated for ${title}.`;
+  if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':'Payment requested.';
+  if(event.action==='pickup')return event.payload?`A courier will pick up: ${title}.`:`No courier is booked now: ${title}.`;
   if(event.action==='route')return `Delivery details updated for ${title}.`;
-  if(event.action==='stop')return `Delivery stop ${event.payload.status} for ${title}.`;
-  if(event.action==='location')return event.payload===null?'Location sharing stopped.':'Delivery location shared temporarily.';
+  if(event.action==='stop')return event.payload.status==='arrived'?`The courier has arrived: ${title}.`:event.payload.status!=='completed'?`Delivery details updated for ${title}.`:event.payload.stopId==='pickup'?`The courier has collected: ${title}.`:`The courier has finished a stop: ${title}.`;
+  if(event.action==='location')return event.payload===null?'Location sharing stopped.':'Live location shared for this delivery.';
   return `Order ${event.payload.status==='in-transit'?'on the way':event.payload.status}: ${title}.`;
 };
 

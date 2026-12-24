@@ -12,6 +12,7 @@ struct CourierWorkspaceView: View {
     @State private var order: TransportOrderSelection?
     @State private var compose = false
     @State private var published: MarketListing?
+    @State private var exit: ListingExit?
     @State private var liveID: String?
     @State private var inbox = false
     @State private var previousFilter: (query: String, side: String, ai: Bool, network: Bool?)?
@@ -97,9 +98,13 @@ struct CourierWorkspaceView: View {
                     if let previousFilter { store.filter(query: previousFilter.query, side: previousFilter.side, aiSearch: previousFilter.ai, networkOnly: previousFilter.network) }
                     #endif
                 }
-                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { inbox = true }, onOrder: { section = "jobs" }).marketSheetScope() }
+                .onChange(of: exit) { value in
+                    if value == .contact { inbox = true } else if value == .orders { section = "jobs" }
+                    exit = nil
+                }
+                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, exit: $exit).marketSheetScope() }
                 .marketPage(item: $order) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
-                .marketPage(isPresented: $compose, onDismiss: { liveID = published?.id; selected = published; published = nil }) { NewListingView(transport: type, onPublished: { published = $0 }).marketListingEditorSheetScope() }
+                .marketPage(isPresented: $compose, onDismiss: { liveID = published?.id; selected = published; published = nil }) { NewListingView(transport: type, published: $published).marketListingEditorSheetScope() }
                 .marketPage(isPresented: $inbox) { MarketNavigationContainer { InboxView().navigationTitle("Inbox").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { inbox = false } } } }.marketSheetScope() }
         }
     }

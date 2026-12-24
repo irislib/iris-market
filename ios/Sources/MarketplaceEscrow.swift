@@ -109,14 +109,15 @@ struct MarketplaceEscrowView: View {
     var listingID: String? = nil
     var tradeID: String? = nil
     var checkout: EscrowCheckout?
-    var onOrderCreated: ((String) -> Void)?
+    /// The order this checkout created.
+    var created: Binding<String?>?
     @State private var chatPeer: String?
     @State private var wallet = false
     @State private var needed: MoneyNeeded?
     var body: some View {
         MarketNavigationContainer {
             EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: listingID, tradeID: tradeID, checkout: checkout,
-                      events: EscrowEvents(orderCreated: onOrderCreated, sent: { dismiss() }, contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }),
+                      events: EscrowEvents(orderCreated: created.map { value in { value.wrappedValue = $0 } }, sent: { dismiss() }, contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }),
                       revision: store.escrowRevision &+ (wallet || needed != nil ? 1 : 0))
                 .background(MarketTheme.paper.ignoresSafeArea()).marketPlainBar()
                 .navigationTitle("Protected payment").marketInlineTitle()

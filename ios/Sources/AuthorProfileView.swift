@@ -20,6 +20,7 @@ struct AuthorProfileView: View {
     @State private var history: [String] = []
     @State private var selection: String?
     @State private var selectedListing: MarketListing?
+    @State private var page = UUID()
     private let onClose: (() -> Void)?
     init(author: String, onClose: (() -> Void)? = nil) { _author = State(initialValue: author); self.onClose = onClose }
     private var profile: PublicMarketProfile? { store.snapshot.profile?.person.author == author ? store.snapshot.profile : nil }
@@ -99,8 +100,8 @@ struct AuthorProfileView: View {
                     ToolbarItem(placement: .confirmationAction) { MarketDoneButton { if let onClose { onClose() } else { dismiss() } } }
                 }
                 .marketPage(item: $selectedListing) { listing in ListingDetailView(listing: listing).marketSheetScope() }
-                .task(id: author) { store.command(["type": "load_profile", "author": author]) }
-                .onDisappear { cancelFollowers(); store.command(["type": "close_profile", "author": author]) }
+                .task(id: author) { store.showProfile(author, on: page) }
+                .onDisappear { cancelFollowers(); store.leaveProfile(on: page) }
         }
     }
     private func uniqueKnown(_ profile: PublicMarketProfile) -> [MarketPerson] {

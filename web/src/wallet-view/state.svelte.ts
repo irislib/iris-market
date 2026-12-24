@@ -517,7 +517,10 @@ export class WalletView {
     if (mint in this.closedMints) throw new Error('You can’t add money here right now. ' + (this.closedMints[mint] || 'Try again later.'))
   }
 
-  showTopUp() { this.topUpShown = true; this.topUp = undefined; this.topUpAmount = ''; this.errorText = ''; this.statusNote = '' }
+  showTopUp() {
+    this.topUpShown = true; this.topUp = undefined; this.topUpAmount = ''; this.errorText = ''; this.statusNote = ''
+    if (!this.adding) void this.learnMints() // The page names who will hold the money.
+  }
 
   /** Asks the shared wallet for a code that any bitcoin wallet can pay. */
   createTopUp() {

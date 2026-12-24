@@ -1,0 +1,97 @@
+package to.iris.market
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EscrowModelsTest {
+    private fun card(id: String, outcome: String = "", joined: Boolean = false, people: List<String> = listOf("buyer", "seller", "me")) = EscrowInboxCard(id, "Chair", people, "chair", 2000, outcome, "order-$id", joined)
+    private fun order(id: String, buyer: String = "buyer", trade: String? = null, status: String = "accepted", step: OrderNextStep? = null) = MarketOrder(id, buyer, "seller",
+        listOf(OrderItem("chair", "Chair", "8", "EUR", 1)), "", status, 0, 0, Shipment(emptyList(), null, null), false, "sent", null).copy(escrowTradeId = trade, nextStep = step)
+    private fun listing(id: String, author: String, tags: List<String> = emptyList(), mine: Boolean = false, price: String = "1000", currency: String = "SATS", createdAt: Long = 0) =
+        Listing(id, author, id, "", "offer", price, currency, "", "Other", null, false, mine, "active", "sent", null, null, tags = tags, createdAt = createdAt)
+    private val me = MarketSnapshot(publicKey = "me", messagingReady = true)
+
+    @Test fun jobsThatNeedTheProviderComeFirst() {
+        // Without the setting, only trades someone already joined or ordered stay.
+        val state = me.copy(escrowInvites = listOf(card("done", "release", true), card("open", joined = true), card("dispute", "disputed", true), card("bought", joined = true, people = listOf("me", "seller", "helper")), card("unseen")))
+        assertEquals(listOf("dispute", "done", "open"), state.escrowJobs.map { it.id })
+        assertEquals(1, state.waitingForMe)
+        assertEquals("Help requested", state.escrowJobs.first().status)
+        assertTrue(card("invited").needsProvider)
+        assertFalse(card("declined", "declined").needsProvider)
+        assertEquals("Invitation", card("invited").status)
+    }
+    @Test fun theBadgeCountsOrdersAndJobs() {
+        val state = me.copy(orders = listOf(order("one", step = OrderNextStep("accept", true, "Answer", "")), order("two", step = OrderNextStep("wait", false, "Wait", ""))), escrowInvites = listOf(card("dispute", "disputed", true)))
+        assertEquals(2, state.waitingForMe)
+    }
+    @Test fun disputesStayVisibleInTheList() {
+        for (key in listOf("trouble-tell", "trouble-wait", "return-decide", "return-wait", "refunded-buyer", "refunded-seller"))
+            assertEquals(key, order("one", step = OrderNextStep(key, true, "Title", "Detail", protected = true)).openStep?.key)
+    }
+    @Test fun onlyOpenTradesRunInTheBackground() {
+        val trades = me.copy(orders = listOf(order("order-refunded", buyer = "me", trade = "refunded"), order("order-settled", buyer = "me", trade = "settled", status = "cancelled")),
+            escrowInvites = listOf(card("open", joined = true), card("paid", "release", true), card("refunded", "refund", true), card("settled", "refund", true), card("other", "refund", true), card("new")))
+        assertEquals(listOf("open", "refunded"), trades.unattendedTrades)
+        assertEquals(emptyList<String>(), trades.copy(demo = true).unattendedTrades)
+        assertEquals(emptyList<String>(), trades.copy(messagingReady = false).unattendedTrades)
+        assertNotEquals(trades.escrowPageRevision, trades.copy(orders = trades.orders.map { it.copy(status = "delivered") }).escrowPageRevision)
+    }
+    @Test fun providersWhoAlreadyHaveAListing() {
+        assertFalse(me.offersEscrow)
+        assertFalse(me.copy(listings = listOf(listing("service", "other", listOf("escrow-provider")))).offersEscrow)
+        assertTrue(me.copy(listings = listOf(listing("service", "me", listOf("escrow-provider"), mine = true))).offersEscrow)
+    }
+    @Test fun aProviderIsSuggestedOnlyWhenItCanHoldThisOrder() {
+        val chosen = EscrowDefault("helper", "Helper", "Run by software")
+        val state = me.copy(escrowDefault = chosen)
+        assertEquals(chosen, state.suggestedProvider(listing("chair", "seller"), 2))
+        assertNull(me.suggestedProvider(listing("chair", "seller"), 1))
+        assertNull(state.suggestedProvider(listing("chair", "helper"), 1))
+        assertNull(state.copy(publicKey = "helper").suggestedProvider(listing("chair", "seller"), 1))
+        // A price without today's rate cannot be locked in one step.
+        assertNull(state.suggestedProvider(listing("chair", "seller", price = "10", currency = "EUR"), 1))
+        val rated = state.copy(satsDisplayPrice = PriceDisplay(0.001, "EUR", true, false))
+        assertEquals(20_000L, rated.sats(listing("chair", "seller", price = "10", currency = "EUR"), 2))
+        assertEquals(chosen, rated.suggestedProvider(listing("chair", "seller", price = "10", currency = "EUR"), 2))
+        assertNull(rated.sats(listing("chair", "seller", price = ""), 1))
+    }
+    @Test fun theBuyerChoosesWhenNothingCanBeSuggested() {
+        val choice = OrderPaymentChoice(protected = true)
+        assertTrue(choice.choosesProvider)
+        choice.provider = EscrowDefault("helper", "Helper", "")
+        assertFalse(choice.choosesProvider)
+        choice.otherProvider = true
+        assertTrue(choice.choosesProvider)
+        choice.protected = false
+        assertFalse(choice.choosesProvider)
+        assertEquals(64, choice.tradeId.length)
+    }
+    @Test fun aPaymentKnowsWhatIsMissingAndIsOnlyMadeOnce() {
+        assertEquals(1200L, missingSats("Not enough money in this wallet. Add 1200 sats"))
+        assertNull(missingSats("Not enough money in this wallet. Add 0 sats"))
+        assertNull(missingSats("The wallet service is busy."))
+        assertNull(missingSats(null))
+        val first = orderPaymentRequestId("order", "https://mint.example", "100")
+        assertEquals(first, orderPaymentRequestId("order", "https://mint.example", "100"))
+        assertNotEquals(first, orderPaymentRequestId("order", "https://mint.example", "101"))
+    }
+    @Test fun everyCourierIsListedAndKnownOnesComeFirst() {
+        val tags = NativeTransportType.PARCEL.tags
+        fun person(id: String, distance: Int?) = PublicPerson(id, id, null, PublicConnection(null, distance, 0, ""))
+        val state = MarketSnapshot(publicKey = "seller", used = UsedPlaces(couriers = listOf("used")), people = mapOf("friend" to person("friend", 1), "far" to person("far", 3)),
+            listings = listOf(listing("new", "new", tags), listing("far", "far", tags), listing("friend", "friend", tags), listing("used", "used", tags),
+                listing("ride", "driver", NativeTransportType.PASSENGER.tags), listing("own", "seller", tags), listing("buyer", "buyer", tags), listing("chair", "shop"), listing("gone", "late", tags).copy(expiresAt = 10)))
+        assertEquals(listOf("used", "friend", "far", "new"), couriersFor(order("one"), state, now = 100).map { it.id })
+    }
+    @Test fun peopleWithoutAProfileKeepOneName() {
+        val name = PublicPerson.unnamed("abc").name
+        assertEquals(NativeProfileNames.name("abc"), name)
+        assertEquals(name, MarketSnapshot().person("abc").displayName)
+        assertEquals(name, PublicPerson("abc", "Unnamed user", null, PublicConnection(null, null, 0, "")).displayName)
+    }
+}

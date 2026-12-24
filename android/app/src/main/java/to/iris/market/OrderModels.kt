@@ -8,15 +8,10 @@ import java.time.format.DateTimeFormatter
 
 /** Projection of the shared, authenticated order model. Android never decides wire authorization. */
 data class OrderItem(val id: String, val title: String, val price: String, val currency: String, val quantity: Int, val eventId: String? = null) {
-    val displayPrice: String get() = when {
-        price.isBlank() -> "Negotiable"
-        price.toDoubleOrNull() == 0.0 -> "Free"
-        currency == "EUR" -> "€$price"
-        currency == "USD" -> "$$price"
-        currency == "GBP" -> "£$price"
-        currency in setOf("TESTSAT","TESTSATS") -> "$price test sats"
-        currency == "SATS" -> "$price sats"
-        else -> "$price $currency"
+    val displayPrice: String get() {
+        if (price.isBlank()) return "Negotiable"
+        val amount = price.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return "$price $currency"
+        return if (amount == 0.0) "Free" else MarketMoney.amount(amount, currency)
     }
     /** The price of this line: unit price times count. */
     val lineDisplayPrice: String get() = price.toBigDecimalOrNull()?.takeIf { quantity > 1 }?.let { copy(price = (it * quantity.toBigDecimal()).stripTrailingZeros().toPlainString(), quantity = 1).displayPrice } ?: displayPrice
@@ -27,14 +22,24 @@ data class DeliveryStop(val id: String, val label: String, val address: String, 
         courierPubkey?.takeIf(String::isNotBlank)?.let { put("courierPubkey", it) }
     }
 }
-data class DeliveryLocation(val coordinates: List<Double>, val at: Long)
-data class Shipment(val stops: List<DeliveryStop>, val trackingUrl: String?, val eta: Long?, val location: DeliveryLocation?) {
-    /** Only route presentation enters the app's map renderer, never owner/courier keys. */
-    fun mapProjection(): JSONObject = JSONObject().put("stops", JSONArray().apply {
-        stops.forEach { stop -> put(stop.json().apply { remove("courierPubkey") }) }
-    }).apply { location?.takeIf { System.currentTimeMillis() / 1000 - it.at in 0L..119L }?.let { put("location", JSONObject().put("coordinates", JSONArray(it.coordinates)).put("at", it.at)) } }
+data class Shipment(val stops: List<DeliveryStop>, val trackingUrl: String?, val eta: Long?)
+/** A delivery under way, worded by the core. [map] is all the separate map page may know: no address, person or order. */
+data class LiveDelivery(val map: String, val located: Boolean, val title: String?, val detail: String?) {
+    companion object {
+        fun parse(value: JSONObject): LiveDelivery? = value.optJSONObject("map")?.let { LiveDelivery(it.toString(), it.has("location"), value.textOrNull("title"), value.textOrNull("detail")) }
+    }
+}
+/** A flat number or a door code describes the same place. “Street 12” is not “Street 1”. */
+internal fun addressContinues(typed: String, named: String): Boolean {
+    if (!typed.startsWith(named, ignoreCase = true)) return false
+    val last = named.lastOrNull(); val next = typed.getOrNull(named.length)
+    return last == null || next == null || !(last.isDigit() && next.isDigit() || last.isLetter() && next.isLetter())
 }
 data class OrderDeliveryPlace(val label:String,val address:String="",val coordinates:List<Double>?=null) {
+    /** The same place under the name other people see, or nothing when no address was given. */
+    fun named(label: String): OrderDeliveryPlace? = copy(label = label).takeIf { address.isNotBlank() }
+    /** Starts from an address used before, unless something was typed already. */
+    fun startingFrom(used: OrderDeliveryPlace?): OrderDeliveryPlace = if (address.isBlank() && used != null) copy(address = used.address, coordinates = used.coordinates) else this
     fun json():JSONObject { require(address.trim().isNotEmpty()&&address.length<=500&&label.length<=120){"Enter an address or meeting point."};return JSONObject().put("label",label).put("address",address.trim()).apply {coordinates?.let {require(it.size==2&&it.all(Double::isFinite)&&kotlin.math.abs(it[0])<=180&&kotlin.math.abs(it[1])<=90){"Choose a valid map point."};put("coordinates",JSONArray(it))}} }
     companion object {fun parse(value:JSONObject)=OrderDeliveryPlace(value.optString("label"),value.optString("address"),value.optJSONArray("coordinates")?.let {if(it.length()==2)listOf(it.optDouble(0),it.optDouble(1))else null})}
 }
@@ -44,11 +49,34 @@ data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:Or
     companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))})}
 }
 data class OrderPayment(val mint:String,val amount:String,val unit:String,val status:String)
+/** What this person does or waits for next, worded by the core. */
+data class OrderNextStep(val key: String, val yours: Boolean, val title: String, val detail: String,
+    /** A protected payment's own card already says this. */
+    val protected: Boolean = false) {
+    companion object {
+        fun parse(value: JSONObject) = OrderNextStep(value.optString("key"), value.optBoolean("yours"), value.optString("title"), value.optString("detail"), value.optBoolean("protected"))
+    }
+}
+/** A button the core offers for this order now. */
+data class OrderAction(val id: String, val label: String, val primary: Boolean = false, val other: Boolean = false) {
+    companion object {
+        fun parse(rows: JSONArray?): List<OrderAction> = (0 until (rows?.length() ?: 0)).mapNotNull { rows?.optJSONObject(it) }
+            .map { OrderAction(it.optString("id"), it.optString("label"), it.optBoolean("primary"), it.optBoolean("other")) }
+    }
+}
+/** Addresses and couriers from this person's own orders, to choose again. */
+data class UsedPlaces(val delivery: OrderDeliveryPlace? = null, val pickup: OrderDeliveryPlace? = null, val couriers: List<String> = emptyList()) {
+    companion object {
+        fun parse(value: JSONObject) = UsedPlaces(value.optJSONObject("delivery")?.let(OrderDeliveryPlace::parse), value.optJSONObject("pickup")?.let(OrderDeliveryPlace::parse),
+            value.optJSONArray("couriers")?.let { rows -> List(rows.length()) { rows.optString(it) } }.orEmpty())
+    }
+}
 data class PickupAuthorization(val courierPubkey:String,val reference:String)
-enum class OrderFulfillment(val wire: String, val statusLabel: String, val checkoutLabel: String = statusLabel) {
-    MERCHANT_DELIVERY("merchant-delivery", "Seller delivery"),
+enum class OrderFulfillment(val wire: String, val statusLabel: String, val checkoutLabel: String = statusLabel, val checkoutNote: String? = null) {
+    MERCHANT_DELIVERY("merchant-delivery", "Seller arranges delivery", checkoutNote = "Only the seller sees your address."),
     PICKUP("pickup", "Pickup"),
-    BUYER_COURIER("buyer-courier", "Buyer arranges delivery", "I’ll arrange my own delivery");
+    BUYER_COURIER("buyer-courier", "Buyer arranges delivery", "I’ll arrange my own delivery",
+        "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference.");
 }
 data class PickupReceipt(val state: String, val collectedAt: Long, val confirmedAt: Long?) {
     companion object {
@@ -68,7 +96,12 @@ data class PreviousPickupReceipt(val reference: String, val collectedAt: Long, v
 }
 
 data class OrderHandoff(val kind: String, val action: String) {
-    val label: String get() = if (kind == "pickup") "pickup" else "recipient"
+    val codeName: String get() = if (kind == "pickup") "pickup code" else "drop-off code"
+    val buttonLabel: String get() = when (action) {
+        "show" -> "Show $codeName"
+        "scan" -> "Scan $codeName"
+        else -> if (kind == "pickup") "Pickup verified on this device" else "Drop-off verified on this device"
+    }
 
     companion object {
         fun parse(rows: JSONArray?): List<OrderHandoff> = buildList<OrderHandoff> {
@@ -87,22 +120,65 @@ data class OrderHandoff(val kind: String, val action: String) {
 data class MarketOrder(
     val id: String, val buyer: String, val seller: String, val items: List<OrderItem>, val note: String,
     val status: String, val createdAt: Long, val updatedAt: Long, val shipment: Shipment,
-    val archived: Boolean, val sync: String, val role: String?, val locationFresh: Boolean,
+    val archived: Boolean, val sync: String, val role: String?,
     val displayPrice:PriceDisplay?=null,val payment:OrderPayment?=null,val deliveryRequest:OrderDeliveryRequest?=null,val pickupAuthorization:PickupAuthorization?=null,val sourceOrderId:String?=null,val deliveryOrderId:String?=null,
     val escrowTradeId:String?=null,val escrowProvider:String?=null,
     /** A proxied thumbnail of the ordered item from the core. */
     val displayImage:String?=null, val fulfillment:String?=null, val handoffs: List<OrderHandoff> = emptyList(),
     val pickupReceiptRole: String? = null, val pickupReceipt: PickupReceipt? = null,
-    val previousPickupReceipts: List<PreviousPickupReceipt> = emptyList()
+    val previousPickupReceipts: List<PreviousPickupReceipt> = emptyList(),
+    /** The agreed total in sats at today's rate, to suggest when asking for payment. */
+    val askSats: Long? = null,
+    /** Where the seller or their courier brings the order. Only the buyer and seller see it. */
+    val deliverTo: OrderDeliveryPlace? = null,
+    val nextStep: OrderNextStep? = null, val actions: List<OrderAction> = emptyList(),
+    /** Protected money is not locked, or is disputed or returned: hand nothing over. */
+    val held: Boolean = false,
+    /** What both people at the counter read aloud when a courier collects. */
+    val pickupCode: String? = null,
+    val live: LiveDelivery? = null,
+    /** The stop to name when this person shares their own live location. */
+    val shareTo: String? = null
 ) {
-    val formattedPrice: String get() {
-        val display = displayPrice
-        if (display != null) {
-            // The core projects a converted unit price for one line and a converted total for a basket.
-            val total = display.amount * (items.singleOrNull()?.quantity ?: 1)
-            if (total.isFinite()) return display.copy(amount = total).formatted
-        }
-        return itemsTotal ?: items.singleOrNull()?.lineDisplayPrice ?: "See items"
+    private val active: Boolean get() = status == "accepted" || status == "in-transit"
+    val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
+    /** A finished order's status already says so. */
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "wait-late-request", "cancelled") }
+    /** The next move is this person's, so the Orders tab says so. */
+    val waitsForMe: Boolean get() = !archived && openStep?.yours == true
+    /** A protected payment shows its own step; collecting and delivering are the order page's. */
+    val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && (it.protected || held && status != "in-transit") }
+    /** The seller checks the collector's code, until the collector's receipt asks them to confirm instead. */
+    val scansPickup: Boolean get() = pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && actions.none { it.id == "confirm-handover" }
+    /** Codes that mean something now: a drop-off code only once the order is on its way to that person. */
+    val currentHandoffs: List<OrderHandoff> get() = handoffs.filter {
+        if (it.kind == "pickup") !(it.action == "scan" && pickupReceiptRole == "merchant") && !(deliveryRequest != null && status != "accepted") else status == "in-transit"
+    }
+    val showsPickupReceipt: Boolean get() = pickupReceipt != null || pickupReceiptRole != null && pickupReceiptRole != "merchant" && active || previousPickupReceipts.isNotEmpty()
+    /** Where the buyer or their courier comes to: an address, not a stop on anyone's route. */
+    val pickupAddress: DeliveryStop? get() = shipment.stops.singleOrNull()?.takeIf {
+        fulfillment in setOf(OrderFulfillment.PICKUP.wire, OrderFulfillment.BUYER_COURIER.wire) && it.courierPubkey == null && shipment.trackingUrl == null
+    }
+    /** The courier or driver on their own job, on the route the customer asked for. */
+    fun leg(owner: String): DeliveryStop? = if (deliveryRequest == null || seller != owner || !active || shipment.stops.map { it.id } != listOf("pickup", "destination")) null
+        else shipment.stops[if (status == "accepted") 0 else 1]
+    /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
+    val mapFirst: Boolean get() = live != null && (live.located || status == "requested" || status == "in-transit")
+    /** Payments of the whole amount asked for on this order, which the seller has not confirmed yet. */
+    fun payments(owner: String, conversations: List<Conversation>): List<CashuPayment> {
+        val due = payment?.takeIf { escrowTradeId == null && it.status == "requested" } ?: return emptyList()
+        val asked = due.amount.toULongOrNull() ?: return emptyList()
+        if (owner != buyer && owner != seller) return emptyList()
+        val buying = buyer == owner
+        return conversations.firstOrNull { it.id == if (buying) seller else buyer }?.messages.orEmpty()
+            .filter { it.mine == buying && it.context?.orderId == id }.mapNotNull { it.cashu }
+            .filter { it.mint == due.mint && it.unit == due.unit && (it.amount.toULongOrNull() ?: 0uL) >= asked }
+    }
+    /** The price of one, in the person's own currency when the core converted it. */
+    val formattedPrice: String get() = displayPrice?.takeIf { it.amount.isFinite() }?.formatted ?: items.firstOrNull()?.displayPrice ?: "Negotiable"
+    val formattedTotal: String get() {
+        items.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
+        return itemsTotal ?: if (displayPrice == null) "See item prices" else formattedPrice
     }
     /** A basket's sum in its items' own currency, when they share one and have numeric prices. */
     val itemsTotal: String? get() {
@@ -113,14 +189,23 @@ data class MarketOrder(
     }
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
-    val statusLabel: String get() = when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> "On the way"; "delivered" -> "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    val statusLabel: String get() = when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    /** A courier's job in one line: how far, from where and to where. */
+    val trip: String? get() {
+        val request = deliveryRequest ?: return null
+        if (openStep == null) return null
+        val from = shipment.stops.firstOrNull()?.address ?: request.pickup.address; val to = shipment.stops.lastOrNull()?.address ?: request.destination.address
+        return if (from.isBlank() || to.isBlank()) null else listOfNotNull(live?.title?.takeIf { status == "requested" }, "$from → $to").joinToString(" · ")
+    }
+    /** The person on the other side of this order. */
+    fun other(owner: String) = if (seller == owner) buyer else seller
     fun handlesDelivery(owner: String) = (seller==owner&&deliveryRequest!=null)||shipment.stops.any { it.courierPubkey == owner || seller == owner }
     fun canBookCourier(owner: String): Boolean {
         if (status !in setOf("accepted", "in-transit") || deliveryRequest != null || deliveryOrderId != null ||
             pickupAuthorization != null || shipment.stops.any { it.courierPubkey != null }) return false
         return when (fulfillment) {
             OrderFulfillment.MERCHANT_DELIVERY.wire -> owner == seller
-            null, OrderFulfillment.BUYER_COURIER.wire -> owner == buyer && shipment.stops.isNotEmpty()
+            null, OrderFulfillment.BUYER_COURIER.wire -> owner == buyer && shipment.stops.firstOrNull()?.address?.isNotBlank() == true
             else -> false
         }
     }
@@ -129,27 +214,50 @@ data class MarketOrder(
             val shipment = value.optJSONObject("shipment") ?: JSONObject()
             val stops = shipment.optJSONArray("stops") ?: JSONArray()
             val items = value.optJSONArray("items") ?: JSONArray()
-            val location = shipment.optJSONObject("location")
             return MarketOrder(value.getString("id"), value.getString("buyer"), value.getString("seller"),
                 (0 until items.length()).map { i -> items.getJSONObject(i).let { OrderItem(it.getString("id"), it.optString("title"), it.optString("price"), it.optString("currency", "EUR"), it.optInt("quantity", 1), it.optString("eventId").takeIf { id -> id.length == 64 }) } },
                 value.optString("note"), value.optString("status"), value.optLong("createdAt"), value.optLong("updatedAt"),
                 Shipment((0 until stops.length()).map { i -> stops.getJSONObject(i).let { DeliveryStop(it.getString("id"), it.optString("label"), it.optString("address"), coordinates(it.optJSONArray("coordinates")), it.textOrNull("courierPubkey"), it.optString("status", "pending")) } },
-                    shipment.textOrNull("trackingUrl"), shipment.optLong("eta").takeIf { it > 0 }, location?.let { coordinates(it.optJSONArray("coordinates"))?.let { point -> DeliveryLocation(point, location.optLong("at")) } }),
-                value.optBoolean("archived"), value.optString("sync", "queued"), value.textOrNull("role"), value.optBoolean("locationFresh"),
+                    shipment.textOrNull("trackingUrl"), shipment.optLong("eta").takeIf { it > 0 }),
+                value.optBoolean("archived"), value.optString("sync", "queued"), value.textOrNull("role"),
                 value.optJSONObject("display_price")?.let {PriceDisplay(it.optDouble("amount"),it.optString("currency"),it.optBoolean("approximate"),it.optBoolean("stale"))},
                 value.optJSONObject("payment")?.let {OrderPayment(it.getString("mint"),it.getString("amount"),it.getString("unit"),it.getString("status"))},
                 value.optJSONObject("deliveryRequest")?.let {OrderDeliveryRequest.parse(it)},
                 value.optJSONObject("pickupAuthorization")?.let {PickupAuthorization(it.getString("courierPubkey"),it.getString("reference"))},value.textOrNull("sourceOrderId"),value.textOrNull("deliveryOrderId"),
                 value.textOrNull("escrowTradeId"), value.textOrNull("escrowProvider"), value.textOrNull("display_image"), value.textOrNull("fulfillment"),
                 OrderHandoff.parse(value.optJSONArray("handoffs")), value.textOrNull("pickupReceiptRole"),
-                value.optJSONObject("pickupReceipt")?.let { PickupReceipt.parse(it) }, PreviousPickupReceipt.parse(value.optJSONArray("previousPickupReceipts")))
+                value.optJSONObject("pickupReceipt")?.let { PickupReceipt.parse(it) }, PreviousPickupReceipt.parse(value.optJSONArray("previousPickupReceipts")),
+                value.optLong("askSats").takeIf { it > 0 }, value.optJSONObject("deliverTo")?.let(OrderDeliveryPlace::parse),
+                value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"),
+                value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }
 }
 internal fun JSONObject.textOrNull(name: String): String? = if (isNull(name)) null else optString(name).takeIf(String::isNotBlank)
+internal fun orderDay(seconds: Long): String = java.time.Instant.ofEpochSecond(seconds).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))
 internal fun orderDate(seconds: Long): String = runCatching { DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(seconds)) }.getOrDefault("")
 
+
+/** The lists on the Orders tab. */
+enum class OrderList(val label: String) {
+    PURCHASES("Purchases"), SALES("Sales"), TRANSPORT("Transport"), ESCROW("Escrow jobs"), ARCHIVED("Archived");
+    val history: Boolean get() = this == PURCHASES || this == SALES || this == ARCHIVED
+    fun contains(order: MarketOrder, owner: String): Boolean = if (this == ARCHIVED) order.archived else !order.archived && when (this) {
+        PURCHASES -> order.buyer == owner
+        // A courier's jobs are not among the things they sell.
+        SALES -> order.seller == owner && order.deliveryRequest == null
+        TRANSPORT -> order.seller == owner && order.deliveryRequest != null || order.shipment.stops.any { it.courierPubkey == owner }
+        else -> false
+    }
+    companion object {
+        /** What waits for this person, or else the latest activity. */
+        fun first(orders: List<MarketOrder>, owner: String): OrderList {
+            val latest = orders.filter { !it.archived }.maxWithOrNull(compareBy({ it.waitsForMe }, { it.updatedAt })) ?: return PURCHASES
+            return listOf(PURCHASES, SALES, TRANSPORT).firstOrNull { it.contains(latest, owner) } ?: PURCHASES
+        }
+    }
+}
 
 /** History filters, totals and CSV export for the order lists. */
 enum class OrderPeriod(val label: String) {
@@ -166,7 +274,7 @@ object OrderHistory {
         val totals = sortedMapOf<String, Double>()
         orders.filter { it.status != "cancelled" }.flatMap { it.items }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
         val format = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 }
-        return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> "${format.format(amount)} $currency" }).joinToString(" · ")
+        return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> format.format(amount) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
     }
     /** A spreadsheet-safe CSV, one row per item; formula-like text stays text. */
     fun csv(orders: List<MarketOrder>, owner: String, name: (String) -> String): String {

@@ -1,5 +1,6 @@
 package to.iris.market
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import to.iris.market.core.listingLink
 
 @Composable
 private fun rememberListLayout(): MutableState<Boolean> {
@@ -131,7 +133,9 @@ private fun BrowseViewModeControl(
     val canCurate = homeFeed || ai?.optBoolean("enabled") == true && state.aiSearch && state.query.isNotBlank()
     val searching = localInference || state.searchDiscovery?.loading == true || canCurate && busy
     val matchCount = if (canCurate) remember(state.listings) { state.listings.count { it.matchesSearch } } else 0
-    val wantsPhotos = NativePhotoFilter.wantsPhotos(photoFilter,state.query,state.side,showMap)
+    val anyPhotos = remember(state.listings) { state.listings.any { !it.imageUrl.isNullOrEmpty() } }
+    val photoChoice = NativePhotoFilter.resolved(photoFilter, searching || state.status == "Connecting") { anyPhotos }
+    val wantsPhotos = NativePhotoFilter.wantsPhotos(photoChoice,state.query,state.side,showMap)
     // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
     val homeFallback = homeFeed && state.error != null
     val onlyMatches = canCurate && !showAll && !homeFallback
@@ -141,7 +145,7 @@ private fun BrowseViewModeControl(
     }
     val visibleListings = remember(state.listings, shown, onlyMatches, wantsPhotos) {
         val eligible = if (!onlyMatches && !wantsPhotos) state.listings else state.listings.filter { listing ->
-            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoFilter,state.query,state.side,showMap,listing.isBitcoinOffer)
+            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer)
         }
         if (shown.value.isEmpty()) eligible else {
             val remaining = eligible.associateByTo(LinkedHashMap()) { it.id }
@@ -229,7 +233,8 @@ private fun BrowseViewModeControl(
                     }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick={ dismissKeyboard(); filtersSheet=true },modifier=Modifier.testTag("listingFilters")) {
-                        Text("Filters (${(if(wantsPhotos) 1 else 0) + (if(canCurate && !showAll) 1 else 0) + (if(!state.demo && state.networkOnly) 1 else 0)})")
+                        val active=listOf(wantsPhotos,canCurate && !showAll,!state.demo && state.networkOnly).count {it}
+                        Text(if(active==0) "Filters" else "Filters ($active)")
                     }
                 }
                 if (ai?.optBoolean("enabled")==true) Surface(color = Mint, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
@@ -266,17 +271,20 @@ private fun BrowseViewModeControl(
                 if (mapSummary.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(mapSummary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).testTag("mapResultSummary"))
                     if (visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly) {
-                        TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false) }) { Text("Show everyone") }
+                        TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false, remembered = true) }) { Text("Show everyone") }
                     }
                 }
                 MarketMapView(visibleListings, { dismissKeyboard(); selected(it) }, Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(20.dp)), fitKey = mapFitKey) { cells -> model.command(JSONObject().put("type","set_map_area").put("cells",cells)) }
             }
         }
-        if (!showMap && visibleListings.isEmpty() && !state.demo && state.status.startsWith("Offline")) item(span={GridItemSpan(maxLineSpan)}) {
+        if (!showMap && visibleListings.isEmpty() && wantsPhotos && state.listings.any { !onlyMatches || it.matchesSearch }) item(span={GridItemSpan(maxLineSpan)}) {
+            // The photo filter starts on, so say so instead of claiming there is nothing here.
+            EmptyView("No listings with photos", "There are listings without photos.", Icons.Filled.Photo, "Show them") { changePhotoFilter(false) }
+        } else if (!showMap && visibleListings.isEmpty() && !state.demo && state.status.startsWith("Offline")) item(span={GridItemSpan(maxLineSpan)}) {
             EmptyView("You’re offline", "No message servers are set up, so only saved listings are available. Add a server in Settings under Connection details.", Icons.Filled.CloudOff)
         } else if (!showMap && visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && !state.demo && state.networkOnly) item(span={GridItemSpan(maxLineSpan)}) {
             EmptyView(if(state.query.isBlank()) "No listings yet" else "No matches", "Only showing listings from people in your network.", Icons.Filled.Storefront, "Show everyone") {
-                model.filter(state.query, state.side, state.aiSearch, networkOnly=false)
+                model.filter(state.query, state.side, state.aiSearch, networkOnly=false, remembered = true)
             }
         } else if (!showMap && visibleListings.isEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
             EmptyView(if(canCurate && !showAll && state.error != null) "Search paused" else if(searching || canCurate && !showAll && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "No matches yet" else if(canCurate && !showAll) "No matching listings" else if(state.query.isBlank()) "No listings yet" else "No matches",
@@ -284,6 +292,13 @@ private fun BrowseViewModeControl(
                 Icons.Filled.Storefront)
         }
         if(!showMap) items(visibleListings, key={it.id}) { listing -> ListingCard(listing, state.demo, { dismissKeyboard(); selected(listing) }, {model.save(listing.id)}, compact=listLayout) }
+        // A list this short says what it leaves out.
+        if (!showMap && visibleListings.size in 1..7 && (!(canCurate && !showAll) || homeFallback) && !searching && !state.demo && state.networkOnly) item(span={GridItemSpan(maxLineSpan)}) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Only showing listings from people in your network.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false, remembered = true) }, modifier = Modifier.testTag("showEveryoneToo")) { Text("Show everyone") }
+            }
+        }
         if(!showMap && (state.searchDiscovery?.hasMore == true || canCurate && state.listings.any { it.externalOrder == null && it.relevanceShow == null })) item(span={GridItemSpan(maxLineSpan)}) {
             OutlinedButton(onClick=model::continueSearch,enabled=!searching&&!busy,modifier=Modifier.fillMaxWidth().height(52.dp).testTag("loadMoreListings")) { Text(if(searching) "Loading…" else "Load more", fontWeight = FontWeight.SemiBold) }
         }
@@ -304,7 +319,7 @@ private fun BrowseViewModeControl(
             }
             if (!state.demo) Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                 Text("In my network", modifier=Modifier.weight(1f))
-                Switch(checked=state.networkOnly, onCheckedChange={model.filter(state.query, state.side, state.aiSearch, networkOnly=it)},
+                Switch(checked=state.networkOnly, onCheckedChange={model.filter(state.query, state.side, state.aiSearch, networkOnly=it, remembered = true)},
                     modifier=Modifier.semantics { contentDescription="In my network" }.testTag("networkFilter"))
             }
             if (ai?.optString("provider") == CompactSearchFiles.PROVIDER) {
@@ -328,7 +343,7 @@ private fun BrowseViewModeControl(
             TextButton(onClick={filtersSheet=false;settings()}) { Text("AI settings") }
             TextButton(onClick={
                 changePhotoFilter(null)
-                if (!state.networkOnly) model.filter(state.query, state.side, state.aiSearch, networkOnly=true)
+                if (!state.networkOnly) model.filter(state.query, state.side, state.aiSearch, networkOnly=true, remembered = true)
             },enabled=photoFilter!=null || !state.networkOnly,modifier=Modifier.testTag("resetPhotoFilter")) {
                 Text("Reset")
             }
@@ -400,8 +415,11 @@ private fun BrowseViewModeControl(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null, variations: ListingVariations? = null, onSelectVariation: ((Listing) -> Unit)? = null) {
+@Composable fun ListingDetail(listing: Listing, demo: Boolean, model: MarketModel, busy: Boolean, person: PublicPerson?, openProfile:(String)->Unit, buy:()->Unit, inbox:()->Unit, viewBasket:(()->Unit)?=null, variations: ListingVariations? = null, justPublished: Boolean = false, close: () -> Unit = {}, onSelectVariation: ((Listing) -> Unit)? = null) {
     val clipboard=LocalClipboardManager.current
+    val context=LocalContext.current
+    val link=remember(listing.id,demo) { if(demo||listing.externalOrder!=null) null else runCatching { listingLink(listing.id) }.getOrNull() }
+    val share={ link?.let { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT,listing.title).putExtra(Intent.EXTRA_TEXT,it),"Share listing")) }; Unit }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(listing.id) {
         if (listing.variationGroupId != null) model.loadVariations(listing.id)
@@ -443,9 +461,13 @@ private fun BrowseViewModeControl(
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=30.dp)) {
-        if(listing.externalOrder==null) ListingArt(listing,demo,Modifier.fillMaxWidth().height(245.dp).clip(RoundedCornerShape(24.dp)))
-        Spacer(Modifier.height(22.dp))
-        Text(if(listing.isBitcoinOffer) (if(listing.side=="request") "BUYING BITCOIN" else "SELLING BITCOIN") else listing.category.uppercase(),color=Forest,style=MaterialTheme.typography.labelSmall,letterSpacing=1.5.sp)
+        if(justPublished&&listing.mine) ListingIsLive(model.state.collectAsState().value)
+        if(listing.externalOrder==null) key(listing.id) { ListingPhotosView(listing,demo) }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Text(if(listing.isBitcoinOffer) (if(listing.side=="request") "BUYING BITCOIN" else "SELLING BITCOIN") else if(listing.side=="request") "BUYING" else listing.category.uppercase(),Modifier.weight(1f),color=Forest,style=MaterialTheme.typography.labelSmall,letterSpacing=1.5.sp)
+            if(link!=null&&!listing.mine) IconButton(onClick=share,modifier=Modifier.testTag("shareListing")) { Icon(Icons.Filled.Share,"Share listing") }
+        }
         val fields = listOf(listing.title, listing.description)
         val reading = if (listing.externalOrder == null) rememberTranslation(fields) else ReadingTranslation(fields)
         Spacer(Modifier.height(8.dp));Text(reading.text.first(),style=MaterialTheme.typography.headlineMedium)
@@ -457,6 +479,10 @@ private fun BrowseViewModeControl(
         listing.escrow?.bitcoinTerms?.let { Text(it,color=Muted,style=MaterialTheme.typography.bodySmall) }
         if(listing.placeLabel.isNotBlank()) Row(Modifier.padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(Icons.Filled.LocationOn,null,Modifier.size(17.dp),tint=Muted);Spacer(Modifier.width(5.dp));Text(listing.placeLabel,color=Muted)
+        }
+        if(!demo&&listing.offersOrderEscrow) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
+            Icon(Icons.Filled.VerifiedUser,null,Modifier.size(18.dp),tint=Forest);Spacer(Modifier.width(7.dp))
+            Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until you have your order.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
         }
         var expiryNow by remember(listing.id) { mutableStateOf(System.currentTimeMillis()/1000) }
         LaunchedEffect(listing.id) { while(true) { expiryNow=System.currentTimeMillis()/1000; kotlinx.coroutines.delay(60_000) } }
@@ -471,9 +497,9 @@ private fun BrowseViewModeControl(
         Spacer(Modifier.height(24.dp))
         if(demo) Text("Sample listing · Preview stays on this device.",color=Muted,style=MaterialTheme.typography.bodySmall)
         else if(listing.mine) Text(if(listing.delivery == "queued") "Your listing · Waiting to send" else if(listing.delivery == "failed") "Your listing · Not sent" else "Your listing",color=Muted,style=MaterialTheme.typography.bodySmall)
-        else if(listing.acceptsEscrowOrder) Text("Escrow available at checkout", color=Forest, style=MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        if(listing.mine&&!demo) OwnListingActions(share.takeIf { link!=null },busy) { model.command(JSONObject().put("type","close").put("id",listing.id),close) }
+        else Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick={model.save(listing.id)},modifier=Modifier.weight(1f).height(51.dp),shape=RoundedCornerShape(15.dp)) {
                 Icon(if(listing.saved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp))
                 Text(if(listing.saved) "Saved" else "Save")
@@ -501,8 +527,27 @@ private fun BrowseViewModeControl(
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
         if(!listing.mine && !demo && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))
             OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange escrow")}
-        if(listing.mine && !demo && listing.externalOrder==null) TextButton(enabled=!busy,onClick={model.command(JSONObject().put("type","close").put("id",listing.id))}) { Text("Close listing") }
     }
+}
+
+@Composable private fun ListingIsLive(state: MarketSnapshot) = Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("listingIsLive"), color = Mint, shape = RoundedCornerShape(18.dp)) {
+    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Filled.CheckCircle, null, tint = Forest)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Your listing is live", fontWeight = FontWeight.SemiBold)
+            Text(if (state.people[state.publicKey]?.connection?.distance == null) "Share it with the people you want to reach. Others find it once someone in their network follows you." else "Orders and questions arrive in your inbox.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable private fun OwnListingActions(share: (() -> Unit)?, busy: Boolean, close: () -> Unit) {
+    var closing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (share != null) MarketButton("Share listing", Modifier.testTag("shareOwnListing"), onClick = share)
+        TextButton({ closing = true }, enabled = !busy) { Text("Mark as unavailable") }
+    }
+    if (closing) AlertDialog({ closing = false }, title = { Text("Mark this listing as unavailable?") }, text = { Text("People can no longer order it. Orders you already have stay open.") },
+        confirmButton = { TextButton({ closing = false; close() }) { Text("Mark as unavailable") } }, dismissButton = { TextButton({ closing = false }) { Text("Cancel") } })
 }
 
 @OptIn(ExperimentalLayoutApi::class)

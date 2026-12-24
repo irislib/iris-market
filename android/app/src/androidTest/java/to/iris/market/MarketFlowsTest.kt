@@ -89,14 +89,14 @@ class MarketFlowsTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithText("A little more green").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Selling").assertIsSelected()
     }
-    @Test fun orderHistoryHasClearPurchaseSaleDeliveryViews() {
+    @Test fun orderHistoryHasClearPurchaseSaleTransportViews() {
         compose.onNodeWithText("Orders").performClick()
         compose.onNodeWithText("Purchases").assertIsSelected()
         compose.onNodeWithText("No purchases yet").assertIsDisplayed()
         compose.onNodeWithText("Sales").performClick().assertIsSelected()
         compose.onNodeWithText("No sales yet").assertIsDisplayed()
-        compose.onNodeWithText("Deliveries").performClick().assertIsSelected()
-        compose.onNodeWithText("Deliveries you handle appear here.").assertIsDisplayed()
+        compose.onNodeWithText("Transport").performClick().assertIsSelected()
+        compose.onNodeWithText("Deliver parcels or drive people, with your own prices and hours. Jobs you take appear here.").assertIsDisplayed()
         compose.onNodeWithText("Archived").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("Nothing archived").assertIsDisplayed()
     }
@@ -106,21 +106,23 @@ class MarketFlowsTest {
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { it() }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("listingExpiryDetail").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithContentDescription("Create listing").performClick()
-        compose.onNodeWithTag("listingExpiry").performScrollTo().assertTextContains("Never").performClick()
+        compose.onNodeWithTag("listingExpiry").assertDoesNotExist()
+        compose.onNodeWithText("More options").performScrollTo().performClick()
+        compose.onNodeWithTag("listingExpiry").performScrollTo().assertTextContains("90 days").performClick()
         compose.onNodeWithText("1 week").performClick()
         compose.onNodeWithTag("listingExpiry").assertTextContains("1 week")
         capture("relative-expiry-week")
         compose.onNodeWithTag("listingExpiry").performClick()
         compose.onNodeWithText("Never").performClick()
         compose.onNodeWithTag("listingExpiry").assertTextContains("Never")
-        compose.onNodeWithText("Publish listing").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("reviewListing").performScrollTo().assertIsNotEnabled()
     }
     @Test fun creationIsExplicitlyDisabledInPreview() {
         compose.onNodeWithContentDescription("Create listing").performClick()
         compose.onNodeWithText("Title").performTextInput("My reading chair")
         compose.onNodeWithText("Description").performTextInput("A cared-for oak chair.")
-        compose.onNodeWithText("Review listing").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText("This is Preview. Switch to your live market to publish a listing.").assertExists()
+        compose.onNodeWithTag("reviewListing").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Preview mode: publishing is turned off.").assertExists()
     }
     @Test fun aiSandboxInputsStaySeparateFromFeed() {
         compose.onNodeWithText("You").performClick()

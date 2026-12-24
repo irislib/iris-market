@@ -15,11 +15,21 @@ import android.webkit.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -69,6 +79,7 @@ private class PrivatePlaceBridge {
     var listener by remember {mutableStateOf<LocationListener?>(null)}
     var pending by remember {mutableStateOf<String?>(null)}
     var failed by remember {mutableStateOf(false)}
+    val pages=remember {WebPages()}
     var error by remember {mutableStateOf<String?>(null)}
     val dark=MaterialTheme.colorScheme.background.luminance()<.5f
     fun finish(id:String,point:JSONArray?) {if(pending!=id)return;listener?.let {runCatching {manager.removeUpdates(it)}};listener=null;pending=null;bridge.location(id,point)}
@@ -100,15 +111,15 @@ private class PrivatePlaceBridge {
         if(ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED||ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)locate(id)
         else permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION))}
     DisposableEffect(bridge){onDispose {bridge.closed=true;listener?.let {runCatching {manager.removeUpdates(it)}};handler.removeCallbacksAndMessages(null);bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text("Choose a place",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}
             if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
-            AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
-                settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            key(pages.current) {AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
+                fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
-                webViewClient=object:WebViewClient(){
+                webViewClient=object:RestartingWebClient(pages){
                     override fun onPageStarted(view:WebView?,url:String?,icon:android.graphics.Bitmap?){bridge.ready=false;bridge.navigation++;val generation=bridge.navigation;handler.postDelayed({if(!bridge.closed&&!bridge.ready&&bridge.navigation==generation)failed=true},12000)}
                     override fun shouldOverrideUrlLoading(view:WebView?,request:WebResourceRequest?):Boolean=request?.isForMainFrame!=true||!trustedPrivatePlace(request.url.toString())
                     override fun onReceivedError(view:WebView?,request:WebResourceRequest?,error:WebResourceError?){if(request?.isForMainFrame==true)failed=true}
@@ -116,19 +127,53 @@ private class PrivatePlaceBridge {
                     override fun onReceivedSslError(view:WebView?,handler:SslErrorHandler?,error:android.net.http.SslError?){handler?.cancel();failed=true}
                 }
                 loadUrl("https://market.iris.to/native-map?native=1&mode=place&theme=${if(dark)"dark" else "light"}")
-            }},update={if(bridge.ready)it.evaluateJavascript("window.marketPlace?.setDark($dark);",null)})
+            }},update={if(bridge.ready)it.evaluateJavascript("window.marketPlace?.setDark($dark);",null)})}
         }}
     }
 }
 
+/** Names a map point that has no address yet. */
+private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Locale.ROOT, point[1], point[0])
 
-@Composable fun PrivateDeliveryPlaceField(value:OrderDeliveryPlace,change:(OrderDeliveryPlace)->Unit) {
-    var choosing by remember {mutableStateOf(false)}
-    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        Text(value.label,style=MaterialTheme.typography.titleMedium)
-        OutlinedTextField(value.address,{change(value.copy(address=it.take(500),coordinates=null))},label={Text("Address or meeting point")},modifier=Modifier.fillMaxWidth(),minLines=2)
-        TextButton(onClick={choosing=true}){Text(if(value.coordinates==null)"Choose on map" else "Edit map point")}
-        if(value.coordinates!=null)Text("Map point selected",style=MaterialTheme.typography.bodySmall)
+@Composable fun PrivateDeliveryPlaceField(value: OrderDeliveryPlace, change: (OrderDeliveryPlace) -> Unit) {
+    val focus = LocalFocusManager.current
+    // What the field said when the map point was chosen.
+    var named by remember { mutableStateOf<String?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(value.label, style = MaterialTheme.typography.titleMedium)
+        // An address wraps on screen but is one line, so return means done.
+        OutlinedTextField(value.address, { text ->
+            if ('\n' in text) focus.clearFocus()
+            val address = text.replace("\n", "").take(500)
+            if (address != value.address) {
+                // A flat number or a door code describes the chosen point. A different address needs a new one.
+                val chosen = named ?: value.address
+                val same = address.isNotEmpty() && value.coordinates?.let { chosen == pointName(it) || addressContinues(address, chosen) } == true
+                named = if (same) chosen else null
+                change(value.copy(address = address, coordinates = if (same) value.coordinates else null))
+            }
+        }, Modifier.fillMaxWidth().testTag("deliveryPlaceAddress." + value.label.lowercase()), label = { Text("Address or meeting point") }, maxLines = 4,
+            shape = RoundedCornerShape(14.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
+        val found = value.coordinates != null; val missing = !found && value.address.isNotBlank()
+        if (found) Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.CheckCircle, null, Modifier.size(16.dp), tint = Muted); Spacer(Modifier.width(6.dp)); Text("On the map", color = Muted, style = MaterialTheme.typography.bodySmall) }
+        PlaceSearchButton(value, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") { named = it.address; change(it) }
+        if (missing) Text("Then everyone in the order can follow the delivery.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
-    if(choosing)PrivatePlaceMapEditor(value=JSONObject().put("label",value.label).put("address",value.address).apply {value.coordinates?.let {put("coordinates",JSONArray(it))}}.toString(),change={raw->if(raw!=null)runCatching {change(OrderDeliveryPlace.parse(JSONObject(raw)))}},close={choosing=false})
+}
+
+/** Search for a town, address or meeting point, then choose it on the map. Typed words stay until something is chosen. */
+@Composable internal fun PlaceSearchButton(value: OrderDeliveryPlace, enabled: Boolean = true, title: String = "Search places", choose: (OrderDeliveryPlace) -> Unit) {
+    var draft by remember { mutableStateOf<OrderDeliveryPlace?>(null) }
+    val start = value.copy(label = value.label.ifBlank { "Meeting point" })
+    TextButton({ draft = start }, enabled = enabled) { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text(title) }
+    draft?.let { open ->
+        PrivatePlaceMapEditor(JSONObject().put("label", open.label).put("address", open.address).apply { open.coordinates?.let { put("coordinates", JSONArray(it)) } }.toString(),
+            { raw -> if (raw != null) runCatching { OrderDeliveryPlace.parse(JSONObject(raw)) }.onSuccess { draft = it } }) {
+            draft = null
+            // A map point alone is enough: it is named by its coordinates when no address was typed.
+            val point = open.coordinates
+            val named = if (open.address.isBlank() && point?.size == 2) open.copy(address = pointName(point)) else open
+            if (named.address.isNotBlank() && named != start) choose(named)
+        }
+    }
 }

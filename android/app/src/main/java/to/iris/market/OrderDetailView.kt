@@ -1,0 +1,335 @@
+package to.iris.market
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The pages an order opens on top of itself. */
+private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
+/** Only actions this version can carry out are shown. */
+private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment",
+    "collect", "pay", "collected", "confirm-handover", "open-delivery", "open-source")
+
+@Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, close: () -> Unit) {
+    val owner = state.publicKey
+    val seller = order.seller == owner
+    val participant = seller || order.buyer == owner
+    val other = if (seller) order.buyer else order.seller
+    var page by remember(order.id) { mutableStateOf<OrderPage?>(null) }
+    var cancelling by remember(order.id) { mutableStateOf(false) }
+    var confirmingPayment by remember(order.id) { mutableStateOf(false) }
+    var error by remember(order.id) { mutableStateOf<String?>(null) }
+    val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
+    val wallet by session.state.collectAsState()
+    DisposableEffect(session) { onDispose { session.close() } }
+    val blocked = busy || state.demo || wallet.busy
+    val payments = remember(order, state.conversations, owner) { order.payments(owner, state.conversations) }
+    val paid = order.payment?.status == "received" || payments.isNotEmpty()
+    fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
+    fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
+    fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
+    fun received() = order.payment?.let { update(JSONObject().put("payment", JSONObject().put("mint", it.mint).put("amount", it.amount).put("unit", it.unit).put("status", "received"))) }
+    fun chat() { error = null; model.orderCommand(JSONObject().put("type", "contact").put("author", other), { page = OrderPage.Chat }) { error = it } }
+    fun perform(action: OrderAction) {
+        when (action.id) {
+            "accept" -> update(JSONObject().put("status", "accepted"))
+            "send" -> update(JSONObject().put("status", "in-transit"))
+            "finish" -> update(JSONObject().put("status", "delivered"))
+            "cancel" -> cancelling = true
+            "book-courier" -> page = OrderPage.Courier
+            "pickup-address" -> page = OrderPage.PickupPlace
+            "request-payment" -> page = OrderPage.Request
+            "already-paid" -> archive()
+            "confirm-payment" -> confirmingPayment = true
+            "collect" -> {
+                val payment = payments.lastOrNull()
+                error = null
+                if (payment == null) page = OrderPage.Chat
+                else session.run { collect(payment.token, payment.mint); withContext(Dispatchers.Main) { received() } }
+            }
+            "pay" -> page = OrderPage.Pay
+            "collected" -> command("acknowledge_order_pickup")
+            "confirm-handover" -> command("confirm_order_pickup")
+            "open-delivery" -> order.deliveryOrderId?.let(openOrder)
+            "open-source" -> order.sourceOrderId?.let(openOrder)
+        }
+    }
+    val back = { page = null }
+    when (page) {
+        OrderPage.Chat -> { val c = state.conversations.firstOrNull { it.id == other } ?: Conversation(other, "Conversation", emptyList())
+            ConversationView(c.copy(messages = c.messages.filter { it.threadKey == "order:" + order.id }), state.person(other), model, busy, openOrder,
+                context = MessageContext.order(order.id), accountID = owner, threadKey = "order:" + order.id, back = back); return }
+        OrderPage.Request -> { OrderPaymentRequestView(order, state, model, busy, back); return }
+        OrderPage.Courier -> { OrderArrangeDeliveryView(order, state, model, busy, booked = { back(); openOrder(it) }, close = back); return }
+        OrderPage.Pay -> { OrderPaymentView(order, state, model, back); return }
+        OrderPage.Route -> { RouteEditor(order, state, model, busy, back); return }
+        OrderPage.PickupPlace -> { OrderPickupPlaceView(order, state, model, busy, back); return }
+        null -> Unit
+    }
+    if (confirmingPayment) AlertDialog(onDismissRequest = { confirmingPayment = false }, title = { Text("Confirm payment received?") },
+        text = { Text("Confirm after checking your wallet. This records your confirmation for the buyer.") },
+        confirmButton = { TextButton(onClick = { confirmingPayment = false; received() }) { Text("Confirm received") } },
+        dismissButton = { TextButton(onClick = { confirmingPayment = false }) { Text("Cancel") } })
+    if (cancelling) {
+        val declining = order.status == "requested" && seller
+        AlertDialog(onDismissRequest = { cancelling = false },
+            title = { Text(if (paid) "Cancel this paid order?" else if (declining) "Decline this request?" else "Cancel this order?") },
+            text = if (paid) ({ Text(if (seller) "Cancelling doesn’t return the money. Send it back to the buyer in messages first." else "Cancelling doesn’t return your money. Ask the seller to send it back first.") }) else null,
+            confirmButton = { TextButton(onClick = { cancelling = false; update(JSONObject().put("status", "cancelled")) }) { Text(if (paid) "Cancel anyway" else if (declining) "Decline request" else "Cancel order", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { cancelling = false }) { Text("Keep order") } })
+    }
+
+    val leg = order.leg(owner)
+    val step = order.pageStep
+    val courier = state.orders.firstOrNull { it.id == order.deliveryOrderId }?.seller ?: order.pickupAuthorization?.courierPubkey
+    val sharing = state.liveLocationSupported && !confirmingPayment && !cancelling
+    // Whoever brings the order themselves shares the way next to their next step.
+    val sharesInStep = state.liveLocationSupported && order.shareTo != null && (leg != null || order.shipment.stops.isEmpty())
+    /** What a person does now: the address, code and buttons that belong to the step. */
+    @Composable fun ColumnScope.StepBody() {
+        leg?.let { stop ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stop.address.ifBlank { stop.label }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                DirectionsButton(stop.address, stop.coordinates)
+            }
+        }
+        order.pickupCode?.let { code ->
+            Column {
+                Text("Pickup code", style = MaterialTheme.typography.bodySmall, color = Muted)
+                SelectionContainer { Text(code, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
+            }
+        }
+        order.actions.filter { !it.other && it.id in KNOWN_ACTIONS }.forEach { action ->
+            val label = if (action.id == "collect") payments.lastOrNull()?.let { "Collect " + it.displayAmount } ?: action.label else action.label
+            MarketButton(label, Modifier.testTag("order.${action.id}"), primary = action.primary, enabled = !blocked) { perform(action) }
+        }
+        if (!state.demo && !order.held && (order.scansPickup || order.currentHandoffs.isNotEmpty())) key(owner, order.id) {
+            OrderHandoffActions(order.currentHandoffs, busy, order.scansPickup,
+                show = { kind -> requireNotNull(model.orderHandoff(owner, order.id, kind)) },
+                verify = { kind, pass -> model.orderHandoff(owner, order.id, kind, pass) })
+        }
+        if (sharesInStep) OrderLocationSharing(order, model, sharing)
+    }
+
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(order.title.ifBlank { "Order" }, Modifier.weight(1f).padding(top = 8.dp), style = MaterialTheme.typography.headlineMedium)
+                TextButton(onClick = close) { Text("Done") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(order.statusLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(orderDay(order.createdAt), color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        OrderPrices(order)
+        if (order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
+        if (step != null) Surface(Modifier.fillMaxWidth(), color = White, shape = RoundedCornerShape(20.dp), border = BorderStroke(if (step.yours) 2.dp else 1.dp, if (step.yours) Action else Line)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                Text(step.title, Modifier.testTag("orderNextStep"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(step.detail, color = Muted, style = MaterialTheme.typography.bodyMedium)
+                StepBody()
+            }
+        }
+        if (participant && order.escrowTradeId != null && !state.demo) OrderEscrowSection(order, state, model)
+        if (step == null) StepBody()
+        if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
+        if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        (error ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it, order.buyer == owner, state) }
+        // The time the seller or carrier set. A live position says more.
+        if (order.live?.title == null) ArrivalEstimate(order.shipment.eta, order.status)
+        if (!order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val transport = order.deliveryRequest != null
+            Row(Modifier.fillMaxWidth().clickable { openProfile(other) }.padding(vertical = 2.dp)) {
+                UserRow(state.person(other), if (other == order.buyer) (if (transport) "Customer" else "Buyer") else if (transport) "Driver or courier" else "Seller")
+            }
+            courier?.let { id -> Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") } }
+            if (participant) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
+        }
+        if (order.note.isNotBlank()) Text(order.note)
+        OrderDelivery(order, state, blocked, booked = courier != null, onOwnLeg = leg != null, openProfile, changePickup = { page = OrderPage.PickupPlace }, editRoute = { page = OrderPage.Route },
+            updateStop = { stop, status -> update(JSONObject().put("stopId", stop).put("status", status)) }) { OrderLocationSharing(order, model, sharing) }
+        if (!state.demo && !order.held && order.showsPickupReceipt) key(owner, order.id) {
+            Column {
+                PickupReceiptSection(order, busy) { request -> model.orderHandoffCommand(owner, order.id, request) }
+                if (order.previousPickupReceipts.isNotEmpty()) PreviousPickupReceipts(order.previousPickupReceipts, busy) { reference ->
+                    requireNotNull(model.orderHandoffCommand(owner, order.id, JSONObject().put("type", "show_pickup_receipt").put("reference", reference)))
+                }
+            }
+        }
+        Column {
+            order.actions.filter { it.other && it.id in KNOWN_ACTIONS }.forEach { action ->
+                TextButton(enabled = !blocked, onClick = { perform(action) }, modifier = Modifier.testTag("order.${action.id}")) { Text(action.label, color = if (action.id == "cancel" && !blocked) MaterialTheme.colorScheme.error else LocalContentColor.current) }
+            }
+        }
+        if (order.terminal) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = ::archive)
+    }
+}
+
+/** Quantity, unit price and total stay distinguishable. */
+@Composable private fun OrderPrices(order: MarketOrder) {
+    val single = order.items.singleOrNull()
+    if (single != null) Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(order.formattedTotal, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        val detail = if (single.quantity > 1) "${single.quantity} × ${order.formattedPrice} each" else single.displayPrice.takeIf { order.displayPrice != null }
+        detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+    } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        order.items.forEach { item -> Row(Modifier.fillMaxWidth()) { Text("${item.quantity} × ${item.title}", Modifier.weight(1f), fontWeight = FontWeight.Medium); Text(item.lineDisplayPrice, style = MaterialTheme.typography.bodyMedium) } }
+        Row(Modifier.fillMaxWidth()) {
+            Text("Total", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            Column(horizontalAlignment = Alignment.End) {
+                Text(order.formattedTotal, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                order.itemsTotal?.takeIf { order.displayPrice != null && it != order.formattedPrice }?.let { Text("≈ ${order.formattedPrice}", color = Muted, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+}
+
+@Composable private fun OrderPaymentSummary(payment: OrderPayment, buying: Boolean, state: MarketSnapshot) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val test = isTestMint(payment.mint)
+    Text(if (payment.status != "received") "Payment requested" else if (buying) "Paid" else "Payment received", style = MaterialTheme.typography.titleMedium)
+    Text(displayWalletAmount(payment.amount, payment.mint, state), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+    Text(MarketMoney.whole(payment.amount.toLongOrNull() ?: 0, test) + " · " + mintLabel(payment.mint), color = Muted, style = MaterialTheme.typography.bodySmall)
+    if (test) Text("Test money · no bitcoin value", color = Muted, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable private fun LiveDeliverySection(live: LiveDelivery, planned: Long?) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    live.title?.let { title ->
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, Modifier.testTag("orderLiveArrival"), fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+            val detail = listOfNotNull(live.detail?.let { "$it · Estimated from the distance" }, planned?.takeIf { it > System.currentTimeMillis() / 1000 }?.let { "Planned for " + orderDate(it) }).joinToString(" · ")
+            if (detail.isNotEmpty()) Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    ShipmentMapView(live.map, Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(20.dp)))
+}
+
+@Composable private fun ArrivalEstimate(eta: Long?, status: String) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(lifecycle, eta, status) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { now = System.currentTimeMillis() / 1000; delay(15_000) } }
+    }
+    val estimate = marketArrivalEstimate(eta, status, now) ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text("Estimated arrival", style = MaterialTheme.typography.bodySmall, color = Muted)
+        Text(estimate, style = MaterialTheme.typography.headlineMedium)
+        Text(orderDate(eta!!), style = MaterialTheme.typography.bodySmall, color = Muted)
+    }
+}
+
+@Composable internal fun DirectionsButton(address: String, coordinates: List<Double>?) {
+    val uri = LocalUriHandler.current
+    val destination = coordinates?.takeIf { it.size == 2 }?.let { "${it[1]},${it[0]}" } ?: address.trim()
+    if (destination.isNotEmpty()) TextButton(onClick = { runCatching { uri.openUri("https://www.google.com/maps/dir/?api=1&destination=${android.net.Uri.encode(destination)}&travelmode=driving") } }) {
+        Icon(Icons.Filled.Directions, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Directions")
+    }
+}
+
+/** Where the order goes, and every stop on the way. */
+@Composable private fun OrderDelivery(order: MarketOrder, state: MarketSnapshot, busy: Boolean, booked: Boolean, onOwnLeg: Boolean, openProfile: (String) -> Unit,
+    changePickup: () -> Unit, editRoute: () -> Unit, updateStop: (String, String) -> Unit, sharing: @Composable () -> Unit) {
+    val owner = state.publicKey
+    val seller = order.seller == owner
+    val open = order.status == "accepted" || order.status == "in-transit"
+    val address = order.pickupAddress
+    val uri = LocalUriHandler.current
+    @Composable fun Place(title: String, text: String, coordinates: List<Double>?, directions: Boolean) = Column {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        SelectionContainer { Text(text) }
+        if (directions) DirectionsButton(text, coordinates)
+    }
+    if ((seller || order.buyer == owner) && !booked) OrderFulfillment.entries.firstOrNull { it.wire == order.fulfillment }?.let { choice ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(if (choice == OrderFulfillment.PICKUP) Icons.Filled.Inventory2 else Icons.Filled.LocalShipping, null, Modifier.size(18.dp)); Text(choice.statusLabel, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    address?.let {
+        Place("Pickup address", it.address.ifBlank { it.label }, it.coordinates, directions = order.isPickup && order.buyer == owner && !order.terminal)
+        if (seller && order.status == "accepted") TextButton(onClick = changePickup) { Text("Change address") }
+    }
+    order.deliverTo?.let { Place("Deliver to", it.address, it.coordinates, directions = seller && !booked && !order.terminal) }
+    if (order.shipment.stops.isEmpty()) order.deliveryRequest?.let { request ->
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Requested route", style = MaterialTheme.typography.titleMedium)
+            Text("Pickup · " + request.pickup.address); Text("Destination · " + request.destination.address)
+        }
+    }
+    if (address == null) order.shipment.stops.forEachIndexed { index, stop ->
+        Surface(color = White, shape = RoundedCornerShape(19.dp)) {
+            Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(color = Mint, shape = CircleShape) { Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                        if (stop.status == "completed") Icon(Icons.Filled.CheckCircle, "Completed", Modifier.size(18.dp)) else Text("${index + 1}", fontWeight = FontWeight.SemiBold)
+                    } }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(stop.label.ifBlank { "Stop ${index + 1}" }, fontWeight = FontWeight.SemiBold)
+                        if (stop.address.isNotBlank()) Text(stop.address, color = Muted, style = MaterialTheme.typography.bodyMedium)
+                        if (!order.terminal || stop.status != "pending") Text(when (stop.status) { "completed" -> "Completed"; "arrived" -> "Arrived"; else -> "Upcoming" }, color = Muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                stop.courierPubkey?.let { id -> Row(Modifier.clickable { openProfile(id) }) { UserRow(state.person(id), "Courier", 30.dp) } }
+                if (!onOwnLeg && open && stop.status != "completed" && (seller || stop.courierPubkey == owner)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = !busy, onClick = { updateStop(stop.id, if (stop.status == "pending") "arrived" else "completed") }) {
+                        Text(if (stop.status == "pending") "Mark arrived" else if (index == order.shipment.stops.lastIndex) "Complete delivery" else "Complete stop")
+                    }
+                    DirectionsButton(stop.address, stop.coordinates)
+                }
+            }
+        }
+    }
+    order.shipment.trackingUrl?.takeIf { it.startsWith("https://") }?.let { tracking ->
+        TextButton(onClick = { runCatching { uri.openUri(tracking) } }) { Icon(Icons.Filled.OpenInNew, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Track delivery") }
+    }
+    if (seller && open && !booked && !onOwnLeg && address == null && order.actions.none { it.id == "pickup-address" })
+        TextButton(enabled = !busy, onClick = editRoute, modifier = Modifier.testTag("editOrderDelivery")) { Text(if (order.shipment.stops.isEmpty() && order.shipment.trackingUrl == null) "Add delivery details or tracking" else "Edit route") }
+    if (!onOwnLeg && order.shareTo != null && order.shipment.stops.isNotEmpty() && state.liveLocationSupported) sharing()
+}
+
+/** Where the buyer or their courier picks the order up. */
+@Composable private fun OrderPickupPlaceView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, close: () -> Unit) {
+    val current = order.shipment.stops.firstOrNull()
+    var place by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup address", current?.address.orEmpty(), current?.coordinates).startingFrom(state.used.pickup)) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        PageHeader("Pickup address", "Cancel", close)
+        PrivateDeliveryPlaceField(place, { place = it })
+        Text("Only ${if (order.isPickup) "the buyer sees" else "the buyer and their courier see"} this. Add opening hours or directions to the same line.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        MarketButton("Save address", Modifier.testTag("savePickupAddress"), enabled = !busy && !state.demo && place.address.isNotBlank()) {
+            error = null
+            runCatching {
+                val stop = place.json().put("id", current?.id ?: "pickup").put("label", "Pickup").put("status", current?.status ?: "pending")
+                JSONObject().put("shipment", JSONObject().put("stops", JSONArray().put(stop)).putOpt("eta", order.shipment.eta).putOpt("trackingUrl", order.shipment.trackingUrl))
+            }.onSuccess { model.updateOrder(order.id, it, close) { message -> error = message } }.onFailure { error = it.message ?: "Check the address." }
+        }
+    }
+}

@@ -2,85 +2,95 @@ package to.iris.market
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
 import org.json.JSONObject
 
-@Composable fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean,
-    booked: (String) -> Unit, close: () -> Unit) {
-    val merchantBooks = order.seller == state.publicKey
+/** Every courier is listed, so a new shop can deliver too. Those used before and people you know come first. */
+internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = System.currentTimeMillis() / 1000): List<Listing> = state.listings.filter {
+    it.side == "offer" && it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && it.author != order.seller && it.author != order.buyer && NativeTransportType.PARCEL.includes(it.tags)
+}.sortedBy { if (it.author in state.used.couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }
+
+@Composable fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, booked: (String) -> Unit, close: () -> Unit) {
+    val merchant = order.seller == state.publicKey
     val merchantStop = order.shipment.stops.firstOrNull()
-    var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup")) }
-    var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination")) }
+    var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.pickup.takeIf { merchant })) }
+    var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(order.deliverTo.takeIf { merchant })) }
     var selected by remember(order.id) { mutableStateOf<String?>(null) }
     var confirming by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
-    val prior = remember { Triple(state.query, state.side, state.aiSearch) }
-    val now = System.currentTimeMillis() / 1000
-    val services = state.listings.filter { it.side == "offer" && it.status == "active" && it.author != order.seller && it.author != order.buyer &&
-        (it.expiresAt == null || it.expiresAt > now) && NativeTransportType.PARCEL.includes(it.tags) }
+    val services = couriersFor(order, state)
     val service = services.firstOrNull { it.id == selected }
-    LaunchedEffect(Unit) { model.filter("", "offer") }
-    DisposableEffect(Unit) { onDispose { model.filter(prior.first, prior.second, prior.third) } }
+    val allowed = order.canBookCourier(state.publicKey)
+    KeepFilter(state, model)
+    LaunchedEffect(Unit) { model.filter("", "offer", networkOnly = false) }
     LaunchedEffect(service?.id) { if (service == null) confirming = false }
 
     if (confirming && service != null) AlertDialog(
         onDismissRequest = { confirming = false },
-        title = { Text("Send this delivery request?") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(service.title + " · " + service.displayPrice, style = MaterialTheme.typography.titleMedium)
-            val courier = state.people[service.author] ?: PublicPerson.unnamed(service.author)
-            Text("Courier · " + courier.displayName)
-            Text("Pickup · " + if (merchantBooks) pickup.address else merchantStop?.address.orEmpty())
-            Text("Destination · " + destination.address)
-            Text("The courier receives these places, the merchant’s profile and a pickup reference. You pay the courier separately if the request is accepted.")
-        } },
-        confirmButton = { TextButton(enabled = !busy && order.canBookCourier(state.publicKey), onClick = {
+        title = { Text("Send a private delivery request?") },
+        text = { Text("${service.title} · ${service.displayPrice}\nPickup: ${if (merchant) pickup.address else merchantStop?.address.orEmpty()}\nDestination: ${destination.address}\nSending this request shares both addresses privately with the selected delivery service.") },
+        confirmButton = { TextButton(enabled = !busy && allowed, onClick = {
             confirming = false
             error = null
-            runCatching {
-                val request = JSONObject().put("type", "request_delivery").put("source_order_id", order.id)
-                    .put("listing_id", service.id).put("destination", destination.json())
-                if (merchantBooks) request.put("pickup", pickup.json())
-                model.orderCommand(request, onSuccess = {
-                    model.state.value.orders.firstOrNull { it.id == order.id }?.deliveryOrderId?.let(booked) ?: close()
-                }, onError = { error = it })
-            }.onFailure { error = it.message ?: "Check the pickup and destination." }
-        }) { Text("Request delivery") } },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Go back") } }
+            val request = JSONObject().put("type", "request_delivery").put("source_order_id", order.id).put("listing_id", service.id).put("destination", destination.json())
+            if (merchant) request.put("pickup", pickup.json())
+            model.orderCommand(request, onSuccess = { model.state.value.orders.firstOrNull { it.id == order.id }?.deliveryOrderId?.let(booked) ?: close() }, onError = { error = it })
+        }) { Text("Send request") } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } }
     )
 
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Arrange delivery", style = MaterialTheme.typography.titleLarge)
-            TextButton(onClick = close) { Text("Cancel") }
-        }
-        if (merchantBooks) {
-            Text("Agree on the destination with the buyer in your private order chat.")
-            PrivateDeliveryPlaceField(pickup, { pickup = it })
-        } else merchantStop?.let { stop ->
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        PageHeader("Book a courier", "Cancel", close)
+        if (merchant) PrivateDeliveryPlaceField(pickup) { pickup = it }
+        else merchantStop?.let { stop ->
             Text("Pickup", style = MaterialTheme.typography.titleMedium)
             Text(stop.address)
-            if (stop.coordinates != null) ShipmentMapView(Shipment(listOf(stop.copy(courierPubkey = null)), null, null, null), Modifier.fillMaxWidth().height(180.dp))
+            if (stop.coordinates != null) ShipmentMapView(JSONObject().put("stops", JSONArray().put(JSONObject().put("id", "pickup").put("label", "Pickup").put("coordinates", JSONArray(stop.coordinates)))).toString(), Modifier.fillMaxWidth().height(180.dp))
         }
-        PrivateDeliveryPlaceField(destination, { destination = it })
-        Text("Choose a delivery service", style = MaterialTheme.typography.titleMedium)
+        PrivateDeliveryPlaceField(destination) { destination = it }
+        Text("Choose a delivery service", style = MaterialTheme.typography.titleLarge)
         if (services.isEmpty()) {
-            Text("No parcel services available here yet.", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { model.command(JSONObject().put("type", "refresh")) }) { Text("Refresh services") }
+            Text(if (merchant) "No couriers found yet. You can also deliver it yourself and mark the order as on the way." else "No couriers found yet. Ask the seller to deliver it, or try again later.", color = Muted)
+            OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "refresh")) }) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Look again") }
         }
-        services.forEach { choice ->
-            OutlinedButton(onClick = { selected = choice.id }, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) { Text(choice.title); Text(choice.displayPrice, style = MaterialTheme.typography.bodySmall) }
-                RadioButton(selected = choice.id == selected, onClick = null)
-            }
-        }
-        if (!merchantBooks) Text("Only the delivery provider receives your destination. The merchant receives the courier’s identity and pickup reference.", style = MaterialTheme.typography.bodySmall, color = Muted)
+        services.forEach { choice -> CourierChoice(choice, state, choice.id == selected) { selected = choice.id } }
+        Text(if (merchant) "You pay for delivery separately. Confirm the address with the buyer in your order chat." else "You pay for delivery separately. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(enabled = !busy && service != null && destination.address.isNotBlank() && (!merchantBooks || pickup.address.isNotBlank()),
-            onClick = { confirming = true }, modifier = Modifier.fillMaxWidth()) { Text("Review delivery request") }
+        MarketButton("Review delivery request", Modifier.testTag("reviewCourierRequest"), enabled = !busy && allowed && service != null) {
+            error = runCatching { if (merchant) pickup.json(); destination.json() }.exceptionOrNull()?.let { it.message ?: "Check the pickup and destination." }
+            confirming = error == null
+        }
+    }
+}
+
+@Composable private fun CourierChoice(service: Listing, state: MarketSnapshot, selected: Boolean, choose: () -> Unit) = Surface(
+    Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = choose), color = White, shape = RoundedCornerShape(17.dp)
+) {
+    val connection = state.people[service.author]?.connection
+    val (icon, note) = when {
+        service.author in state.used.couriers -> Icons.Filled.Verified to "Delivered for you before"
+        connection?.distance != null -> Icons.Filled.Group to connection.description
+        else -> Icons.Filled.PersonSearch to "New to you"
+    }
+    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(service.title, fontWeight = FontWeight.SemiBold)
+            Text(listOf(state.person(service.author).displayName, service.displayPrice).filter(String::isNotBlank).joinToString(" · "), color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(15.dp), tint = Muted); Spacer(Modifier.width(5.dp)); Text(note, color = Muted, style = MaterialTheme.typography.bodySmall) }
+        }
+        RadioButton(selected, onClick = null)
     }
 }

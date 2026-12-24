@@ -155,8 +155,7 @@ class OrderHandoffTest {
             assertEquals("accepted", checked.status)
             assertNull(checked.payment)
             assertNull(checked.pickupReceipt)
-            compose.onNodeWithText("Pickup authorization checked on this device.").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Scan pickup code").assertIsEnabled()
+            compose.onNodeWithText("Pickup verified on this device").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Confirm handover").assertDoesNotExist()
             capture("checked")
             fun pickup(model: MarketModel, request: JSONObject) = runBlocking {
@@ -170,10 +169,8 @@ class OrderHandoffTest {
             compose.onNodeWithText("Confirm handover").performScrollTo().assertIsDisplayed()
             capture("awaiting-confirmation")
             compose.onNodeWithText("Confirm handover").performClick()
-            compose.onNodeWithText("Cancel").performClick()
-            assertNull(seller.state.value.orders.single().pickupReceipt?.confirmedAt)
-            compose.onNodeWithText("Confirm handover").performScrollTo().performClick()
-            compose.onNodeWithText("I handed it over").performClick()
+            compose.waitUntil(30_000) { seller.state.value.orders.single().pickupReceipt?.confirmedAt != null }
+            compose.onNodeWithText("Pickup receipt").performScrollTo().performClick()
             compose.onNodeWithText("Show receipt QR").performScrollTo().assertIsDisplayed()
             capture("confirmed")
             val completed = requireNotNull(pickup(seller, command("show_pickup_receipt")))
@@ -195,7 +192,7 @@ class OrderHandoffTest {
 
     @Test fun collectorCanCancelBeforeAcknowledgingAndReadTheReceiptAfterClosure() {
         val fixtureOrder = JSONObject("""{"id":"item","buyer":"buyer","seller":"merchant","items":[],
-            "status":"accepted","createdAt":100,"updatedAt":100,"pickupReceiptRole":"collector",
+            "status":"accepted","createdAt":100,"updatedAt":100,"pickupReceiptRole":"collector","escrowTradeId":"trade",
             "shipment":{"stops":[]},"handoffs":[{"kind":"pickup","action":"show"}]}""")
         val original = MarketOrder.parse(fixtureOrder)
         val order = mutableStateOf(original)
@@ -210,26 +207,28 @@ class OrderHandoffTest {
                 }
             }
         }
-        compose.onNodeWithText("Acknowledge collection").performClick()
+        // The order page offers collecting itself; an order with protected payment does it from this record.
+        compose.onNodeWithText("Pickup receipt").performClick()
+        compose.onNodeWithText("Show authorization code").assertIsEnabled()
+        compose.onNodeWithText("I’ve collected it").performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(0, count.get())
-        compose.onNodeWithText("Offline pickup options").performClick()
-        compose.onNodeWithText("Show authorization code").assertIsEnabled()
-        compose.onNodeWithText("Acknowledge collection").performClick()
+        compose.onNodeWithText("I’ve collected it").performClick()
         compose.onNodeWithText("I collected the item").performClick()
-        compose.onNodeWithText("Waiting for merchant confirmation.").assertIsDisplayed()
-        compose.onNodeWithText("Scan returned receipt").assertIsEnabled()
+        compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
+        compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
+        compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
         assertEquals(1, count.get())
         compose.runOnIdle { order.value = original.copy(status = "delivered", pickupReceipt = PickupReceipt("confirmed", 101, 105)) }
-        compose.onNodeWithText("Merchant confirmed", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Acknowledge collection").assertDoesNotExist()
-        compose.onNodeWithText("Scan returned receipt").assertDoesNotExist()
+        compose.onNodeWithText("Handed over", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Show receipt QR").assertIsEnabled()
+        compose.onNodeWithText("I’ve collected it").assertDoesNotExist()
+        compose.onNodeWithText("Scan receipt QR").assertDoesNotExist()
         compose.runOnIdle { order.value = original.copy(pickupReceiptRole = "observer") }
-        compose.onNodeWithText("The signed receipt will appear here after pickup.").assertIsDisplayed()
-        compose.onNodeWithText("Receive receipt offline").performClick()
-        compose.onNodeWithText("Scan returned receipt").assertIsEnabled()
-        compose.onNodeWithText("Acknowledge collection").assertDoesNotExist()
-        compose.onNodeWithText("Confirm handover").assertDoesNotExist()
+        compose.onNodeWithText("It appears here after the handover.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
+        compose.onNodeWithText("I’ve collected it").assertDoesNotExist()
+        compose.onNodeWithText("Show authorization code").assertDoesNotExist()
     }
 
     @Test fun codeIsRequestedOnTapAndCanBeRenewed() {
@@ -242,19 +241,19 @@ class OrderHandoffTest {
                 }, verify = { _, _ -> error("No scan expected") })
             }
         }
-        compose.onNodeWithText("Scan recipient code").assertIsEnabled()
+        compose.onNodeWithText("Scan drop-off code").assertIsEnabled()
         assertEquals(0, issued.get())
         compose.onNodeWithText("Show pickup code").performClick()
         fun awaitCode(count: Int) = compose.waitUntil(10_000) {
-            issued.get() == count && compose.onAllNodesWithContentDescription("pickup handoff QR code").fetchSemanticsNodes().isNotEmpty()
+            issued.get() == count && compose.onAllNodesWithContentDescription("Pickup code QR code").fetchSemanticsNodes().isNotEmpty()
         }
         awaitCode(1)
-        compose.onNodeWithText("Get a fresh code").performClick()
+        compose.onNodeWithText("Refresh code").performClick()
         awaitCode(2)
         compose.onNodeWithText("Done").performClick()
-        compose.onNodeWithContentDescription("pickup handoff QR code").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Pickup code QR code").assertDoesNotExist()
         compose.runOnIdle { handoffs.value = listOf(OrderHandoff("dropoff", "checked")) }
-        compose.onNodeWithText("Recipient code checked on this device.").assertIsDisplayed()
-        compose.onNodeWithText("Scan recipient code").assertDoesNotExist()
+        compose.onNodeWithText("Drop-off verified on this device").assertIsDisplayed()
+        compose.onNodeWithText("Scan drop-off code").assertDoesNotExist()
     }
 }

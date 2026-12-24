@@ -14,7 +14,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.webkit.WebSettings
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
@@ -54,7 +53,7 @@ internal fun Listing.hasMapLocation(): Boolean =
     coordinates?.let { it.size == 2 && it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 } == true ||
         !serviceAreas.isNullOrBlank()
 
-private open class MapPageClient(private val failed: MutableState<Boolean>) : WebViewClient() {
+private open class MapPageClient(private val failed: MutableState<Boolean>, pages: WebPages) : RestartingWebClient(pages) {
     override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) {
         failed.value = false
         view?.visibility = View.INVISIBLE
@@ -153,13 +152,14 @@ private class MapBridge {
     val cacheMiB=remember(context) { MapStoragePreferences.cacheMiB(context) }
     val bridge=remember { MapBridge() }
     val failed=remember { mutableStateOf(false) }
+    val pages=remember { WebPages() }
     val callback by rememberUpdatedState(onSelect)
     val areaCallback by rememberUpdatedState(onArea)
     DisposableEffect(bridge) {onDispose {areaCallback(JSONArray());bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
     MapFrame(modifier,failed.value,{bridge.web?.reload()}) {
-    AndroidView(modifier=Modifier.fillMaxSize(),factory={
+    key(pages.current) { AndroidView(modifier=Modifier.fillMaxSize(),factory={
         WebView(context).apply {
-            settings.javaScriptEnabled=true;settings.domStorageEnabled=true
+            fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true
             settings.allowFileAccess=false;settings.allowContentAccess=false
             settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.javaScriptCanOpenWindowsAutomatically=false
@@ -171,7 +171,7 @@ private class MapBridge {
                 false
             }
             addJavascriptInterface(bridge,"MarketMapBridge")
-            webViewClient=object:MapPageClient(failed) {
+            webViewClient=object:MapPageClient(failed,pages) {
                 override fun onPageStarted(view:WebView?,url:String?,icon:android.graphics.Bitmap?) {super.onPageStarted(view,url,icon);bridge.navigated()}
                 override fun shouldOverrideUrlLoading(view:WebView?,request:WebResourceRequest?):Boolean {
                     val url=request?.url?.toString()
@@ -183,7 +183,7 @@ private class MapBridge {
             bridge.onArea={areaCallback(it)};bridge.web=this;bridge.listings=listings;bridge.dark=dark;bridge.cacheMiB=cacheMiB;bridge.fitKey=fitKey;bridge.onSelect={callback(it)}
             loadUrl("https://market.iris.to/native-map?native=1&cache=$cacheMiB&theme=${if(dark) "dark" else "light"}")
         }
-    },update={bridge.listings=listings;bridge.dark=dark;bridge.cacheMiB=cacheMiB;bridge.fitKey=fitKey;bridge.onSelect={callback(it)};bridge.send()})
+    },update={bridge.listings=listings;bridge.dark=dark;bridge.cacheMiB=cacheMiB;bridge.fitKey=fitKey;bridge.onSelect={callback(it)};bridge.send()}) }
     }
 }
 
@@ -193,7 +193,8 @@ private fun trustedShipmentMap(url: String?): Boolean = trustedMap(url) && runCa
 
 private class ShipmentBridge {
     var web: WebView? = null
-    var shipment: Shipment? = null
+    /** The route the core prepared for the map: no owner, courier, address or order. */
+    var route: String? = null
     var dark = false
     private var loaded = false
     private var lastPayload = ""
@@ -202,8 +203,7 @@ private class ShipmentBridge {
     fun send() {
         val view = web ?: return
         if (!loaded || !trustedShipmentMap(view.url)) return
-        val route = shipment?.mapProjection() ?: JSONObject().put("stops", JSONArray())
-        val script = "window.marketMap?.setShipment($route);window.marketMap?.setDark($dark);"
+        val script = "window.marketMap?.setShipment(${route ?: "{\"stops\":[]}"});window.marketMap?.setDark($dark);"
         if (script == lastPayload) return
         lastPayload = script; view.evaluateJavascript(script, null)
     }
@@ -211,30 +211,31 @@ private class ShipmentBridge {
 
 /** Separate route-only renderer. No listing discovery, identities, tokens or signing bridge. */
 @SuppressLint("SetJavaScriptEnabled")
-@Composable fun ShipmentMapView(shipment: Shipment, modifier: Modifier = Modifier) {
+@Composable fun ShipmentMapView(route: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
     val cacheMiB = remember(context) { MapStoragePreferences.cacheMiB(context) }
     val bridge = remember { ShipmentBridge() }
     val failed = remember { mutableStateOf(false) }
+    val pages = remember { WebPages() }
     DisposableEffect(bridge) {
-        onDispose { bridge.shipment = null; bridge.web?.apply { stopLoading(); removeJavascriptInterface("MarketMapBridge"); destroy() }; bridge.web = null }
+        onDispose { bridge.route = null; bridge.web?.apply { stopLoading(); removeJavascriptInterface("MarketMapBridge"); destroy() }; bridge.web = null }
     }
     MapFrame(modifier, failed.value, { bridge.web?.reload() }) {
-    AndroidView(modifier = Modifier.fillMaxSize(), factory = {
+    key(pages.current) { AndroidView(modifier = Modifier.fillMaxSize(), factory = {
         WebView(context).apply {
-            settings.javaScriptEnabled = true; settings.domStorageEnabled = true
+            fillPage(); settings.javaScriptEnabled = true; settings.domStorageEnabled = true
             settings.allowFileAccess = false; settings.allowContentAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.javaScriptCanOpenWindowsAutomatically = false
             addJavascriptInterface(bridge, "MarketMapBridge")
-            webViewClient = object : MapPageClient(failed) {
+            webViewClient = object : MapPageClient(failed, pages) {
                 override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) { super.onPageStarted(view,url,icon); bridge.navigated() }
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = request?.isForMainFrame != true || !trustedShipmentMap(request.url.toString())
             }
-            bridge.web = this; bridge.shipment = shipment; bridge.dark = dark
+            bridge.web = this; bridge.route = route; bridge.dark = dark
             loadUrl("https://market.iris.to/native-map?native=1&mode=shipment&cache=$cacheMiB&theme=${if (dark) "dark" else "light"}")
         }
-    }, update = { bridge.shipment = shipment; bridge.dark = dark; bridge.send() })
+    }, update = { bridge.route = route; bridge.dark = dark; bridge.send() }) }
     }
 }

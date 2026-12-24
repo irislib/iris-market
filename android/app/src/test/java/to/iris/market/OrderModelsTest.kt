@@ -1,0 +1,149 @@
+package to.iris.market
+
+import java.util.Locale
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class OrderModelsTest {
+    private val locale = Locale.getDefault()
+    @Before fun useOneFormat() = Locale.setDefault(Locale.US)
+    @After fun restoreFormat() = Locale.setDefault(locale)
+    private val route = OrderDeliveryRequest(OrderDeliveryPlace("Pickup", "Shop"), OrderDeliveryPlace("Destination", "Home"))
+    private fun stop(id: String, courier: String? = null, status: String = "pending") = DeliveryStop(id, id, "$id address", null, courier, status)
+    private fun order(status: String = "accepted", stops: List<DeliveryStop> = emptyList(), id: String = "order", updated: Long = 0) = MarketOrder(id, "buyer", "seller",
+        listOf(OrderItem("desk", "Desk", "8", "EUR", 1)), "", status, 0, updated, Shipment(stops, null, null), false, "sent", null)
+    private fun step(key: String = "pay", yours: Boolean = true, protected: Boolean = false) = OrderNextStep(key, yours, "Title", "Detail", protected)
+
+    @Test fun aFlatNumberKeepsTheMapPointAndAnotherHouseDoesNot() {
+        assertTrue(addressContinues("Helsinginkatu 1 A 5", "Helsinginkatu 1")); assertTrue(addressContinues("helsinginkatu 1", "Helsinginkatu 1"))
+        assertFalse(addressContinues("Helsinginkatu 12", "Helsinginkatu 1")); assertFalse(addressContinues("Mannerheimintie 1", "Helsinginkatu 1"))
+    }
+
+    @Test fun oneFormatForEveryPriceHoweverSmall() {
+        assertEquals("4,000 sats", MarketMoney.amount(4000.0, "SATS"))
+        assertEquals("12 test sats", MarketMoney.amount(12.0, "TESTSATS"))
+        assertEquals("0.00012 BTC", MarketMoney.amount(0.00012, "BTC"))
+        assertEquals("€7.50", MarketMoney.amount(7.5, "eur"))
+        assertEquals("¥1,200", MarketMoney.amount(1200.0, "JPY"))
+        assertEquals("$0.0012", MarketMoney.amount(0.0012, "USD"))
+        assertEquals("$0.00", MarketMoney.amount(0.0, "USD"))
+        assertEquals("5.0 COFFEE", MarketMoney.amount(5.0, "COFFEE"))
+    }
+    @Test fun walletAmountsUseTheRateOnlyWhenItFits() {
+        val rate = PriceDisplay(0.0005, "USD", true, false)
+        assertEquals("$1.00", MarketMoney.display(2000, "USD", false, rate))
+        assertEquals("$1.00 · older rate", MarketMoney.display(2000, "USD", false, rate.copy(stale = true)))
+        assertEquals("2,000 sats", MarketMoney.display(2000, "EUR", false, rate))
+        assertEquals("2,000 sats", MarketMoney.display(2000, "USD", false, null))
+        assertEquals("2,000 sats", MarketMoney.display(2000, "USD", false, rate.copy(amount = Double.NaN)))
+        assertEquals("2,000 test sats", MarketMoney.display(2000, "USD", true, rate))
+        assertEquals("0.00002 BTC", MarketMoney.display(2000, "BTC", false, null))
+    }
+    @Test fun aFinishedOrderHasNoOpenStep() {
+        val order = order().copy(nextStep = step())
+        assertTrue(order.waitsForMe)
+        assertFalse(order.copy(archived = true).waitsForMe)
+        assertFalse(order.copy(nextStep = step(yours = false)).waitsForMe)
+        for (key in listOf("done-buyer", "done-seller", "cancelled")) assertNull(order.copy(nextStep = step(key)).openStep)
+        assertNull(order().openStep)
+    }
+    @Test fun aProtectedPaymentShowsItsOwnStep() {
+        val order = order().copy(nextStep = step())
+        assertEquals(step(), order.pageStep)
+        assertEquals(step(protected = true), order.copy(nextStep = step(protected = true)).pageStep)
+        val escrow = order.copy(escrowTradeId = "trade")
+        assertEquals(step(), escrow.pageStep)
+        assertNull(escrow.copy(nextStep = step(protected = true)).pageStep)
+        assertNull(escrow.copy(held = true).pageStep)
+        assertEquals(step(), escrow.copy(held = true, status = "in-transit").pageStep)
+    }
+    @Test fun codesAppearOnlyWhileTheyMeanSomething() {
+        val pickup = OrderHandoff("pickup", "show"); val dropoff = OrderHandoff("dropoff", "scan")
+        val order = order().copy(handoffs = listOf(pickup, dropoff))
+        assertEquals(listOf(pickup), order.currentHandoffs)
+        assertEquals(listOf(pickup, dropoff), order.copy(status = "in-transit").currentHandoffs)
+        assertEquals(listOf(dropoff), order.copy(status = "in-transit", deliveryRequest = route).currentHandoffs)
+        val merchant = order.copy(handoffs = listOf(OrderHandoff("pickup", "scan")), pickupReceiptRole = "merchant")
+        assertTrue(merchant.scansPickup)
+        assertEquals(emptyList<OrderHandoff>(), merchant.currentHandoffs)
+        assertFalse(merchant.copy(actions = listOf(OrderAction("confirm-handover", "Confirm"))).scansPickup)
+        assertFalse(merchant.copy(pickupReceipt = PickupReceipt("confirmed", 1, 2)).scansPickup)
+        assertFalse(merchant.copy(status = "delivered").scansPickup)
+        assertFalse(merchant.showsPickupReceipt)
+        assertTrue(merchant.copy(pickupReceiptRole = "collector").showsPickupReceipt)
+        assertFalse(merchant.copy(pickupReceiptRole = "collector", status = "delivered").showsPickupReceipt)
+        assertTrue(merchant.copy(status = "delivered", pickupReceipt = PickupReceipt("confirmed", 1, 2)).showsPickupReceipt)
+        assertEquals("Scan drop-off code", dropoff.buttonLabel)
+        assertEquals("Pickup verified on this device", OrderHandoff("pickup", "checked").buttonLabel)
+    }
+    @Test fun onlyAFullPaymentForThisOrderCounts() {
+        val order = order().copy(payment = OrderPayment("https://mint.example", "100", "sat", "requested"))
+        fun message(id: String, amount: String, mine: Boolean = false, orderId: String? = "order", mint: String = "https://mint.example", unit: String = "sat") =
+            Message(id, "", mine, null, CashuPayment(id, amount, mint, unit, "unverified"), context = MessageContext("order:order", orderId, null))
+        fun tokens(order: MarketOrder, owner: String, vararg messages: Message) = order.payments(owner, listOf(Conversation(if (owner == "seller") "buyer" else "seller", "", messages.toList()))).map { it.token }
+        assertEquals(listOf("full", "more"), tokens(order, "seller", message("less", "99"), message("full", "100"), message("more", "120"), message("mine", "100", mine = true),
+            message("elsewhere", "100", orderId = "other"), message("mint", "100", mint = "https://other.example"), message("unit", "100", unit = "usd"), message("odd", "x")))
+        assertEquals(listOf("mine"), tokens(order, "buyer", message("mine", "100", mine = true), message("theirs", "100")))
+        assertEquals(emptyList<String>(), tokens(order, "stranger", message("full", "100")))
+        assertEquals(emptyList<String>(), tokens(order.copy(escrowTradeId = "trade"), "seller", message("full", "100")))
+        assertEquals(emptyList<String>(), tokens(order.copy(payment = order.payment!!.copy(status = "received")), "seller", message("full", "100")))
+    }
+    @Test fun courierJobsHaveTheirOwnListAndLeg() {
+        val job = order(stops = listOf(stop("pickup"), stop("destination"))).copy(deliveryRequest = route)
+        assertTrue(OrderList.TRANSPORT.contains(job, "seller"))
+        assertFalse(OrderList.SALES.contains(job, "seller"))
+        assertTrue(OrderList.PURCHASES.contains(job, "buyer"))
+        assertTrue(OrderList.TRANSPORT.contains(order(stops = listOf(stop("a", "courier"))), "courier"))
+        assertFalse(OrderList.SALES.contains(order().copy(archived = true), "seller"))
+        assertTrue(OrderList.ARCHIVED.contains(order().copy(archived = true), "seller"))
+        assertEquals("pickup", job.leg("seller")?.id)
+        assertEquals("destination", job.copy(status = "in-transit").leg("seller")?.id)
+        assertNull(job.leg("buyer"))
+        assertNull(job.copy(status = "delivered").leg("seller"))
+        assertNull(job.copy(shipment = job.shipment.copy(stops = listOf(stop("a"), stop("b")))).leg("seller"))
+    }
+    @Test fun ordersOpenOnTheListThatWaitsForThePerson() {
+        val sale = order(id = "sale", updated = 5).copy(nextStep = step())
+        val purchase = order(id = "purchase", updated = 9).copy(buyer = "seller", seller = "shop")
+        assertEquals(OrderList.SALES, OrderList.first(listOf(purchase, sale), "seller"))
+        assertEquals(OrderList.PURCHASES, OrderList.first(listOf(purchase, sale.copy(nextStep = null)), "seller"))
+        assertEquals(OrderList.PURCHASES, OrderList.first(emptyList(), "seller"))
+    }
+    @Test fun aPickupAddressIsNotARoute() {
+        val pickup = order(stops = listOf(stop("pickup"))).copy(fulfillment = "pickup")
+        assertEquals("pickup", pickup.pickupAddress?.id)
+        assertNull(pickup.copy(fulfillment = "merchant-delivery").pickupAddress)
+        assertNull(pickup.copy(shipment = pickup.shipment.copy(stops = listOf(stop("pickup", "courier")))).pickupAddress)
+        assertNull(pickup.copy(shipment = pickup.shipment.copy(trackingUrl = "https://track.example")).pickupAddress)
+        assertEquals("Awaiting collection", pickup.copy(status = "in-transit").statusLabel)
+        assertEquals("Collected", pickup.copy(status = "delivered").statusLabel)
+        assertEquals("On the way", order("in-transit").statusLabel)
+    }
+    @Test fun earlierAddressesFillOnlyEmptyFields() {
+        val used = OrderDeliveryPlace("Delivery", "Home 1", listOf(1.0, 2.0))
+        assertEquals("Home 1", OrderDeliveryPlace("Pickup").startingFrom(used).address)
+        assertEquals("Pickup", OrderDeliveryPlace("Pickup").startingFrom(used).label)
+        assertEquals("Shop", OrderDeliveryPlace("Pickup", "Shop").startingFrom(used).address)
+        assertNull(OrderDeliveryPlace("Pickup", " ").named("Delivery"))
+        assertEquals("Delivery", OrderDeliveryPlace("", "Shop").named("Delivery")?.label)
+    }
+    @Test fun checkoutKnowsTheTotalInSats() {
+        val listing = Listing(id = "seller:desk", author = "seller", title = "Desk", description = "", side = "offer",
+            price = "12", currency = "EUR", location = "", category = "Home", imageUrl = null, saved = false, mine = false,
+            status = "active", delivery = "sent", relevance = null, relevanceShow = null)
+        val state = MarketSnapshot(satsDisplayPrice = PriceDisplay(0.001, "EUR", true, false))
+        assertEquals(24000L, state.sats(listing, 2))
+        assertEquals(24L, state.sats(listing.copy(currency = "SATS"), 2))
+        assertNull(state.sats(listing.copy(currency = "USD"), 2))
+        assertNull(state.sats(listing.copy(price = ""), 2))
+        assertNull(state.sats(listing, 0))
+        assertEquals("Ask for price", listing.copy(price = "").displayPrice)
+        assertEquals("Make an offer", listing.copy(price = "", side = "request").displayPrice)
+        assertEquals("Free", listing.copy(price = "0").displayPrice)
+    }
+}

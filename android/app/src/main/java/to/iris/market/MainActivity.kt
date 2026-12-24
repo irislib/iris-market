@@ -99,13 +99,12 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     var reviewListing by remember { mutableStateOf<Listing?>(null) }
     var orderId by remember { mutableStateOf<String?>(null) }
     var profileAuthor by remember { mutableStateOf<String?>(null) }
-    var posting by remember { mutableStateOf(false) }
-    var transport by remember { mutableStateOf(false) }
+    /** The form that is open, and the listing it just made live. */
+    var posting by remember { mutableStateOf<NewListing?>(null) }
+    var liveListing by remember { mutableStateOf<String?>(null) }
+    var transport by remember { mutableStateOf<CourierSection?>(null) }
     var currencyExpanded by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var serviceType by remember { mutableStateOf<NativeTransportType?>(null) }
-    var serviceArea by remember { mutableStateOf("") }
-    var serviceAreas by remember { mutableStateOf<String?>(null) }
     var settings by remember { mutableStateOf(false) }
     var walletOpen by remember { mutableStateOf(false) }
     var walletToken by remember { mutableStateOf<String?>(null) }
@@ -117,13 +116,16 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     LaunchedEffect(pushRoute,resumed,state.publicKey,state.revision){
         val route=pushRoute
         if(resumed&&!state.demo&&!state.profileNameRequired&&route!=null){
-            selected=null;reviewListing=null;profileAuthor=null;posting=false;transport=false;settings=false;walletOpen=false;walletToken=null
+            selected=null;reviewListing=null;profileAuthor=null;posting=null;transport=null;settings=false;walletOpen=false;walletToken=null
             if(route.orderID!=null){tab=3;if(state.orders.any {it.id==route.orderID}){orderId=route.orderID;model.consumePushRoute()}}
             else {orderId=null;tab=2}
         }
     }
+    // A name comes first, then straight on into the form.
+    val compose = { form: NewListing -> if (state.demo) posting = form else model.whenNamed { posting = form } }
+    EscrowBackground(state, model)
     val hasProfile = !state.demo && !state.profileNameRequired && state.publicKey.isNotBlank()
-    val ownPerson = state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey).copy(name=NativeProfileNames.name(state.publicKey))
+    val ownPerson = state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey)
     CompositionLocalProvider(LocalWalletAmountFormatter provides { amount,mint,test -> displayWalletAmount(amount,mint,state,test) }, LocalWalletOpener provides { token -> walletToken=token;walletOpen=true }) {
     Scaffold(
         containerColor = Cream,
@@ -138,13 +140,16 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                             if (index == 1) model.filter("", "all")
                             else if (index == 0) model.filter("", "offer")
                         }
-                    }, icon = { Icon(icon, label, Modifier.size(23.dp)) }, label = { Text(label) },
+                    }, icon = {
+                        val waiting = if (index == 3) state.waitingForMe else 0
+                        BadgedBox(badge = { if (waiting > 0) Badge(Modifier.semantics { contentDescription = if (waiting == 1) "1 order waits for you" else "$waiting orders wait for you" }, containerColor = Action, contentColor = OnInk) { Text("$waiting") } }) { Icon(icon, label, Modifier.size(23.dp)) }
+                    }, label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Ink, selectedTextColor = Ink,
                             indicatorColor = Mint, unselectedIconColor = Muted, unselectedTextColor = Muted))
                 }
             }
         }, floatingActionButton = {
-            if (tab == 0 || tab == 1) FloatingActionButton(onClick = { serviceType = null; serviceArea = ""; serviceAreas = null; if (state.profileNameRequired && !state.demo) model.requestProfileSetup() else posting = true }, containerColor = Action,
+            if (tab == 0 || tab == 1) FloatingActionButton(onClick = { compose(NewListing()) }, containerColor = Action,
                 contentColor = OnInk, shape = CircleShape) { Icon(Icons.Filled.Add, "Create listing") }
         }
     ) { inset ->
@@ -165,7 +170,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                         else if (!state.demo) DropdownMenuItem(text = { Text("Sign in") }, leadingIcon = { Icon(Icons.Filled.Person, null) }, onClick = { menuExpanded = false; model.requestProfileSetup() }, enabled=state.publicKey.isNotBlank())
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Wallet") }, leadingIcon = { Icon(Icons.Filled.AccountBalanceWallet, null) }, onClick = { menuExpanded=false;walletToken=null;walletOpen=true }, enabled=!state.demo&&state.publicKey.isNotBlank())
-                        DropdownMenuItem(text = { Text("Transport") }, leadingIcon = { Icon(Icons.Filled.DirectionsCar, null) }, onClick = { menuExpanded = false; transport = true })
+                        DropdownMenuItem(text = { Text("Transport") }, leadingIcon = { Icon(Icons.Filled.DirectionsCar, null) }, onClick = { menuExpanded = false; transport = CourierSection.WORK })
                         DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menuExpanded = false; tab = 5 })
                         DropdownMenuItem(text = { Text("AI settings") }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) }, onClick = { menuExpanded = false; settings = true })
                         HorizontalDivider()
@@ -196,16 +201,22 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
             when (tab) {
                 0 -> BrowseView(state, model, busy, selected = { selected = it }, settings = { settings = true }, photoFilter=photoFilter, changePhotoFilter={photoFilter=it})
                 1 -> SavedView(state, model, selected = { selected = it })
-                2 -> InboxView(state, model, busy, openOrder = { orderId = it }, visible = orderId==null&&selected==null&&profileAuthor==null&&!posting&&!transport&&!settings&&!walletOpen&&!profileSetupRequested, openProfile = { profileAuthor = it })
-                3 -> OrdersView(state, model, busy, openOrder = { orderId = it })
+                2 -> InboxView(state, model, busy, openOrder = { orderId = it }, visible = orderId==null&&selected==null&&profileAuthor==null&&posting==null&&transport==null&&!settings&&!walletOpen&&!profileSetupRequested, openProfile = { profileAuthor = it })
+                3 -> OrdersView(state, model, busy, openTransport = { transport = it }, offerEscrow = { compose(NewListing(provider = true)) }, openProfile = { profileAuthor = it }, openOrder = { orderId = it })
                 4 -> PublicProfileView(state.publicKey, state, model, openListing={selected=it}, message={author -> model.command(org.json.JSONObject().put("type","contact").put("author",author)) {tab=2} }) {tab=0}
-                5 -> ProfileView(state, busy, { settings = true }, { switchMode(!state.demo) }, model, appearance, changeAppearance, openProfile={profileAuthor=state.publicKey},openTransport={transport=true},openWallet={walletToken=null;walletOpen=true})
+                5 -> ProfileView(state, busy, { settings = true }, { switchMode(!state.demo) }, model, appearance, changeAppearance, openProfile={profileAuthor=state.publicKey},openTransport={transport=CourierSection.WORK},openWallet={walletToken=null;walletOpen=true},offerEscrow={compose(NewListing(provider=true))})
             }
         }
     }
     }
     if(walletOpen) ModalBottomSheet(onDismissRequest={walletOpen=false;walletToken=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Cream) {
         key(state.publicKey,state.demo) { WalletView(model,state,walletToken) {walletOpen=false;walletToken=null} }
+    }
+    // Listings and jobs open above this page, so closing them returns to it.
+    transport?.let { section ->
+        ModalBottomSheet(onDismissRequest = { transport = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+            CourierWorkspaceView(state, model, section, openListing = { selected = it }, openOrder = { orderId = it }, offerService = { compose(NewListing(transport = it)) }) { transport = null }
+        }
     }
     selected?.let { original ->
         val latest = state.listings.firstOrNull { it.id == original.id }
@@ -223,17 +234,17 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
         val variations = state.listingVariations?.takeIf { it.groupId == listing.variationGroupId && it.choices.isNotEmpty() }
         ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, inbox={ selected = null; tab = 2 }, viewBasket={ selected = null; tab = 3 })
+            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, inbox={ selected = null; transport = null; tab = 2 }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = { selected = null })
         }
     }
     profileAuthor?.let { author ->
         ModalBottomSheet(onDismissRequest={profileAuthor=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Cream) {
-            PublicProfileView(author,state,model,openListing={profileAuthor=null;selected=it}, message={ target -> model.command(org.json.JSONObject().put("type","contact").put("author",target)) { profileAuthor=null; tab=2 } }) { profileAuthor=null }
+            PublicProfileView(author,state,model,openListing={profileAuthor=null;selected=it}, message={ target -> model.command(org.json.JSONObject().put("type","contact").put("author",target)) { profileAuthor=null; reviewListing=null; tab=2 } }) { profileAuthor=null }
         }
     }
     reviewListing?.let { listing ->
         ModalBottomSheet(onDismissRequest = { reviewListing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-            OrderReview(listing, state, model, busy) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
+            OrderReview(listing, state, model, busy, openProfile = { profileAuthor = it }) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
         }
     }
     orderId?.let { id ->
@@ -243,12 +254,10 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
             else Column(Modifier.padding(24.dp)) { Text("This order is not available on this device yet."); TextButton(onClick = { orderId = null }) { Text("Done") } }
         }
     }
-    if (posting) ModalBottomSheet(onDismissRequest = { posting = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-        PostListing(state, model, busy, transportType = serviceType, initialArea = serviceArea, initialServiceAreas = serviceAreas) { posting = false }
-    }
-    if (transport) ModalBottomSheet(onDismissRequest = { transport = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
-        CourierWorkspaceView(state, model, openListing = { selected = it; transport = false }, openOrder = { orderId = it; transport = false }, announce = { type, area, areas -> serviceType = type; serviceArea = area; serviceAreas = areas; transport = false; posting = true }) { transport = false }
-    }
+    // A whole page, so that a stray swipe never throws a draft away.
+    posting?.let { form -> FullPage({ posting = null }) {
+        PostListing(state, model, busy, form, published = { live -> posting = null; liveListing = live?.id; if (live != null) selected = live }) { posting = null }
+    } }
     if (settings) ModalBottomSheet(onDismissRequest = { settings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
         SettingsView(state, model, busy) { settings = false }
     }
@@ -289,7 +298,7 @@ fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.fillMaxWidth()) {
-                Text("Sign in", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+                Text("Your name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
                 TextButton(onClick = { focusManager.clearFocus(); keyboardController?.hide(); close() }, modifier = Modifier.align(Alignment.CenterEnd)) { Text("Cancel") }
             }
             Column(
@@ -324,7 +333,7 @@ fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
                 TextButton(
                     onClick = { focusManager.clearFocus(); keyboardController?.hide(); existingProfile = true },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Existing profile") }
+                ) { Text("I already have a profile") }
             }
         }
     }

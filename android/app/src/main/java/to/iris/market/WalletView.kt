@@ -1,5 +1,6 @@
 package to.iris.market
 
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -8,65 +9,94 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import to.iris.market.core.MarketWallet
 import to.iris.market.core.previewCashuToken
+import to.iris.market.core.publicKeyForSecret
 import to.iris.market.core.lightningInvoiceQr
 import to.iris.market.core.nativeWalletBackupSeed
 import to.iris.market.core.restoreNativeWalletBackup
+import to.iris.market.core.walletHasData
 
 val LocalWalletAmountFormatter = staticCompositionLocalOf<(String,String,Boolean)->String> { { amount,_,test -> "$amount ${if(test)"test sats" else "sats"}" } }
 internal fun displayWalletAmount(sats:String,mint:String,profile:MarketSnapshot,testOnly:Boolean=false):String {
-    val amount=sats.toDoubleOrNull()?:return "$sats sats"
-    if(testOnly||isTestMint(mint))return "$sats test sats"
-    val currency=runCatching {JSONObject(profile.settings).optString("currency","USD").uppercase()}.getOrDefault("USD")
-    if(currency in setOf("SAT","SATS"))return "$sats sats"
-    val rate=profile.satsDisplayPrice
-    val value=if(currency=="BTC")amount/100_000_000 else if(amount==0.0)0.0 else {
-        if(rate==null||rate.currency.uppercase()!=currency||!rate.amount.isFinite()||rate.amount<=0)return "$sats sats"
-        amount*rate.amount
-    }
-    if(!value.isFinite())return "$sats sats"
-    if(currency=="BTC")return java.text.NumberFormat.getNumberInstance().apply{maximumFractionDigits=8}.format(value)+" BTC"
-    return runCatching {java.text.NumberFormat.getCurrencyInstance().apply{this.currency=java.util.Currency.getInstance(currency);if(value!=0.0&&(kotlin.math.abs(value)<0.01||kotlin.math.abs(value)<Math.pow(10.0,-maximumFractionDigits.toDouble())/2))maximumFractionDigits=8}.format(value)}.getOrDefault("$sats sats")+(if(amount!=0.0&&rate?.stale==true)" · older rate" else "")
+    val amount=sats.toLongOrNull()?:return "$sats sats"
+    val currency=runCatching {JSONObject(profile.settings).optString("currency","USD")}.getOrDefault("USD")
+    return MarketMoney.display(amount,currency,testOnly||isTestMint(mint),profile.satsDisplayPrice)
 }
 val LocalWalletOpener = staticCompositionLocalOf<(String?) -> Unit> { {} }
 private const val DEFAULT_WALLET_MINT = "https://mint.coinos.io"
 private const val TEST_WALLET_MINT = "https://testnut.cashu.space"
-private const val TOKEN_REVIEW_ERROR = "Could not read this Cashu token. Check that you copied the whole token."
+/** Test money only exists in development builds, except the public test service. */
+internal fun walletMints():List<String> = listOfNotNull(
+    if(BuildConfig.DEBUG)System.getenv("MARKET_ESCROW_TEST_MINT")?.takeIf {it.startsWith("http://127.0.0.1:")} else null, DEFAULT_WALLET_MINT, TEST_WALLET_MINT)
+internal fun walletServiceName(mint:String)=if(mint==DEFAULT_WALLET_MINT)"Coinos" else if(isTestMint(mint))"Testnut · test money" else mintLabel(mint)
+private const val TOKEN_REVIEW_ERROR = "This payment code could not be read. Check that you copied all of it."
 internal fun mintLabel(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull()?:"Mint"
-internal fun isTestMint(mint:String)=mint.trimEnd('/')==TEST_WALLET_MINT
-private fun exactAmountLabel(value:JSONObject):String="${value.optString("amount","0")} ${if(value.optBoolean("test_only")||isTestMint(value.optString("mint"))) "test sats" else "sats"}"
+internal fun isTestMint(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull() in setOf("testnut.cashu.space","nofees.testnut.cashu.space")||BuildConfig.DEBUG&&mint==System.getenv("MARKET_ESCROW_TEST_MINT")
 private fun entries(value:JSONObject,key:String):List<JSONObject> = value.optJSONArray(key)?.let { list -> (0 until list.length()).map {list.getJSONObject(it)} }?:emptyList()
-private fun positiveAmount(value:String):ULong {
-    require(value.matches(Regex("[1-9][0-9]{0,12}"))) { "Enter a whole amount of sats." }
-    return value.toULong().also {require(it<=1_000_000_000_000uL)}
+internal data class NativeWalletState(val ready:Boolean=false,val busy:Boolean=false,val error:String="",val message:String="",val snapshot:JSONObject=JSONObject(),val preview:JSONObject?=null,val invoice:JSONObject?=null,val token:JSONObject?=null,val qr:JSONObject?=null,val sendReview:JSONObject?=null,val lightningReview:JSONObject?=null,val backup:String="",
+    /** What the wallet still needs for the payment that was asked for. */
+    val missing:Long?=null,
+    /** This profile has no wallet on this device yet. */
+    val untouched:Boolean=false)
+/** Whether this profile already has a wallet on this device. */
+private fun MarketModel.hasWallet(owner:String):Boolean {
+    val application=getApplication<Application>()
+    val secure=SecureRecord(application)
+    val device=if(secure.get("active-account")==owner)JSONObject(secure.get("account-$owner")).getString("device") else secure.get("identity")
+    return walletHasData(File(application.noBackupFilesDir,"market-wallets").absolutePath,owner,publicKeyForSecret(device))
 }
-internal data class NativeWalletState(val ready:Boolean=false,val busy:Boolean=false,val error:String="",val message:String="",val snapshot:JSONObject=JSONObject(),val preview:JSONObject?=null,val invoice:JSONObject?=null,val token:JSONObject?=null,val qr:JSONObject?=null,val sendReview:JSONObject?=null,val lightningReview:JSONObject?=null,val backup:String="")
+/** A payment that is saved in the wallet but has not reached the other person. */
+internal class PaymentNotSent(message:String):Exception(message)
+/** The wallet has one writer. Pages and protected payments take turns. */
+internal val walletGate=Mutex()
+internal fun missingSats(reason:String?):Long?=reason?.let {Regex("Not enough money in this wallet\\. Add ([0-9]{1,13}) sats").find(it)}?.groupValues?.get(1)?.toLongOrNull()?.takeIf {it>0}
 /** One serialized session, separate from profile snapshots and messaging. */
 internal class NativeWalletSession(private val model:MarketModel,private val owner:String) {
     val state=MutableStateFlow(NativeWalletState())
@@ -77,15 +107,27 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     private val tokenReviewGeneration=java.util.concurrent.atomic.AtomicLong()
     fun run(task:suspend NativeWalletSession.()->Unit) {
         if(closing||state.value.busy)return
-        state.value=state.value.copy(busy=true,error="",message="")
+        state.value=state.value.copy(busy=true,error="",message="",missing=null)
         scope.launch {
             try {withContext(Dispatchers.IO){mutex.withLock {if(!closing)task()}}}
             catch(e:CancellationException){throw e}
-            catch(_:Exception){state.value=state.value.copy(error="The wallet could not finish. Check your connection and refresh before trying again.")}
+            catch(e:Exception){
+                val missing=missingSats(marketErrorMessage(e))
+                state.value=state.value.copy(missing=missing,error=(e as? PaymentNotSent)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.")
+            }
             finally {state.value=state.value.copy(busy=false)}
         }
     }
-    suspend fun open(){val material=model.walletMaterial(owner);wallet?.close();wallet=null;wallet=MarketWallet(material.baseDirectory.absolutePath,material.owner,material.device,material.seed);refresh(false);state.value=state.value.copy(ready=true)}
+    private var holding=false
+    private suspend fun hold(){if(!holding){walletGate.lock();holding=true}}
+    private fun release(){wallet?.close();wallet=null;if(holding){holding=false;walletGate.unlock()}}
+    suspend fun open(){
+        hold()
+        try {val material=model.walletMaterial(owner);wallet?.close();wallet=null;wallet=MarketWallet(material.baseDirectory.absolutePath,material.owner,material.device,material.seed);refresh(false);state.value=state.value.copy(ready=true,untouched=false)}
+        catch(e:Throwable){release();throw e}
+    }
+    /** Looking never makes a wallet: a backup can only be restored where there is none yet. */
+    suspend fun openExisting(){if(model.hasWallet(owner))open() else state.value=state.value.copy(untouched=true)}
     fun refresh(network:Boolean){state.value=state.value.copy(snapshot=JSONObject(requireNotNull(wallet).snapshot(network)))}
     fun reviewToken(token:String){
         val generation=tokenReviewGeneration.get()
@@ -100,153 +142,484 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     }
     fun clearPreview(){tokenReviewGeneration.incrementAndGet();state.value=state.value.copy(preview=null,error=if(state.value.error==TOKEN_REVIEW_ERROR)"" else state.value.error)}
     fun clearActionFeedback(){clearPreview();state.value=state.value.copy(message="")}
-    fun receive(token:String,mint:String){requireNotNull(wallet).receive(token,mint);refresh(false);state.value=state.value.copy(preview=null,message="Token received in your wallet.")}
+    fun clearReviews(){state.value=state.value.copy(sendReview=null,lightningReview=null,token=null,error="",missing=null)}
+    fun receive(token:String,mint:String){requireNotNull(wallet).receive(token,mint);refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
+    /** Collects a payment sent for one order into this wallet. */
+    suspend fun collect(token:String,mint:String){open();try {requireNotNull(wallet).receive(token,mint)} finally {release();state.value=state.value.copy(ready=false)}}
     fun reviewSend(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewSend(mint,amount,id)))}
     fun sendReviewed(review:JSONObject):JSONObject {val token=JSONObject(requireNotNull(wallet).sendReviewed(review.getString("mint_url"),review.getLong("amount_sat").toULong(),review.getLong("fee_sat").toULong(),review.getString("request_id")));refresh(false);state.value=state.value.copy(token=token,sendReview=null);return token}
     suspend fun payOrder(review:JSONObject,orderID:String){val token=sendReviewed(review);withContext(Dispatchers.Main){model.sendOrderPaymentToken(orderID,token.getString("token"),owner)};state.value=state.value.copy(message="Payment queued privately. The seller confirms receipt.")}
     fun reviewLightning(mint:String,invoice:String){state.value=state.value.copy(lightningReview=JSONObject(requireNotNull(wallet).previewLightning(mint,invoice)))}
-    fun payLightning(review:JSONObject){requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong());refresh(false);state.value=state.value.copy(lightningReview=null,message="Lightning payment completed.")}
+    fun payLightning(review:JSONObject){val result=JSONObject(requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong()));refresh(false);state.value=state.value.copy(lightningReview=null,message=if(result.optString("state")=="paid")"Paid." else "Your payment is on its way. Refresh later to see it arrive.")}
     fun exportBackup(password:String){state.value=state.value.copy(backup=requireNotNull(wallet).exportBackup(password))}
-    suspend fun restoreBackup(backup:String,password:String){check(wallet==null);val seed=nativeWalletBackupSeed(backup,password,owner);val material=model.walletMaterial(owner,seed);restoreNativeWalletBackup(material.baseDirectory.absolutePath,material.owner,material.device,backup,password,material.seed);open()}
+    suspend fun restoreBackup(backup:String,password:String){check(wallet==null);hold();val seed=nativeWalletBackupSeed(backup,password,owner);val material=model.walletMaterial(owner,seed);restoreNativeWalletBackup(material.baseDirectory.absolutePath,material.owner,material.device,backup,password,material.seed);open();state.value=state.value.copy(message="Wallet restored. Don’t use the old one again.")}
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
-    fun reclaim(mint:String,id:String){val reclaimed=requireNotNull(wallet).reclaim(mint,id);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"$reclaimed ${if(isTestMint(mint))"test sats" else "sats"} reclaimed into this wallet." else "No unredeemed funds were returned. Refresh to check this payment.")}
+    fun reclaim(mint:String,id:String){val reclaimed=requireNotNull(wallet).reclaim(mint,id);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")}
     fun topUp(mint:String,amount:ULong){val invoice=JSONObject(requireNotNull(wallet).topUp(mint,amount));state.value=state.value.copy(invoice=invoice,qr=null);runCatching {require(!invoice.optBoolean("test_only")&&!isTestMint(invoice.getString("mint")));JSONObject(lightningInvoiceQr(invoice.getString("invoice")))}.getOrNull()?.let {state.value=state.value.copy(qr=it)};refresh(false)}
-    fun close(){closing=true;scope.launch(Dispatchers.IO){mutex.withLock {wallet?.close();wallet=null};scope.cancel()}}
+    fun close(){closing=true;scope.launch(Dispatchers.IO){mutex.withLock {release()};scope.cancel()}}
 }
 
-@Composable fun WalletView(model:MarketModel,profile:MarketSnapshot,initialToken:String?=null,close:()->Unit) {
-    fun amountLabel(value:JSONObject)=displayWalletAmount(value.optString("amount","0"),value.optString("mint"),profile,value.optBoolean("test_only"))
-    val context=LocalContext.current
-    val clipboard=LocalClipboardManager.current
-    val session=remember(profile.publicKey){NativeWalletSession(model,profile.publicKey)}
-    val state by session.state.collectAsState()
-    var receiveText by remember(initialToken){mutableStateOf(initialToken?:"")}
-    var mint by remember {mutableStateOf(DEFAULT_WALLET_MINT)}
-    var amount by remember {mutableStateOf("")}
-    var mode by remember(initialToken){mutableStateOf(if(initialToken.isNullOrBlank()) "" else "receive")}
-    var approveMint by remember(state.preview){mutableStateOf(false)}
-    var sendID by remember {mutableStateOf(java.util.UUID.randomUUID().toString())}
-    var scan by remember {mutableStateOf(false)}
-    var lightningText by remember {mutableStateOf("")}
-    var backupText by remember {mutableStateOf("")}
-    var backupPassword by remember {mutableStateOf("")}
-    var confirmReclaim by remember {mutableStateOf<Pair<String,String>?>(null)}
-    var notice by remember {mutableStateOf("")}
-    LaunchedEffect(mode,session){session.clearActionFeedback();notice=""}
-    DisposableEffect(session){onDispose {session.close()}}
-    fun copy(text:String, sensitive:Boolean=false){
-        if (sensitive) {
-            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Payment", text)
-            if (Build.VERSION.SDK_INT >= 33) {
-                clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+private enum class WalletStep(val title: String) { HOME("Wallet"), SEND("Send"), CODE("Payment code"), RECEIVE("Receive") }
+
+/** Amounts in the person's own currency, with the exact sats beside them. */
+private class WalletMoneyText(private val profile: MarketSnapshot) {
+    fun shown(sats: Long, mint: String, test: Boolean = false) = displayWalletAmount(sats.toString(), mint, profile, test)
+    fun exact(sats: Long, mint: String, test: Boolean = false) = MarketMoney.whole(sats, test || isTestMint(mint))
+    val currency get() = runCatching { JSONObject(profile.settings).optString("currency", "USD") }.getOrDefault("USD")
+    val rate get() = profile.satsDisplayPrice
+}
+private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint(optString("mint"))
+
+/** Opens by itself: what somebody has, adding and sending it, and what happened to it. */
+@Composable fun WalletView(model: MarketModel, profile: MarketSnapshot, initialToken: String? = null, close: () -> Unit) {
+    if (profile.demo || profile.publicKey.isBlank()) Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        PageHeader("Wallet", "Close", close)
+        Text("Switch to your live profile to use a wallet.", color = Muted)
+    } else key(profile.publicKey, initialToken) { WalletPage(model, profile, initialToken.orEmpty(), close) }
+}
+
+@Composable private fun WalletPage(model: MarketModel, profile: MarketSnapshot, initialToken: String, close: () -> Unit) {
+    val context = LocalContext.current
+    var step by remember { mutableStateOf(if (initialToken.isBlank()) WalletStep.HOME else WalletStep.RECEIVE) }
+    var incoming by remember { mutableStateOf(initialToken) }
+    var keeper by remember { mutableStateOf(DEFAULT_WALLET_MINT) }
+    var payFrom by remember { mutableStateOf<String?>(null) }
+    var invoice by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var sendID by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var sendReviewedFrom by remember { mutableStateOf("") }
+    var adding by remember { mutableStateOf<MoneyNeeded?>(null) }
+    // What was on screen while another page holds the wallet: only one page can, so it is handed over and taken back.
+    var kept by remember { mutableStateOf<JSONObject?>(null) }
+    adding?.let { needed ->
+        BackHandler { adding = null }
+        AddMoneyView(needed, profile, model) { adding = null }
+        return
+    }
+    val session = remember { NativeWalletSession(model, profile.publicKey) }
+    val wallet by session.state.collectAsState()
+    DisposableEffect(session) { onDispose { session.close() } }
+    var attempt by remember { mutableIntStateOf(0) }
+    var slow by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    var takingBack by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(session, attempt) {
+        // Opening reads this device only. Then the services are asked once.
+        val code = incoming.trim().takeIf { step == WalletStep.RECEIVE && it.isNotBlank() }
+        session.run {
+            openExisting()
+            // A restored wallet waits until its owner says the old one is no longer used.
+            if (code == null && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
+        }
+        if (code != null) { session.state.first { !it.busy }; if (session.state.value.error.isBlank()) session.reviewToken(code) }
+    }
+    LaunchedEffect(session) { delay(700); slow = true }
+    val scroll = rememberScrollState()
+    LaunchedEffect(step) { scroll.scrollTo(0) }
+    // Something was finished, so the wallet shows what it changed.
+    LaunchedEffect(wallet.message) { if (wallet.message.isNotBlank()) { details = false; restoring = false; scroll.animateScrollTo(0) } }
+
+    val snapshot = if (wallet.ready) wallet.snapshot else kept ?: JSONObject()
+    val money = WalletMoneyText(profile)
+    val places = entries(snapshot, "balances").map { WalletWords.Money(it.optString("mint"), it.optLong("amount"), it.isTestMoney) }
+    val activity = entries(snapshot, "activity")
+    val sources = WalletWords.sources(places, test = step == WalletStep.CODE)
+    val payer = WalletWords.payer(sources, payFrom ?: walletKeeper(keeper))
+    val ready = wallet.ready && !wallet.busy
+    val checkFirst = snapshot.optBoolean("review_required")
+
+    fun go(next: WalletStep) { session.clearActionFeedback(); session.clearReviews(); if (step == WalletStep.RECEIVE) incoming = ""; copied = false; step = next }
+    fun add(needed: MoneyNeeded) { if (wallet.ready) kept = wallet.snapshot; adding = needed }
+    fun addAny() = add(MoneyNeeded(walletKeeper(keeper), 0))
+    fun refresh() = session.run { refresh(true) }
+
+    BackHandler(step != WalletStep.HOME) { go(WalletStep.HOME) }
+    Column(Modifier.fillMaxWidth().verticalScroll(scroll).imePadding().padding(24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        PageHeader(step.title, if (step == WalletStep.HOME) "Close" else if (step == WalletStep.CODE && wallet.token != null) "Done" else "Cancel") { if (step == WalletStep.HOME) close() else go(WalletStep.HOME) }
+        val problem: @Composable () -> Unit = {
+            if (wallet.error.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (wallet.untouched && restoring && step == WalletStep.HOME) "This backup could not be restored. Check the file and its password." else wallet.error, color = MaterialTheme.colorScheme.error)
+                wallet.missing?.let { missing -> MarketButton("Add money", primary = false, enabled = !wallet.busy) { add(MoneyNeeded(payer, missing)) } }
+            } else if (wallet.busy && step != WalletStep.HOME) SmallText("Working…")
+        }
+        val checkCard: @Composable () -> Unit = {
+            if (checkFirst) WalletCard {
+                Text("Check this wallet first", style = MaterialTheme.typography.titleMedium)
+                SmallText("You restored it from a backup. Check once that its money is still there, then you can spend it. Don’t use the old wallet again.")
+                MarketButton("Check now", enabled = ready) { refresh() }
             }
-            manager.setPrimaryClip(clip)
+        }
+        when {
+            step == WalletStep.RECEIVE -> {
+                checkCard()
+                ReceiveMoney(incoming, wallet, money, { incoming = it; session.clearPreview() }, { scanning = true }, { session.reviewToken(incoming.trim()) }) { mint ->
+                    val code = incoming.trim()
+                    session.run { if (!state.value.ready) open(); receive(code, mint); incoming = ""; step = WalletStep.HOME }
+                }
+                problem()
+            }
+            !wallet.ready && !wallet.untouched && !wallet.busy && wallet.error.isNotBlank() -> {
+                Text("Your wallet could not open. Nothing in it has changed.")
+                MarketButton("Try again", Modifier.testTag("walletTryAgain")) { attempt++ }
+            }
+            !wallet.ready && !wallet.untouched && kept == null -> if (slow) Text("Opening your wallet…", color = Muted)
+            step == WalletStep.HOME -> {
+                if (wallet.message.isNotBlank()) WalletNotice(wallet.message)
+                WalletBalance(places, money, wallet.busy)
+                if (!details) problem()
+                checkCard()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MarketButton("Add money", Modifier.weight(1f).testTag("walletAddMoney")) { addAny() }
+                        MarketButton("Send", Modifier.weight(1f).testTag("walletSend"), primary = false) { go(WalletStep.SEND) }
+                    }
+                    QuietButton("Got a payment code? Paste or scan it", Modifier.testTag("walletReceive"), Icons.Filled.QrCodeScanner) { go(WalletStep.RECEIVE) }
+                    if (wallet.untouched) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
+                }
+                if (snapshot.optInt("warning_count") > 0) Column {
+                    SmallText("Some of your money could not be checked just now. It is still saved here.")
+                    QuietButton("Refresh", enabled = ready) { refresh() }
+                }
+                WalletActivity(activity, money, ready, checkFirst, { id -> session.run { pending(id); step = WalletStep.CODE } }) { mint, id -> takingBack = mint to id }
+                Fold("Backup and details", details, { details = !details }, Modifier.testTag("walletDetails"), MaterialTheme.typography.titleMedium) {
+                    if (!wallet.untouched) SaveBackup(session, wallet, ready)
+                    RestoreBackup(session, wallet, restoring) { restoring = !restoring }
+                    problem()
+                    WalletPlaces(places, money, keeper) { keeper = it }
+                    if (!wallet.untouched) QuietButton("Refresh", icon = Icons.Filled.Refresh, enabled = ready) { refresh() }
+                }
+            }
+            step == WalletStep.CODE && wallet.token != null -> {
+                val token = wallet.token!!
+                val mint = token.optString("mint"); val sats = token.optLong("amount"); val test = token.isTestMoney
+                val shown = money.shown(sats, mint, test); val exact = money.exact(sats, mint, test)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(shown, style = MaterialTheme.typography.headlineLarge)
+                    SmallText((if (shown != exact) "$exact · " else "") + "Fee " + money.exact(token.optLong("fee"), mint, test))
+                }
+                Text("Anyone with this code can take the money. You can take it back until someone uses it.", color = Muted)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MarketButton("Share code", Modifier.testTag("walletShareCode"), enabled = !checkFirst) { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, token.getString("token")), "Share payment code")) }
+                    MarketButton(if (copied) "Copied" else "Copy code", Modifier.testTag("walletCopyCode"), primary = false, enabled = !checkFirst) { copySensitive(context, token.getString("token")); copied = true }
+                    QuietButton("Take back", enabled = ready) { takingBack = mint to token.getString("operation_id") }
+                }
+                problem()
+            }
+            // Someone who never had money learns that first. Others may still check an earlier payment.
+            sources.isEmpty() && activity.isEmpty() -> { Text("There is no money to send yet.", color = Muted); MarketButton("Add money") { addAny() } }
+            step == WalletStep.SEND -> {
+                checkCard()
+                val valid = normalizeWalletQR(invoice, true)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paste or scan a Lightning invoice", style = MaterialTheme.typography.titleMedium)
+                    WalletField(invoice, { invoice = it; session.clearReviews() }, "Lightning invoice", Modifier.testTag("walletInvoice"), enabled = !wallet.busy, lines = 2)
+                    PasteOrScan(!wallet.busy, { invoice = normalizeWalletQR(it, true) ?: it; session.clearReviews() }) { scanning = true }
+                    if (invoice.isNotBlank() && valid == null) SmallText("This is not a Lightning invoice. Those start with “lnbc”.")
+                }
+                val review = wallet.lightningReview
+                if (review != null) {
+                    PaymentReview(review, money, atMost = true)
+                    val state = review.optString("state")
+                    if (state == "paid") Text("This invoice was already paid.") else {
+                        if (state == "pending") SmallText("You already started this payment. Checking it never pays twice.")
+                        MarketButton(if (state == "pending") "Check this payment" else "Pay", Modifier.testTag("walletPay"), enabled = ready && !checkFirst) { session.run { payLightning(review); invoice = ""; step = WalletStep.HOME } }
+                    }
+                } else {
+                    PayFrom(sources, payer, money, !wallet.busy) { payFrom = it }
+                    // A developer's own test service can pay its own invoices.
+                    val pays = !isTestMint(payer) || payer == walletMints().first()
+                    MarketButton("Review", Modifier.testTag("walletReviewInvoice"), enabled = ready && valid != null && pays && !checkFirst) { session.run { reviewLightning(payer, valid!!) } }
+                    if (sources.isEmpty()) SmallText(if (WalletWords.totals(places).test > 0) "You only have test money, which can’t pay a real invoice." else "There is no money to send right now.")
+                }
+                problem()
+                QuietButton("Send as a payment code instead", Modifier.testTag("walletSendCode")) { go(WalletStep.CODE) }
+            }
+            else -> {
+                checkCard()
+                val value = amount.toLongOrNull()?.takeIf { it in 1..1_000_000_000_000 }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("How much?", style = MaterialTheme.typography.titleMedium)
+                    WalletField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13); sendID = UUID.randomUUID().toString(); session.clearReviews() }, if (isTestMint(payer)) "Amount in test sats" else "Amount in sats", Modifier.testTag("walletCodeAmount"), enabled = !wallet.busy, keyboard = KeyboardType.Number)
+                    if (value != null && money.shown(value, payer) != money.exact(value, payer)) SmallText(money.shown(value, payer))
+                }
+                val review = wallet.sendReview
+                if (review != null) {
+                    PaymentReview(review, money, atMost = false)
+                    MarketButton("Create code", Modifier.testTag("walletCreateCode"), enabled = ready && !checkFirst) { session.run { sendReviewed(review); amount = ""; sendID = UUID.randomUUID().toString() } }
+                } else {
+                    PayFrom(sources, payer, money, !wallet.busy) { payFrom = it }
+                    MarketButton("Review", Modifier.testTag("walletReviewCode"), enabled = ready && value != null && !checkFirst) {
+                        // The same request asked twice is one payment, but only from the same place.
+                        if (sendReviewedFrom != payer) { sendReviewedFrom = payer; sendID = UUID.randomUUID().toString() }
+                        val id = sendID
+                        session.run { reviewSend(payer, value!!.toULong(), id) }
+                    }
+                }
+                problem()
+                SmallText("You get a code to share. Anyone with this code can take the money. You can take it back until someone uses it.")
+            }
+        }
+    }
+    takingBack?.let { (mint, id) -> AlertDialog(onDismissRequest = { takingBack = null }, title = { Text("Take this money back?") },
+        text = { Text("This works only while nobody has used the code. The code then stops working. Money locked for an order can’t come back this way.") },
+        confirmButton = { TextButton(enabled = ready, onClick = { takingBack = null; session.run { reclaim(mint, id); step = WalletStep.HOME } }) { Text("Take back") } },
+        dismissButton = { TextButton(onClick = { takingBack = null }) { Text("Cancel") } }) }
+    if (scanning) {
+        val paying = step == WalletStep.SEND
+        LocalQRScannerDialog(if (paying) "Scan invoice" else "Scan payment code", if (paying) "This is not a Lightning invoice." else "This is not a payment code.", "You can paste instead.", { normalizeWalletQR(it, paying) },
+            { if (paying) { invoice = it; session.clearReviews() } else { incoming = it; session.clearPreview() }; scanning = false }) { scanning = false }
+    }
+}
+
+/** A service somebody typed in only counts once it is a secure address. */
+private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in walletMints() || it.startsWith("https://") && mintLabel(it) != "Mint" } ?: DEFAULT_WALLET_MINT
+
+@Composable private fun SmallText(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = Muted, style = MaterialTheme.typography.bodyMedium)
+
+@Composable private fun QuietButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) =
+    TextButton(onClick, modifier, enabled, contentPadding = PaddingValues(0.dp)) {
+        if (icon != null) { Icon(icon, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text)
+    }
+
+@Composable private fun WalletCard(content: @Composable ColumnScope.() -> Unit) = Surface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp), color = White, border = BorderStroke(1.dp, Line)) {
+    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+}
+
+@Composable private fun WalletField(value: String, change: (String) -> Unit, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, lines: Int = 1, keyboard: KeyboardType = KeyboardType.Text, secret: Boolean = false, hint: String? = null) =
+    OutlinedTextField(value, change, modifier.fillMaxWidth(), enabled, label = { Text(label) }, supportingText = hint?.let { { Text(it) } }, singleLine = lines == 1, minLines = lines, maxLines = if (lines == 1) 1 else lines + 3,
+        shape = RoundedCornerShape(14.dp), keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard), visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line, focusedBorderColor = Forest, unfocusedContainerColor = White, focusedContainerColor = White))
+
+@Composable private fun PasteOrScan(enabled: Boolean, paste: (String) -> Unit, scan: () -> Unit) {
+    val context = LocalContext.current
+    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        QuietButton("Paste", icon = Icons.Filled.ContentPaste, enabled = enabled) {
+            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(paste)
+        }
+        QuietButton("Scan", icon = Icons.Filled.QrCodeScanner, enabled = enabled, onClick = scan)
+    }
+}
+
+@Composable private fun Fold(title: String, open: Boolean, toggle: () -> Unit, modifier: Modifier = Modifier, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleSmall, content: @Composable ColumnScope.() -> Unit) = Column {
+    Row(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = style)
+        Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (open) "Show less" else "Show more", tint = Muted)
+    }
+    if (open) Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+}
+
+@Composable private fun WalletNotice(text: String) = Surface(Modifier.fillMaxWidth().testTag("walletNotice"), RoundedCornerShape(16.dp), color = Mint) {
+    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Icon(Icons.Filled.CheckCircle, null, Modifier.size(20.dp)); Text(text) }
+}
+
+@Composable private fun WalletBalance(places: List<WalletWords.Money>, money: WalletMoneyText, busy: Boolean) = Row(verticalAlignment = Alignment.Top) {
+    val total = WalletWords.totals(places)
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (total.real > 0) {
+            // How old the rate is belongs in the small line.
+            val big = MarketMoney.display(total.real, money.currency, false, money.rate?.copy(stale = false)); val exact = MarketMoney.whole(total.real)
+            Text(big, Modifier.testTag("walletBalance"), style = MaterialTheme.typography.headlineLarge.copy(fontSize = if (big.length > 11) 34.sp else 44.sp, lineHeight = 50.sp))
+            if (big != exact) Text(exact + if (money.rate?.stale == true) " · older rate" else "", color = Muted)
         } else {
-            clipboard.setText(AnnotatedString(text))
+            Text("No money yet", Modifier.testTag("walletBalance"), style = MaterialTheme.typography.headlineLarge)
+            Text("Add money to pay for orders. What you earn lands here too.", color = Muted)
         }
-        notice="Copied"
+        if (total.test > 0) SmallText("Test money: " + MarketMoney.whole(total.test, test = true), Modifier.testTag("walletTestMoney"))
     }
-    fun openExternal(invoice:String){runCatching {context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("lightning:"+invoice.removePrefix("lightning:"))))}.onFailure {notice="No Lightning wallet is available. Copy the invoice to your wallet."}}
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Wallet",style=MaterialTheme.typography.headlineMedium);TextButton(onClick=close){Text("Close")}}
-        if(profile.demo||profile.publicKey.isBlank()) {Text("Choose your profile in the live market to use its wallet.");return@Column}
-        Text("Cashu funds stay with their mint. This wallet is stored on this device, separately from your profile.",style=MaterialTheme.typography.bodySmall)
-        if(state.error.isNotBlank())Text(state.error,color=MaterialTheme.colorScheme.error)
-        if(state.message.isNotBlank())Text(state.message)
-        if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
-        if(state.busy)Text("Working…",color=Muted)
-        if(!state.ready){
-            OutlinedTextField(backupText,{backupText=it},label={Text("Encrypted wallet backup")},modifier=Modifier.fillMaxWidth(),minLines=2,enabled=!state.busy)
-            OutlinedTextField(backupPassword,{backupPassword=it},label={Text("Backup password")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!state.busy)
-            Text("Restore only into a new wallet for this profile. Existing funds are preserved.",style=MaterialTheme.typography.bodySmall)
-            OutlinedButton(enabled=!state.busy&&backupText.isNotBlank()&&backupPassword.isNotBlank(),onClick={val data=backupText;val password=backupPassword;session.run{restoreBackup(data,password);backupText="";backupPassword=""}}){Text("Restore encrypted backup")}
-            Button(enabled=!state.busy,onClick={session.run {open()}}){Icon(Icons.Filled.AccountBalanceWallet,null);Spacer(Modifier.width(8.dp));Text("Enable or open wallet")};return@Column}
-        if(state.snapshot.optInt("warning_count")>0)Text("Some mint updates are unavailable. Saved funds are preserved; refresh to check again.",style=MaterialTheme.typography.bodySmall)
-        Text("Balances",style=MaterialTheme.typography.titleLarge)
-        val balances=entries(state.snapshot,"balances")
-        if(balances.isEmpty())Text("No funds yet.",style=MaterialTheme.typography.bodySmall)
-        balances.forEach {balance->Column {Text(amountLabel(balance),style=MaterialTheme.typography.titleMedium);if(amountLabel(balance)!=exactAmountLabel(balance))Text(exactAmountLabel(balance),style=MaterialTheme.typography.bodySmall);Text(mintLabel(balance.getString("mint")),style=MaterialTheme.typography.bodySmall);if(balance.optBoolean("test_only")||isTestMint(balance.getString("mint")))Text("Test money · no bitcoin value",style=MaterialTheme.typography.bodySmall)}}
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(enabled=!state.busy,onClick={session.run{refresh(true)}}){Text("Refresh")};TextButton(onClick={mode="receive"}){Text("Receive")};TextButton(onClick={mode="send"}){Text("Send")};TextButton(onClick={mode="topup"}){Text("Add funds")}}
-        Row{TextButton(onClick={mode="lightning"}){Text("Pay Lightning")};TextButton(onClick={mode="backup"}){Text("Backup")}}
-        if(mode=="receive"){
-            Text("Receive Cashu",style=MaterialTheme.typography.titleMedium)
-            OutlinedTextField(receiveText,{receiveText=it;session.clearPreview()},label={Text("Paste Cashu token")},modifier=Modifier.fillMaxWidth(),minLines=3,enabled=!state.busy)
-            TextButton(onClick={scan=true}){Text("Scan token")}
-            Button(enabled=!state.busy&&receiveText.isNotBlank(),onClick={val token=receiveText.trim();session.reviewToken(token)}){Text("Review token")}
-            state.preview?.let {preview->
-                Text(amountLabel(preview));if(amountLabel(preview)!=exactAmountLabel(preview))Text(exactAmountLabel(preview),style=MaterialTheme.typography.bodySmall);Text(preview.getString("mint"),style=MaterialTheme.typography.bodySmall)
-                Row {Checkbox(approveMint,{approveMint=it},enabled=!state.busy);Text("I trust this mint to hold these funds.",Modifier.padding(top=12.dp))}
-                Button(enabled=!state.busy&&approveMint,onClick={val token=receiveText.trim();val approved=preview.getString("mint");session.run{receive(token,approved);receiveText=""}}){Text("Receive into wallet")}
-            }
-        }
-        if(mode=="send"||mode=="topup"){
-            Text(if(mode=="send")"Send Cashu" else "Add funds with Lightning",style=MaterialTheme.typography.titleMedium)
-            OutlinedTextField(mint,{mint=it},label={Text("Mint URL")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!state.busy)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){TextButton(onClick={mint=DEFAULT_WALLET_MINT}){Text("Coinos")};TextButton(onClick={mint=TEST_WALLET_MINT}){Text("Testnut · test money")}}
-            OutlinedTextField(amount,{amount=it.filter {c->c in '0'..'9'}.take(13)},label={Text(if(isTestMint(mint))"Amount in test sats" else "Amount in sats")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!state.busy)
-            if(isTestMint(mint))Text("Test money · no bitcoin value",style=MaterialTheme.typography.bodySmall)
-            if(mode=="send")Button(enabled=!state.busy&&!state.snapshot.optBoolean("review_required")&&runCatching {positiveAmount(amount)}.isSuccess,onClick={val target=mint.trim();val value=positiveAmount(amount);session.run{reviewSend(target,value,sendID)}}){Text("Review transfer")}
-            else Button(enabled=!state.busy&&runCatching {positiveAmount(amount)}.isSuccess,onClick={val target=mint.trim();val value=positiveAmount(amount);session.run{topUp(target,value)}}){Text("Create Lightning invoice")}
-        }
-        if(mode=="lightning"){
-            Text("Pay a Lightning invoice",style=MaterialTheme.typography.titleMedium)
-            OutlinedTextField(mint,{mint=it},label={Text("Pay from mint")},enabled=!state.busy)
-            OutlinedTextField(lightningText,{lightningText=it},label={Text("Paste Lightning invoice")},enabled=!state.busy,modifier=Modifier.fillMaxWidth())
-            TextButton(onClick={scan=true}){Text("Scan invoice")}
-            Button(enabled=!state.busy&&lightningText.isNotBlank()&&!state.snapshot.optBoolean("review_required"),onClick={val invoice=lightningText.trim();val target=mint.trim();session.run{reviewLightning(target,invoice)}}){Text("Review Lightning payment")}
-        }
-        if(mode=="backup"){
-            Text("Encrypted wallet backup",style=MaterialTheme.typography.titleMedium)
-            Text("Keep the backup and password safe and separate. It contains wallet recovery material.")
-            OutlinedTextField(backupPassword,{backupPassword=it},label={Text("Backup password")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!state.busy)
-            Button(enabled=!state.busy&&backupPassword.length>=12,onClick={val password=backupPassword;session.run{exportBackup(password)}}){Text("Create encrypted backup")}
-            if(state.backup.isNotBlank())Button(onClick={copy(state.backup, sensitive=true)}){Text("Copy encrypted backup")}
-        }
-        if(state.snapshot.optBoolean("review_required"))Text("Refresh this restored wallet before spending or sharing saved tokens.")
-        state.invoice?.let {invoice->
-            Text("Lightning invoice",style=MaterialTheme.typography.titleMedium)
-            Text(amountLabel(invoice));if(amountLabel(invoice)!=exactAmountLabel(invoice))Text(exactAmountLabel(invoice),style=MaterialTheme.typography.bodySmall);Text(mintLabel(invoice.getString("mint")),style=MaterialTheme.typography.bodySmall)
-            val testOnly=invoice.optBoolean("test_only")||isTestMint(invoice.getString("mint"))
-            if(testOnly)Text("Test money · no bitcoin value. Do not pay this invoice with a real Lightning wallet.",style=MaterialTheme.typography.bodySmall)
-            else {state.qr?.let {InvoiceQr(it)};Text("Scan with your Lightning wallet, or copy the invoice. Refresh after paying to check receipt.",style=MaterialTheme.typography.bodySmall)}
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick={copy(invoice.getString("invoice"))}){Text(if(testOnly)"Copy test invoice" else "Copy invoice")};if(!testOnly)Button(onClick={openExternal(invoice.getString("invoice"))}){Text("Open wallet")}}
-        }
-        state.token?.let {token->
-            Text("Cashu transfer",style=MaterialTheme.typography.titleMedium);Text(amountLabel(token));if(amountLabel(token)!=exactAmountLabel(token))Text(exactAmountLabel(token),style=MaterialTheme.typography.bodySmall);Text("Anyone with this token can redeem it. Keep it private.",style=MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=!state.snapshot.optBoolean("review_required"),onClick={copy(token.getString("token"), sensitive=true)}){Text("Copy token")};OutlinedButton(enabled=!state.snapshot.optBoolean("review_required"),onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,token.getString("token")),"Share Cashu token"))}){Text("Share")}}
-            TextButton(enabled=!state.busy,onClick={confirmReclaim=token.getString("mint") to token.getString("operation_id")}){Text("Reclaim payment")}
-        }
-        Text("Activity",style=MaterialTheme.typography.titleLarge)
-        entries(state.snapshot,"activity").take(40).forEach {entry->
-            val label = when (val kind = entry.optString("kind")) {
-                "escrow_funded" -> "Escrow funded"
-                "escrow_received" -> "Escrow funds received"
-                else -> kind.replace('_', ' ')
-            }
-            Column {Text("$label · ${amountLabel(entry)}");Text("${mintLabel(entry.optString("mint"))} · ${entry.optString("status")}",style=MaterialTheme.typography.bodySmall)
-                val operation=entry.optString("operation_id").takeUnless {it.isBlank()||it=="null"}
-                if(entry.optString("kind")=="token_send"&&entry.optString("status")=="pending"&&operation!=null)Row{TextButton(enabled=!state.busy,onClick={session.run{pending(operation)}}){Text("Show recoverable token")};TextButton(enabled=!state.busy,onClick={confirmReclaim=entry.getString("mint") to operation}){Text("Reclaim payment")}}
-            };HorizontalDivider()
-        }
-    }
-    confirmReclaim?.let { target->AlertDialog(onDismissRequest={confirmReclaim=null},title={Text("Reclaim payment?")},text={Text("Only ordinary unredeemed tokens can return to this wallet. Locked payments may require the recipient. A successful reclaim makes the old token stop working.")},confirmButton={TextButton(enabled=!state.busy,onClick={confirmReclaim=null;session.run{reclaim(target.first,target.second)}}){Text("Reclaim unredeemed funds")}},dismissButton={TextButton(onClick={confirmReclaim=null}){Text("Cancel")}}) }
-    state.sendReview?.let {review->WalletFeeConfirmation(review,"Create token",{session.state.value=session.state.value.copy(sendReview=null)}){session.run{sendReviewed(review);sendID=java.util.UUID.randomUUID().toString()}}}
-    state.lightningReview?.let {review->WalletFeeConfirmation(review,"Pay Lightning",{session.state.value=session.state.value.copy(lightningReview=null)}){session.run{payLightning(review)}}}
-    if(scan)WalletQRScannerDialog(mode=="lightning",{if(mode=="lightning")lightningText=it else {receiveText=it;session.clearPreview()};scan=false},{scan=false})
-
+    if (busy) CircularProgressIndicator(Modifier.padding(top = 14.dp).size(20.dp).semantics { contentDescription = "Checking your money" }, strokeWidth = 2.dp)
 }
 
-@Composable private fun InvoiceQr(qr:JSONObject) {
+@Composable private fun WalletActivity(rows: List<JSONObject>, money: WalletMoneyText, ready: Boolean, checkFirst: Boolean, show: (String) -> Unit, takeBack: (String, String) -> Unit) {
+    if (rows.isEmpty()) return
+    val context = LocalContext.current
+    var shown by remember { mutableIntStateOf(8) }
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Text("Activity", style = MaterialTheme.typography.titleLarge)
+        rows.take(shown).forEach { row ->
+            val kind = row.optString("kind"); val status = row.optString("status"); val mint = row.optString("mint"); val test = row.isTestMoney
+            val entry = WalletWords.entry(kind, status)
+            val value = money.shown(row.optLong("amount"), mint, test); val exact = money.exact(row.optLong("amount"), mint, test)
+            val date = row.optLong("created_at").takeIf { it > 0 }?.let { DateUtils.formatDateTime(context, it * 1000, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_SHOW_TIME) }
+            val fee = row.optLong("fee").takeIf { it > 0 && entry.direction < 0 }?.let { "Fee " + money.exact(it, mint, test) }
+            Column {
+                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(entry.title, fontWeight = FontWeight.Medium)
+                        entry.note?.let { SmallText(it) }
+                        SmallText(listOfNotNull(date, fee).joinToString(" · "))
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text((if (entry.direction > 0) "+" else if (entry.direction < 0) "−" else "") + value, color = if (entry.direction == 0) Muted else Ink, fontWeight = FontWeight.Medium)
+                        if (value != exact) SmallText(exact)
+                    }
+                }
+                val operation = row.optString("operation_id").takeUnless { it.isBlank() || it == "null" }
+                if (kind == "token_send" && status == "pending" && operation != null) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    QuietButton("Show code again", enabled = ready && !checkFirst) { show(operation) }
+                    QuietButton("Take back", enabled = ready) { takeBack(mint, operation) }
+                }
+            }
+        }
+        if (rows.size > shown) QuietButton("Show more") { shown += 40 }
+    }
+}
+
+@Composable private fun PaymentReview(review: JSONObject, money: WalletMoneyText, atMost: Boolean) = WalletCard {
+    val mint = review.getString("mint_url")
+    @Composable fun line(title: String, sats: Long, total: Boolean = false) {
+        val value = money.shown(sats, mint); val exact = money.exact(sats, mint); val style = if (total) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, Modifier.weight(1f), color = if (total) Ink else Muted, style = style)
+            Column(horizontalAlignment = Alignment.End) { Text(value, style = style); if (value != exact) SmallText(exact) }
+        }
+    }
+    line("Amount", review.getLong("amount_sat"))
+    line(if (atMost) "Fee, at most" else "Fee", review.getLong("fee_sat"))
+    line(if (atMost) "Total, at most" else "Total", review.getLong("max_total_sat"), total = true)
+}
+
+@Composable private fun PayFrom(sources: List<WalletWords.Money>, payer: String, money: WalletMoneyText, enabled: Boolean, choose: (String) -> Unit) {
+    if (sources.size < 2) return
+    Column {
+        Text("Pay from", style = MaterialTheme.typography.titleSmall)
+        sources.forEach { source -> ChoiceRow((if (source.test) "Test money" else mintLabel(source.mint)) + " · " + money.shown(source.sats, source.mint, source.test), source.mint == payer, enabled) { choose(source.mint) } }
+    }
+}
+@Composable private fun ChoiceRow(text: String, chosen: Boolean, enabled: Boolean = true, choose: () -> Unit) =
+    Row(Modifier.fillMaxWidth().selectable(chosen, enabled, Role.RadioButton, onClick = choose).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(chosen, onClick = null, enabled = enabled); Spacer(Modifier.width(10.dp)); Text(text) }
+
+@Composable private fun ReceiveMoney(code: String, wallet: NativeWalletState, money: WalletMoneyText, change: (String) -> Unit, scan: () -> Unit, review: () -> Unit, accept: (String) -> Unit) {
+    val preview = wallet.preview
+    if (preview == null) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Paste or scan a payment code", style = MaterialTheme.typography.titleMedium)
+            WalletField(code, change, "Payment code", Modifier.testTag("walletCode"), enabled = !wallet.busy, lines = 3)
+            PasteOrScan(!wallet.busy, change, scan)
+        }
+        MarketButton("Review", Modifier.testTag("walletReviewReceive"), enabled = !wallet.busy && code.isNotBlank(), onClick = review)
+        SmallText("You see how much it is before you accept it.")
+        return
+    }
+    val mint = preview.getString("mint"); val test = preview.isTestMoney; val sats = preview.optLong("amount")
+    val shown = money.shown(sats, mint, test); val exact = money.exact(sats, mint, test)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(shown, style = MaterialTheme.typography.headlineLarge)
+        if (shown != exact) SmallText(exact)
+        if (test) SmallText("Test money without value.")
+    }
+    WalletCard {
+        Text("Kept by " + mintLabel(mint), style = MaterialTheme.typography.titleMedium)
+        SmallText(mint)
+        SmallText("This service holds the money until you spend it. Accept it only if you trust them. They may take a small fee.")
+    }
+    MarketButton("Accept and receive", Modifier.testTag("walletAccept"), enabled = !wallet.busy) { accept(mint) }
+}
+
+private const val BACKUP_BYTES = 64 * 1024 * 1024
+private const val BACKUP_NAME = "iris-market-wallet-backup.json"
+
+@Composable private fun SaveBackup(session: NativeWalletSession, wallet: NativeWalletState, ready: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var repeated by remember { mutableStateOf("") }
+    var problem by remember { mutableStateOf("") }
+    fun saved(message: String) { session.state.value = session.state.value.copy(backup = "", message = message) }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { target: Uri? ->
+        val backup = session.state.value.backup
+        if (target != null && backup.isNotBlank()) scope.launch {
+            withContext(Dispatchers.IO) { runCatching { requireNotNull(context.contentResolver.openOutputStream(target, "wt")).use { it.write(backup.toByteArray()) } } }
+                .onSuccess { saved("Backup saved.") }.onFailure { problem = "The backup could not be saved." }
+        }
+    }
+    Fold("Save a backup", open, { open = !open; password = ""; repeated = "" }) {
+        SmallText("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
+        WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy, hint = "At least 12 characters")
+        WalletField(repeated, { repeated = it }, "Repeat password", secret = true, enabled = !wallet.busy)
+        MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(BACKUP_NAME) } } } }
+        SmallText("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
+        if (wallet.backup.isNotBlank()) {
+            Text("Your backup is ready.")
+            MarketButton("Save to a file") { file.launch(BACKUP_NAME) }
+            QuietButton("Copy the backup instead") { runCatching { copySensitive(context, wallet.backup) }.onSuccess { saved("Backup copied.") }.onFailure { problem = "This backup is too large to copy. Save it to a file." } }
+        }
+        if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable private fun RestoreBackup(session: NativeWalletSession, wallet: NativeWalletState, open: Boolean, toggle: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var backup by remember { mutableStateOf("") }
+    var pasting by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var stopped by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { source: Uri? ->
+        if (source != null) scope.launch {
+            withContext(Dispatchers.IO) { runCatching { readBackup(context, source) } }
+                .onSuccess { backup = it; pasting = false; problem = "" }.onFailure { problem = "Choose a wallet backup file under 64 MB." }
+        }
+    }
+    Fold("Restore a backup", open, { password = ""; toggle() }) {
+        if (!wallet.untouched) { SmallText("A backup can only be restored where there is no wallet yet. This device already has one, and it stays as it is."); return@Fold }
+        SmallText("The wallet from your backup opens for your current profile on this device.")
+        MarketButton(if (backup.isBlank() || pasting) "Choose backup file" else "Backup file selected", primary = false, enabled = !wallet.busy) { file.launch(arrayOf("application/json", "application/octet-stream", "text/*")) }
+        if (pasting) WalletField(backup, { backup = it }, "Copied backup", enabled = !wallet.busy, lines = 2) else QuietButton("Paste a copied backup instead", enabled = !wallet.busy) { backup = ""; pasting = true }
+        WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
+        Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(stopped, onCheckedChange = null, enabled = !wallet.busy); Spacer(Modifier.width(10.dp)); Text("I stopped using the original wallet and want to restore on this device")
+        }
+        MarketButton("Restore wallet", enabled = !wallet.busy && stopped && backup.isNotBlank() && password.toByteArray().size >= 12) {
+            val data = backup; val secret = password; password = ""; problem = ""
+            session.run { restoreBackup(data, secret); backup = "" }
+        }
+        if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
+    }
+}
+private fun readBackup(context: Context, source: Uri): String = requireNotNull(context.contentResolver.openInputStream(source)).use { input ->
+    val bytes = ByteArrayOutputStream(); val chunk = ByteArray(65_536)
+    while (true) { val count = input.read(chunk); if (count < 0) break; require(bytes.size() + count <= BACKUP_BYTES); bytes.write(chunk, 0, count) }
+    require(bytes.size() > 0)
+    bytes.toByteArray().decodeToString()
+}
+
+@Composable private fun WalletPlaces(places: List<WalletWords.Money>, money: WalletMoneyText, keeper: String, choose: (String) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text("Where your money is kept", style = MaterialTheme.typography.titleSmall)
+    SmallText("These services hold your bitcoin until you spend it. The key to it is on this device and in your backups.")
+    places.forEach { place ->
+        val value = money.shown(place.sats, place.mint, place.test); val exact = money.exact(place.sats, place.mint, place.test)
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) { Text("Kept by " + mintLabel(place.mint)); if (place.test) SmallText("Test money without value") }
+            Column(horizontalAlignment = Alignment.End) { Text(value); if (value != exact) SmallText(exact) }
+        }
+    }
+    val options = remember(places) { (walletMints() + places.map { it.mint }).distinct() }
+    var typing by remember { mutableStateOf(keeper !in options) }
+    Column {
+        Text("Keep new money at", style = MaterialTheme.typography.titleSmall)
+        options.forEach { option -> ChoiceRow(mintLabel(option) + if (isTestMint(option)) " · Test money" else "", !typing && option == keeper) { typing = false; choose(option) } }
+        ChoiceRow("Another service", typing) { if (!typing) { typing = true; choose("") } }
+    }
+    if (typing) WalletField(keeper, choose, "Web address of the service", keyboard = KeyboardType.Uri, hint = if (walletKeeper(keeper) == keeper.trim()) null else "Enter an address that starts with https://")
+}
+
+/** Android hides this from the clipboard preview. */
+internal fun copySensitive(context:Context,text:String){
+    val clip=ClipData.newPlainText("Payment",text)
+    if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply {putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+}
+@Composable internal fun InvoiceQr(qr:JSONObject) {
     val modules=qr.optJSONArray("modules")?:return
     if(modules.length()==0||modules.length()>177)return
     Canvas(Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White).padding(12.dp).semantics {contentDescription="Lightning invoice QR code"}) {
         val count=modules.length();val step=size.minDimension/(count+8)
         for(y in 0 until count){val row=modules.optJSONArray(y)?:continue;for(x in 0 until count)if(row.optBoolean(x))drawRect(Color.Black,Offset((x+4)*step,(y+4)*step),Size(step,step))}
     }
-}
-
-@Composable internal fun WalletFeeConfirmation(review:JSONObject,action:String,dismiss:()->Unit,confirm:()->Unit){
-    val mint=review.getString("mint_url");val unit=if(isTestMint(mint))"test sats" else "sats"
-    AlertDialog(onDismissRequest=dismiss,title={Text("Confirm payment")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){Text(mintLabel(mint));Text("Amount: ${review.getLong("amount_sat")} $unit");Text("Maximum fee: ${review.getLong("fee_sat")} $unit");Text("Maximum total: ${review.getLong("max_total_sat")} $unit");if(isTestMint(mint))Text("Test money · no bitcoin value")}},confirmButton={TextButton(onClick=confirm){Text(action)}},dismissButton={TextButton(onClick=dismiss){Text("Cancel")}})
 }

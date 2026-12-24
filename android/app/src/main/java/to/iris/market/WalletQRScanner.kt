@@ -112,7 +112,7 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
 
 @Composable internal fun WalletQRScannerDialog(invoice:Boolean,onValue:(String)->Unit,close:()->Unit) {
     val type = if (invoice) "Lightning invoice" else "Cashu token"
-    LocalQRScannerDialog(if (invoice) "Scan invoice" else "Scan token", "This code is not a supported $type.",
+    LocalQRScannerDialog(if (invoice) "Scan invoice" else "Scan payment code", "This code is not a supported $type.",
         "You can paste instead.", { normalizeWalletQR(it, invoice) }, onValue, close)
 }
 

@@ -9,7 +9,7 @@ class OrderProjectionTest {
       "id":"buyer:order","buyer":"buyer","seller":"seller","items":[{"id":"seller:listing","title":"Local delivery","price":"12","currency":"EUR","quantity":2}],
       "note":"Leave at reception","status":"accepted","createdAt":1700000000,"updatedAt":1700000001,
       "shipment":{"stops":[{"id":"pickup","label":"Pickup","address":"Shop","coordinates":[24.94,60.17],"courierPubkey":"courier","status":"pending"}],"eta":1700003600},
-      "archived":false,"sync":"queued","role":"courier","locationFresh":false
+      "archived":false,"sync":"queued","role":"courier"
     }""")
     @Test fun distinguishesCurrentAndEarlierPickupReceipts() {
         val base = order()
@@ -26,7 +26,7 @@ class OrderProjectionTest {
         assertNull(MarketOrder.parse(order()).pickupReceipt)
     }
 
-    @Test fun parsesSharedCamelCaseOrderWithoutExposingParticipantsToMap() {
+    @Test fun parsesSharedCamelCaseOrder() {
         val value = MarketOrder.parse(order())
         assertTrue(value.handoffs.isEmpty())
         assertNull(value.fulfillment)
@@ -36,11 +36,33 @@ class OrderProjectionTest {
         assertEquals("Accepted", value.statusLabel)
         assertTrue(value.handlesDelivery("courier"))
         assertFalse(value.handlesDelivery("other"))
-        val map = value.shipment.mapProjection()
-        assertFalse(map.has("buyer")); assertFalse(map.has("seller"))
-        val stop = map.getJSONArray("stops").getJSONObject(0)
-        assertFalse(stop.has("courierPubkey"))
-        assertEquals(24.94, stop.getJSONArray("coordinates").getDouble(0), 0.0001)
+        assertNull(value.live); assertNull(value.shareTo)
+    }
+    @Test fun readsWhatThisPersonDoesNext() {
+        val raw = order().put("nextStep", JSONObject("""{"key":"return-decide","yours":true,"title":"Did it come back?","detail":"Say so.","protected":true}"""))
+            .put("actions", org.json.JSONArray("""[{"id":"accept","label":"Accept order","primary":true},{"id":"cancel","label":"Cancel order","other":true}]"""))
+            .put("held", true).put("askSats", 1200).put("pickupCode", "AB12CD34").put("deliverTo", JSONObject("""{"label":"Delivery","address":"Home 1"}"""))
+        val value = MarketOrder.parse(raw)
+        assertEquals(OrderNextStep("return-decide", true, "Did it come back?", "Say so.", true), value.openStep)
+        assertEquals(listOf(OrderAction("accept", "Accept order", primary = true), OrderAction("cancel", "Cancel order", other = true)), value.actions)
+        assertTrue(value.held)
+        assertEquals(1200L, value.askSats)
+        assertEquals("AB12CD34", value.pickupCode)
+        assertEquals("Home 1", value.deliverTo?.address)
+        val plain = MarketOrder.parse(order())
+        assertNull(plain.nextStep); assertNull(plain.askSats); assertNull(plain.pickupCode); assertNull(plain.deliverTo)
+        assertTrue(plain.actions.isEmpty()); assertFalse(plain.held)
+    }
+    @Test fun snapshotReadsUsedPlacesProviderAndTheNewListing() {
+        val state = MarketSnapshot.parse(JSONObject("""{"escrow_default":{"profile":"helper","name":"Helper","notice":"Run by software"},
+            "used":{"delivery":{"label":"Delivery","address":"Home 1"},"pickup":{"label":"Pickup","address":"Shop"},"couriers":["courier"]},
+            "published":{"id":"seller:new","author":"seller","title":"Chair","photos":["https://example.com/1.jpg","https://example.com/2.jpg"]}}"""))
+        assertEquals(EscrowDefault("helper", "Helper", "Run by software"), state.escrowDefault)
+        assertEquals("Home 1", state.used.delivery?.address); assertEquals("Shop", state.used.pickup?.address)
+        assertEquals(listOf("courier"), state.used.couriers)
+        assertEquals("seller:new", state.published?.id); assertEquals(2, state.published?.photos?.size)
+        val empty = MarketSnapshot.parse("{}")
+        assertNull(empty.escrowDefault); assertNull(empty.published); assertEquals(UsedPlaces(), empty.used)
     }
     @Test fun readsOnlySupportedHandoffActions() {
         val rows = org.json.JSONArray("""[{"kind":"pickup","action":"checked"},{"kind":"dropoff","action":"show"},{"kind":"return","action":"scan"},{"kind":"pickup","action":"future"}]""")
@@ -57,13 +79,12 @@ class OrderProjectionTest {
         assertFalse(card.copy(orderId="buyer:different").matches(linked))
         assertFalse(card.copy(participants=listOf("buyer", "seller", "uninvited")).matches(linked))
     }
-    @Test fun expiredLocationsAndInvalidCoordinatesDoNotReachMap() {
-        val raw = order()
-        raw.getJSONObject("shipment").put("location", JSONObject().put("coordinates", org.json.JSONArray(listOf(24.94,60.17))).put("at", System.currentTimeMillis()/1000-121))
-        raw.getJSONObject("shipment").getJSONArray("stops").getJSONObject(0).put("coordinates", org.json.JSONArray(listOf(181.0,60.17)))
-        val value = MarketOrder.parse(raw)
-        assertNull(value.shipment.stops.single().coordinates)
-        assertFalse(value.shipment.mapProjection().has("location"))
+    @Test fun aLiveDeliveryComesReadyFromTheCore() {
+        val value = MarketOrder.parse(order().put("shareTo", "pickup").put("live", JSONObject("""{"title":"About 6 min away","detail":"1.2 km","map":{"stops":[{"id":"pickup","label":"Pickup","status":"pending","coordinates":[24.94,60.17]}],"location":{"coordinates":[24.95,60.18],"at":1700000000}}}""")))
+        assertEquals("pickup", value.shareTo)
+        assertEquals("About 6 min away", value.live?.title); assertEquals("1.2 km", value.live?.detail)
+        assertTrue(value.mapFirst)
+        assertFalse(value.live!!.map.contains("courier")); assertFalse(value.live!!.map.contains("address"))
     }
     @Test fun cashuPaymentUsesStructuredMetadataWithoutShowingBearerText() {
         val payment = CashuPayment.parse(JSONObject().put("token", "cashuA-test-only").put("amount", "123").put("mint", "https://mint.example").put("unit", "sat").put("status", "unverified"))

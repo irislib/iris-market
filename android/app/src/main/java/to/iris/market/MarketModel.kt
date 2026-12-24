@@ -5,6 +5,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -30,6 +33,7 @@ import to.iris.market.core.MarketSignerPairing
 import to.iris.market.core.SignerApproval
 import to.iris.market.core.registerRemoteIdentityDevice
 import to.iris.market.core.registerIdentityDevice
+import to.iris.market.core.secretKeyBackup
 
 data class ListingSpec(val name: String, val value: String)
 data class VariationChoice(val listing: Listing, val label: String)
@@ -82,14 +86,19 @@ data class Listing(
     val delivery: String, val relevance: String?, val relevanceShow: Boolean?, val coordinates: List<Double>? = null,
     val serviceAreas: String? = null, val priceDisplay: PriceDisplay? = null, val expiresAt: Long? = null, val tags: List<String> = emptyList(), val createdAt: Long = 0, val directMatch: Boolean = false, val relevanceScore: Double? = null, val relevanceUnavailable: Boolean = false, val escrow: EscrowOffer? = null,
     val eventId: String = "", val externalOrder: ExternalBitcoinOrder? = null,
-    val isVariable: Boolean = false, val variationOf: String? = null, val specs: List<ListingSpec> = emptyList()
+    val isVariable: Boolean = false, val variationOf: String? = null, val specs: List<ListingSpec> = emptyList(),
+    /** More photos, shown after `imageUrl`. */
+    val photos: List<String> = emptyList()
 ) {
+    val allPhotos: List<String> get() = (listOfNotNull(imageUrl) + photos).distinct()
     val variationGroupId: String? get() = variationOf ?: if (isVariable) id else null
     val isBitcoinOffer: Boolean get() = externalOrder != null || escrow?.trade == "bitcoin_fiat"
     val isTransport: Boolean get() = category.trim().equals("transport", ignoreCase = true) || NativeTransportType.classify(tags) != null
     val isGoodsOffer: Boolean get() = side == "offer" && !isBitcoinOffer && !isTransport &&
         (escrow?.trade == "goods" || category.trim().lowercase() !in setOf("services", "service", "work", "digital"))
-    val acceptsEscrowOrder: Boolean get() = isGoodsOffer && status == "active" && !mine && escrow?.trade == "goods"
+    /** An order for this can use a protected payment. */
+    val offersOrderEscrow: Boolean get() = side == "offer" && !mine && status == "active" && externalOrder == null && escrow?.trade == "goods" &&
+        (expiresAt == null || expiresAt > System.currentTimeMillis() / 1000)
     val reviewAddress: String get() = if(isBitcoinOffer) id else "30402:" + id
     val matchesSearch: Boolean get() = externalOrder != null || relevanceShow == true
     val localSearchRevision: String get() {
@@ -103,17 +112,9 @@ data class Listing(
     val displayPrice: String get() {
         externalOrder?.let { return it.amounts.joinToString("–") + " " + currency }
         if(isBitcoinOffer) return "$price $currency"
-        if (price.isBlank()) return "Let's talk"
-        val amount = priceDisplay?.amount ?: price.toDoubleOrNull() ?: return "$price $currency"
-        if (!amount.isFinite()) return "$price $currency"
-        if (amount == 0.0) return "Free"
-        val code = (priceDisplay?.currency ?: currency).uppercase()
-        val suffix = if(priceDisplay?.stale == true) " · older rate" else ""
-        if (code in setOf("SAT", "SATS", "BTC")) {
-            val formatter = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = if(code=="BTC") 8 else 0 }
-            return "${formatter.format(amount)} ${if(code=="BTC") "BTC" else "sats"}$suffix"
-        }
-        return runCatching { java.text.NumberFormat.getCurrencyInstance().apply { this.currency = java.util.Currency.getInstance(code) }.format(amount) }.getOrDefault("$amount $code") + suffix
+        if (price.isBlank()) return if (side == "request") "Make an offer" else "Ask for price"
+        val shown = priceDisplay ?: PriceDisplay(price.toDoubleOrNull() ?: return "$price $currency", currency, false, false)
+        return if (!shown.amount.isFinite()) "$price $currency" else if (shown.amount == 0.0) "Free" else shown.formatted
     }
     companion object {
         fun parse(l: JSONObject) = Listing(l.getString("id"), l.optString("author"), l.getString("title"), l.optString("description"),
@@ -142,7 +143,8 @@ data class Listing(
                     val value = s.optString("value").trim()
                     if (name.isNotEmpty() && value.isNotEmpty()) ListingSpec(name, value) else null
                 }
-            } ?: emptyList())
+            } ?: emptyList(),
+            photos = l.optJSONArray("photos")?.let { a -> (0 until minOf(a.length(), 7)).map { a.optString(it) }.filter(String::isNotBlank) } ?: emptyList())
     }
 
 }
@@ -155,18 +157,18 @@ data class EscrowOffer(val trade:String,val sats:Long?,val method:String) {
     }
 }
 data class PriceDisplay(val amount: Double, val currency: String, val approximate: Boolean, val stale: Boolean) {
-    val formatted: String get() {
-        val code = currency.uppercase(); val suffix = if (stale) " · older rate" else ""
-        if (code in setOf("SAT", "SATS", "BTC", "TESTSAT", "TESTSATS")) {
-            val unit = if (code == "BTC") "BTC" else if (code.startsWith("TEST")) "test sats" else "sats"
-            return java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = if (code == "BTC") 8 else 0 }.format(amount) + " " + unit + suffix
-        }
-        return runCatching { java.text.NumberFormat.getCurrencyInstance().apply { this.currency = java.util.Currency.getInstance(code) }.format(amount) }.getOrDefault("$amount $code") + suffix
-    }
+    val formatted: String get() = MarketMoney.amount(amount, currency) + if (stale) " · older rate" else ""
     companion object { fun parse(d: JSONObject) = PriceDisplay(d.optDouble("amount"), d.optString("currency"), d.optBoolean("approximate"), d.optBoolean("stale")) }
 }
+/** The escrow provider suggested at checkout, once one is configured. */
+data class EscrowDefault(val profile: String, val name: String, val notice: String) {
+    companion object { fun parse(o: JSONObject) = EscrowDefault(o.getString("profile"), o.optString("name"), o.optString("notice")) }
+}
 /** One basket line: a listing, its count and the line total. */
-data class BasketLine(val listing: Listing, val quantity: Int, val total: PriceDisplay?) { val formattedTotal: String get() = total?.formatted ?: listing.displayPrice }
+data class BasketLine(val listing: Listing, val quantity: Int, val total: PriceDisplay?) {
+    val offersEscrowCheckout: Boolean get() = listing.offersOrderEscrow && !listing.isTransport
+    val formattedTotal: String get() = total?.formatted ?: listing.displayPrice
+}
 /** One seller's basket lines; requesting them makes one order. */
 data class BasketGroup(val seller: String, val items: List<BasketLine>, val total: PriceDisplay?) {
     val count: Int get() = items.sumOf { it.quantity }
@@ -243,8 +245,25 @@ data class MarketSnapshot(
     val searchGeneration: Long = 0, val searchPlanPending: Boolean = false, val searchPlanTags: List<String> = emptyList(),
     val satsDisplayPrice: PriceDisplay? = null,
     val supportedCurrencies: List<String> = emptyList(),
-    val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false
+    val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false,
+    val escrowDefault: EscrowDefault? = null, val used: UsedPlaces = UsedPlaces(),
+    /** The listing that was just posted, only in the reply to posting it. */
+    val published: Listing? = null
 ) {
+    val escrowUi: Boolean get() = runCatching { JSONObject(settings).optBoolean("escrow_ui") }.getOrDefault(false)
+    val currency: String get() = runCatching { JSONObject(settings).optString("currency", "USD") }.getOrDefault("USD")
+    fun person(author: String): PublicPerson = people[author] ?: PublicPerson.unnamed(author)
+    /** An order total in whole sats, when the listing's price or today's rate gives one. */
+    fun sats(listing: Listing, quantity: Int): Long? {
+        val amount = (listing.priceDisplay?.amount ?: listing.price.toDoubleOrNull())?.takeIf { it > 0 } ?: return null
+        val unit = (listing.priceDisplay?.currency ?: listing.currency).uppercase()
+        val each = if (MarketMoney.inSats(unit)) amount else {
+            val rate = satsDisplayPrice?.takeIf { it.currency.uppercase() == unit && it.amount > 0 } ?: return null
+            Math.rint(amount / rate.amount)
+        }
+        if (quantity < 1 || each < 1 || each * quantity > 1_000_000_000_000.0) return null
+        return each.toLong() * quantity
+    }
     companion object {
         fun parse(raw: String): MarketSnapshot = parse(JSONObject(raw))
 
@@ -252,6 +271,8 @@ data class MarketSnapshot(
             val ls = o.optJSONArray("listings") ?: JSONArray()
             val cs = o.optJSONArray("conversations") ?: JSONArray()
             return MarketSnapshot(
+                escrowDefault = o.optJSONObject("escrow_default")?.let(EscrowDefault::parse), used = o.optJSONObject("used")?.let(UsedPlaces::parse) ?: UsedPlaces(),
+                published = o.optJSONObject("published")?.let(Listing::parse),
                 escrowInvites = escrowCards(o), escrowRevision = o.optJSONArray("trade_steps")?.length() ?: 0,
                 publicKey = o.optString("public_key"), canSign = o.optBoolean("can_sign"), messagingReady = o.optBoolean("messaging_ready"), demo = o.optBoolean("demo"),
                 status = o.optString("status", "Ready"), error = o.optional("error"), revision = o.optLong("revision"), aiMessage = o.optional("ai_message"), aiTestResult=o.optJSONObject("ai_test_result")?.let {NativeAITestResult.parse(it)},
@@ -295,6 +316,8 @@ data class MarketSnapshot(
         }
     }
 }
+/** What the core says went wrong, in its own words. */
+internal fun marketErrorMessage(error: Throwable): String? = (error as? to.iris.market.core.MarketException.Operation)?.reason?.takeIf(String::isNotBlank)
 private fun JSONObject.optional(name: String): String? =
     if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
 private fun JSONObject.fields(): Map<String, Any?> = keys().asSequence().associateWith { get(it) }
@@ -352,7 +375,27 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private val mutableProfileSetupRequested = MutableStateFlow(false)
     val profileSetupRequested = mutableProfileSetupRequested.asStateFlow()
     fun requestProfileSetup() { if (!state.value.demo && state.value.profileNameRequired) mutableProfileSetupRequested.value = true }
-    fun dismissProfileSetup() { mutableProfileSetupRequested.value = false }
+    /** Open pages that already carry a protected payment along. */
+    internal var escrowPages by mutableIntStateOf(0)
+    /** Choosing a protected payment at checkout turns the setting on. */
+    fun startEscrowCheckout(onError: (String) -> Unit, open: () -> Unit) {
+        if (state.value.demo) return
+        if (state.value.escrowUi) open()
+        else orderCommand(JSONObject().put("type", "set_settings").put("settings", JSONObject(state.value.settings).put("escrow_ui", true)), open, onError)
+    }
+    /** What someone was doing when they were asked for a name. It continues once they gave one. */
+    private class HeldForName(val owner: String, val run: () -> Unit, val cancel: () -> Unit)
+    private val heldForName = java.util.concurrent.atomic.AtomicReference<HeldForName?>()
+    fun whenNamed(cancel: () -> Unit = {}, action: () -> Unit) {
+        if (state.value.demo || !state.value.profileNameRequired) { action(); return }
+        heldForName.getAndSet(HeldForName(state.value.publicKey, action, cancel))?.cancel?.invoke()
+        requestProfileSetup()
+    }
+    fun dismissProfileSetup() {
+        mutableProfileSetupRequested.value = false
+        val held = heldForName.getAndSet(null) ?: return
+        viewModelScope.launch { if (!state.value.profileNameRequired && state.value.publicKey == held.owner) held.run() else held.cancel() }
+    }
     private val alert = MutableStateFlow<String?>(null)
     val notice = alert.asStateFlow()
     private val approval = MutableStateFlow<String?>(null)
@@ -463,7 +506,9 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 mutex.withLock { openSavedAccount() }
-                while (isActive) { delay(2_000); if (active) pollSnapshot() }
+                var turn = 0
+                // Someone sharing the way behind another app still hears, more slowly, when the order is done.
+                while (isActive) { delay(2_000); turn += 1; if (active || turn % 5 == 0 && locationShare.state.value.order != null) pollSnapshot() }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { alert.value = "Your market could not open. Close and reopen the app to try again." }
         }
@@ -515,6 +560,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         } else {
             base.mkdirs()
             pushDirectory=base.absolutePath;pushDeviceSecret=legacy
+            // Development builds can start a new profile on a test server.
+            if(BuildConfig.DEBUG && !preview) System.getenv("MARKET_ESCROW_TEST_RELAY")?.let {seedNewProfileRelays(base.absolutePath,listOf(it))}
             core=if(!preview && secure.get("identity-bootstrap")==publicKeyForSecret(legacy)) {
                 MarketApp.freshProfile(base.absolutePath,legacy).also {secure.put("identity-bootstrap","")}
             } else MarketApp(base.absolutePath,legacy,preview)
@@ -684,7 +731,13 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     fun closeDeviceLink() {linkJob?.cancel();linkJob=null;linking.value=null}
-    fun setActive(value: Boolean) { active = value; if (!value) { setActivePushContext(null,null);cancelLocalAI() } else { homeStartedContext=null;syncPush(); updates.checkIfDue() } }
+    fun setActive(value: Boolean) {
+        val returning = value && !active
+        active = value
+        if (!value) { setActivePushContext(null,null);cancelLocalAI() } else { homeStartedContext=null;syncPush(); updates.checkIfDue() }
+        // Orders may have moved on while the app was away: show that now, not at the next turn of the loop.
+        if (returning) viewModelScope.launch(Dispatchers.IO) { runCatching { pollSnapshot() } }
+    }
     private fun publishSnapshot(next: MarketSnapshot, raw: String? = null) {
         mutable.update { previous ->
             if (previous.publicKey == next.publicKey && next.revision < previous.revision) previous else next
@@ -775,7 +828,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
             submit(JSONObject().put("type","send_order_payment_token").put("order_id",orderID).put("token",token),
                 {if(continuation.isActive)continuation.resumeWith(if(generation==accountGeneration)Result.success(Unit)else Result.failure(kotlinx.coroutines.CancellationException()))},
-                {if(continuation.isActive)continuation.resumeWith(Result.failure(IllegalStateException("Payment is saved in your wallet. Retry sending it to this order.")))})
+                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(PaymentNotSent("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
         }
     }
     internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {
@@ -818,16 +871,30 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
 
-    fun publishListing(draft: JSONObject, expiry: NativeListingExpiry, onSuccess: () -> Unit) = submit(JSONObject().put("type","publish").put("draft",JSONObject(draft.toString())), onSuccess, null, publishExpiry=expiry)
+    fun publishListing(draft: JSONObject, expiry: NativeListingExpiry, onError: (String) -> Unit, onSuccess: (Listing?) -> Unit) {
+        var live: Listing? = null
+        submit(JSONObject().put("type","publish").put("draft",JSONObject(draft.toString())), { onSuccess(live) }, onError, publishExpiry=expiry) { live = it.published }
+    }
+    /** This profile's own key for a backup the person asks for. Null when a signer or another device keeps it. */
+    internal fun profileBackupKey(owner: String): String? {
+        if (preview || owner.isEmpty() || owner != state.value.publicKey) return null
+        if (secure.get("active-account") == owner) return JSONObject(secure.get("account-$owner")).optional("secret")?.let { secretKeyBackup(it) }
+        return secure.get("identity").takeIf { it.isNotBlank() && publicKeyForSecret(it) == owner }?.let { secretKeyBackup(it) }
+    }
+    internal val locationShare by lazy { LocationShare(getApplication(), viewModelScope, this) }
+    fun updateOrder(id: String, patch: JSONObject, onSuccess: () -> Unit = {}, onError: (String) -> Unit) =
+        submit(JSONObject().put("type", "update_order").put("order_id", id).put("patch", patch), onSuccess, onError)
     fun orderCommand(request: JSONObject, onSuccess: () -> Unit = {}, onError: (String) -> Unit) = submit(request, onSuccess, onError)
-    private fun submit(request: JSONObject, onSuccess: (() -> Unit)?, onError: ((String) -> Unit)?, expectedAIIntent: Long? = null, publishExpiry: NativeListingExpiry? = null) {
+    private fun submit(request: JSONObject, onSuccess: (() -> Unit)?, onError: ((String) -> Unit)?, expectedAIIntent: Long? = null, publishExpiry: NativeListingExpiry? = null, onReply: (MarketSnapshot) -> Unit = {}) {
         if (NativeProfileSetupGate.requiresSetup(request.optString("type"), state.value.profileNameRequired, state.value.demo)) {
-            requestProfileSetup(); onError?.invoke("Sign in to continue."); return
+            whenNamed({ onError?.invoke("Choose a name to continue.") }) { submit(request, onSuccess, onError, expectedAIIntent, publishExpiry, onReply) }
+            return
         }
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations")
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations") &&
+            request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }
             try {
@@ -849,14 +916,16 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             val commit=JSONObject(request.toString())
                             if(publishExpiry!=null && commit.optString("type")=="publish") commit.getJSONObject("draft").put("expires_at",publishExpiry.deadline(System.currentTimeMillis()/1000) ?: JSONObject.NULL)
                             val response = app.command(commit.toString())
-                            publishSnapshot(MarketSnapshot.parse(response), response)
+                            val next = MarketSnapshot.parse(response)
+                            onReply(next)
+                            publishSnapshot(next.copy(published = null), response)
                         }
                     }
                 }
                 onSuccess?.invoke()
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                val message = "Couldn’t save that change. Check the details and try again."
+            catch (e: Exception) {
+                val message = marketErrorMessage(e) ?: "Couldn’t save that change. Check the details and try again."
                 if (onError != null) onError(message) else alert.value = message
             }
             finally { if (showsBusy) { operationCount -= 1; working.value = operationCount > 0 } }
@@ -885,9 +954,9 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             finally{operationCount-=1;working.value=operationCount>0}
         }
     }
-    fun filter(query: String, side: String, aiSearch: Boolean = false, networkOnly: Boolean? = null) =
+    fun filter(query: String, side: String, aiSearch: Boolean = false, networkOnly: Boolean? = null, remembered: Boolean = false) =
         command(JSONObject().put("type", "set_filter").put("query", query).put("side", side).put("ai_search", aiSearch).apply {
-            networkOnly?.let { put("network_only", it) }
+            networkOnly?.let { put("network_only", it).put("remember_network", remembered) }
         }) { if (query.isNotBlank()) searchContinuation.start(searchContext()) }
     fun selectResultView(showAll: Boolean) {
         val current=state.value
@@ -1242,6 +1311,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }}
     }
     override fun onCleared() {
+        locationShare.end()
         stopLocalModels()
         NativePushBridge.detach(this)
         invalidateAITest()
@@ -1291,7 +1361,7 @@ data class PublicConnection(val badge: String?, val distance: Int?, val knownFol
 }
 data class PublicPerson(val author: String, val name: String, val pictureUrl: String?, val connection: PublicConnection) {
     companion object {
-        fun unnamed(author: String) = PublicPerson(author,"Unnamed user",null,PublicConnection(null,null,0,""))
+        fun unnamed(author: String) = PublicPerson(author,NativeProfileNames.name(author),null,PublicConnection(null,null,0,""))
         fun parse(o: JSONObject) = PublicPerson(o.getString("author"), o.optString("name","Unnamed user"), o.optional("picture_url"), PublicConnection.parse(o.getJSONObject("connection")))
     }
 }

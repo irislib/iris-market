@@ -15,5 +15,9 @@ class NativePhotoFilterTest {
         assertFalse(NativePhotoFilter.includes(null,true,"","offer",false,bitcoin=true))
         assertTrue(NativePhotoFilter.includes(null,false,"","offer",false))
         assertTrue(NativePhotoFilter.wantsPhotos(null," \n","offer",false))
+        assertEquals(false,NativePhotoFilter.resolved(null,false) { false })
+        assertNull(NativePhotoFilter.resolved(null,false) { true })
+        assertNull(NativePhotoFilter.resolved(null,true) { false })
+        assertEquals(true,NativePhotoFilter.resolved(true,false) { false })
     }
 }

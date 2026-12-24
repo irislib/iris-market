@@ -38,6 +38,7 @@ private class AreaBridge {
     var current:String?=null
     var changed:(String?)->Unit={}
     var locate:(String)->Unit={}
+    var placed:(String)->Unit={}
     var ready=false
     var closed=false
     var navigation=0
@@ -48,6 +49,7 @@ private class AreaBridge {
             current=value;changed(value)
         }
     }}
+    @JavascriptInterface fun areaPlace(name:String){if(name.isBlank()||name.length>120)return;web?.post {if(!closed&&trustedArea(web?.url))placed(name)}}
     @JavascriptInterface fun locate(id:String){if(id.isEmpty()||id.length>20||!id.all(Char::isDigit))return;web?.post {if(!closed&&ready&&trustedArea(web?.url))locate.invoke(id)}}
     fun send(){
         if(!closed&&ready&&trustedArea(web?.url)){
@@ -60,7 +62,7 @@ private class AreaBridge {
 
 /** One explicit fix for a local coverage draft; no route messages or background watch. */
 @SuppressLint("SetJavaScriptEnabled")
-@Composable fun ServiceAreaEditor(value:String?,change:(String?)->Unit,close:()->Unit) {
+@Composable fun ServiceAreaEditor(value:String?,change:(String?)->Unit,close:()->Unit,/** The name of a searched pickup place. */ placed:(String)->Unit={}) {
     val context=LocalContext.current
     val bridge=remember {AreaBridge().also {it.current=value}}
     val latestChange by rememberUpdatedState(change)
@@ -69,6 +71,7 @@ private class AreaBridge {
     var listener by remember {mutableStateOf<LocationListener?>(null)}
     var pending by remember {mutableStateOf<String?>(null)}
     var failed by remember {mutableStateOf(false)}
+    val pages=remember {WebPages()}
     var error by remember {mutableStateOf<String?>(null)}
     val dark=MaterialTheme.colorScheme.background.luminance()<.5f
     fun finish(id:String,point:JSONArray?) {if(pending!=id)return;listener?.let {runCatching {manager.removeUpdates(it)}};listener=null;pending=null;bridge.location(id,point)}
@@ -96,19 +99,20 @@ private class AreaBridge {
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {result->pending?.let {id->if(result.values.any {it})locate(id) else finish(id,null)}}
     bridge.changed={latestChange(it)}
+    bridge.placed=placed
     bridge.locate={id->pending?.let {finish(it,null)};pending=id
         if(ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED||ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)locate(id)
         else permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION))}
     DisposableEffect(bridge){onDispose {bridge.closed=true;listener?.let {runCatching {manager.removeUpdates(it)}};handler.removeCallbacksAndMessages(null);bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text("Service areas",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}
             if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
-            AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
-                settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            key(pages.current) {AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
+                fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
-                webViewClient=object:WebViewClient(){
+                webViewClient=object:RestartingWebClient(pages){
                     override fun onPageStarted(view:WebView?,url:String?,icon:android.graphics.Bitmap?){bridge.ready=false;bridge.navigation++;val generation=bridge.navigation;handler.postDelayed({if(!bridge.closed&&!bridge.ready&&bridge.navigation==generation)failed=true},12000)}
                     override fun shouldOverrideUrlLoading(view:WebView?,request:WebResourceRequest?):Boolean=request?.isForMainFrame!=true||!trustedArea(request.url.toString())
                     override fun onReceivedError(view:WebView?,request:WebResourceRequest?,error:WebResourceError?){if(request?.isForMainFrame==true)failed=true}
@@ -116,7 +120,7 @@ private class AreaBridge {
                     override fun onReceivedSslError(view:WebView?,handler:SslErrorHandler?,error:android.net.http.SslError?){handler?.cancel();failed=true}
                 }
                 loadUrl("https://market.iris.to/native-map?native=1&mode=area&theme=${if(dark)"dark" else "light"}")
-            }},update={if(bridge.ready)it.evaluateJavascript("window.marketArea?.setDark($dark);",null)})
+            }},update={if(bridge.ready)it.evaluateJavascript("window.marketArea?.setDark($dark);",null)})}
         }}
     }
 }

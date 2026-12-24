@@ -91,6 +91,19 @@ private val DarkColors = darkColorScheme(
     }
 }
 
+/** The one button a page is about, or an equal choice beside it. */
+@Composable internal fun MarketButton(text: String, modifier: Modifier = Modifier, primary: Boolean = true, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(15.dp)
+    if (primary) Button(onClick, modifier.fillMaxWidth().heightIn(min = 50.dp), enabled, shape) { Text(text) }
+    else FilledTonalButton(onClick, modifier.fillMaxWidth().heightIn(min = 50.dp), enabled, shape) { Text(text) }
+}
+
+/** A page's title and its way back. */
+@Composable internal fun PageHeader(title: String, action: String, close: () -> Unit) = Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+    TextButton(onClick = close) { Text(action) }
+}
+
 @Composable fun EmptyView(title: String, body: String, icon: ImageVector, action: String? = null, onAction: () -> Unit = {}) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp, vertical = 46.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(color = Mint, shape = RoundedCornerShape(28.dp)) { Icon(icon, null, Modifier.padding(24.dp).size(34.dp), tint = Forest) }
@@ -116,30 +129,34 @@ private val DarkColors = darkColorScheme(
         if (!demo && listing.imageUrl != null) value = withContext(Dispatchers.IO) { loadPhoto(listing.imageUrl) }
     }
     if (photo != null) Image(photo!!.asImageBitmap(), listing.title, modifier.background(White), contentScale = ContentScale.Fit)
-    else BoxWithConstraints(modifier.background(White), contentAlignment = Alignment.Center) {
-        val service = listing.category.trim().lowercase() in setOf("service", "services", "help", "skills", "jobs", "delivery", "errands")
-        Icon(if (service) Icons.Default.Work else Icons.Default.LocalOffer, contentDescription = null,
-            modifier = Modifier.size(minOf(maxWidth, maxHeight) * 0.24f), tint = Color.Gray.copy(alpha = 0.20f))
-    }
+    else ListingPlaceholder(listing, modifier)
 }
 
-internal fun loadPhoto(source: String): Bitmap? = runCatching {
+@Composable internal fun ListingPlaceholder(listing: Listing, modifier: Modifier = Modifier) = BoxWithConstraints(modifier.background(White), contentAlignment = Alignment.Center) {
+    val service = listing.category.trim().lowercase() in setOf("service", "services", "help", "skills", "jobs", "delivery", "errands")
+    Icon(if (service) Icons.Default.Work else Icons.Default.LocalOffer, contentDescription = null,
+        modifier = Modifier.size(minOf(maxWidth, maxHeight) * 0.24f), tint = Color.Gray.copy(alpha = 0.20f))
+}
+
+/** As large as the photos people can add to a listing. */
+private const val PHOTO_BYTES = 8 * 1024 * 1024
+internal fun loadPhoto(source: String, edge: Int = 900): Bitmap? = runCatching {
     val url = URI(source).toURL()
     if (url.protocol != "https") return null
     val c = url.openConnection() as HttpURLConnection
     c.connectTimeout = 6_000; c.readTimeout = 6_000; c.instanceFollowRedirects = false
     try {
-        if (c.responseCode != 200 || c.contentLengthLong > 4_000_000) return null
+        if (c.responseCode != 200 || c.contentLengthLong > PHOTO_BYTES) return null
         val bytes = c.inputStream.use { input ->
             val out = ByteArrayOutputStream(); val chunk = ByteArray(16_384)
             while (true) { val count = input.read(chunk); if (count < 0) break
-                if (out.size() + count > 4_000_000) return null
+                if (out.size() + count > PHOTO_BYTES) return null
                 out.write(chunk, 0, count) }
             out.toByteArray()
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val factor = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 900)
+        val factor = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / edge)
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = factor })
     } finally { c.disconnect() }
 }.getOrNull()

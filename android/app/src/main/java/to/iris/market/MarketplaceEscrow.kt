@@ -1,213 +1,332 @@
 package to.iris.market
 
 import android.annotation.SuppressLint
+import android.view.ContextThemeWrapper
 import android.webkit.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import to.iris.market.core.MarketWallet
 import to.iris.market.core.escrowProfileKey
 
-data class EscrowInboxCard(val id:String,val title:String,val participants:List<String>,val listing:String,val sats:Long?,val outcome:String,val orderId:String?,val joined:Boolean=false) {
-    fun matches(order:MarketOrder) = id==order.escrowTradeId && orderId==order.id && listing==order.items.firstOrNull()?.id &&
-        participants==listOf(order.buyer,order.seller,order.escrowProvider)
-}
-internal data class EscrowCheckout(val quantity:Int,val note:String,val delivery:OrderDeliveryRequest?=null,val resumeOrder:MarketOrder?=null,
-    val fulfillment:OrderFulfillment?=null, val consumeBasket:Boolean=false) {
-    fun selection()=JSONObject().put("quantity",quantity).put("note",note).apply {
-        resumeOrder?.let { put("resume",true);put("provider",it.escrowProvider) }
+internal data class EscrowCheckout(val quantity: Int, val note: String, val delivery: OrderDeliveryRequest? = null, val resumeOrder: MarketOrder? = null,
+    val fulfillment: OrderFulfillment? = null, val deliverTo: OrderDeliveryPlace? = null, val consumeBasket: Boolean = false,
+    /** The buyer asked for another provider than the suggested one. */
+    val choosesProvider: Boolean = false) {
+    fun selection(): JSONObject = JSONObject().put("quantity", quantity).put("note", note).apply {
+        if (choosesProvider) put("choose", true)
+        resumeOrder?.let { put("resume", true); put("provider", it.escrowProvider) }
     }
 }
-internal fun escrowCards(snapshot:JSONObject):List<EscrowInboxCard> {
-    val rows=snapshot.optJSONArray("trade_steps") ?: return emptyList()
-    val owner=snapshot.optString("public_key")
-    val cards=linkedMapOf<String,EscrowInboxCard>()
-    val joined=mutableSetOf<String>()
-    for(i in 0 until rows.length()) {
-        val r=rows.optJSONObject(i) ?: continue
-        val s=r.optJSONObject("step") ?: continue
-        if(r.optBoolean("mine") && s.optString("action")=="join")joined+=s.optString("trade_id")
-        val d=s.optJSONObject("deal") ?: continue
-        val actor=if(r.optBoolean("mine"))owner else r.optString("peer")
-        val participants=listOf("buyer","seller","provider").map { d.optString(it) }
-        if(s.optString("action")!="invite" || d.optString("taker")!=actor || owner !in participants)continue
-        val id=s.optString("trade_id")
-        cards[id]=EscrowInboxCard(id,d.optString("title","Trade"),participants,d.optString("listing_id"),d.optLong("sats").takeIf {it>0},s.optString("outcome"),d.textOrNull("order_id"))
-    }
-    return cards.values.reversed().map {it.copy(joined=it.id in joined)}
-}
-@Composable internal fun EscrowCardsView(state:MarketSnapshot,model:MarketModel,peer:String?=null,listing:String?=null,jobsOnly:Boolean=false){
-    var active by remember(state.publicKey){mutableStateOf<String?>(null)}
-    val enabled=JSONObject(state.settings).optBoolean("escrow_ui")
-    val coordinate=listing?.removePrefix("30402:")
-    val cards=state.escrowInvites.filter {(enabled || it.joined) && (peer==null || peer in it.participants) && (coordinate==null || coordinate==it.listing) && (!jobsOnly || it.participants[2]==state.publicKey)}
-    Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-        if(jobsOnly && cards.isEmpty()) {
-            Text("No escrow jobs yet",style=MaterialTheme.typography.titleMedium)
-            Text("Private invitations to provide escrow appear here. You choose which jobs to accept.")
-        }
-        for(card in cards){
-            val status=when(card.outcome){"release"->"Payment released";"refund"->"Payment refunded";"declined"->"Declined";"disputed"->"Help requested";else->if(card.joined)"In progress" else "Invitation"}
-            val amount=card.sats?.let { java.text.NumberFormat.getIntegerInstance().format(it)+" sats" }
-            OutlinedButton(onClick={active=card.id}){Text(listOfNotNull(if(card.participants[2]==state.publicKey)"Escrow job" else "Escrow",card.title,amount,status).joinToString(" · "))}
-        }
-    }
-    active?.let {id->EscrowDialog(model,null,id){active=null}}
-}
+/** What a payment needs that the wallet does not have yet. */
+data class MoneyNeeded(val mint: String, val sats: Long)
 
-private const val escrowOrigin="https://escrow.iris.invalid/"
-private val assets=mapOf("index.html" to "text/html","trade.js" to "text/javascript","screen.js" to "text/javascript","native.js" to "text/javascript","trade.css" to "text/css")
-private class TradeBridge(val model:MarketModel,val owner:String,val listing:String?,var trade:String?,val checkout:EscrowCheckout?,val orderCreated:(String)->Unit,val openChat:(String)->Unit,val scope:CoroutineScope) {
-    var view:WebView?=null
-    var revision=-1
-    @JavascriptInterface fun request(id:Int,raw:String){
-        if(id<1 || raw.length>350000)return
+internal sealed interface EscrowMode {
+    data object Page : EscrowMode
+    data object Inline : EscrowMode
+    /** Carries trades along while no page shows them. */
+    data object Background : EscrowMode
+    /** Sends one reviewed order with a provider, without showing a page. */
+    data class Request(val id: String, val provider: String) : EscrowMode
+}
+internal class EscrowEvents(val orderCreated: (String) -> Unit = {}, val contact: (String) -> Unit = {}, val wallet: () -> Unit = {}, val addMoney: (MoneyNeeded) -> Unit = {},
+    val height: (Double) -> Unit = {}, val show: (top: Double, bottom: Double) -> Unit = { _, _ -> }, val finished: (String?) -> Unit = {}, val sent: () -> Unit = {})
+
+private const val escrowOrigin = "https://escrow.iris.invalid/"
+private val assets = mapOf("index.html" to "text/html", "default-provider.js" to "text/javascript", "trade.js" to "text/javascript", "screen.js" to "text/javascript", "native.js" to "text/javascript", "trade.css" to "text/css")
+
+private class TradeBridge(val model: MarketModel, val owner: String, val listing: String?, var trade: String?, val checkout: EscrowCheckout?, val mode: EscrowMode, val scope: CoroutineScope) {
+    var view: WebView? = null
+    var revision: Int? = null
+    var events = EscrowEvents()
+    @JavascriptInterface fun request(id: Int, raw: String) {
+        if (id < 1 || raw.length > 350_000) return
         // Android invokes JavaScript interfaces on a bridge thread; WebView belongs to the UI thread.
         scope.launch(Dispatchers.Main.immediate) {
-            val web=view ?: return@launch
-            val response=JSONObject()
+            val web = view ?: return@launch
+            val response = JSONObject()
             try {
-                check(web.url==escrowOrigin+"index.html" && model.state.value.publicKey==owner && !model.state.value.demo) { "Reopen the trade from your profile." }
-                val envelope=JSONObject(raw)
-                response.put("result",call(envelope.getString("method"),envelope.optJSONObject("args") ?: JSONObject()))
-            }catch(e:CancellationException){return@launch}
-             catch(e:Exception){response.put("error",e.message?.take(220) ?: "The trade could not complete this action.")}
-            if(view===web && model.state.value.publicKey==owner)web.evaluateJavascript("window.escrowAnswer($id,JSON.parse("+JSONObject.quote(response.toString())+"));",null)
+                check(web.url == escrowOrigin + "index.html" && model.state.value.publicKey == owner && !model.state.value.demo && permitted) { "Close this trade and reopen it." }
+                val envelope = JSONObject(raw)
+                response.put("result", call(envelope.getString("method"), envelope.optJSONObject("args") ?: JSONObject()))
+            } catch (_: CancellationException) { return@launch }
+            catch (e: Exception) { response.put("error", (marketErrorMessage(e) ?: (e as? IllegalStateException)?.message ?: "The trade could not complete this action.").take(300)) }
+            if (view === web && model.state.value.publicKey == owner) web.evaluateJavascript("window.escrowAnswer($id,JSON.parse(" + JSONObject.quote(response.toString()) + "));", null)
         }
     }
-    private suspend fun call(method:String,args:JSONObject):Any {
-        val s=model.state.value
-        val enabled=JSONObject(s.settings).optBoolean("escrow_ui")
-        check(enabled || s.escrowInvites.any { it.id==trade && it.joined }){"Enable escrow in Settings first."}
-        return when(method){
-            "selection"->JSONObject().put("listing_id",listing).put("trade_id",trade).put("order",checkout?.selection())
-            "createOrder"->{
-                val id=args.getString("trade_id")
-                val provider=args.getString("provider")
-                val checkout=checkNotNull(checkout)
-                check(enabled && listing==args.getString("listing_id") && (trade==null || id==trade))
-                check(checkout.quantity==args.getInt("quantity") && checkout.note==args.getString("note"))
-                fun existing()=model.state.value.orders.firstOrNull { it.escrowTradeId==id && it.buyer==owner && it.escrowProvider==provider &&
-                    it.items.firstOrNull()?.id==listing && it.items.firstOrNull()?.quantity==checkout.quantity && it.note==checkout.note }
-                val previous = existing()
-                if (previous == null || checkout.consumeBasket && checkout.resumeOrder == null) {
-                    check(checkout.resumeOrder==null) {"The order changed. Reopen it to continue."}
-                    val request=JSONObject().put("type","request_order").put("listing_id",listing).put("quantity",checkout.quantity)
-                        .put("note",checkout.note).put("escrow_trade_id",id).put("escrow_provider",provider)
-                    checkout.delivery?.let {request.put("delivery_request",it.json())}
-                    checkout.fulfillment?.let { request.put("fulfillment",it.wire) }
-                    if (checkout.consumeBasket) request.put("consume_basket",true)
-                    model.escrowSend(request,owner)
+    /** The trade belongs to an order already in Orders, which stays usable when the escrow setting is off. */
+    private fun linked(id: String?) = id != null && model.state.value.orders.any { it.escrowTradeId == id }
+    private val permitted: Boolean get() = model.state.value.let { s -> mode == EscrowMode.Background || s.escrowUi || linked(trade) || s.escrowInvites.any { it.id == trade && it.joined } }
+    /** The one trade this page is about, or any trade the background may carry along. */
+    private fun covers(id: String?) = id != null && if (mode == EscrowMode.Background) id in model.state.value.unattendedTrades else id == trade
+    private suspend fun status(order: MarketOrder, status: String) = model.escrowSend(JSONObject().put("type", "update_order").put("order_id", order.id).put("patch", JSONObject().put("status", status)), owner)
+
+    private suspend fun call(method: String, args: JSONObject): Any {
+        val s = model.state.value
+        val id = args.optString("trade_id").takeIf(String::isNotEmpty)
+        return when (method) {
+            "selection" -> JSONObject().putOpt("listing_id", listing).putOpt("trade_id", trade).putOpt("order", checkout?.selection()).apply {
+                when (mode) {
+                    EscrowMode.Page -> Unit
+                    EscrowMode.Inline -> put("inline", true)
+                    EscrowMode.Background -> put("background", true)
+                    is EscrowMode.Request -> put("request", JSONObject().put("id", mode.id).put("provider", mode.provider))
                 }
-                val order = previous ?: existing() ?: error("Could not find the saved order.")
-                if (checkout.resumeOrder == null) orderCreated(order.id)
-                order.id
             }
-            "acceptOrder"->{
-                check(enabled && trade!=null && args.getString("trade_id")==trade)
-                val order=s.orders.firstOrNull { it.id==args.getString("id") && it.seller==owner } ?: error("Open this order as the seller.")
-                check(order.escrowProvider==args.getString("provider") && s.escrowInvites.any { it.id==trade && it.matches(order) && it.outcome!="declined" } &&
-                    order.status in setOf("requested","accepted","in-transit")){"Review the current order and its provider before accepting."}
-                if(order.status=="requested")model.escrowSend(JSONObject().put("type","update_order").put("order_id",order.id)
-                    .put("patch",JSONObject().put("status","accepted")),owner)
+            "size" -> { val height = args.optDouble("height"); if (mode == EscrowMode.Inline && height in 1.0..20_000.0) events.height(height); true }
+            "show" -> {
+                val top = args.optDouble("top"); val bottom = args.optDouble("bottom")
+                if (mode == EscrowMode.Inline && top >= 0 && bottom > top && bottom < 20_000) events.show(top, bottom)
                 true
             }
-            "order"->{
-                val order=s.orders.firstOrNull { it.id==args.getString("id") && owner in listOf(it.buyer,it.seller) }
+            "requested" -> { check(mode is EscrowMode.Request); events.finished(args.textOrNull("error")); true }
+            "trades" -> JSONObject().put("owner", owner).put("ids", JSONArray(if (mode == EscrowMode.Background) s.unattendedTrades else emptyList<String>()))
+            // The order page shows the rest.
+            "sent" -> { events.sent(); true }
+            "openWallet" -> {
+                val mint = args.textOrNull("mint"); val sats = args.optLong("sats")
+                if (mint != null && sats > 0) events.addMoney(MoneyNeeded(mint, sats)) else events.wallet()
+                true
+            }
+            "received", "returned" -> {
+                val order = s.orders.firstOrNull { it.id == args.optString("id") && it.buyer == owner && covers(it.escrowTradeId) }
+                if (order != null && if (method == "received") order.status in setOf("accepted", "in-transit") else !order.terminal)
+                    try { status(order, if (method == "received") "delivered" else "cancelled") } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                true
+            }
+            "createOrder" -> createOrder(args.getString("trade_id"), args)
+            "acceptOrder" -> {
+                val order = s.orders.firstOrNull { it.id == args.getString("id") && it.seller == owner }
+                check(order != null && trade != null && id == trade && order.escrowProvider == args.getString("provider") &&
+                    s.escrowCards.any { it.id == trade && it.matches(order) && it.outcome != "declined" } && order.status in setOf("requested", "accepted", "in-transit")) { "Review the current order and its provider before accepting." }
+                if (order.status == "requested") status(order, "accepted")
+                true
+            }
+            "order" -> {
+                val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
-                check(order.escrowTradeId!=null && order.escrowProvider!=null)
-                JSONObject().put("id",order.id).put("buyer",order.buyer).put("seller",order.seller).put("listing_id",order.items.first().id)
-                    .put("provider",order.escrowProvider).put("trade_id",order.escrowTradeId).put("status",order.status).put("quantity",order.items.first().quantity)
+                JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
+                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("quantity", order.items.first().quantity)
             }
-            "contact"->{
-                val peer=args.getString("peer")
-                check(peer!=owner && trade==args.getString("trade_id") && s.escrowInvites.any { it.id==trade && peer in it.participants && owner in it.participants })
-                model.escrowSend(JSONObject().put("type","contact").put("author",peer),owner)
-                openChat(peer)
+            "contact" -> {
+                val peer = args.getString("peer")
+                check(peer != owner && trade != null && trade == id && s.escrowCards.any { it.id == trade && peer in it.participants }) { "Choose another participant in this trade." }
+                model.escrowSend(JSONObject().put("type", "contact").put("author", peer), owner)
+                events.contact(peer)
                 true
             }
-            "context"->{
-                val names=s.people.mapValues { it.value.name }
-                val candidates=names.filterValues {it.isNotBlank()}.mapValues { (id,name)->JSONObject().put("id",id).put("name",name) }.toMutableMap()
-                s.conversations.forEach { candidates[it.id]=JSONObject().put("id",it.id).put("name",names[it.id]?:it.name).put("contact",true) }
-                JSONObject().put("owner",owner).put("enabled",true).put("canProvide",s.canSign).put("allowFunding",enabled).put("names",JSONObject(names))
-                    .put("contacts",JSONArray(candidates.values.toList())).put("mints",JSONArray().apply {
-                        if(BuildConfig.DEBUG)System.getenv("MARKET_ESCROW_TEST_MINT")?.takeIf {it.startsWith("http://127.0.0.1:")}?.let{put(it)}
-                        put("https://mint.coinos.io");put("https://testnut.cashu.space")
-                    })
+            "context" -> {
+                val names = s.people.mapValues { it.value.displayName }.toMutableMap()
+                // Everyone in this trade has a name, also before their profile is known.
+                val seller = s.listings.firstOrNull { it.id == listing }?.author ?: listing?.substringBefore(':')
+                (s.escrowCards.filter { covers(it.id) }.flatMap { it.participants } + listOfNotNull(seller)).filter { it.isNotBlank() && names[it].isNullOrBlank() }.forEach { names[it] = s.person(it).displayName }
+                val candidates = names.filterValues { it.isNotBlank() }.mapValues { (key, name) -> JSONObject().put("id", key).put("name", name) }.toMutableMap()
+                s.conversations.forEach { candidates[it.id] = JSONObject().put("id", it.id).put("name", names[it.id] ?: it.name).put("contact", true) }
+                JSONObject().put("owner", owner).put("locale", Locale.getDefault().toLanguageTag()).put("enabled", true).put("canProvide", s.canSign).put("allowFunding", s.escrowUi || linked(trade)).put("names", JSONObject(names))
+                    .put("defaultProvider", s.escrowDefault?.let { JSONObject().put("profile", it.profile).put("name", it.name).put("notice", it.notice) } ?: JSONObject.NULL)
+                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(walletMints()))
             }
-            "discoverProviders"->{
-                check(enabled && trade==null && listing!=null && args.getString("listing_id")==listing)
-                model.escrowSend(JSONObject().put("type","discover_escrow_providers"),owner)
-                JSONObject(model.escrowRead("listing",listing,owner)).optJSONArray("escrow_candidates") ?: JSONArray()
+            "discoverProviders" -> {
+                check(s.escrowUi && trade == null && listing != null && args.getString("listing_id") == listing)
+                model.escrowSend(JSONObject().put("type", "discover_escrow_providers"), owner)
+                JSONObject(model.escrowRead("listing", listing, owner)).optJSONArray("escrow_candidates") ?: JSONArray()
             }
-            "profileKey"->escrowProfileKey(args.getString("value"))
-            "records"->{check(trade!=null && args.getString("trade_id")==trade);val rows=JSONArray(model.escrowRead(method,"",owner))
-                JSONArray().apply {for(i in 0 until rows.length()){val r=rows.getJSONObject(i);if(r.getJSONObject("step").optString("trade_id")==trade)put(r)}}}
-            "listing"->JSONObject(model.escrowRead(method,args.getString("id"),owner,args.optBoolean("latest")))
-            "certificate"->{val current=checkNotNull(trade);check(args.getString("trade_id")==current);JSONObject(model.escrowRead(method,args.getString("key"),owner,tradeId=current))}
-            "send"->{val step=args.getJSONObject("step");val next=step.getString("trade_id")
-                if(trade==null){val deal=step.getJSONObject("deal");check(step.getString("action")=="invite" && deal.getString("listing_id")==listing && deal.getString("taker")==owner)}
-                else check(trade==next)
-                model.escrowSend(JSONObject().put("type","send_trade_step").put("peers",args.getJSONArray("peers")).put("step",step).put("operation_id",args.getString("operation_id")),owner)
-                trade=next;true
+            "profileKey" -> escrowProfileKey(args.getString("value"))
+            "records" -> {
+                check(covers(id))
+                val rows = JSONArray(model.escrowRead(method, "", owner))
+                JSONArray().apply { for (i in 0 until rows.length()) rows.getJSONObject(i).let { if (it.getJSONObject("step").optString("trade_id") == id) put(it) } }
             }
-            "wallet"->{check(trade!=null && args.getString("trade_id")==trade)
-                val op=args.getString("op")
-                check(op!="fund" || enabled){"Enable escrow in Settings before funding this order."}
-                check(op !in setOf("fund","prepare","cosign","complete") || s.messagingReady){"Approve this device for private messages before moving funds."}
-                val material=model.walletMaterial(owner)
-                withContext(Dispatchers.IO){MarketWallet(material.baseDirectory.absolutePath,material.owner,material.device,material.seed).use { wallet -> JSONTokener(wallet.escrow(args.toString())).nextValue() }}
+            "listing" -> JSONObject(model.escrowRead(method, args.getString("id"), owner, args.optBoolean("latest")))
+            "certificate" -> { check(covers(id)); JSONObject(model.escrowRead(method, args.getString("key"), owner, tradeId = checkNotNull(id))) }
+            "send" -> {
+                val step = args.getJSONObject("step"); val next = step.getString("trade_id")
+                if (mode == EscrowMode.Background) check(covers(next))
+                else if (trade == null) { val deal = step.getJSONObject("deal"); check(step.getString("action") == "invite" && deal.getString("listing_id") == listing && deal.getString("taker") == owner) }
+                else check(trade == next)
+                model.escrowSend(JSONObject().put("type", "send_trade_step").put("peers", args.getJSONArray("peers")).put("step", step).put("operation_id", args.getString("operation_id")), owner)
+                if (mode != EscrowMode.Background) trade = next
+                true
             }
-            "rate"->{check(trade!=null && args.getString("trade_id")==trade);val rating=args.getInt("rating");check(rating in 1..5);model.publishReview(args.getString("profile"),rating,"",owner);true}
-            else->error("Unknown trade action.")
+            "wallet" -> {
+                check(covers(id))
+                val op = args.getString("op")
+                check(op != "fund" || s.escrowUi || linked(id)) { "Enable escrow in Settings before funding this order." }
+                check(op !in setOf("fund", "prepare", "cosign", "complete") || s.messagingReady) { "Approve this device for private messages before moving funds." }
+                val material = model.walletMaterial(owner)
+                // The wallet has one writer, so it is open only for as long as each request takes.
+                withContext(Dispatchers.IO) { walletGate.withLock { MarketWallet(material.baseDirectory.absolutePath, material.owner, material.device, material.seed).use { wallet -> JSONTokener(wallet.escrow(args.toString())).nextValue() } } }
+            }
+            "rate" -> { check(trade != null && id == trade); val rating = args.getInt("rating"); check(rating in 1..5); model.publishReview(args.getString("profile"), rating, "", owner); true }
+            else -> error("Unknown trade action.")
         }
+    }
+    private suspend fun createOrder(id: String, args: JSONObject): String {
+        val checkout = checkNotNull(checkout); val provider = args.getString("provider")
+        check(model.state.value.escrowUi && listing != null && listing == args.getString("listing_id") && (trade == null || id == trade))
+        check(checkout.quantity == args.getInt("quantity") && checkout.note == args.getString("note"))
+        val fulfillment = checkout.resumeOrder?.fulfillment ?: checkout.fulfillment?.wire
+        val delivery = checkout.delivery?.json()?.toString()
+        fun existing() = model.state.value.orders.firstOrNull { it.escrowTradeId == id && it.buyer == owner && it.escrowProvider == provider && it.items.singleOrNull()?.let { item -> item.id == listing && item.quantity == checkout.quantity } == true &&
+            it.note == checkout.note && it.fulfillment == fulfillment && runCatching { it.deliveryRequest?.json()?.toString() }.getOrNull() == delivery }
+        val previous = existing()
+        if (previous == null || checkout.consumeBasket && checkout.resumeOrder == null) {
+            check(checkout.resumeOrder == null) { "The order changed. Reopen it to continue." }
+            val request = JSONObject().put("type", "request_order").put("listing_id", listing).put("quantity", checkout.quantity).put("note", checkout.note).put("escrow_trade_id", id).put("escrow_provider", provider)
+            checkout.delivery?.let { request.put("delivery_request", it.json()) }
+            checkout.deliverTo?.let { request.put("deliver_to", it.json()) }
+            fulfillment?.let { request.put("fulfillment", it) }
+            if (checkout.consumeBasket) request.put("consume_basket", true)
+            model.escrowSend(request, owner)
+        }
+        val order = previous ?: existing() ?: error("Could not save this order.")
+        if (checkout.resumeOrder == null) events.orderCreated(order.id)
+        return order.id
     }
 }
+
 @SuppressLint("SetJavaScriptEnabled")
-@Composable internal fun EscrowDialog(model:MarketModel,listing:String?,trade:String?,checkout:EscrowCheckout?=null,orderCreated:(String)->Unit={},done:()->Unit){
-    val state by model.state.collectAsState()
-    val scope=rememberCoroutineScope()
-    val owner=remember {state.publicKey}
-    var chatPeer by remember(owner,listing,trade){mutableStateOf<String?>(null)}
-    val bridge=remember(owner,listing,trade){TradeBridge(model,owner,listing,trade,checkout,orderCreated,{chatPeer=it},scope)}
-    LaunchedEffect(state.publicKey){if(state.publicKey!=owner)done()}
-    DisposableEffect(bridge){onDispose {bridge.view?.let {it.removeJavascriptInterface("IrisNativeEscrow");it.stopLoading();it.destroy()};bridge.view=null}}
-    Dialog(onDismissRequest=done,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){Text("Escrow trade",Modifier.padding(12.dp),style=MaterialTheme.typography.titleLarge);TextButton(onClick=done){Text("Close")}}
-            AndroidView(factory={ctx->WebView(ctx).apply {
-                settings.javaScriptEnabled=true;settings.domStorageEnabled=false;settings.allowFileAccess=false;settings.allowContentAccess=false
-                settings.blockNetworkLoads=true;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                webViewClient=object:WebViewClient(){
-                    override fun shouldOverrideUrlLoading(view:WebView?,request:WebResourceRequest?):Boolean=true
-                    override fun shouldInterceptRequest(view:WebView?,req:WebResourceRequest?):WebResourceResponse{
-                        val name=req?.url?.toString()?.removePrefix(escrowOrigin)
-                        val mime=assets[name]
-                        return if(mime!=null && req?.url?.toString()==escrowOrigin+name) WebResourceResponse(mime,"UTF-8",ctx.assets.open(name!!))
-                        else WebResourceResponse("text/plain","UTF-8",403,"Blocked",emptyMap(),null)
+@Composable private fun EscrowWeb(model: MarketModel, listing: String?, trade: String?, checkout: EscrowCheckout?, mode: EscrowMode, events: EscrowEvents, revision: Int, modifier: Modifier) {
+    val scope = rememberCoroutineScope()
+    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val pages = remember { WebPages() }
+    key(dark, pages.current) {
+        val bridge = remember { TradeBridge(model, model.state.value.publicKey, listing, trade, checkout, mode, scope) }
+        SideEffect { bridge.events = events }
+        DisposableEffect(bridge) { onDispose { bridge.view?.let { it.removeJavascriptInterface("IrisNativeEscrow"); it.stopLoading(); it.destroy() }; bridge.view = null } }
+        AndroidView(factory = { base ->
+            // The page follows the app's own light or dark choice.
+            val ctx = ContextThemeWrapper(base, if (dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true; settings.domStorageEnabled = false; settings.allowFileAccess = false; settings.allowContentAccess = false
+                settings.blockNetworkLoads = true; settings.javaScriptCanOpenWindowsAutomatically = false; settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                // The app's own page color shows until the trade is drawn.
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                if (mode == EscrowMode.Inline) { isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false }
+                webViewClient = object : RestartingWebClient(pages) {
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        // An order request may have gone out already, so it is not simply sent again.
+                        if (mode is EscrowMode.Request) { view.destroy(); bridge.view = null; bridge.events.finished("Could not send this order. Try again."); return true }
+                        return super.onRenderProcessGone(view, detail)
+                    }
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                    override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse {
+                        val name = req?.url?.toString()?.removePrefix(escrowOrigin)
+                        val mime = assets[name]
+                        return if (mime != null && req?.url?.toString() == escrowOrigin + name) WebResourceResponse(mime, "UTF-8", ctx.assets.open(name!!))
+                        else WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), null)
                     }
                 }
-                addJavascriptInterface(bridge,"IrisNativeEscrow");bridge.view=this;loadUrl(escrowOrigin+"index.html")
-            }},modifier=Modifier.fillMaxSize(),update={if(bridge.revision!=state.escrowRevision){bridge.revision=state.escrowRevision;it.evaluateJavascript("window.escrowRefresh?.()",null)}})
-        }}
+                addJavascriptInterface(bridge, "IrisNativeEscrow"); bridge.view = this; loadUrl(escrowOrigin + "index.html")
+            }
+        }, modifier = modifier, update = { if (bridge.revision != revision) { bridge.revision = revision; it.evaluateJavascript("window.escrowRefresh?.()", null) } })
     }
-    chatPeer?.let { peer ->
-        Dialog(onDismissRequest={chatPeer=null},properties=DialogProperties(usePlatformDefaultWidth=false)) {
-            Surface(Modifier.fillMaxSize().systemBarsPadding()) {
-                val chat=state.conversations.firstOrNull {it.id==peer} ?: Conversation(peer,"Conversation",emptyList())
-                ConversationView(chat.copy(messages=chat.messages.filter {it.threadKey=="general"}), state.people[peer]?:PublicPerson.unnamed(peer),
-                    model,false,{},context=null,accountID=owner,threadKey="general",back={chatPeer=null})
+}
+/** Pages that only work in the background are nothing to look at or read. */
+private val unseen = Modifier.size(1.dp).alpha(.01f).clearAndSetSemantics {}
+
+/** A whole-screen page above whatever is open. */
+@Composable internal fun FullPage(close: () -> Unit, content: @Composable () -> Unit) = Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Surface(Modifier.fillMaxSize(), color = Cream) { Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { content() } }
+}
+
+/** The private chat and the wallet, which a trade opens on request. */
+private class EscrowDestinations {
+    var chat by mutableStateOf<String?>(null)
+    var wallet by mutableStateOf(false)
+    var needed by mutableStateOf<MoneyNeeded?>(null)
+    /** The trade looks at the wallet again after one of its pages closes. */
+    fun revision(state: MarketSnapshot) = state.escrowPageRevision + if (wallet || needed != null) 1 else 0
+}
+@Composable private fun EscrowDestinationPages(pages: EscrowDestinations, state: MarketSnapshot, model: MarketModel) {
+    DisposableEffect(model) { model.escrowPages++; onDispose { model.escrowPages-- } }
+    pages.chat?.let { peer -> FullPage({ pages.chat = null }) {
+        val chat = state.conversations.firstOrNull { it.id == peer } ?: Conversation(peer, "Conversation", emptyList())
+        ConversationView(chat.copy(messages = chat.messages.filter { it.threadKey == "general" }), state.person(peer), model, false, {}, context = null, accountID = state.publicKey, threadKey = "general", back = { pages.chat = null })
+    } }
+    if (pages.wallet) FullPage({ pages.wallet = false }) { WalletView(model, state) { pages.wallet = false } }
+    pages.needed?.let { needed -> FullPage({ pages.needed = null }) { AddMoneyView(needed, state, model) { pages.needed = null } } }
+}
+
+@Composable internal fun EscrowDialog(model: MarketModel, listing: String?, trade: String?, checkout: EscrowCheckout? = null, orderCreated: (String) -> Unit = {}, done: () -> Unit) {
+    val state by model.state.collectAsState()
+    val owner = remember { state.publicKey }
+    val pages = remember { EscrowDestinations() }
+    LaunchedEffect(state.publicKey) { if (state.publicKey != owner) done() }
+    FullPage(done) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.padding(start = 24.dp, end = 12.dp, top = 4.dp)) { PageHeader("Protected payment", "Done", done) }
+            EscrowWeb(model, listing, trade, checkout, EscrowMode.Page, EscrowEvents(orderCreated, { pages.chat = it }, { pages.wallet = true }, { pages.needed = it }, sent = done), pages.revision(state), Modifier.fillMaxWidth().weight(1f))
+        }
+        EscrowDestinationPages(pages, state, model)
+    }
+}
+
+/** Heights the panel had before, so opening an order again does not make the page jump. */
+private val panelHeights = mutableMapOf<String, Double>()
+
+/** The protected payment of an order, on the order page itself. */
+@Composable internal fun OrderEscrowSection(order: MarketOrder, state: MarketSnapshot, model: MarketModel) {
+    val pages = remember(order.id) { EscrowDestinations() }
+    val known = state.escrowCards.any { it.matches(order) }
+    val item = order.items.firstOrNull()
+    if (item != null && order.escrowTradeId != null && (known || order.buyer == state.publicKey && order.status != "cancelled")) key(order.escrowTradeId, known) {
+        var height by remember { mutableStateOf<Double?>(null) }
+        val reveal = remember { BringIntoViewRequester() }; val scope = rememberCoroutineScope(); val density = LocalDensity.current
+        Box(Modifier.fillMaxWidth()) {
+            EscrowWeb(model, if (known) null else item.id, order.escrowTradeId, if (known) null else EscrowCheckout(item.quantity, order.note, order.deliveryRequest, order), EscrowMode.Inline,
+                EscrowEvents(contact = { pages.chat = it }, wallet = { pages.wallet = true }, addMoney = { pages.needed = it }, height = { height = it; panelHeights[order.id] = it },
+                    // The page has just grown around it.
+                    show = { top, bottom -> scope.launch { delay(150); with(density) { reveal.bringIntoView(Rect(0f, (top - 16).dp.toPx(), 1f, (bottom + 16).dp.toPx())) } } }),
+                pages.revision(state), Modifier.fillMaxWidth().height((height ?: panelHeights[order.id] ?: 250.0).dp).bringIntoViewRequester(reveal))
+            // The panel takes a moment to load. Until then this shows the step the app already knows.
+            val step = order.nextStep
+            if (height == null && step != null) Surface(Modifier.fillMaxWidth(), color = Cream, shape = RoundedCornerShape(16.dp), border = BorderStroke(2.dp, Line)) {
+                Row(Modifier.padding(17.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(step.title, fontSize = 19.sp, fontWeight = FontWeight.Bold); Text(step.detail, color = Muted)
+                    }
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
             }
         }
+    } else if (order.status != "cancelled") Text("The payment details are on their way from the buyer.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+    EscrowDestinationPages(pages, state, model)
+}
+
+/** Sends a reviewed order with the suggested provider in one step, without another page. */
+@Composable internal fun EscrowOrderRequest(model: MarketModel, listing: String, provider: String, tradeId: String, checkout: EscrowCheckout, onOrder: (String) -> Unit, onFinish: (String?) -> Unit) =
+    EscrowWeb(model, listing, null, checkout, EscrowMode.Request(tradeId, provider), EscrowEvents(orderCreated = onOrder, finished = onFinish), 0, unseen)
+
+/** Carries protected payments along while no page shows them, so nobody waits for someone to reopen an order. */
+@Composable internal fun EscrowBackground(state: MarketSnapshot, model: MarketModel) {
+    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (phase.isAtLeast(Lifecycle.State.RESUMED) && model.escrowPages == 0 && state.unattendedTrades.isNotEmpty()) key(state.publicKey) {
+        EscrowWeb(model, null, null, null, EscrowMode.Background, EscrowEvents(), state.escrowPageRevision, unseen)
     }
 }

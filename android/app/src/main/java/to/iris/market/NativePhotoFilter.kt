@@ -2,6 +2,9 @@ package to.iris.market
 
 /** Presentation-only entry-feed preference; saved/profile projections remain complete. */
 object NativePhotoFilter {
+    /** The automatic default gives way when nothing has a photo, so the first page is never empty because of it. */
+    fun resolved(choice: Boolean?, loading: Boolean, anyPhotos: () -> Boolean): Boolean? =
+        choice ?: if (loading || anyPhotos()) null else false
     fun wantsPhotos(choice: Boolean?, query: String, side: String, map: Boolean): Boolean =
         choice ?: (!map && query.isBlank() && side == "offer")
     fun includes(imageURL: String?, choice: Boolean?, query: String, side: String, map: Boolean, bitcoin: Boolean = false): Boolean =

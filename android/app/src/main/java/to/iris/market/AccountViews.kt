@@ -5,6 +5,8 @@ import androidx.compose.ui.semantics.Role
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -285,8 +287,18 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     }
 }
 
+@Composable private fun SettingsRow(icon: ImageVector, title: String, subtitle: String? = null, enabled: Boolean = true, open: () -> Unit) =
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open).alpha(if (enabled) 1f else .45f).heightIn(min = 52.dp).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (subtitle != null) Text(subtitle, color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = Muted)
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun ProfileView(state:MarketSnapshot,busy:Boolean,settings:()->Unit,switchMode:()->Unit,model:MarketModel,appearance:Appearance,changeAppearance:(Appearance)->Unit,openProfile:()->Unit,openTransport:()->Unit = {},openWallet:()->Unit = {}) {
+@Composable fun ProfileView(state:MarketSnapshot,busy:Boolean,settings:()->Unit,switchMode:()->Unit,model:MarketModel,appearance:Appearance,changeAppearance:(Appearance)->Unit,openProfile:()->Unit,openTransport:()->Unit = {},openWallet:()->Unit = {},offerEscrow:()->Unit = {}) {
     var signIn by remember {mutableStateOf(false)}
     val context = LocalContext.current
     var mapCacheMiB by remember(context) { mutableIntStateOf(MapStoragePreferences.cacheMiB(context)) }
@@ -302,7 +314,12 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         }
         OutlinedButton(onClick={signIn=true},enabled=!state.demo) {Icon(Icons.Filled.Login,null);Spacer(Modifier.width(8.dp));Text(if(state.profileNameRequired) "Set up profile" else "Use another profile")}
         if(!state.demo&&!state.canSign) Text("Sign in with your profile key to publish listings.",color=Muted,style=MaterialTheme.typography.bodySmall)
-        TextButton(onClick=openWallet,enabled=!state.demo&&!state.profileNameRequired) { Icon(Icons.Filled.AccountBalanceWallet,null);Spacer(Modifier.width(8.dp));Text("Wallet") }
+        var backup by remember { mutableStateOf(false) }
+        if (rememberCanBackUp(model, state.publicKey)) SettingsRow(Icons.Filled.Key, "Back up your profile", "The only way back in if you lose this phone") { backup = true }
+        if (backup) ProfileBackupView(model, state.publicKey) { backup = false }
+        SettingsRow(Icons.Filled.AccountBalanceWallet,"Wallet","Pay, get paid and add money",enabled=!state.demo&&!state.profileNameRequired,open=openWallet)
+        SettingsRow(Icons.Filled.DirectionsCar,"Transport","Find work, manage jobs and offer your service",open=openTransport)
+        SettingsRow(Icons.Filled.AccountCircle,"My listings",open=openProfile)
         key(state.publicKey) { PrivateMatchingSettings(state, model, busy) }
         val escrowEnabled=remember(state.settings){JSONObject(state.settings).optBoolean("escrow_ui")}
         Row(
@@ -312,13 +329,12 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             horizontalArrangement=Arrangement.spacedBy(12.dp), verticalAlignment=Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Escrow",style=MaterialTheme.typography.titleMedium)
-                Text("Agree on a third person to help settle a payment.",style=MaterialTheme.typography.bodySmall,color=Muted)
+                Text("Protected payments",style=MaterialTheme.typography.titleMedium)
+                Text("Money stays locked until the buyer has the order. An escrow provider helps if something goes wrong.",style=MaterialTheme.typography.bodySmall,color=Muted)
             }
             Switch(checked=escrowEnabled,onCheckedChange=null)
         }
-        TextButton(onClick=openTransport) { Icon(Icons.Filled.DirectionsCar,null);Spacer(Modifier.width(8.dp));Text("Transport · work, jobs and services") }
-        TextButton(onClick=openProfile) { Icon(Icons.Filled.AccountCircle,null);Spacer(Modifier.width(8.dp));Text("My listings") }
+        if(escrowEnabled&&state.canSign&&!state.demo) OutlinedButton(onClick=offerEscrow) { Text("Offer escrow services") }
         Column {
             Text("Appearance",fontWeight=FontWeight.Medium)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

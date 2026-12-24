@@ -51,7 +51,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
     if (escrow && !order.locked) return buyer ? 'job-lock' : 'job-check-lock';
     if (escrow && order.checking && !buyer) return 'job-verify';
     if (sent) return buyer ? 'wait-collect' : 'collect-payment';
-    if (buyer) return payment?.status === 'requested' ? 'pay' : status === 'accepted' ? 'job-wait-pickup' : 'job-moving';
+    if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
     return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
   }
   if (status === 'requested') return buyer ? 'wait-accept' : 'decide';

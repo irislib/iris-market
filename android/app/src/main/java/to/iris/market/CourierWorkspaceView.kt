@@ -104,7 +104,7 @@ private fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<List
         Text("${jobs.count { !it.terminal }} active", color = Muted)
         Text("${jobs.count { it.status == "delivered" }} completed", color = Muted)
     }
-    if (jobs.isEmpty()) EmptyView("No jobs yet", "Agree on work through a private enquiry. Assigned delivery stops appear here.", Icons.Filled.DirectionsCar)
+    if (jobs.isEmpty()) EmptyView("No jobs yet", "When someone books you, the job appears here. Offer your service, or look under Find work.", Icons.Filled.DirectionsCar)
     // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
     jobs.forEach { job ->
         if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.name.orEmpty()) { open(job.id) }

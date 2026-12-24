@@ -144,6 +144,7 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         } else if buyer {
             match (requested, status) {
                 (true, _) => "pay",
+                (_, Accepted) if request.collection.is_some() => "job-wait-collect",
                 (_, Accepted) => "job-wait-pickup",
                 _ => "job-moving",
             }

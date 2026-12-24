@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// What someone wrote for a listing and has not published yet. It is kept while the app is open, so closing the
+/// form to look something up loses nothing.
+private struct KeptListing {
+    var side: String, title: String, description: String, price: String, currency: String, location: String
+    var mapPoint: [Double]?, category: String, imageURL: String, files: [ListingDraftFile], expiry: NativeListingExpiry
+    var transport: NativeTransportType?, serviceAreas: MarketServiceAreas?, offerEscrow: Bool?
+    var bitcoinTrade: Bool, bitcoinAmount: String, fiatMethod: String
+    @MainActor static var all: [String: KeptListing] = [:]
+}
+
 struct NewListingView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
@@ -32,6 +42,10 @@ struct NewListingView: View {
     @State private var bitcoinTrade = false
     @State private var bitcoinAmount = ""
     @State private var fiatMethod = "bank_transfer"
+    /// The person sees their earlier words again and can start over instead.
+    @State private var resumed = false
+    @State private var opened = false
+    @State private var finished = false
     private var escrowEnabled: Bool { (offerEscrow ?? (store.snapshot.escrowDefault != nil)) && store.snapshot.settings.escrowUi && !providerService }
     private var validBitcoin: Bool {
         !escrowEnabled || !bitcoinTrade || ((UInt64(bitcoinAmount) ?? 0) > 0 && currency != "BTC" && expiry != .never && (Decimal(string: price.replacingOccurrences(of: ",", with: ".")) ?? 0) > 0)
@@ -61,16 +75,44 @@ struct NewListingView: View {
     /// The same set as web and Android; the core stores each as its lowercase tag.
     private let categories = ["Food", "Home", "Clothing", "Electronics", "Services", "Transport", "Work", "Other"]
     var body: some View {
-        #if os(macOS)
-        // Keep both steps in the same desktop navigation destination.
-        if reviewPublish { publicationReview } else { editor }
-        #else
-        editor
-        #endif
+        Group {
+            #if os(macOS)
+            // Keep both steps in the same desktop navigation destination.
+            if reviewPublish { publicationReview } else { editor }
+            #else
+            editor
+            #endif
+        }.onAppear { resume() }.onDisappear { keep() }
+    }
+    private var draftKey: String { store.snapshot.publicKey + (providerService ? "|escrow" : transportService ? "|transport" : "") }
+    private var written: Bool {
+        !(description + price + location + imageURL).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || serviceAreas != nil || mapPoint != nil || (!knownService && !title.isEmpty)
+    }
+    private func keep() {
+        KeptListing.all[draftKey] = finished || !written ? nil : KeptListing(side: side, title: title, description: description, price: price, currency: currency, location: location, mapPoint: mapPoint, category: category, imageURL: imageURL, files: files, expiry: expiry, transport: transport, serviceAreas: serviceAreas, offerEscrow: offerEscrow, bitcoinTrade: bitcoinTrade, bitcoinAmount: bitcoinAmount, fiatMethod: fiatMethod)
+    }
+    private func resume() {
+        guard !opened else { return }
+        opened = true
+        guard let kept = KeptListing.all[draftKey] else { return }
+        fill(kept); resumed = true
+    }
+    private func fill(_ kept: KeptListing) {
+        side = kept.side; title = kept.title; description = kept.description; price = kept.price; currency = kept.currency; location = kept.location
+        mapPoint = kept.mapPoint; category = kept.category; imageURL = kept.imageURL; files = kept.files; expiry = kept.expiry
+        transport = kept.transport; serviceAreas = kept.serviceAreas; offerEscrow = kept.offerEscrow
+        bitcoinTrade = kept.bitcoinTrade; bitcoinAmount = kept.bitcoinAmount; fiatMethod = kept.fiatMethod
+    }
+    private func startOver() {
+        fill(KeptListing(side: "offer", title: providerService ? "Escrow services" : transportService ? transport?.serviceTitle ?? "" : "", description: "", price: "", currency: currency, location: "", mapPoint: nil, category: providerService ? "Services" : transportService ? "Transport" : "Other", imageURL: "", files: [], expiry: .quarter, transport: transportService ? transport : nil, serviceAreas: nil, offerEscrow: nil, bitcoinTrade: false, bitcoinAmount: "", fiatMethod: "bank_transfer"))
+        KeptListing.all[draftKey] = nil; resumed = false
     }
     private var editor: some View {
         MarketNavigationContainer {
             Form {
+                if resumed {
+                    Section { HStack { Text("We kept what you wrote."); Spacer(); Button("Start over") { startOver() }.accessibilityIdentifier("listingStartOver") } }
+                }
                 Section {
                     if !knownService { Picker("Listing type", selection: $side) { Text("Selling").tag("offer"); Text("Buying").tag("request") }.pickerStyle(.segmented).accessibilityIdentifier("listingSide") }
                     ListingPhotosField(files: $files, preparing: $filesPreparing)
@@ -229,6 +271,7 @@ struct NewListingView: View {
         store.publish(draft, expiry: expiry) { done, live in
             guard done else { return }
             if let live { published.wrappedValue = live }
+            finished = true; KeptListing.all[draftKey] = nil
             dismiss()
         }
     }

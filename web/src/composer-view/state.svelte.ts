@@ -314,17 +314,39 @@ export class ComposerState {
       const receipts = await account.messaging.publishSignedEvents([...(this.pendingShipping ? [this.pendingShipping] : []), signed])
       if (values.pinCoordinates && values.pinPrecision !== 'exact' && published.geohash) this.areaMemory.remember(published.geohash)
       const showSaved = this.dialog.open
-      this.clearPending(); this.editing = null; this.escrowService = false; this.draftId = crypto.randomUUID()
-      this.form.reset(); this.fields.category.value = 'other'; this.expiryChosen = false; this.resetExpiry(); this.pinTouched = false; this.pinRequest++; this.paintPin(); this.mapPin.open = false
-      this.shippingTouched = false; this.countries = []; this.removeExistingDelivery = false; this.canRemoveDelivery = false; this.paintDelivery()
-      this.selection.clear(); this.currencyTouched = false; this.areaPicker.setValue(null); this.areaTouched = false; this.areaEditor.open = false
-      this.showEditor(); this.dialog.hide()
+      this.clear(); this.dialog.hide()
       onPublished(signed, receipts.at(-1), showSaved)
     } catch (cause) { this.error = cause.name === 'AbortError' ? 'Upload stopped. Your draft and selected files are still here.' : cause.message || 'Could not publish. Your draft is still here.' }
     finally { this.uploadController = null; this.setBusy(false); this.progress = '' }
   }
 
-  open() {
+  /** Empties the form for a new listing. */
+  private clear() {
+    this.clearPending(); this.editing = null; this.escrowService = false; this.draftId = crypto.randomUUID()
+    this.form.reset(); this.fields.category.value = 'other'; this.expiryChosen = false; this.resetExpiry(); this.pinTouched = false; this.pinRequest++; this.paintPin(); this.mapPin.open = false
+    this.shippingTouched = false; this.countries = []; this.removeExistingDelivery = false; this.canRemoveDelivery = false; this.paintDelivery()
+    this.selection.clear(); this.currencyTouched = false; this.areaPicker.setValue(null); this.areaTouched = false; this.areaEditor.open = false
+    this.resumed = false; this.showEditor()
+  }
+  /** Something in the form would be a pity to lose. */
+  private get written() {
+    const fields = this.fields
+    return !!(fields.pinCoordinates.value.trim() || this.shippingTouched || this.countries.length || fields.shippingEnabled.checked || fields.shippingPrice.value.trim() || fields.transportType.value || this.selection.items().length || this.hasAreaDraft() || this.expiryChosen || ['title', 'description', 'price', 'location', 'image', 'tags'].some(key => fields[key].value.trim()))
+  }
+  /** Someone comes back to what they left here, and may prefer an empty form or the listing they just asked for. */
+  resumed = $state(false)
+  private wanted: any
+  startOver() {
+    if (this.busy) return
+    const wanted = this.wanted
+    this.clear()
+    if (wanted) this.prefill(wanted); else this.open()
+    this.fields.title.focus()
+  }
+
+  open(filled = false) {
+    this.wanted = undefined
+    this.resumed = !filled && (!!this.editing || this.written)
     const {account, defaultCurrency = () => 'EUR'} = this.options
     this.tradeTools.sync(!!this.editing); this.pendingOpen = false; account.closeAccount(); this.resetExpiry()
     const currency = this.fields.currency
@@ -369,7 +391,7 @@ export class ComposerState {
     this.canRemoveDelivery = hasDelivery; this.paintDelivery()
     this.deliveryHint = hasDelivery ? 'Existing delivery options are kept unless you change these fields.' : DELIVERY_HINT
     this.areaPicker.setValue(listing.serviceAreas ?? null); this.areaTouched = false; this.areaEditor.open = !!listing.serviceAreas
-    this.currencyTouched = true; this.showEditor(); this.open()
+    this.currencyTouched = true; this.showEditor(); this.open(true)
   }
 
   private hasAreaDraft() { try { return !!this.areaPicker.validate() } catch { return true } }
@@ -377,8 +399,8 @@ export class ComposerState {
   prefill(values) {
     this.resetExpiry()
     const fields = this.fields
-    if (this.busy || this.editing || this.reviewedValues || fields.pinCoordinates.value.trim() || this.shippingTouched || this.countries.length || fields.shippingEnabled.checked || fields.shippingPrice.value.trim() || fields.transportType.value || this.selection.items().length || this.hasAreaDraft() || this.expiryChosen || ['title', 'description', 'price', 'location', 'image', 'tags'].some(key => fields[key].value.trim())) {
-      this.open(); this.error = 'Your current draft is still here. Finish it before starting another listing.'; return false
+    if (this.busy || this.editing || this.reviewedValues || this.written) {
+      this.open(); this.wanted = values; return false
     }
     // A service announcement is an ordinary editable listing; publishing still
     // requires the normal explicit preview and Publish action.
@@ -390,7 +412,7 @@ export class ComposerState {
     fields.transportType.value = values.category === 'transport' ? courierListingType({tags: incomingTags}) || '' : ''
     fields.tags.value = incomingTags.filter(tag => values.category !== 'transport' || !isTransportTag(tag)).join(', ')
     this.areaPicker.setValue(values.serviceAreas ?? null); this.areaTouched = Object.hasOwn(values, 'serviceAreas'); this.areaEditor.open = !!values.serviceAreas
-    this.showEditor(); this.open(); return true
+    this.showEditor(); this.open(true); return true
   }
 
   async closeBitcoin(listing) {

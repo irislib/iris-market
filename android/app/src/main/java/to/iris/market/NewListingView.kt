@@ -56,6 +56,8 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     var fiatMethod by mutableStateOf("bank_transfer")
 
     val offer: Boolean get() = side == "offer"
+    /** Something here would be a pity to lose. */
+    val written: Boolean get() = files.isNotEmpty() || serviceAreas != null || mapPoint != null || (!kind.knownService && title.isNotBlank()) || listOf(description, price, location, imageUrl).any(String::isNotBlank)
     val servesArea: Boolean get() = transport != null && category == "Transport"
     fun escrow(state: MarketSnapshot) = protectedPayment && state.escrowUi && !kind.provider
     fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && (!servesArea || serviceAreas != null) &&
@@ -77,18 +79,30 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
 
 /** Writes, reviews and publishes a listing. `published` opens the live one, so its seller can look at it and share it. */
 @Composable fun PostListing(state: MarketSnapshot, model: MarketModel, busy: Boolean, kind: NewListing = NewListing(), published: (Listing?) -> Unit, close: () -> Unit) {
-    val draft = remember(state.publicKey) { ListingDraft(kind, state) }
-    var reviewing by remember(state.publicKey) { mutableStateOf(false) }
-    if (reviewing) ListingReview(draft, state, model, busy, published) { reviewing = false }
-    else ListingForm(draft, state, busy, { reviewing = true }, close)
+    val key = state.publicKey to kind
+    var draft by remember(key) { mutableStateOf(keptListings[key]?.takeIf { it.written } ?: ListingDraft(kind, state)) }
+    var resumed by remember(key) { mutableStateOf(draft.written) }
+    var reviewing by remember(key) { mutableStateOf(false) }
+    SideEffect { keptListings[key] = draft }
+    if (reviewing) ListingReview(draft, state, model, busy, { live -> draft = ListingDraft(kind, state); keptListings.remove(key); published(live) }) { reviewing = false }
+    else ListingForm(draft, state, busy, { reviewing = true }, close, if (!resumed) null else ({ draft = ListingDraft(kind, state); resumed = false }))
 }
 
-@Composable private fun ListingForm(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, review: () -> Unit, close: () -> Unit) {
+/** What people wrote and have not published yet. Kept while the app is open, so closing the form to look something up loses nothing. */
+private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>()
+
+@Composable private fun ListingForm(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, review: () -> Unit, close: () -> Unit, startOver: (() -> Unit)?) {
     var preparing by remember { mutableStateOf(false) }
     var choosingAreas by remember { mutableStateOf(false) }
     if (choosingAreas) ServiceAreaEditor(draft.serviceAreas, { draft.serviceAreas = it }, { choosingAreas = false }) { draft.location = it }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 24.dp).padding(bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageHeader(if (draft.kind.knownService) "Your service" else "New listing", "Cancel", close)
+        startOver?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("We kept what you wrote.", Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                TextButton(it, Modifier.testTag("listingStartOver")) { Text("Start over") }
+            }
+        }
         if (!draft.kind.knownService) Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             listOf("offer" to "Selling", "request" to "Buying").forEach { (value, label) -> FilterChip(draft.side == value, { draft.side = value }, label = { Text(label) }, shape = CircleShape) }
         }

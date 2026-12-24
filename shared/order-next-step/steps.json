@@ -41,6 +41,7 @@
   "job-verify": {"yours": false, "protected": true, "title": "Checking the payment", "detail": "Don’t start until it’s confirmed."},
   "job-route": {"yours": true, "title": "Confirm the route", "detail": "Then you can start and share where you are."},
   "job-wait-pickup": {"yours": false, "title": "{other} took the job", "detail": "They go to the pickup next. You’ll see here when the trip starts."},
+  "job-wait-collect": {"yours": false, "title": "{other} took the job", "detail": "They collect it next. You’ll see here when they have it."},
   "job-collect": {"yours": true, "title": "Go and collect it", "detail": "Show your pickup code there. Tap when you have it."},
   "job-pickup": {"yours": true, "title": "Go to the pickup", "detail": "Start the trip when you leave from there."},
   "job-moving": {"yours": false, "title": "On the way to the destination", "detail": "You’ll see here when it’s done."},

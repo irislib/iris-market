@@ -130,7 +130,17 @@ test('editing an own listing fills the form and keeps its expiry by default',()=
   f.$('#post-remove-delivery').click();
   assert.equal(f.$('#post-remove-delivery').hidden,true);assert.equal(f.$('#post-delivery-hint').textContent,'Existing delivery will be removed when you publish.');
   assert.equal(f.composer.prefill({side:'offer',category:'other',title:'Other'}),false);
-  assert.equal(f.$('#post-error').textContent,'Your current draft is still here. Finish it before starting another listing.');assert.equal(f.field('title').value,'Desk');
+  assert.equal(f.field('title').value,'Desk');assert.match(f.$('.post-resumed').textContent,/You haven’t saved these changes yet\./);
+  f.$('#post-start-over').click();
+  assert.equal(f.$('h2').textContent,'Post a listing');assert.equal(f.field('title').value,'Other');assert.equal(f.$('.post-resumed'),null);
+});
+
+test('an unfinished listing is kept until its writer starts over',()=>{
+  const f=fixture();f.composer.open();assert.equal(f.$('.post-resumed'),null);
+  f.type('title','Lamp');f.type('price','12');f.composer.hide();f.composer.open();
+  assert.equal(f.field('title').value,'Lamp');assert.match(f.$('.post-resumed').textContent,/We kept what you wrote\./);
+  f.$('#post-start-over').click();
+  assert.equal(f.root.hidden,false);assert.equal(f.field('title').value,'');assert.equal(f.field('price').value,'');assert.equal(f.$('.post-resumed'),null);
 });
 
 test('a new listing never starts on the edit-only expiry choice',()=>{

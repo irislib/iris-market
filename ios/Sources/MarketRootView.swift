@@ -716,7 +716,7 @@ struct ProfileNameEntryView: View {
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
-                            .accessibilityIdentifier("profileName").onSubmit { complete() }
+                            .accessibilityLabel("Your name (optional)").accessibilityIdentifier("profileName").onSubmit { complete() }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     Button("Continue") { complete() }
                         .buttonStyle(PrimaryButton(fullWidth: true))

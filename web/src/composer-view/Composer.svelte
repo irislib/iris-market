@@ -33,6 +33,9 @@
 
 <button class="dialog-close icon-button" id="post-close" aria-label="Close listing editor" onclick={() => c.dialog.close()}>×</button>
 <h2 bind:this={c.headingNode}>{c.heading}</h2>
+{#if c.resumed}
+  <p class="post-resumed"><span>{c.editing ? 'You haven’t saved these changes yet.' : 'We kept what you wrote.'}</span> <button type="button" class="text-button" id="post-start-over" disabled={c.busy} onclick={() => c.startOver()}>{c.editing ? 'New listing instead' : 'Start over'}</button></p>
+{/if}
 <form id="post-form" bind:this={c.form} hidden={c.reviewing} onsubmit={submit} oninput={event => c.input(event)}>
   <div class="post-side-tabs" hidden={c.escrowService} role="radiogroup" aria-label="Listing type">
     {#each sides as [value, label], index}
@@ -118,6 +121,7 @@
 
 <style>
   /* Rarely used choices are quiet rows below the fields everyone fills in. */
+  .post-resumed { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 16px; color:var(--muted); }
   :global(#post-form > details, #post-form .post-bitcoin) { border-top:1px solid var(--line); margin:0; }
   :global(#post-form > details > summary, #post-form .post-bitcoin > summary) { padding:15px 2px; font-size:15px; font-weight:500; cursor:pointer; }
   :global(#post-form > details[open], #post-form .post-bitcoin[open]) { padding-bottom:10px; }

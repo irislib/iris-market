@@ -43,7 +43,7 @@ carriers are planned backup transports, not yet implemented.
 - `site`: download landing page ([getmarket.iris.to](https://getmarket.iris.to))
 - `scripts`, `listings`: repeatable build/release verification scripts and store catalog metadata
 
-## Development contract
+## App contract
 
 These requirements apply to every change, whether made by a person or an agent.
 The native API is specified separately in [CONTRACT.md](./crates/market-app/CONTRACT.md).

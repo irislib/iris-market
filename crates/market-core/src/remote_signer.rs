@@ -1,12 +1,16 @@
-//! NIP-46 requests use an isolated relay client. The account credential is saved
+//! NIP-46 requests use isolated relay sessions. The account credential is saved
 //! only by the native secure store. RPC handling follows Iris Chat (MIT).
 use anyhow::{Context, Result, ensure};
 use nostr::nips::nip44;
-use nostr::{Event, EventBuilder, Filter, JsonUtil, Keys, Kind, PublicKey, Tag, UnsignedEvent};
-use nostr_sdk::{Client, RelayPoolNotification};
+use nostr::{
+    ClientMessage, Event, EventBuilder, Filter, JsonUtil, Keys, Kind, PublicKey, RelayMessage,
+    SubscriptionId, Tag, UnsignedEvent,
+};
+use nostr_pubsub_relay::{RelaySession, RelaySessionEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
 use url::Url;
 
 const SIGNED_KINDS: [u16; 7] = [0, 7368, 24242, 30402, 30405, 37368, 38383];
@@ -27,6 +31,59 @@ struct Channel {
     keys: Keys,
 }
 
+enum Heard {
+    Taken,
+    Refused,
+    Reply(Box<Event>),
+}
+
+/// Sends a request to one relay and passes on whether the relay took it, then every reply.
+/// Ends when nobody listens any more.
+async fn ask(
+    relay: String,
+    filter: Filter,
+    event: Event,
+    heard: mpsc::Sender<Heard>,
+) -> Result<()> {
+    let mut session = RelaySession::connect(&relay).await?;
+    let subscription = SubscriptionId::generate();
+    let (mut listening, mut answered) = (false, false);
+    while let Some(news) = session.next().await? {
+        match news {
+            RelaySessionEvent::Connection(true) => {
+                if !listening {
+                    listening = true;
+                    let request = ClientMessage::req(subscription.clone(), filter.clone());
+                    session.send(request).await?;
+                }
+                if !answered {
+                    session.send(ClientMessage::event(event.clone())).await?;
+                }
+            }
+            RelaySessionEvent::Message(message) => match *message {
+                RelayMessage::Ok {
+                    event_id, status, ..
+                } if event_id == event.id && !answered => {
+                    answered = true;
+                    let answer = if status { Heard::Taken } else { Heard::Refused };
+                    heard.send(answer).await?;
+                }
+                RelayMessage::Event {
+                    subscription_id,
+                    event,
+                } if subscription_id.as_ref() == &subscription => {
+                    heard
+                        .send(Heard::Reply(Box::new(event.into_owned())))
+                        .await?;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Channel {
     async fn request(
         &self,
@@ -34,48 +91,53 @@ impl Channel {
         params: Vec<String>,
         approval: &Approval,
     ) -> Result<String> {
-        let client = Client::default();
+        let filter = Filter::new()
+            .kind(Kind::NostrConnect)
+            .author(self.server)
+            .pubkey(self.keys.public_key())
+            .limit(0);
+        let id = uuid::Uuid::new_v4().to_string();
+        let content = nip44::encrypt(
+            self.keys.secret_key(),
+            &self.server,
+            json!({"id":id, "method":method, "params":params}).to_string(),
+            nip44::Version::V2,
+        )?;
+        let event = EventBuilder::new(Kind::NostrConnect, content)
+            .tag(Tag::public_key(self.server))
+            .sign_with_keys(&self.keys)?;
+        // A slow second relay must not keep a fast signer's reply waiting.
+        let (heard, mut hears) = mpsc::channel(64);
+        let mut lines = tokio::task::JoinSet::new();
+        for relay in &self.relays {
+            lines.spawn(ask(
+                relay.clone(),
+                filter.clone(),
+                event.clone(),
+                heard.clone(),
+            ));
+        }
+        drop(heard);
         let result = tokio::time::timeout(Duration::from_secs(90), async {
-            for relay in &self.relays {
-                client.add_relay(relay).await?;
-            }
-            client.connect().await;
-            client.wait_for_connection(Duration::from_secs(5)).await;
-            let mut notifications = client.notifications();
-            let filter = Filter::new()
-                .kind(Kind::NostrConnect)
-                .author(self.server)
-                .pubkey(self.keys.public_key())
-                .limit(0);
-            let subscribed = client.subscribe(filter, None).await?;
-            ensure!(!subscribed.success.is_empty(), "Could not reach the signer");
-            let id = uuid::Uuid::new_v4().to_string();
-            let content = nip44::encrypt(
-                self.keys.secret_key(),
-                &self.server,
-                json!({"id":id, "method":method, "params":params}).to_string(),
-                nip44::Version::V2,
-            )?;
-            let event = EventBuilder::new(Kind::NostrConnect, content)
-                .tag(Tag::public_key(self.server))
-                .sign_with_keys(&self.keys)?;
-            // A slow second relay must not keep a fast signer's reply waiting.
-            let mut sends = tokio::task::JoinSet::new();
-            for relay in client.relays().await.into_values() {
-                let event = event.clone();
-                sends.spawn(async move { relay.send_event(&event).await.is_ok() });
-            }
-            let mut accepted = false;
-            while let Some(result) = sends.join_next().await {
-                if matches!(result, Ok(true)) {
-                    accepted = true;
-                    break;
-                }
-            }
-            ensure!(accepted, "Could not reach the signer");
+            let unreachable = tokio::time::sleep(Duration::from_secs(10));
+            tokio::pin!(unreachable);
+            let (mut accepted, mut refused) = (false, 0);
             loop {
-                let RelayPoolNotification::Event { event, .. } = notifications.recv().await? else {
-                    continue;
+                let heard = tokio::select! {
+                    heard = hears.recv() => heard.context("Could not reach the signer")?,
+                    () = &mut unreachable, if !accepted => anyhow::bail!("Could not reach the signer"),
+                };
+                let event = match heard {
+                    Heard::Reply(event) => event,
+                    Heard::Taken => {
+                        accepted = true;
+                        continue;
+                    }
+                    Heard::Refused => {
+                        refused += 1;
+                        ensure!(refused < self.relays.len(), "Could not reach the signer");
+                        continue;
+                    }
                 };
                 if event.pubkey != self.server
                     || event.kind != Kind::NostrConnect
@@ -122,7 +184,6 @@ impl Channel {
             }
         })
         .await;
-        client.shutdown().await;
         result.context("The signer did not respond. Open it and try again.")?
     }
 }

@@ -13,7 +13,7 @@ use nostr_identity::{
     nostr_identity_device_approval_bootstrap,
 };
 use nostr_pubsub::{EventBus, QueryOptions};
-use nostr_pubsub_relay::RelayEventBus;
+use nostr_pubsub_relay::{RelayEventBus, RelaySession, RelaySessionEvent};
 use std::{path::Path, time::Duration};
 
 pub fn public_key(secret: &str) -> Result<String> {
@@ -110,36 +110,39 @@ pub(crate) async fn fetch_owner_events(
     relays: &[String],
     filter: Filter,
 ) -> Result<(Vec<Event>, usize, bool)> {
-    use nostr::{RelayMessage, SubscriptionId};
-    use nostr_sdk::prelude::RelayNotification;
-    use nostr_sdk::{Client, SubscribeOptions};
+    use nostr::{ClientMessage, RelayMessage, SubscriptionId};
     ensure!(!relays.is_empty(), "No message servers available");
-    let client = Client::default();
     let mut jobs = tokio::task::JoinSet::new();
     for url in relays {
-        let client = client.clone();
         let url = url.clone();
         let filter = filter.clone();
         jobs.spawn(async move {
             let mut events = Vec::new();
             let mut exceeded = false;
             let result = tokio::time::timeout(Duration::from_secs(8), async {
-                client.add_relay(url.clone()).await?;
-                let relay = client.relay(url).await?;
-                let mut notifications = relay.notifications();
-                relay.connect();
+                let mut session = RelaySession::connect(&url).await?;
                 let subscription = SubscriptionId::generate();
-                relay
-                    .subscribe_with_id(subscription.clone(), filter, SubscribeOptions::default())
-                    .await?;
+                let mut asked = false;
                 loop {
-                    match notifications.recv().await? {
-                        RelayNotification::Message {
-                            message:
-                                RelayMessage::Event {
-                                    subscription_id,
-                                    event,
-                                },
+                    let message = match session
+                        .next()
+                        .await?
+                        .context("Message server unavailable")?
+                    {
+                        RelaySessionEvent::Connection(true) if !asked => {
+                            asked = true;
+                            let request = ClientMessage::req(subscription.clone(), filter.clone());
+                            session.send(request).await?;
+                            continue;
+                        }
+                        RelaySessionEvent::Connection(_) => continue,
+                        RelaySessionEvent::Lagged(_) => anyhow::bail!("Device lookup fell behind"),
+                        RelaySessionEvent::Message(message) => *message,
+                    };
+                    match message {
+                        RelayMessage::Event {
+                            subscription_id,
+                            event,
                         } if subscription_id.as_ref() == &subscription => {
                             if events.len() >= 1023 {
                                 exceeded = true;
@@ -147,22 +150,13 @@ pub(crate) async fn fetch_owner_events(
                             }
                             events.push(event.into_owned());
                         }
-                        RelayNotification::Message {
-                            message: RelayMessage::EndOfStoredEvents(id),
-                        } if id.as_ref() == &subscription => {
-                            let _ = relay.unsubscribe(&subscription).await;
+                        RelayMessage::EndOfStoredEvents(id) if id.as_ref() == &subscription => {
                             return Ok::<_, anyhow::Error>(());
                         }
-                        RelayNotification::Message {
-                            message:
-                                RelayMessage::Closed {
-                                    subscription_id, ..
-                                },
+                        RelayMessage::Closed {
+                            subscription_id, ..
                         } if subscription_id.as_ref() == &subscription => {
                             anyhow::bail!("Device lookup closed")
-                        }
-                        RelayNotification::AuthenticationFailed | RelayNotification::Shutdown => {
-                            anyhow::bail!("Message server unavailable")
                         }
                         _ => {}
                     }
@@ -187,7 +181,6 @@ pub(crate) async fn fetch_owner_events(
             Err(_) => incomplete = true,
         }
     }
-    client.shutdown().await;
     ensure!(!exceeded, "Device list is too large");
     Ok((events, complete, incomplete))
 }

@@ -202,7 +202,12 @@
       /** Both sides read who the provider decided for and why, before anything else. */
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
-      if(t.declined)return panel(t.declined===me?'You declined':person(t.declined)+' declined','No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));
+      if(t.cancelled){
+        const by=t.cancelled.by, verb=by===d.beneficiary && !t.joins[by]?' declined':' cancelled';
+        return panel(by?(by===me?'You':person(by))+verb:'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
+      }
+      // Only the buyer and the seller know who cancelled an order: a trader’s app then declines by itself.
+      if(t.declined)return panel(t.declined===me?'You declined':order_ && me===d.provider?'Cancelled':person(t.declined)+' declined','No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));
       if(done){
         const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.'):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);
@@ -358,7 +363,7 @@
     function talk(t){
       const {d}=t, me=context.owner;
       const room=fold('talk','Shared chat'+(t.messages.length?' ('+t.messages.length+')':''));
-      if(t.terms && !t.declined){
+      if(t.terms && !t.declined && !t.cancelled){
         room.append(caption(E.parties(d).filter(p=>p!==me).map(person).join(' and ')+' can read these.'));
         const log=node('div',null,'esc-log');log.setAttribute('aria-label','Trade messages');
         for(const msg of t.messages){const line=node('div');line.append(node('strong',msg.author===me?'You':person(msg.author)),node('p',msg.text));log.append(line);}
@@ -397,13 +402,14 @@
         // How far the goods are decides whose turn it is.
         const linked=t.d.order_id && context.owner!==t.d.provider?await call('order',{id:t.d.order_id}).catch(()=>null):null;
         t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;
+        t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;
         // A seller must see what the money is worth against their own price, before and after it is locked.
         if(context.owner===t.d.beneficiary && !t.d.fiat && seen.asked===undefined)seen.asked=await E.asked(call,t.d).catch(()=>undefined);
         t.asked=seen.asked;
         if(t.elsewhere && t.token && context.owner===t.d.funder && !seen.sameKey)seen.sameKey=await E.sameKey(call,context.owner,t).then(()=>true,()=>false);
         if(stale())return;
-        const fingerprint=await E.hash([t.sent,t.trip,t.elsewhere,t.paid,seen.sameKey||false,t.asked||null,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
+        const fingerprint=await E.hash([t.sent,t.trip,t.cancelled,t.elsewhere,t.paid,seen.sameKey||false,t.asked||null,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
         if(stale())return;
         if(force||fingerprint!==lastState){
           lastState=fingerprint;

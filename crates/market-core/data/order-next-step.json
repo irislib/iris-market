@@ -54,6 +54,7 @@
   "job-paid": {"yours": false, "protected": true, "title": "Done and paid", "detail": "Ask {other} for a review."},
   "done-buyer": {"yours": false, "protected": true, "title": "All done", "detail": "Leave a review to help others choose."},
   "done-seller": {"yours": false, "protected": true, "title": "Delivered", "detail": "Ask {other} for a review."},
+  "cancelled-other": {"yours": false, "protected": true, "title": "{other} cancelled this", "detail": "Nothing more happens here."},
   "cancelled": {"yours": false, "protected": true, "title": "Order cancelled", "detail": "Nothing more happens here."},
   "trouble-tell": {"yours": true, "protected": true, "title": "There’s a problem with this order", "detail": "Write what happened in the shared chat. The money stays locked until it’s settled."},
   "trouble-wait": {"yours": false, "protected": true, "title": "The problem is being looked into", "detail": "The money stays locked until you both agree or a decision is made."},

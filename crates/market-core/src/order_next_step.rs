@@ -63,6 +63,8 @@ pub struct Facts {
     pub courier: Option<OrderStatus>,
     /// The last courier asked could not take it, and nobody else has been asked since.
     pub courier_declined: bool,
+    /// Somebody else in the order cancelled it or turned it down.
+    pub cancelled_by_other: bool,
     /// The collector says they have the order. An expired acknowledgment does not count.
     pub acknowledged: bool,
     pub confirmed: bool,
@@ -86,7 +88,12 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         &order.status
     };
     if *status == Cancelled {
-        return Some("cancelled");
+        // Money that goes back closes a protected order too, and nobody cancelled that.
+        return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
+            "cancelled-other"
+        } else {
+            "cancelled"
+        });
     }
     if !buyer && role != "seller" {
         return match status {
@@ -474,6 +481,7 @@ mod tests {
                 locked: given["locked"] == true,
                 elsewhere: given["elsewhere"] == true,
                 courier_declined: given["courierDeclined"] == true,
+                cancelled_by_other: given["cancelledByOther"] == true,
                 checking: given["checking"] == true,
                 released: given["released"] == true,
                 payment_sent: given["paymentSent"] == true,

@@ -734,6 +734,7 @@ impl State {
                 .as_ref()
                 .and_then(|id| statuses.get(id).cloned()),
             courier_declined: declined.contains(&order.id),
+            cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
             acknowledged: receipt
                 .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),
             confirmed,

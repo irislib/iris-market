@@ -720,6 +720,7 @@ mod tests {
             pickup_receipt: None,
             previous_pickups: vec![],
             closed_at: None,
+            cancelled_by: None,
             clocks: BTreeMap::new(),
             archived: false,
             checked_handoffs: BTreeSet::new(),

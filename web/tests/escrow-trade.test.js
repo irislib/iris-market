@@ -458,6 +458,31 @@ test('another device of the same person says where to continue, and never pays, 
   assert.ok(!view.calls.some(([,op])=>['preview_fund','fund','prepare','complete','cosign'].includes(op)));
 });
 
+test('everyone reads who really turned an order down, not whose app tidied up after it',async()=>{
+  for(const [by,joined,texts] of [
+    [seller,false,{[buyer]:/^Sam Seller declined/,[seller]:/^You declined/,[provider]:/^Cancelled/}],
+    [seller,true,{[buyer]:/^Sam Seller cancelled/,[seller]:/^You cancelled/,[provider]:/^Cancelled/}],
+    [buyer,true,{[buyer]:/^You cancelled/,[seller]:/^Bea Buyer cancelled/,[provider]:/^Cancelled/}],
+  ]){
+    const p=threePeople({refund_at:soon()});
+    if(joined)await p.agree();else{await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});await E.join(p.api(buyer),buyer,await p.view(buyer));}
+    p.order.status='cancelled';p.order.cancelled_by=by;
+    // The buyer's app then tells the provider that no payment is coming.
+    let view=await screenOf(p,buyer);await view.until(/No money was locked/);
+    for(let i=0;i<30 && !(await p.view(provider)).declined;i++)await view.settle();
+    view.page.close();
+    assert.equal((await p.view(provider)).declined,buyer);
+    for(const [who,text] of Object.entries(texts)){
+      view=await screenOf(p,who);await view.until(/No money was locked/);
+      assert.match(view.host.querySelector('.esc-now, .esc-panel, section')?.textContent??view.host.textContent,text,who.slice(0,4)+' after '+by.slice(0,4));
+      assert.ok(!view.buttons().some(b=>/Accept|Pay/.test(b)));view.page.close();
+    }
+    // Another device of the buyer does not know whether they had paid.
+    view=await screenOf(p,buyer,{elsewhere:true,answers:{key:()=>({key:key(8)})}});await view.until(/device you used for this order shows whether/);
+    assert.doesNotMatch(view.host.textContent,/No money was locked/);view.page.close();
+  }
+});
+
 test('an order accepted on another device cannot be accepted again with a second key',async()=>{
   const p=threePeople({refund_at:soon()});await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
   p.order.status='accepted';p.order.elsewhere=true;

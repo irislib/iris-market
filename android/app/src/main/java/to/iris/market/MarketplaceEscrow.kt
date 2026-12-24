@@ -131,7 +131,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
                 JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
-                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("quantity", order.items.first().quantity)
+                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("quantity", order.items.first().quantity)
             }
             "contact" -> {
                 val peer = args.getString("peer")

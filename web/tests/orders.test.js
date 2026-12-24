@@ -128,7 +128,7 @@ test('route before acceptance and replies before the sibling request are applied
  assert.equal(await a.book.receive(accept,seller),null);
  assert.equal(await sibling.book.receive(route,seller),null);assert.equal(await sibling.book.receive(accept,seller),null);assert.equal(sibling.book.state().length,0);
  await sibling.book.receive(rumorFor(a.book,'request'),buyer);assert.equal(sibling.book.state()[0].status,'accepted');assert.equal(sibling.book.state()[0].shipment.stops.length,1);
- await a.book.update(order.id,{status:'cancelled'});const cancel=rumorFor(a.book,'status',seller);
+ await a.book.update(order.id,{status:'cancelled'});assert.equal(a.book.state()[0].cancelledBy,buyer);const cancel=rumorFor(a.book,'status',seller);
  const lateSeller=await book(seller);assert.equal(await lateSeller.book.receive(cancel,buyer),null);await lateSeller.book.receive(rumorFor(a.book,'request'),buyer);assert.equal(lateSeller.book.state()[0].status,'cancelled');
 });
 

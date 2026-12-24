@@ -34,6 +34,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let deliveryOrderId: String?
     /// Another of this person's devices has taken part in this order.
     let otherDevice: Bool?
+    /// Who cancelled the order or turned it down.
+    var cancelledBy: String? = nil
     /// Where the seller or their courier brings the order. Only the buyer and seller see it.
     let deliverTo: MarketDeliveryPlace?
     let nextStep: MarketNextStep?

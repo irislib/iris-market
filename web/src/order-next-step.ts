@@ -26,6 +26,8 @@ interface OrderFacts {
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
   courierDeclined?:boolean;
+  /** Somebody else in the order cancelled it or turned it down. */
+  cancelledByOther?:boolean;
   /** Left out when an acknowledgment has expired. */
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
@@ -35,7 +37,8 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   // Money is locked only after the seller accepted, even when that news has not reached this device.
   const status = order.status === 'requested' && order.escrowTradeId && order.locked ? 'accepted' : order.status;
   const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
-  if (status === 'cancelled') return 'cancelled';
+  // Money that goes back closes a protected order too, and nobody cancelled that.
+  if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
   if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';

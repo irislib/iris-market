@@ -273,6 +273,9 @@ pub struct OrderView {
     /// Another of this person's devices has taken part in this order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_device: bool,
+    /// Who cancelled the order or turned it down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_by: Option<String>,
     #[serde(
         default,
         rename = "display_price",
@@ -321,6 +324,8 @@ pub struct Envelope {
 struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cancelled_by: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previous_pickups: Vec<pickup_receipt::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -793,6 +798,7 @@ fn apply_with_mint(
         };
         Record {
             closed_at: None,
+            cancelled_by: None,
             previous_pickups: Vec::new(),
             pickup_receipt: None,
             checked_handoffs: BTreeSet::new(),
@@ -932,6 +938,9 @@ fn apply_with_mint(
                 };
             require(allowed, "Invalid order status change")?;
             order.status = next;
+            if order.status == OrderStatus::Cancelled {
+                record.cancelled_by = Some(sender.into());
+            }
             if order.status.terminal() {
                 order.shipment.location = None;
             }
@@ -1294,6 +1303,7 @@ impl OrderBook {
                             .clocks
                             .keys()
                             .any(|clock| clock.starts_with(&mine) && *clock != here),
+                        cancelled_by: r.cancelled_by.clone(),
                         display_price: None,
                         ask_sats: None,
                         display_image: None,
@@ -2788,6 +2798,10 @@ mod tests {
             .update(&id, json!({"status":"cancelled"}), &buyer, &sibling, 1000)
             .unwrap();
         let cancel = take(&sibling_book, "status", &seller);
+        assert_eq!(
+            sibling_book.views(&buyer, &sibling, 1000)[0].cancelled_by,
+            Some(buyer.clone())
+        );
         assert!(
             s.receive(&cancel, &buyer, &sibling, &seller, 1000)
                 .is_some()

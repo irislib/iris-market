@@ -75,7 +75,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'order':{
           const order=s.orders?.find(o=>o.id===args.id);
           if(!order||![order.buyer,order.seller].includes(owner))throw Error('The private order has not reached this device yet.');
-          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,trip:!!order.deliveryRequest,quantity:order.items[0].quantity};
+          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,cancelled_by:order.cancelledBy,trip:!!order.deliveryRequest,quantity:order.items[0].quantity};
         }
         case 'acceptOrder':{
           const order=s.orders?.find(o=>o.id===args.id);

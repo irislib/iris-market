@@ -2,6 +2,7 @@
 //! Platform callers own the independent 64-byte seed in secure storage, scoped
 //! by owner and device. This module never derives money keys from Nostr keys.
 mod escrow;
+mod shortfall;
 use anyhow::{Context, Result, bail, ensure};
 use cashu::{CurrencyUnit, Token};
 use cashu_service::{CashuWalletSeedStore, CashuWalletService};
@@ -404,13 +405,15 @@ impl Wallet {
         request_id: &str,
     ) -> Result<cashu_service::CashuSendReview> {
         let _guard = self.operation.lock().await;
-        self.service
-            .preview_payment_token_reviewed(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                amount,
-                request_id,
-            )
+        let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        match self
+            .service
+            .preview_payment_token_reviewed(&mint, amount, request_id)
             .await
+        {
+            Err(error) => Err(self.explain_shortfall(&mint, amount, error).await),
+            review => review,
+        }
     }
     pub async fn send_reviewed(
         &self,

@@ -103,10 +103,7 @@ impl Feed {
                 .flat_map(|c| c.members.iter_mut().filter_map(|m| m.listing.as_mut())),
         ) {
             crate::rates::project(listing, rates, currency, now);
-            listing.image_url = listing
-                .image_url
-                .as_deref()
-                .and_then(|url| signer.url(url, 800, 800, false));
+            crate::listing::present_photos(listing, signer);
         }
         Ok(Page {
             author: self.author.clone(),
@@ -357,6 +354,7 @@ mod tests {
             escrow: None,
             service_areas: None,
             image_url: None,
+            photos: Vec::new(),
             expires_at: None,
         };
         let event = listing::build(&keys, &draft, "fixture", listing::now(), false).unwrap();

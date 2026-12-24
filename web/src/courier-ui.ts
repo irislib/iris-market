@@ -53,7 +53,8 @@ export function courierServiceDraft(type:CourierType, area:string,serviceAreas?:
 }
 export function courierJobs(orders:readonly OrderView[], owner?:string):OrderView[] {
   if(!owner)return[];
-  return orders.filter(order=>!order.archived&&order.shipment.stops.some(stop=>stop.courierPubkey===owner||order.seller===owner))
+  // A new job has no route yet, so the request itself counts.
+  return orders.filter(order=>!order.archived&&(order.deliveryRequest?order.seller===owner:order.shipment.stops.some(stop=>stop.courierPubkey===owner||order.seller===owner)))
     .sort((a,b)=>Number(terminal(a))-Number(terminal(b))||b.updatedAt-a.updatedAt);
 }
 /** Profile reviews remain general public reviews, with no order or private route attached. */

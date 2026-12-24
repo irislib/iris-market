@@ -443,6 +443,7 @@ mod tests {
             location: String::new(),
             tags: vec![],
             image_url: None,
+            photos: Vec::new(),
             escrow: None,
             service_areas: None,
             expires_at: None,

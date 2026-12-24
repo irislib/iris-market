@@ -16,6 +16,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let sync: String
     let locationFresh: Bool
     let displayPrice: MarketOrderDisplayPrice?
+    /// The agreed total in sats at today's rate, to suggest when asking for payment.
+    var askSats: UInt64?
     let escrowTradeId: String?
     let escrowProvider: String?
     let payment: MarketOrderPayment?
@@ -28,6 +30,26 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let pickupAuthorization: MarketPickupAuthorization?
     let sourceOrderId: String?
     let deliveryOrderId: String?
+    /// Where the seller or their courier brings the order. Only the buyer and seller see it.
+    let deliverTo: MarketDeliveryPlace?
+    let nextStep: MarketNextStep?
+    let actions: [MarketOrderAction]?
+    /// Protected money is not locked, or is disputed or returned: hand nothing over.
+    let held: Bool?
+    /// What both people at the counter read aloud when a courier collects.
+    let pickupCode: String?
+    private var active: Bool { ["accepted", "in-transit"].contains(status) }
+    /// The seller checks the collector's code, until the collector's receipt asks them to confirm instead.
+    var scansPickup: Bool {
+        pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && !(actions ?? []).contains { $0.id == "confirm-handover" }
+    }
+    /// Codes that mean something now: a drop-off code only once the order is on its way to that person.
+    var currentHandoffs: [MarketOrderHandoff] {
+        (handoffs ?? []).filter { $0.kind == "pickup" ? !($0.action == "scan" && pickupReceiptRole == "merchant") && !(deliveryRequest != nil && status != "accepted") : status == "in-transit" }
+    }
+    var showsPickupReceipt: Bool {
+        pickupReceipt != nil || pickupReceiptRole != nil && pickupReceiptRole != "merchant" && active || !(previousPickupReceipts ?? []).isEmpty
+    }
     /// A proxied thumbnail of the ordered item from the core.
     let displayImage: String?
     private var canBookCourier: Bool {
@@ -42,10 +64,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     }
     var formattedPrice: String {
         guard let displayPrice, displayPrice.amount.isFinite else { return items.first?.formattedPrice ?? "Negotiable" }
-        let format = NumberFormatter(); format.numberStyle = .currency; format.currencyCode = displayPrice.currency
-        if ["TESTSAT", "TESTSATS"].contains(displayPrice.currency.uppercased()) { format.numberStyle = .decimal; format.maximumFractionDigits = 0; return (format.string(from: NSNumber(value: displayPrice.amount)) ?? String(displayPrice.amount)) + " test sats" }
-        if ["SAT", "SATS", "BTC"].contains(displayPrice.currency.uppercased()) { format.numberStyle = .decimal; format.maximumFractionDigits = displayPrice.currency.uppercased() == "BTC" ? 8 : 0; return (format.string(from: NSNumber(value: displayPrice.amount)) ?? String(displayPrice.amount)) + " " + (displayPrice.currency.uppercased() == "BTC" ? "BTC" : "sats") }
-        return (format.string(from: NSNumber(value: displayPrice.amount)) ?? items.first?.formattedPrice ?? "Negotiable") + (displayPrice.stale ? " · older rate" : "")
+        return NativeMoney.amount(displayPrice.amount, displayPrice.currency) + (displayPrice.stale ? " · older rate" : "")
     }
     /// A basket's sum in its items' own currency, when they share one and have numeric prices.
     var itemsTotal: String? {
@@ -74,6 +93,32 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     func handlesDelivery(_ owner: String) -> Bool { (seller == owner && deliveryRequest != nil) || shipment.stops.contains { seller == owner || $0.courierPubkey == owner } }
 }
 
+/// What this person does or waits for next, worded by the core.
+extension MarketOrder {
+    /// The next move is this person's, so the Orders tab says so.
+    var waitsForMe: Bool { !archived && openStep?.yours == true }
+    /// A finished order's status already says so.
+    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
+}
+/// Addresses and couriers from this person's own orders, to choose again.
+struct MarketUsed: Decodable {
+    let delivery: MarketDeliveryPlace?
+    let pickup: MarketDeliveryPlace?
+    let couriers: [String]
+}
+struct MarketNextStep: Decodable, Hashable {
+    let key: String; let yours: Bool; let title: String; let detail: String
+    /// A protected payment's own card already says this.
+    let protected: Bool?
+}
+/// A button the core offers for this order now.
+struct MarketOrderAction: Decodable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    let primary: Bool?
+    let other: Bool?
+}
+
 struct MarketPreviousPickupReceipt: Decodable, Hashable {
     let reference: String
     let collectedAt: Int64
@@ -90,13 +135,13 @@ struct MarketOrderHandoff: Decodable, Hashable, Identifiable {
     let kind: String
     let action: String
     var id: String { kind }
-    var codeName: String { kind == "pickup" ? "collection code" : "receipt code" }
+    var codeName: String { kind == "pickup" ? "pickup code" : "drop-off code" }
     var buttonLabel: String? {
         guard ["pickup", "dropoff"].contains(kind) else { return nil }
         switch action {
         case "show": return "Show " + codeName
         case "scan": return "Scan " + codeName
-        case "checked": return kind == "pickup" ? "Collection checked" : "Receipt checked"
+        case "checked": return kind == "pickup" ? "Pickup verified on this device" : "Drop-off verified on this device"
         default: return nil
         }
     }
@@ -118,7 +163,7 @@ enum MarketFulfillment: String, CaseIterable {
     var checkoutLabel: String { self == .buyerCourier ? "I’ll arrange my own delivery" : label }
     var checkoutNote: String? {
         switch self {
-        case .merchantDelivery: return "Agree on the delivery address and cost privately with the seller."
+        case .merchantDelivery: return "Only the seller sees your address."
         case .buyerCourier: return "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference."
         case .pickup: return nil
         }
@@ -139,6 +184,10 @@ struct MarketDeliveryPlace: Codable, Hashable {
     var address: String
     var coordinates: [Double]?
     init(label: String, address: String = "", coordinates: [Double]? = nil) { self.label = label; self.address = address; self.coordinates = coordinates }
+    /// The same place under the name other people see, or nothing when no address was given.
+    func named(_ label: String) -> MarketDeliveryPlace? {
+        address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : MarketDeliveryPlace(label: label, address: address, coordinates: coordinates)
+    }
     func projection() throws -> [String: Any] {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, address.count <= 500, label.count <= 120 else { throw MarketRouteError.message("Enter an address or meeting point.") }
@@ -170,9 +219,8 @@ struct MarketOrderItem: Decodable, Hashable, Identifiable {
         guard !price.isEmpty else { return "Negotiable" }
         if ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) { return price + " test sats" }
         if Decimal(string: price) == 0 { return "Free" }
-        let symbols = ["EUR": "€", "USD": "$", "GBP": "£"]
-        if let symbol = symbols[currency] { return symbol + price }
-        return price + " " + (currency.lowercased() == "sats" ? "sats" : currency)
+        guard let amount = Double(price), amount.isFinite else { return price + " " + currency }
+        return NativeMoney.amount(amount, currency)
     }
     /// The price of this line: unit price times count.
     var lineFormattedPrice: String {
@@ -239,14 +287,15 @@ struct CashuPayment: Decodable, Hashable {
 }
 
 enum MarketOrderList: String, CaseIterable {
-    case purchases = "Purchases", sales = "Sales", deliveries = "Deliveries", escrow = "Escrow jobs", archived = "Archived"
+    case purchases = "Purchases", sales = "Sales", deliveries = "Transport", escrow = "Escrow jobs", archived = "Archived"
     func contains(_ order: MarketOrder, owner: String) -> Bool {
         if self == .archived { return order.archived }
         guard !order.archived else { return false }
         switch self {
         case .purchases: return order.buyer == owner
-        case .sales: return order.seller == owner
-        case .deliveries: return order.shipment.stops.contains { $0.courierPubkey == owner }
+        // A courier's jobs are not among the things they sell.
+        case .sales: return order.seller == owner && order.deliveryRequest == nil
+        case .deliveries: return order.seller == owner && order.deliveryRequest != nil || order.shipment.stops.contains { $0.courierPubkey == owner }
         case .escrow, .archived: return false
         }
     }
@@ -323,7 +372,8 @@ enum MarketOrderHistory {
             for item in order.items { if let price = Double(item.price), price.isFinite { totals[item.currency, default: 0] += price * Double(item.quantity) } }
         }
         let format = NumberFormatter(); format.numberStyle = .decimal; format.maximumFractionDigits = 2
-        let amounts = totals.keys.sorted().map { (format.string(from: NSNumber(value: totals[$0]!)) ?? "") + " " + $0 }
+        func unit(_ currency: String) -> String { ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) ? "test sats" : ["SAT", "SATS"].contains(currency.uppercased()) ? "sats" : currency }
+        let amounts = totals.keys.sorted().map { (format.string(from: NSNumber(value: totals[$0]!)) ?? "") + " " + unit($0) }
         return (["\(orders.count) \(orders.count == 1 ? "order" : "orders")"] + amounts).joined(separator: " · ")
     }
     /// A spreadsheet-safe CSV, one row per item; formula-like text stays text.

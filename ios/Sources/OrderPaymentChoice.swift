@@ -1,0 +1,111 @@
+import SwiftUI
+
+/// Whether the buyer's money is locked until they have the order, and who helps if something goes wrong.
+@MainActor final class OrderPaymentChoice: ObservableObject {
+    struct Request: Equatable { let listing: String; let checkout: EscrowCheckout; let provider: String
+        static func == (a: Self, b: Self) -> Bool { a.checkout.id == b.checkout.id } }
+    @Published var protected = false
+    @Published var otherProvider = false
+    @Published var error: String?
+    @Published fileprivate(set) var sending: Request?
+    /// The suggested provider, when it can be used for this order in one step.
+    @Published fileprivate var provider: EscrowDefault?
+    fileprivate var decided = false
+    /// Stays the same for this checkout, so trying again never creates a second order.
+    fileprivate let tradeID = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+    var choosesProvider: Bool { protected && (otherProvider || provider == nil) }
+    func send(_ listing: String, _ checkout: EscrowCheckout) {
+        guard let provider, sending == nil else { return }
+        error = nil; sending = Request(listing: listing, checkout: checkout, provider: provider.profile)
+    }
+}
+
+struct OrderPaymentChoiceView: View {
+    @EnvironmentObject private var store: MarketStore
+    @ObservedObject var choice: OrderPaymentChoice
+    let listing: MarketListing
+    let quantity: Int
+    /// The total in sats, when the price or today's rate gives one.
+    private var sats: UInt64? { store.sats(listing, quantity: quantity) }
+    private var suggested: EscrowDefault? {
+        guard let value = store.snapshot.escrowDefault, sats != nil, value.profile != listing.author, value.profile != store.snapshot.publicKey else { return nil }
+        return value
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Payment").font(.headline)
+            let helper = suggested.flatMap { choice.otherProvider ? nil : $0.name } ?? "An escrow provider"
+            option(true, "Protected payment", "Your money is locked until you have your order. Something wrong? \(helper) helps settle it.").accessibilityIdentifier("protectedPayment")
+            if choice.protected, let suggested {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(choice.otherProvider ? "You choose the provider next." : suggested.notice).font(.caption).foregroundStyle(MarketTheme.muted)
+                    Button(choice.otherProvider ? "Use \(suggested.name)" : "Use another escrow provider") { choice.otherProvider.toggle() }.font(.system(size: 13, weight: .semibold))
+                    if !choice.otherProvider, let sats, !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(listing.currency.uppercased()) {
+                        Text("You will lock \(sats.formatted()) sats at today’s rate.").font(.caption).foregroundStyle(MarketTheme.muted)
+                    }
+                }.padding(.horizontal, 6)
+            }
+            option(false, "Pay the seller directly", "Choose this only if you trust the seller. Nobody can help you get the money back.").accessibilityIdentifier("directPayment")
+            if let error = choice.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+        }
+        .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
+    }
+    private func sync() {
+        choice.provider = suggested
+        if !choice.decided { choice.protected = store.snapshot.settings.escrowUi }
+    }
+    private func option(_ value: Bool, _ title: String, _ detail: String) -> some View {
+        Button { choice.decided = true; choice.protected = value } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: choice.protected == value ? "largecircle.fill.circle" : "circle").font(.system(size: 20)).foregroundStyle(MarketTheme.ink)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Text(detail).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }.padding(15).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).stroke(choice.protected == value ? MarketTheme.ink : MarketTheme.line, lineWidth: choice.protected == value ? 2 : 1) }
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(choice.protected == value ? .isSelected : [])
+    }
+}
+
+/// When money moves, said before the button that sends the order.
+struct OrderPaymentTiming: View {
+    let protected: Bool
+    var body: some View {
+        Text(protected ? "You pay only after the seller accepts." : "The seller confirms your request first. No payment is taken here.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+    }
+}
+
+/// Sends the reviewed order with the suggested provider, then opens it.
+struct OrderPaymentSender: View {
+    @ObservedObject var choice: OrderPaymentChoice
+    let onOrder: (String) -> Void
+    @State private var created: String?
+    var body: some View {
+        if let request = choice.sending {
+            HStack { ProgressView().controlSize(.small); Text("Sending your order…").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
+            EscrowOrderRequest(listingID: request.listing, provider: request.provider, tradeID: choice.tradeID, checkout: request.checkout, onOrder: { created = $0 }) { error in
+                choice.sending = nil
+                // The order page finishes an invitation that could not be sent yet.
+                if let created { onOrder(created) } else { choice.error = error ?? "Could not send this order. Try again." }
+            }.id(request.checkout.id)
+        }
+    }
+}
+
+extension MarketStore {
+    /// An order total in whole sats, when the listing's price or today's rate gives one.
+    func sats(_ listing: MarketListing, quantity: Int) -> UInt64? {
+        guard let amount = listing.displayPrice?.amount ?? Double(listing.price), amount > 0, quantity > 0 else { return nil }
+        let currency = (listing.displayPrice?.currency ?? listing.currency).uppercased()
+        var unit = amount
+        if !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(currency) {
+            guard let rate = snapshot.satsDisplayPrice, rate.currency.uppercased() == currency, rate.amount > 0 else { return nil }
+            unit = (amount / rate.amount).rounded()
+        }
+        guard unit >= 1, unit * Double(quantity) <= 1_000_000_000_000 else { return nil }
+        return UInt64(unit) * UInt64(quantity)
+    }
+}

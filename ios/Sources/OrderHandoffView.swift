@@ -3,20 +3,18 @@ import SwiftUI
 struct OrderHandoffActions: View {
     @EnvironmentObject private var store: MarketStore
     let order: MarketOrder
+    /// `receipt` is the signed record, folded away; otherwise this is what the person does at the handover.
+    var receipt = false
     @State private var selected: HandoffSheet?
     @State private var confirming = false
 
-    private var hasReceiptRole: Bool {
-        ["collector", "merchant", "observer"].contains(order.pickupReceiptRole ?? "")
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if hasReceiptRole || order.pickupReceipt != nil || order.previousPickupReceipts?.isEmpty == false {
+            if receipt {
                 OrderPickupReceiptView(order: order, confirm: { confirming = true }, present: { selected = $0 })
-            }
-            ForEach(order.handoffs ?? []) { handoff in
-                if handoff.kind != "pickup" || !hasReceiptRole { authorityButton(handoff) }
+            } else {
+                if order.scansPickup { code("Scan pickup code", scan: true) { selected = .scanPickup } }
+                ForEach(order.currentHandoffs) { handoff in authorityButton(handoff) }
             }
         }
         .disabled(store.busy)
@@ -58,11 +56,13 @@ struct OrderHandoffActions: View {
             if handoff.action == "checked" {
                 Label(label, systemImage: "checkmark.circle.fill").font(.subheadline.weight(.medium))
             } else {
-                Button { selected = .authority(handoff) } label: {
-                    Label(label, systemImage: handoff.action == "show" ? "qrcode" : "qrcode.viewfinder")
-                }
+                code(label, scan: handoff.action == "scan") { selected = .authority(handoff) }
             }
         }
+    }
+    private func code(_ label: String, scan: Bool, open: @escaping () -> Void) -> some View {
+        Button(action: open) { Label(label, systemImage: scan ? "qrcode.viewfinder" : "qrcode") }
+            .buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier(scan ? "scanHandoffCode" : "showHandoffCode")
     }
 
 }
@@ -82,7 +82,7 @@ private struct OrderHandoffCode: View {
         NavigationStack {
             VStack(spacing: 20) {
                 if scenePhase == .active, let pass {
-                    MarketQRCode(text: pass, label: sheet.title.capitalized, size: 285).privacySensitive()
+                    MarketQRCode(text: pass, label: sheet.heading, size: 285).privacySensitive()
                     Text(sheet.isReceipt ? "Share this receipt only with someone involved in this pickup." : "Show this code in person. It is valid for two minutes.")
                         .foregroundStyle(MarketTheme.muted)
                 } else if generating {
@@ -95,7 +95,7 @@ private struct OrderHandoffCode: View {
                         .buttonStyle(PrimaryButton(dark: false)).disabled(generating || scenePhase != .active)
                 }
                 MarketInlineError()
-            }.padding(24).navigationTitle(sheet.title.capitalized).marketInlineTitle()
+            }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.paper).navigationTitle(sheet.heading).marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .onAppear { generate() }

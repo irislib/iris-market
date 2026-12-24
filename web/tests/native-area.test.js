@@ -16,6 +16,7 @@ test('native area bridge sends only draft geometry, requests one fix explicitly 
   options.geolocation.getCurrentPosition(position=>{fixes++;assert.equal(position.coords.longitude,24)},()=>errors++);
   api.setLocation(messages.at(-1).id,[24,60]);assert.equal(fixes,1);
   options.onChange({pickup:area,destination:area});api.setValue({destination:area,pickup:area});assert.equal(values.length,1,'native echoes must not reset the editor controls');assert.deepEqual(Object.keys(messages.at(-1)).sort(),['areas','type']);
+  options.onPlace('Helsinki');assert.deepEqual(messages.at(-1),{type:'place',name:'Helsinki'});
   win.dispatchEvent(new Event('pagehide'));assert.equal(destroyed,1);api.setValue(null);assert.equal(values.length,1);
   delete globalThis.window;delete globalThis.document;
 });

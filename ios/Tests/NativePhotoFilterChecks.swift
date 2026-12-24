@@ -10,6 +10,10 @@
         precondition(NativePhotoFilter.wantsPhotos(choice: nil, query: "  \n", side: "offer", map: false))
         precondition(NativePhotoFilter.includes(imageURL: nil, choice: nil, query: "", side: "offer", map: false, bitcoin: true))
         precondition(!NativePhotoFilter.includes(imageURL: nil, choice: true, query: "", side: "offer", map: false, bitcoin: true))
-        print("Native photo filter: 12 home/search/map/manual checks passed")
+        precondition(NativePhotoFilter.resolved(choice: nil, loading: false, anyPhotos: false) == false)
+        precondition(NativePhotoFilter.resolved(choice: nil, loading: false, anyPhotos: true) == nil)
+        precondition(NativePhotoFilter.resolved(choice: nil, loading: true, anyPhotos: false) == nil)
+        precondition(NativePhotoFilter.resolved(choice: true, loading: false, anyPhotos: false) == true)
+        print("Native photo filter: 16 home/search/map/manual checks passed")
     }
 }

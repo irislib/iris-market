@@ -592,6 +592,7 @@ mod tests {
             escrow: None,
             service_areas: None,
             image_url: None,
+            photos: Vec::new(),
             expires_at: None,
         };
         let event = listing::build(

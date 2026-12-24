@@ -1,5 +1,6 @@
 //! Authenticated private wallet coordination. Keep proof material out of general snapshots.
 use super::{Messaging, MessagingResult, PendingContactMessage, now};
+use crate::order_next_step::Trouble;
 use nostr::{EventBuilder, EventId, Kind, PublicKey, Tag, Timestamp, UnsignedEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,12 +120,27 @@ fn invitation_hash(deal: &Value) -> String {
     format!("{:x}", Sha256::digest(sorted.to_string().as_bytes()))
 }
 
+/// The state of an order's protected money, as this device knows it.
+#[derive(Default)]
+pub(crate) struct ProtectedPayment {
+    pub locked: bool,
+    /// Someone asked for help or the money went back: hand nothing over.
+    pub stopped: bool,
+    /// The buyer let the money go, even if the seller has not collected it yet.
+    pub released: bool,
+    pub trouble: Option<Trouble>,
+}
+
 impl Messaging {
-    /// Whether the order's protected money is locked, and whether nothing should be handed
-    /// over because someone asked for help or the money went back.
-    pub(crate) fn protected_payment(&self, order: &crate::orders::Order) -> (bool, bool) {
+    pub(crate) fn trade_has_order(&self, trade: &Value) -> bool {
+        self.orders().iter().any(|view| {
+            view.order.escrow.escrow_trade_id.as_deref() == trade.as_str() && !trade.is_null()
+        })
+    }
+    pub(crate) fn protected_payment(&self, order: &crate::orders::Order) -> ProtectedPayment {
+        let none = ProtectedPayment::default();
         let Some(trade) = order.escrow.escrow_trade_id.as_deref() else {
-            return (false, false);
+            return none;
         };
         let rows = &self.state.trade_steps;
         let Some(invite) = rows.iter().find(|r| {
@@ -136,19 +152,49 @@ impl Messaging {
                 && deal["seller"] == order.seller.as_str()
                 && deal["provider"].as_str() == order.escrow.escrow_provider.as_deref()
         }) else {
-            return (false, false);
+            return none;
         };
         let outcome = receipts::Receipts::new(rows, self.owner).for_invite(invite, self.owner);
-        let funded = rows.iter().any(|r| {
-            let actor = if r.mine { self.owner } else { r.peer };
-            r.step["action"] == "funded"
-                && r.step["trade_id"] == trade
-                && invite.step["deal"]["funder"] == actor.to_hex()
-        });
-        (
-            funded || matches!(outcome, Some("release" | "refund" | "disputed")),
-            matches!(outcome, Some("refund" | "disputed")),
-        )
+        let payer_did = |action: &str, direction: Option<&str>| {
+            rows.iter().any(|r| {
+                let actor = if r.mine { self.owner } else { r.peer };
+                r.step["action"] == action
+                    && r.step["trade_id"] == trade
+                    && direction.is_none_or(|way| r.step["direction"] == way)
+                    && invite.step["deal"]["funder"] == actor.to_hex()
+            })
+        };
+        let released = outcome == Some("release") || payer_did("cosign", Some("release"));
+        let when = |action: &'static str, mine: Option<bool>| {
+            rows.iter()
+                .filter(move |r| {
+                    r.step["action"] == action
+                        && r.step["trade_id"] == trade
+                        && mine.is_none_or(|mine| r.mine == mine)
+                })
+                .map(|r| r.created_at)
+        };
+        let trouble = match outcome {
+            Some("refund") => Some(Trouble::Refunded),
+            Some("disputed") => {
+                let asked = when("dispute", None).min();
+                let told = when("comment", Some(true)).max();
+                Some(if told >= asked {
+                    Trouble::Wait
+                } else {
+                    Trouble::Tell
+                })
+            }
+            None if !released && payer_did("return", None) => Some(Trouble::Return),
+            _ => None,
+        };
+        ProtectedPayment {
+            trouble,
+            locked: payer_did("funded", None)
+                || matches!(outcome, Some("release" | "refund" | "disputed")),
+            stopped: matches!(outcome, Some("refund" | "disputed")),
+            released,
+        }
     }
     pub(crate) fn trade_steps(&self, private: bool) -> Vec<Value> {
         let rows = &self.state.trade_steps;

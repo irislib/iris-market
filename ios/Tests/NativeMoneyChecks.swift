@@ -17,7 +17,7 @@ import Foundation
         precondition(NativeMoney.display(sats: 0, currency: "USD", testOnly: true, rate: nil, rateCurrency: nil) == "0 test sats")
         precondition(NativeMoney.display(sats: 0, currency: "SATS", testOnly: false, rate: nil, rateCurrency: nil) == "0 sats")
         precondition(NativeMoney.display(sats: 0, currency: "BTC", testOnly: false, rate: nil, rateCurrency: nil) == "0 BTC")
-        let tinyFormat = NumberFormatter(); tinyFormat.numberStyle = .currency; tinyFormat.currencyCode = "EUR"; tinyFormat.maximumFractionDigits = 8
+        let tinyFormat = NumberFormatter(); tinyFormat.numberStyle = .currency; tinyFormat.currencyCode = "EUR"; tinyFormat.maximumFractionDigits = 7
         let tiny = NativeMoney.display(sats: 1, currency: "EUR", testOnly: false, rate: 0.00000789, rateCurrency: "EUR")
         precondition(tiny == tinyFormat.string(from: NSNumber(value: 0.00000789))!)
         precondition(tiny != tinyFormat.string(from: NSNumber(value: 0))!)

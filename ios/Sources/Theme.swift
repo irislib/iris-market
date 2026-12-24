@@ -42,6 +42,16 @@ enum MarketTheme {
     static let artworkInk = Color(white: 34.0 / 255)
 }
 
+/// How many things wait for this person.
+struct MarketCountBadge: View {
+    let count: Int
+    var body: some View {
+        Text(count > 99 ? "99+" : String(count)).font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(MarketTheme.onAction)
+            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(MarketTheme.action, in: Capsule())
+            .accessibilityLabel("\(count) waiting for you")
+    }
+}
+
 struct PrimaryButton: ButtonStyle {
     var dark = true
     var fullWidth = false
@@ -53,10 +63,27 @@ struct PrimaryButton: ButtonStyle {
         #endif
     }
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 16, weight: .semibold)).frame(maxWidth: maximumWidth).padding(.vertical, 17)
-            .foregroundStyle(dark ? MarketTheme.onAction : MarketTheme.ink)
-            .background(dark ? MarketTheme.action : MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+        Surface(pressed: configuration.isPressed) {
+            configuration.label.font(.system(size: 16, weight: .semibold)).frame(maxWidth: maximumWidth).padding(.vertical, 17)
+                .foregroundStyle(dark ? MarketTheme.onAction : MarketTheme.ink)
+                .background(dark ? MarketTheme.action : MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+    /// A button that cannot be used yet looks that way.
+    private struct Surface<Label: View>: View {
+        let pressed: Bool
+        @ViewBuilder let label: Label
+        @Environment(\.isEnabled) private var enabled
+        var body: some View { label.opacity(enabled ? (pressed ? 0.75 : 1) : 0.4) }
+    }
+}
+
+extension View {
+    /// The one look of a text box outside a grouped form.
+    func marketField() -> some View {
+        textFieldStyle(.plain).padding(.horizontal, 16).padding(.vertical, 14)
+            .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
     }
 }
 struct MarketEmptyState: View {
@@ -78,14 +105,16 @@ struct MarketEmptyState: View {
 struct ListingPlaceholder: View {
     var category = ""
     private var symbol: String {
-        ["service", "services", "help", "skills", "jobs", "delivery", "errands"].contains(category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ? "briefcase.fill" : "tag.fill"
+        let name = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name == "transport" { return "shippingbox.fill" }
+        return ["service", "services", "help", "skills", "jobs", "delivery", "errands"].contains(name) ? "briefcase.fill" : "tag.fill"
     }
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 Rectangle().fill(MarketTheme.surface)
                 Image(systemName: symbol)
-                    .font(.system(size: min(geometry.size.width, geometry.size.height) * 0.24))
+                    .font(.system(size: min(geometry.size.width, geometry.size.height) * (geometry.size.height < 160 ? 0.4 : 0.24)))
                     .foregroundStyle(Color(white: 0.5).opacity(0.20))
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.accessibilityHidden(true)

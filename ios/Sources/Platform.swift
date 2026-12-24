@@ -55,6 +55,14 @@ enum MarketPlatform {
 }
 
 extension View {
+    /// The page's own color behind the title, also above web content.
+    @ViewBuilder func marketPlainBar() -> some View {
+        #if os(macOS)
+        self
+        #else
+        toolbarBackground(MarketTheme.paper, for: .navigationBar)
+        #endif
+    }
     @ViewBuilder func marketInlineTitle() -> some View {
         #if os(macOS)
         self

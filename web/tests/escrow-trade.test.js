@@ -237,6 +237,25 @@ test('the payer can take the money back alone only after the agreed date',async(
   await E.say(p.api(buyer),buyer,t,'settled',{direction:'refund'});
   assert.equal((await p.view(seller)).settled.refund,true);
 });
+test('trades nobody is looking at carry on, and one that cannot move does not hold up the rest',async()=>{
+  const p=threePeople({refund_at:soon()});
+  await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
+  for(const who of [buyer,seller,provider])await E.join(p.api(who),who,await p.view(who));
+  const other='f'.repeat(64);let asked=0;
+  const records=who=>async(method,args)=>{
+    if(method!=='records')return p.api(who)(method,args);
+    if(args.trade_id===other){asked++;throw Error('Open Wallet to continue.');}
+    return p.log.filter(r=>r.from===who||r.to===who).map(r=>({mine:r.from===who,peer:r.from===who?r.to:r.from,created_at:r.created_at,step:r.step}));
+  };
+  const carry=Object.fromEntries([buyer,seller,provider].map(who=>[who,E.tender(records(who))]));
+  for(const who of [buyer,seller,provider])assert.ok(await carry[who](who,[other,id])>0);
+  assert.equal((await p.view(buyer)).approved.size,3);
+  // Paying is a decision: it never happens in the background.
+  await carry[buyer](buyer,[other,id]);
+  assert.equal((await p.view(buyer)).token,undefined);
+  assert.ok(!p.calls.some(([,method,op])=>method==='wallet'&&['fund','cosign'].includes(op)));
+  assert.equal(asked,3,'a trade that failed rests before the next try');
+});
 test('cancelling an unpaid order also withdraws from the trade',async()=>{
   const p=threePeople({refund_at:soon()});
   await p.agree();p.order.status='cancelled';await p.settle();
@@ -256,4 +275,61 @@ test('a provider can move the money only after someone asks for help',async()=>{
   assert.deepEqual(p.spent,[]);
   await E.say(p.api(seller),seller,await p.view(seller),'dispute');await p.settle();
   assert.deepEqual(p.spent,[[buyer,'refund']]);
+});
+
+test('reopening a paid order shows it is paid once the check is done, with nothing left to send',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  assert.ok((await p.view(seller)).payouts.release,'the payout was already prepared');
+  const host=document.createElement('div'),api=p.api(seller),before=p.log.length;
+  const page=E.mount(host,async(method,args={})=>method==='context'?{owner:seller,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+    :method==='records'?p.log.filter(r=>r.from===seller||r.to===seller).map(r=>({mine:r.from===seller,peer:r.from===seller?r.to:r.from,created_at:r.created_at,step:r.step}))
+    :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+  try{
+    for(let i=0;i<20 && !/Paid and locked/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/Paid and locked/);assert.doesNotMatch(host.textContent,/Checking the payment/);
+    assert.equal(p.log.length,before);
+    assert.match(host.textContent,/Hand over the order/);
+    p.order.status='in-transit';page.refresh();for(let i=0;i<5;i++)await settle();
+    assert.doesNotMatch(host.textContent,/Hand over the order/);assert.match(host.textContent,/releases the money after checking the order/);
+  }finally{page.close();}
+});
+
+test('asking for help or the money back always says what is wrong',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  for(const [label,action] of [[/^Ask .* for help/,'dispute'],[/for my money back$/,'return']]){
+    const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+    const host=document.createElement('div'),api=p.api(buyer),sent=()=>p.log.filter(r=>r.from===buyer&&['dispute','return','comment'].includes(r.step.action));
+    const page=E.mount(host,async(method,args={})=>method==='context'?{owner:buyer,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+      :method==='records'?p.log.filter(r=>r.from===buyer||r.to===buyer).map(r=>({mine:r.from===buyer,peer:r.from===buyer?r.to:r.from,created_at:r.created_at,step:r.step}))
+      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+    const press=async()=>{[...host.querySelectorAll('button')].find(b=>label.test(b.textContent)).click();for(let i=0;i<20;i++)await settle();};
+    try{
+      for(let i=0;i<20 && !/Something wrong/.test(host.textContent);i++)await settle();
+      await press();assert.match(host.textContent,/Write what’s wrong first/);assert.equal(sent().length,0);
+      const what=[...host.querySelectorAll('label')].find(l=>/What’s wrong/.test(l.textContent)).querySelector('textarea');
+      what.value='One leg is broken.';what.oninput();await press();
+      assert.deepEqual([...new Set(sent().map(r=>r.step.action))],[action,'comment']);
+      assert.equal(sent().at(-1).step.text,'One leg is broken.');
+      assert.match(host.textContent,/One leg is broken\./);
+    }finally{page.close();}
+  }
+});
+
+test('choosing another provider opens the list, with the seller named',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div');let looked=0;
+  const page=E.mount(host,async method=>{
+    if(method==='context')return {owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true,defaultProvider:{profile:'9'.repeat(64),name:'Iris Escrow',notice:'Run by AI.'}};
+    if(method==='listing')return listing;
+    if(method==='discoverProviders'){looked++;return [{id:provider,name:'Nina',advertised:true}];}
+  },{listing_id:listing.id,order:{quantity:1,note:'',choose:true}});
+  try{
+    for(let i=0;i<10;i++)await settle();
+    assert.equal(looked,1);assert.match(host.textContent,/release the money to Sam Seller/);
+    const people=[...host.querySelectorAll('.esc-person')].map(b=>b.textContent);
+    assert.equal(people.length,2);assert.match(people[0],/^Iris Escrow/);assert.match(people[1],/^Nina.*Offers escrow/);
+    [...host.querySelectorAll('.esc-person')][1].click();
+    assert.match(host.querySelector('.esc-chosen').textContent,/Nina/);
+  }finally{page.close();}
 });

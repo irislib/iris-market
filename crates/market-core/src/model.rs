@@ -105,6 +105,9 @@ pub struct Draft {
     pub service_areas: Option<crate::service_area::ServiceAreas>,
     #[serde(default)]
     pub image_url: Option<String>,
+    /// More photos, shown after `image_url`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<String>,
     #[serde(default)]
     pub expires_at: Option<u64>,
 }
@@ -149,6 +152,9 @@ pub struct Listing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_areas: Option<crate::service_area::ServiceAreas>,
     pub image_url: Option<String>,
+    /// More photos, shown after `image_url`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<String>,
     pub created_at: u64,
     pub expires_at: Option<u64>,
     pub status: String,
@@ -303,6 +309,16 @@ pub struct Settings {
     #[serde(default = "personalize_home_default")]
     pub personalize_home: bool,
     pub escrow_ui: bool,
+    /// Protected payment was switched off by this person, which outlasts a suggested provider.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub escrow_off: bool,
+}
+impl Settings {
+    /// Protected payment is on by default once a provider is suggested.
+    pub(crate) fn with_default_escrow(mut self, suggested: bool) -> Self {
+        self.escrow_ui |= suggested && !self.escrow_off;
+        self
+    }
 }
 fn currency_already_initialized() -> bool {
     true
@@ -332,6 +348,7 @@ impl Default for Settings {
             send_read_receipts: true,
             personalize_home: true,
             escrow_ui: false,
+            escrow_off: false,
         }
     }
 }
@@ -376,9 +393,17 @@ pub struct PersonalHomeSummary {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
+    /// The escrow provider suggested at checkout, once one is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub escrow_default: Option<&'static crate::escrow::DefaultProvider>,
+    /// Addresses and couriers from this person's own orders, to choose again.
+    pub used: crate::orders::Used,
     /// Populated only in the response to an explicit request to show a handoff.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_pass: Option<String>,
+    /// The listing that was just posted, only in the response to posting it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<Box<Listing>>,
     pub chat_retention: crate::messaging::Retention,
     pub private_matching: Option<serde_json::Value>,
     pub search_discovery: crate::search_discovery::Status,
@@ -731,6 +756,13 @@ mod marketplace_feature_flags {
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(restored.escrow_ui);
+        // A suggested provider turns it on, unless this person switched it off.
+        let fresh = || serde_json::from_str::<Settings>(r#"{"escrow_ui":false}"#).unwrap();
+        assert!(fresh().with_default_escrow(true).escrow_ui);
+        assert!(!fresh().with_default_escrow(false).escrow_ui);
+        let mut off = fresh();
+        off.escrow_off = true;
+        assert!(!off.with_default_escrow(true).escrow_ui);
     }
 
     #[test]
@@ -738,6 +770,14 @@ mod marketplace_feature_flags {
         let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for (packaged, shared) in [
             ("data/home-feed.json", "../../shared/home-feed.json"),
+            (
+                "data/escrow-default-provider.js",
+                "../../shared/escrow/default-provider.js",
+            ),
+            (
+                "data/order-next-step.json",
+                "../../shared/order-next-step/steps.json",
+            ),
             (
                 "data/social-graph.bin",
                 "../../web/src/data/social-graph.bin",

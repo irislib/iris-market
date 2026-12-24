@@ -12,6 +12,7 @@ enum HandoffSheet: Hashable, Identifiable {
         case .receipt, .scanReceipt: return "pickup receipt"
         }
     }
+    var heading: String { title.prefix(1).uppercased() + title.dropFirst() }
     var isScanner: Bool {
         switch self {
         case .scanPickup, .scanReceipt: return true
@@ -54,8 +55,8 @@ struct OrderPickupReceiptView: View {
                 DisclosureGroup("Earlier pickup receipts") {
                     ForEach(earlier, id: \.reference) { receipt in
                         VStack(alignment: .leading, spacing: 4) {
-                            receiptTime("Collector acknowledged", receipt.collectedAt)
-                            receiptTime("Merchant confirmed", receipt.confirmedAt)
+                            receiptTime("Collected", receipt.collectedAt)
+                            receiptTime("Handed over", receipt.confirmedAt)
                             Button("Show earlier receipt QR") { present(.receipt(receipt.reference)) }
                         }
                     }
@@ -73,53 +74,32 @@ struct OrderPickupReceiptView: View {
         }
     }
 
+    /// The order page offers collecting, confirming and scanning. This folds the signed record away.
     @ViewBuilder private func currentPickup(fresh: Bool) -> some View {
         let receipt = order.pickupReceipt
         let role = order.pickupReceiptRole
         let active = ["accepted", "in-transit"].contains(order.status)
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Pickup receipt").font(.headline)
-            if let receipt { receiptTime("Collector acknowledged", receipt.collectedAt) }
-            if receipt?.state == "confirmed", let at = receipt?.confirmedAt {
-                receiptTime("Merchant confirmed", at)
-                Button("Show receipt QR") { present(.receipt(nil)) }
-            } else {
-                if role == "collector" && active {
-                    if receipt == nil || !fresh {
-                        if !fresh { Text("The acknowledgment expired before confirmation.").font(.subheadline) }
-                        Button(receipt == nil ? "Acknowledge collection" : "Renew acknowledgment") { confirm() }.buttonStyle(.borderedProminent)
+        let confirmed = receipt?.state == "confirmed"
+        if receipt != nil || role != "merchant" && active {
+            DisclosureGroup("Pickup receipt") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let receipt { receiptTime("Collected", receipt.collectedAt) }
+                    if confirmed, let at = receipt?.confirmedAt {
+                        receiptTime("Handed over", at)
+                        Button("Show receipt QR") { present(.receipt(nil)) }
                     } else {
-                        Text("Waiting for merchant confirmation.").font(.subheadline).foregroundStyle(.secondary)
-                        Button("Show acknowledgment QR") { present(.acknowledgment) }
-                    }
-                } else if role == "merchant" && active {
-                    if receipt?.state == "awaiting-confirmation" {
-                        if fresh { Button("Confirm handover") { confirm() }.buttonStyle(.borderedProminent) }
-                        else { Text("Ask the collector to show a fresh acknowledgment QR.").font(.subheadline) }
-                    } else {
-                        if order.handoffs?.contains(where: { $0.kind == "pickup" && $0.action == "checked" }) == true {
-                            Text("Pickup authorization checked on this device.").font(.subheadline)
-                        }
-                        Text("Scan the collector’s code or wait for their private acknowledgment.").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Button("Scan pickup code") { present(.scanPickup) }
-                } else if receipt != nil {
-                    Text("Waiting for merchant confirmation.").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Text(active ? "The signed receipt will appear here after pickup." : "No pickup receipt recorded.").font(.subheadline).foregroundStyle(.secondary)
-                }
-                if role == "collector" || role == "observer" {
-                    if receipt != nil {
-                        Button("Scan returned receipt") { present(.scanReceipt) }
-                    } else {
-                        DisclosureGroup(role == "collector" && active ? "Offline pickup options" : "Receive receipt offline") {
-                            if role == "collector" && active, let handoff = order.handoffs?.first(where: { $0.kind == "pickup" && $0.action == "show" }) {
+                        Text(receipt == nil ? "It appears here after the handover. If a phone is offline, scan it from the other person’s screen." : role == "merchant" && !fresh ? "Ask the collector to show a fresh pickup receipt." : "Waiting for the handover to be confirmed.").font(.subheadline).foregroundStyle(.secondary)
+                        if role == "collector" && active {
+                            if receipt != nil && fresh { Button("Show pickup receipt") { present(.acknowledgment) } }
+                            else if receipt != nil { Button("Ask for the receipt again") { confirm() } }
+                            else if order.escrowTradeId != nil { Button("I’ve collected it") { confirm() } }
+                            if let handoff = order.handoffs?.first(where: { $0.kind == "pickup" && $0.action == "show" }) {
                                 Button("Show authorization code") { present(.authority(handoff)) }
                             }
-                            Button("Scan returned receipt") { present(.scanReceipt) }
                         }
+                        if role == "collector" || role == "observer" { Button("Scan receipt QR") { present(.scanReceipt) } }
                     }
-                }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
             }
         }
     }

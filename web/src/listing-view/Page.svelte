@@ -5,11 +5,13 @@
   import {listingURL, validListingId} from '../routes.ts'
   import {listingPublishedAt} from '../listing-dates.ts'
   import {relativeExpiry} from '../expiry.ts'
-  import {courierListingType} from '../transport-type.ts'
+  import {courierListingType, isTransportCategory, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import {offersGoodsEscrow} from '../orders.ts'
   import {listingVariationAxes} from '../listing-variations.ts'
   import {place} from '../svelte/place.ts'
   import {heroImage} from './hero.ts'
+  import Photos from './Photos.svelte'
+  import {withoutPhotos} from '../photos.ts'
   import Share from './Share.svelte'
   import type {ListingPageOptions, ListingPresentation} from './types.ts'
 
@@ -26,7 +28,8 @@
   }
   selectImage(false)
 
-  const transport = listing.category === 'transport' ? courierListingType(listing) : null
+  const transport = isTransportCategory(listing) ? courierListingType(listing) : null
+  const service = listing.side === 'offer' && isTransportService(listing)
   const category = transport ? ({parcel: 'Delivery', passenger: 'Passenger ride', both: 'Delivery and passenger rides'}[transport]) : listing.category
   const bitcoin = listing.escrow?.trade === 'bitcoin_fiat' ? listing.escrow : undefined
   const quoteOnly = !!(bitcoin || listing.externalOrder) && !hero.local && !listing.imageUrl
@@ -42,7 +45,7 @@
   // Translation replaces the visible title and description prose, never literal values.
   let title = $state(listing.title)
   const prose: Text[] = []
-  const description = listing.externalOrder && !draftPreview ? null : renderDescription(listing.description, draftPreview ? {} : {prose})
+  const description = listing.externalOrder && !draftPreview ? null : renderDescription(withoutPhotos(listing.description, [listing.imageUrl, ...listing.photos ?? []]), draftPreview ? {} : {prose})
   const translation = () => translationFields([listing.title, ...prose.map(text => text.textContent)], values => {
     title = values[0]
     prose.forEach((text, index) => { text.textContent = values[index + 1] })
@@ -77,13 +80,16 @@
   const dateLabel = (value: Date) => value.toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'})
 </script>
 
-<article class={['detail-layout', quoteOnly && 'detail-quote-only']}>
-  <div class="detail-media" hidden={quoteOnly}>
+{#snippet still()}
     {#each hero.nodes as node}<span hidden use:place={() => node}></span>{/each}
     {#if hero.canToggle}
       <button type="button" class="image-original-toggle" aria-pressed={showingOriginal} aria-label={showingOriginal ? 'Pause image' : 'Show original image'} title={showingOriginal ? 'Pause image' : 'Show original'} onclick={() => selectImage(!showingOriginal)}></button>
     {/if}
-  </div>
+{/snippet}
+
+<article class={['detail-layout', quoteOnly && 'detail-quote-only']}>
+  {#if listing.photos?.length && !draftPreview}<Photos {listing} first={still} />
+  {:else}<div class="detail-media" hidden={quoteOnly}>{@render still()}</div>{/if}
   <div class="detail-copy">
     <div class="eyebrow">{context}</div>
     <h1>{title}</h1>
@@ -122,12 +128,12 @@
     {:else}
       {#snippet actions()}
         <div class="detail-actions">
-          {#if showBuy}<button class="button primary" onclick={() => onBuy(listing)}>{bitcoin ? (listing.side === 'request' ? 'Message buyer' : 'Message seller') : listing.side === 'request' ? 'Respond' : 'Buy'}</button>{/if}
-          {#if showBuy && onAddToBasket && !bitcoin && listing.side === 'offer' && String(listing.price ?? '') !== ''}
+          {#if showBuy}<button class="button primary" onclick={() => onBuy(listing)}>{bitcoin ? (listing.side === 'request' ? 'Message buyer' : 'Message seller') : listing.side === 'request' ? 'Respond' : service ? transportRequestLabel(listing) : 'Buy'}</button>{/if}
+          {#if showBuy && onAddToBasket && !bitcoin && !service && listing.side === 'offer' && String(listing.price ?? '') !== ''}
             {#if inBasket && onViewBasket}<button class="button secondary" onclick={() => onViewBasket()}>View basket</button>
             {:else}<button class="button secondary" onclick={() => { inBasket = onAddToBasket(listing) !== false }}>Add to basket</button>{/if}
           {/if}
-          {#if showBuy && onMessage && !bitcoin && listing.side !== 'request'}<button class="button secondary" onclick={() => onMessage(listing)}>Message seller</button>{/if}
+          {#if showBuy && onMessage && !bitcoin && listing.side !== 'request'}<button class="button secondary" onclick={() => onMessage(listing)}>{service ? 'Message' : 'Message seller'}</button>{/if}
           {#if showEdit}<button class="button primary" onclick={() => onEdit(listing)}>Edit listing</button>{/if}
           {#if showClose}
             <details class="account-option">
@@ -156,10 +162,10 @@
   </div>
   {#if raw}
     <details class="listing-raw-event">
-      <summary>Raw event</summary>
-      <div class="listing-raw-tools"><button class="text-button" type="button" onclick={copyEvent}>Copy event</button><span class="small muted" role="status">{copyStatus}</span></div>
+      <summary>Public data</summary>
+      <div class="listing-raw-tools"><button class="text-button" type="button" onclick={copyEvent}>Copy data</button><span class="small muted" role="status">{copyStatus}</span></div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <pre tabindex="0" aria-label="Raw public event"><code>{raw}</code></pre>
+      <pre tabindex="0" aria-label="Public data"><code>{raw}</code></pre>
     </details>
   {/if}
 </article>

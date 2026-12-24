@@ -289,6 +289,15 @@ pub fn total<'a>(
         })
 }
 
+/// What these items cost in sats now, when that is known and more than nothing.
+pub fn sats(items: &[crate::orders::OrderItem], rates: &RateBook, now: u64) -> Option<u64> {
+    let lines = items
+        .iter()
+        .map(|item| (item.price.as_str(), item.currency.as_str(), item.quantity));
+    let price = total(lines, rates, "SATS", now).filter(|price| price.currency == "SATS")?;
+    (price.amount > 0.0 && price.amount < 1e12).then(|| price.amount.round().max(1.0) as u64)
+}
+
 pub fn project(listing: &mut crate::model::Listing, rates: &RateBook, preferred: &str, now: u64) {
     listing.display_price = rates.convert(&listing.price, &listing.currency, preferred, now);
 }
@@ -611,5 +620,37 @@ mod tests {
             restored.convert("0", "XYZ", "EUR", 1000).unwrap().amount,
             0.0
         );
+    }
+
+    #[test]
+    fn suggests_what_an_order_costs_in_sats() {
+        let book = RateBook {
+            rates: parse_coinbase(
+                &json!({"data":{"currency":"BTC","rates":{"BTC":"1","EUR":"50000"}}}),
+                1000,
+            )
+            .unwrap(),
+        };
+        let item = |price: &str, currency: &str, quantity: u16| -> crate::orders::OrderItem {
+            serde_json::from_value(
+                json!({"id":"a","title":"A","price":price,"currency":currency,"quantity":quantity}),
+            )
+            .unwrap()
+        };
+        assert_eq!(sats(&[item("5", "EUR", 2)], &book, 1000), Some(20_000));
+        assert_eq!(
+            sats(&[item("5", "EUR", 1), item("1", "EUR", 1)], &book, 1000),
+            Some(12_000)
+        );
+        assert_eq!(sats(&[item("0.0001", "EUR", 1)], &book, 1000), Some(1));
+        assert_eq!(sats(&[item("700", "SATS", 3)], &book, 1000), Some(2_100));
+        for unknown in [item("", "EUR", 1), item("0", "EUR", 1), item("5", "XYZ", 1)] {
+            assert_eq!(sats(&[unknown], &book, 1000), None);
+        }
+        assert_eq!(
+            sats(&[item("5", "EUR", 1), item("5", "SATS", 1)], &book, 1000),
+            None
+        );
+        assert_eq!(sats(&[], &book, 1000), None);
     }
 }

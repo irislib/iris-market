@@ -14,7 +14,7 @@ struct IrisMarketApp: App {
     #endif
     var body: some Scene {
         WindowGroup("Iris Market") {
-            MarketRootView().environmentObject(store).preferredColorScheme(MarketAppearance(rawValue: appearance)?.colorScheme).tint(MarketTheme.green).marketWindowFrame()
+            MarketRootView().environmentObject(store).marketKeyboardDismissal().preferredColorScheme(MarketAppearance(rawValue: appearance)?.colorScheme).tint(MarketTheme.green).marketWindowFrame()
                 .environment(\.marketPreferredLanguages, preferredLanguages)
                 .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
                     preferredLanguages = Locale.preferredLanguages

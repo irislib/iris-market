@@ -5,6 +5,7 @@ struct ListingDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let listing: MarketListing
+    var justPublished = false
     var onContact: (() -> Void)? = nil
     var onOrder: (() -> Void)? = nil
     #if os(macOS)
@@ -17,9 +18,9 @@ struct ListingDetailView: View {
     @State private var readAccumulatedMs: Double = 0
     @State private var invitation = false
     @State private var showEscrow = false
+    @State private var closing = false
     @State private var authorProfile = false
-    private enum Checkout: String, Identifiable { case direct, escrow; var id: Self { self } }
-    @State private var checkout: Checkout?
+    @State private var checkingOut = false
     @State private var orderRequested = false
     @State private var selectedVariation: MarketListing? = nil
     private var activeID: String { selectedVariation?.id ?? listing.id }
@@ -31,6 +32,16 @@ struct ListingDetailView: View {
             ?? store.snapshot.profileListings?.collections?.lazy.flatMap(\.members).compactMap(\.listing).first { $0.id == activeID }
     }
     private var current: MarketListing { latest ?? selectedVariation ?? listing }
+    private var link: URL? { store.demo || current.externalOrder != nil ? nil : listingLink(id: current.id).flatMap(URL.init(string:)) }
+    private var liveNotice: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(MarketTheme.green)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your listing is live").font(.system(size: 16, weight: .semibold))
+                Text(store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil ? "Share it with the people you want to reach. Others find it once someone in their network follows you." : "Orders and questions arrive in your inbox.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingIsLive")
+    }
     private var activeVariations: MarketListingVariations? {
         guard let group = current.variationGroupID,
               let variations = store.snapshot.listingVariations,
@@ -104,10 +115,8 @@ struct ListingDetailView: View {
                     #if os(macOS)
                     HStack(spacing: 12) { MarketPageBackButton(action: onDesktopBack); desktopSearch }
                     #endif
-                    if current.externalOrder == nil { Group {
-                        if let raw = current.imageUrl, let url = URL(string: raw) { AsyncImage(url: url) { phase in if let image = phase.image { image.resizable().scaledToFill() } else { ListingPlaceholder(category: current.category) } } }
-                        else { ListingPlaceholder(category: current.category) }
-                    }.frame(height: 285).clipped().clipShape(RoundedRectangle(cornerRadius: 28)) }
+                    if justPublished && current.mine { liveNotice }
+                    if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
                     HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.category.uppercased())).font(.system(size: 10, weight: .bold)).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
                     MarketTranslation(fields: [AttributedString(current.title), formattedDescription]) { fields in
                         VStack(alignment: .leading, spacing: 23) {
@@ -117,8 +126,8 @@ struct ListingDetailView: View {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }
                             if !store.demo && current.offersOrderEscrow {
-                                Button { checkout = .escrow } label: { Label("Buy with escrow", systemImage: "lock.shield.fill") }
-                                    .buttonStyle(.bordered).disabled(store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyWithEscrow")
+                                Label { Text("**Protected payment available.** Your money stays locked until you have your order.") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
+                                    .font(.system(size: 14)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
                             if let terms = current.escrow?.bitcoinTerms { Text(terms).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                             TimelineView(.periodic(from: expiryClockStart, by: 60)) { context in
@@ -142,7 +151,11 @@ struct ListingDetailView: View {
                     if let quote = current.externalOrder {
                         Button("Copy link") { MarketPlatform.copyToClipboard(quote.link) }
                     } else if current.mine {
-                        Button { store.command(["type": "close", "id": current.id]) { if $0 { closeListing() } } } label: { Text("Mark as unavailable") }.buttonStyle(PrimaryButton())
+                        if let link { ShareLink(item: link) { Label("Share listing", systemImage: "square.and.arrow.up.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("shareOwnListing") }
+                        Button("Mark as unavailable") { closing = true }.font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 6)
+                            .confirmationDialog("Mark this listing as unavailable?", isPresented: $closing, titleVisibility: .visible) {
+                                Button("Mark as unavailable", role: .destructive) { store.command(["type": "close", "id": current.id]) { if $0 { closeListing() } } }
+                            } message: { Text("People can no longer order it. Orders you already have stay open.") }
                     } else if current.side == "offer" && !current.isBitcoinOffer {
                         // Buy is pinned at the bottom with the price (below), as on Android and shop apps.
                         if store.demo { Text("Ordering is unavailable in preview mode.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
@@ -169,7 +182,7 @@ struct ListingDetailView: View {
                             // With a basket button the bar keeps both actions and the page shows the price.
                             if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton }
                             else { Text(current.formattedPrice).font(.system(size: 20, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7) }
-                            Button { checkout = .direct } label: { Label(NativeTransportType.classify(current.tags ?? [])?.requestLabel ?? "Buy", systemImage: NativeTransportType.classify(current.tags ?? []) == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
+                            Button { checkingOut = true } label: { Label(NativeTransportType.classify(current.tags ?? [])?.requestLabel ?? "Buy", systemImage: NativeTransportType.classify(current.tags ?? []) == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
                                 .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyListing")
                         }.padding(.horizontal, 23).padding(.vertical, 12).background(.bar)
                     }
@@ -210,9 +223,12 @@ struct ListingDetailView: View {
                 }
                 .marketPage(isPresented: $showEscrow) { MarketplaceEscrowView(listingID:current.id).marketSheetScope() }
                 .marketPage(isPresented: $authorProfile) { AuthorProfileView(author: current.author).marketSheetScope() }.navigationTitle("Listing").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { closeListing() } }; ToolbarItem(placement: .confirmationAction) { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { closeListing() } }; ToolbarItemGroup(placement: .confirmationAction) {
+                    if let link { ShareLink(item: link) { Image(systemName: "square.and.arrow.up.fill") }.accessibilityLabel("Share listing").accessibilityIdentifier("shareListing") }
+                    if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
+                } }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
-                .marketPage(item: $checkout, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { choice in OrderReviewView(listing: current, preferEscrow: choice == .escrow) { orderRequested = true }.marketSheetScope() }
+                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { OrderReviewView(listing: current) { orderRequested = true }.marketSheetScope() }
         }
     }
 }
@@ -302,178 +318,6 @@ private struct VariationChipFlow: Layout {
         for (view, point) in zip(subviews, positions) {
             view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: ProposedViewSize(width: bounds.width, height: nil))
         }
-    }
-}
-
-struct NewListingView: View {
-    @EnvironmentObject private var store: MarketStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var side = "offer"
-    @State private var title = ""
-    @State private var description = ""
-    @State private var price = ""
-    @State private var currency = "EUR"
-    @State private var location = ""
-    /// A point chosen on the map as [longitude, latitude]; published as district-level cells.
-    @State private var mapPoint: [Double]?
-    @State private var category = "Other"
-    @State private var imageURL = ""
-    @State private var uploading = false
-    @State private var expiry: NativeListingExpiry = .quarter // Listings expire after 3 months unless chosen otherwise.
-    @State private var transport: NativeTransportType? = nil
-    @State private var serviceAreas: MarketServiceAreas?
-    @State private var chooseServiceAreas = false
-    @State private var reviewPublish = false
-    @State private var offerEscrow = false
-    @State private var bitcoinTrade = false
-    @State private var bitcoinAmount = ""
-    @State private var fiatMethod = "bank_transfer"
-    private var escrowEnabled: Bool { offerEscrow && store.snapshot.settings.escrowUi }
-    private var validBitcoin: Bool {
-        !escrowEnabled || !bitcoinTrade || ((UInt64(bitcoinAmount) ?? 0) > 0 && currency != "BTC" && expiry != .never && (Decimal(string: price) ?? 0) > 0)
-    }
-    let providerService: Bool
-    private var advertisingProvider: Bool { providerService && side == "offer" && store.snapshot.settings.escrowUi }
-    init(providerService: Bool = false, transport: NativeTransportType? = nil, area: String = "", serviceAreas: MarketServiceAreas? = nil) {
-        self.providerService = providerService
-        _serviceAreas = State(initialValue: serviceAreas)
-        _transport = State(initialValue: transport)
-        _location = State(initialValue: area)
-        _category = State(initialValue: providerService ? "Services" : transport == nil ? "Other" : "Transport")
-        _title = State(initialValue: providerService ? "Escrow services" : transport?.serviceTitle ?? "")
-    }
-    @FocusState private var entryFocused: Bool
-    /// The same set as web and Android; the core stores each as its lowercase tag.
-    private let categories = ["Food", "Home", "Clothing", "Electronics", "Services", "Transport", "Work", "Other"]
-    var body: some View {
-        #if os(macOS)
-        // Keep both steps in the same desktop navigation destination.
-        if reviewPublish { publicationReview } else { editor }
-        #else
-        editor
-        #endif
-    }
-    private var editor: some View {
-        MarketNavigationContainer {
-            Form {
-                Section {
-                    Picker("Listing type", selection: $side) { Text("Selling").tag("offer"); Text("Buying").tag("request") }.pickerStyle(.segmented).accessibilityIdentifier("listingSide")
-                    TextField("Title", text: $title, prompt: Text("Title").foregroundColor(MarketTheme.muted)).labelsHidden().focused($entryFocused).accessibilityIdentifier("listingTitle")
-                    TextField("Description", text: $description, prompt: Text("Description").foregroundColor(MarketTheme.muted), axis: .vertical).labelsHidden().lineLimit(4...8).accessibilityIdentifier("listingDescription")
-                    Picker("Category", selection: $category) { ForEach(categories, id: \.self) { Text($0) } }
-                    if category == "Transport" {
-                        Picker("Service type", selection: $transport) {
-                            Text("Other transport").tag(Optional<NativeTransportType>.none)
-                            ForEach(NativeTransportType.allCases) { Text($0.label).tag(Optional($0)) }
-                        }.accessibilityIdentifier("listingTransportType")
-                    }
-                }
-                if store.snapshot.settings.escrowUi {
-                    Section("Trade options") {
-                        Toggle(side == "offer" ? "Allow buyers to propose escrow" : "Allow sellers to propose escrow", isOn: $offerEscrow)
-                        if offerEscrow {
-                            Text("The other trader can suggest a provider. You and the provider decide whether to accept each invitation.").font(.footnote).foregroundStyle(MarketTheme.muted)
-                            Picker("Trade", selection: $bitcoinTrade) { Text("Goods or services").tag(false); Text("Bitcoin for fiat").tag(true) }
-                            if bitcoinTrade {
-                                TextField("Bitcoin amount in sats", text: $bitcoinAmount)
-                                Picker("Fiat payment method", selection: $fiatMethod) { Text("Bank transfer").tag("bank_transfer"); Text("Cash in person").tag("cash") }
-                                Text("Enter the total fiat price and an expiry below.").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    }.onChange(of: bitcoinTrade) { value in if value && expiry == .never { expiry = .week } }
-                }
-                Section("Details") {
-                    HStack { TextField("Price or budget", text: $price, prompt: Text("Price or budget").foregroundColor(MarketTheme.muted)).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("listingPrice"); Picker("Currency", selection: $currency) { Text("EUR").tag("EUR"); Text("USD").tag("USD"); Text("GBP").tag("GBP"); Text("BTC").tag("BTC") }.labelsHidden().frame(width: 90) }
-                    Picker("Expires in", selection: $expiry) { ForEach(NativeListingExpiry.presets, id: \.self) { Text($0.label).tag($0) } }.accessibilityIdentifier("listingExpiry")
-                    TextField(transport == nil ? "Location" : "Pickup area", text: $location, prompt: Text(transport == nil ? "Location, e.g. Lisbon, Portugal" : "Pickup area").foregroundColor(MarketTheme.muted)).labelsHidden().accessibilityIdentifier("listingLocation")
-                    PlaceSearchButton(value: MarketDeliveryPlace(label: location, address: location, coordinates: mapPoint)) { place in
-                        // Only a place name becomes public words; a typed address or the point never does.
-                        let name = place.label.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !name.isEmpty && name != "Meeting point" { location = name }
-                        mapPoint = MarketShipment.validCoordinates(place.coordinates) ? place.coordinates : nil
-                    }
-                    if mapPoint != nil {
-                        HStack { Label("People see an area about 20–40 km across", systemImage: "mappin.circle.fill").font(.footnote).foregroundStyle(MarketTheme.muted); Spacer(); Button("Remove") { mapPoint = nil }.font(.footnote) }
-                    }
-                    if transport != nil && category == "Transport" {
-                        Button { chooseServiceAreas = true } label: { Label(serviceAreas == nil ? "Choose pickup and destination areas" : "Edit service areas", systemImage: "map.fill") }.disabled(store.demo).accessibilityIdentifier("transportServiceAreas")
-                        Text("Search a place, drop a pin, and choose your range. Boundaries become public only when you publish.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    }
-                    TextField("Photo link · optional", text: $imageURL, prompt: Text("Photo link · optional").foregroundColor(MarketTheme.muted)).labelsHidden().marketNoAutocapitalization().autocorrectionDisabled().marketURLKeyboard()
-                    ListingUploadButton(uploading: $uploading) { upload in
-                        if upload.isImage { imageURL = upload.url }
-                        else { let name = upload.name.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: ""); description += (description.isEmpty ? "" : "\n\n") + "[\(name)](\(upload.url))\n\(upload.fileLink)" }
-                    }
-                }
-                Section {
-                    if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
-                    else if !store.snapshot.canSign { Text("Sign in with your signer or secret key to publish listings.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
-                    else { Text("Your listing will be public, and people can contact you privately.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
-                    if !store.demo && store.snapshot.canSign && store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil {
-                        // Feeds only show followed accounts, so tell a new poster how people will find them.
-                        Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    }
-                    MarketInlineError()
-                    Button { reviewPublish = true } label: { HStack { Spacer(); Text("Review listing").fontWeight(.semibold); Spacer() }.padding(.vertical, 8) }
-                        .disabled(!validBitcoin || store.demo || store.busy || uploading || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || category == "Transport" && transport != nil && serviceAreas == nil).accessibilityIdentifier("publishListing")
-                }
-            }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle("New listing").marketInlineTitle()
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } }
-                    #if !os(macOS)
-                    ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { entryFocused = false }.accessibilityIdentifier("dismissKeyboard") }
-                    #endif
-                }
-            .marketPage(isPresented: $chooseServiceAreas) { ServiceAreaEditor(areas: $serviceAreas).marketSheetScope() }
-            #if !os(macOS)
-            .marketPage(isPresented: $reviewPublish) { publicationReview.marketListingEditorSheetScope() }
-            #endif
-        }
-    }
-    private var publicationReview: some View {
-        MarketNavigationContainer {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text(title).font(.title2.weight(.semibold))
-                    reviewDetail("Listing", (side == "offer" ? "Selling" : "Buying") + (escrowEnabled && bitcoinTrade ? " bitcoin" : ""))
-                    reviewDetail("Description", description.isEmpty ? "No description" : description)
-                    reviewDetail(escrowEnabled && bitcoinTrade ? "Total fiat price" : (side == "offer" ? "Price" : "Budget"), price.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Negotiable" : price + " " + currency)
-                    if escrowEnabled {
-                        reviewDetail("Payment protection", bitcoinTrade ? "Escrow · " + bitcoinAmount + " sats · " + (fiatMethod == "cash" ? "Cash in person" : "Bank transfer") : "Escrow offered")
-                    }
-                    if advertisingProvider { reviewDetail("Escrow directory", "People can find you and privately invite you to a job.") }
-                    reviewDetail("Category", category)
-                    if category == "Transport" { reviewDetail("Service type", transport?.label ?? "Other transport") }
-                    reviewDetail("Location", location.isEmpty ? "Not specified" : location)
-                    reviewDetail("Expires in", expiry.label)
-                    if category == "Transport", transport != nil { reviewDetail("Service areas", serviceAreas == nil ? "Not selected" : "Pickup and destination areas selected") }
-                    if !imageURL.isEmpty { Label("Photo included", systemImage: "photo") }
-                    Text("Your listing will be public. Conversations stay private.").font(.callout).foregroundStyle(MarketTheme.muted)
-                    MarketInlineError()
-                    Button("Publish listing") { publish() }.buttonStyle(PrimaryButton())
-                        .disabled(!validBitcoin || store.demo || store.busy || uploading || !store.snapshot.canSign)
-                        .accessibilityIdentifier("confirmPublishListing")
-                }.padding(24).frame(maxWidth: 600, alignment: .leading).frame(maxWidth: .infinity)
-            }.background(MarketTheme.paper).navigationTitle("Review listing").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Keep editing") { reviewPublish = false } } }
-        }
-    }
-    private func reviewDetail(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(.caption).foregroundStyle(MarketTheme.muted)
-            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func publish() {
-        var draft: [String: Any] = ["title": title, "description": description, "side": side, "price": price, "currency": currency, "location": location, "coordinates": mapPoint.map { $0 as Any } ?? NSNull(), "category": category, "tags": category == "Transport" ? (transport?.tags ?? []) : [], "image_url": imageURL.isEmpty ? NSNull() : imageURL as Any]
-        if advertisingProvider { draft["tags"] = (draft["tags"] as? [String] ?? []) + ["escrow-provider"] }
-        if category == "Transport", let serviceAreas, let data = try? JSONEncoder().encode(serviceAreas), let geometry = try? JSONSerialization.jsonObject(with: data) { draft["service_areas"] = geometry }
-        if escrowEnabled {
-            if bitcoinTrade, let sats = UInt64(bitcoinAmount) { draft["escrow"] = ["trade":"bitcoin_fiat", "sats":sats, "method":fiatMethod] as [String:Any] }
-            else if !bitcoinTrade { draft["escrow"] = ["trade":"goods"] }
-            else { return }
-        }
-        store.command(["type": "publish", "draft": draft], publishExpiry: expiry) { if $0 { dismiss() } }
     }
 }
 

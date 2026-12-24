@@ -99,6 +99,7 @@ pub(crate) struct State {
     search_plan_locked: bool,
     search_discovery: search_discovery::Discovery,
     profile_listings: Option<profile_listings::Feed>,
+    just_published: Option<String>,
     variations: Option<variations::Session>,
     fetched_variation_groups: VecDeque<String>,
     home_linear: home_linear::HomeLinearTracker,
@@ -341,6 +342,9 @@ impl State {
         for view in &orders {
             add_person(&view.order.buyer);
             add_person(&view.order.seller);
+            if let Some(provider) = &view.order.escrow.escrow_provider {
+                add_person(provider);
+            }
             for stop in &view.order.shipment.stops {
                 if let Some(courier) = &stop.courier_pubkey {
                     add_person(courier);
@@ -357,10 +361,7 @@ impl State {
             .chain(basket_lines.iter_mut().map(|(l, _)| l))
         {
             rates::project(listing, &self.rates, &self.settings.currency, now);
-            listing.image_url = listing
-                .image_url
-                .as_deref()
-                .and_then(|url| signer.url(url, 800, 800, false));
+            listing::present_photos(listing, &signer);
         }
         let mut basket: Vec<BasketGroup> = Vec::new();
         for (item, quantity) in basket_lines {
@@ -480,7 +481,14 @@ impl State {
                             .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
-            view.next_step = self.order_next_step(view, &raw_conversations, &couriers);
+            self.guide_order(view, &raw_conversations, &couriers);
+            if view
+                .actions
+                .iter()
+                .any(|action| action.id == "request-payment")
+            {
+                view.ask_sats = rates::sats(&view.order.items, &self.rates, now);
+            }
             // A basket shows its total when every item shares a currency.
             if view.order.items.len() > 1 {
                 view.display_price = rates::total(
@@ -601,10 +609,13 @@ impl State {
                     .unwrap_or_default(),
                 settings: self.settings.clone(),
                 conversations,
+                used: orders::used(&orders, &owner_hex),
                 orders,
                 invite: self.invite.clone(),
                 invite_qr: self.invite.as_deref().and_then(qr_modules),
                 handoff_pass: None,
+                published: None,
+                escrow_default: (!self.demo).then(escrow::default_provider).flatten(),
                 profile,
                 profile_listings,
                 listing_variations,
@@ -618,38 +629,47 @@ impl State {
 
 impl State {
     /// What this person does or waits for next, from the order, its messages and its payment.
-    fn order_next_step(
+    /// Fills in what this person does next, and the buttons for it.
+    fn guide_order(
         &self,
-        view: &orders::OrderView,
+        view: &mut orders::OrderView,
         conversations: &[messaging::Conversation],
         statuses: &BTreeMap<String, orders::OrderStatus>,
-    ) -> Option<order_next_step::NextStep> {
-        let (order, role) = (&view.order, view.role.as_deref()?);
+    ) {
+        let Some(role) = view.role.clone() else {
+            return;
+        };
+        let order = &view.order;
         let buyer = role == "buyer";
         let peer = if buyer { &order.seller } else { &order.buyer };
-        let (locked, stopped) = self
+        let messaging::ProtectedPayment {
+            locked,
+            stopped,
+            released,
+            trouble,
+        } = self
             .messaging
             .as_ref()
             .map(|m| m.protected_payment(order))
             .unwrap_or_default();
-        if stopped {
-            return None;
-        }
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
         let facts = order_next_step::Facts {
+            trouble,
             locked,
-            payment_sent: order.payment.is_some()
-                && conversations.iter().any(|thread| {
+            released,
+            payment_sent: order.payment.as_ref().is_some_and(|due| {
+                conversations.iter().any(|thread| {
                     &thread.id == peer
                         && thread.messages.iter().any(|m| {
                             m.mine == buyer
-                                && m.cashu.is_some()
+                                && m.cashu.as_ref().is_some_and(|paid| due.is_met_by(paid))
                                 && m.context
                                     .as_ref()
                                     .is_some_and(|c| c.order_id.as_ref() == Some(&order.id))
                         })
-                }),
+                })
+            }),
             courier_booked: view.delivery_order_id.is_some(),
             courier: view
                 .delivery_order_id
@@ -660,7 +680,11 @@ impl State {
             confirmed,
         };
         let name = self.profiles.person(peer).name;
-        order_next_step::next_step(order, role, facts, &name)
+        let held = order.escrow.escrow_trade_id.is_some() && (!locked || stopped);
+        view.next_step = order_next_step::next_step(&view.order, &role, facts.clone(), &name);
+        view.held = held;
+        view.pickup_code = order_next_step::pickup_code(view, held);
+        view.actions = order_next_step::actions(view, &facts, held);
     }
 }
 
@@ -746,7 +770,16 @@ impl Market {
         settings.relays = vec![relay.into()];
         store.save_settings(&settings)?;
         drop(store);
-        Self::open_fresh(data_dir, secret)
+        let market = Self::open_fresh(data_dir, secret)?;
+        // Its orders may use the same loopback mint as its protected payments.
+        if let Some(mint) = escrow::local_test_mint()
+            && let Some(messaging) = market.state.lock().unwrap().messaging.as_mut()
+        {
+            messaging
+                .set_developer_mint(Some(&mint))
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(market)
     }
     /// Give a profile folder that has never been opened its message servers, so its first
     /// connection uses them instead of the defaults. An existing profile keeps its own
@@ -1044,6 +1077,7 @@ impl Market {
             search_plan_locked: false,
             search_discovery: search_discovery::Discovery::default(),
             profile_listings: None,
+            just_published: None,
             variations: None,
             fetched_variation_groups: VecDeque::new(),
             home_linear,
@@ -1206,7 +1240,23 @@ impl Market {
             state.revision += 1;
             return Err(error);
         }
-        self.snapshot()
+        let mut state = self.state.lock().unwrap();
+        let Some(id) = state.just_published.take() else {
+            drop(state);
+            return self.snapshot();
+        };
+        let mut view = state.snapshot()?;
+        // The current filters may hide it, and its owner still wants to see it.
+        view.published = match view.listings.iter().find(|l| l.id == id) {
+            Some(listing) => Some(Box::new(listing.clone())),
+            None => state
+                .store
+                .listings(&state.owner.to_hex(), listing::now())?
+                .into_iter()
+                .find(|l| l.id == id)
+                .map(Box::new),
+        };
+        Ok(serde_json::to_string(&view)?)
     }
     fn apply(&self, command: Command) -> Result<()> {
         if self.stopped.load(Ordering::Acquire) {
@@ -1601,6 +1651,7 @@ impl Market {
                     s.messaging.as_ref().is_some_and(|m| m.can_send()),
                     "Approve this device before publishing a listing"
                 );
+                draft.price = listing::typed_price(&draft.price)?;
                 // An area next to one this profile used before stays that earlier area.
                 let area = draft
                     .coordinates
@@ -1637,6 +1688,7 @@ impl Market {
                 if let Some(area) = &area {
                     s.store.remember_listing_area(area)?;
                 }
+                s.just_published = Some(listing::parse(&event, listing::now())?.id);
                 s.status = "Saved · publishing".into();
                 self.notify.notify_waiters();
             }
@@ -1697,6 +1749,8 @@ impl Market {
             }
             Command::SetSettings { mut settings } => {
                 settings.currency_initialized = true;
+                // Before a provider is suggested, off is only the starting point.
+                settings.escrow_off = !settings.escrow_ui && escrow::default_provider().is_some();
                 network::validate_relays(&settings.relays)?;
                 ai::validate(&settings.ai)?;
                 image_proxy::validate(&settings.image_proxy)?;
@@ -1908,7 +1962,11 @@ impl Market {
             } => {
                 ensure!(
                     s.settings.escrow_ui
-                        || !matches!(step["action"].as_str(), Some("invite" | "join")),
+                        || !matches!(step["action"].as_str(), Some("invite" | "join"))
+                        // An order in Orders keeps its payment usable whatever the setting says.
+                        || s.messaging
+                            .as_ref()
+                            .is_some_and(|m| m.trade_has_order(&step["trade_id"])),
                     "Enable escrow in Settings to start or join a trade"
                 );
                 s.messaging
@@ -2770,6 +2828,7 @@ fn seed_preview(state: &mut State) -> Result<()> {
             escrow: None,
             service_areas: None,
             image_url: None,
+            photos: Vec::new(),
             expires_at: None,
         };
         let event = listing::build(

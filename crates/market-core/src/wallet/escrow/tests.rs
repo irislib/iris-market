@@ -60,6 +60,70 @@ impl Drop for BrowserPeer {
     }
 }
 #[tokio::test]
+#[ignore = "requires a loopback CDK mint"]
+async fn adding_the_missing_amount_is_enough_to_pay() -> Result<()> {
+    let mint = crate::escrow::local_test_mint().context("Choose an isolated test mint")?;
+    let dir = tempfile::tempdir()?;
+    let buyer = Wallet::open(dir.path(), &super::super::generate_seed()).await?;
+    let trade = crate::escrow::parse_trade_id(&"ab".repeat(32))?;
+    let terms = Terms {
+        mint: mint.clone(),
+        sats: 24,
+        buyer_key: public(&buyer).await?,
+        seller_key: SecretKey::generate().public_key(),
+        provider: Provider::authorize(
+            &nostr::Keys::generate(),
+            trade,
+            SecretKey::generate().public_key(),
+        ),
+        refund_at: None,
+        refund_key: None,
+    };
+    let missing = |error: anyhow::Error| -> Result<u64> {
+        let text = error.to_string();
+        let sats = text
+            .strip_prefix("Not enough money in this wallet. Add ")
+            .and_then(|rest| rest.strip_suffix(" sats"))
+            .with_context(|| format!("Unexpected error: {text}"))?;
+        Ok(sats.parse()?)
+    };
+    let preview = || call(&buyer, "preview_fund", json!({"terms":terms}));
+    let sats = missing(preview().await.expect_err("an empty wallet cannot pay"))?;
+    let direct = missing(
+        buyer
+            .preview_send(&mint, 24, "native-order:short")
+            .await
+            .err()
+            .context("an empty wallet cannot send")?,
+    )?;
+    ensure!(sats == direct, "Both ways to pay need the same balance");
+    // Money added in two rounds leaves the most small coins, which cost the most.
+    let first = buyer.top_up(&mint, 11).await?.amount;
+    for amount in [first, 0] {
+        let have = if amount == 0 {
+            let more = missing(preview().await.expect_err("eleven sats are not enough"))?;
+            buyer.top_up(&mint, more).await?;
+            first + more
+        } else {
+            first
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while buyer.snapshot(true).await?.test_sats < have {
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Test funds unavailable"
+            );
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+    let review = preview().await?;
+    ensure!(
+        review["max_total"].as_u64().context("total")? >= 24,
+        "Invalid review"
+    );
+    Ok(())
+}
+#[tokio::test]
 #[ignore = "requires a loopback CDK mint and the locked browser dependencies"]
 async fn native_wallet_escrow_interoperates_with_browser_both_directions() -> Result<()> {
     let mint = crate::escrow::local_test_mint().context("Choose an isolated test mint")?;

@@ -260,6 +260,8 @@ fn cashu_structural_metadata_is_unverified_and_bearer_is_hidden() {
     assert_eq!(text, "Here is Cashu payment");
     let parsed = parsed.unwrap();
     assert_eq!(parsed.amount, "8");
+    // Compared with the order's own mint address, which has no slash at the end.
+    assert_eq!(parsed.mint, "https://mint.example");
     assert_eq!(parsed.status, "unverified");
     assert_eq!(parsed.token, token);
     let (text, parsed) = cashu_content("cashuBmalformed");

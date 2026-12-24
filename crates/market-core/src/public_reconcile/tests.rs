@@ -21,6 +21,7 @@ fn event(keys: &Keys, id: &str, at: u64, sold: bool, expires: Option<u64>) -> Ev
             escrow: None,
             service_areas: None,
             image_url: None,
+            photos: Vec::new(),
             expires_at: expires,
         },
         id,

@@ -2,6 +2,7 @@ import { createVault, indexedDbVaultBackend } from '../messaging/vault.ts';
 import { EscrowError, requireEscrow, escrowRoot, escrowSigner, policy, binding, tokenBinding, validTradeId, requireEscrowMint, refundOpen, checkFunding, template, transcript, signatures, sign, applySignatures, validateSwap } from './escrow.ts';
 import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint} from './mints.ts';
+import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
 import type { Wallet, SerializedProof, SerializedSwapPreview, SerializedOutputData } from '@cashu/cashu-ts';
@@ -313,11 +314,12 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     if (metadata.unit !== 'sat') fail('Only Cashu tokens in sats are supported.');
     integer(metadata.amount); return { mint: normalize(metadata.mint), amount: metadata.amount.toString() };
   };
+  const shortfall = (wallet, amount:number, proofs) => shortfallMessage(missingSats(amount, Number(sum(proofs)), proofs.length, Number(wallet.getKeyset?.().fee ?? 0)));
   const sendEstimate = (wallet, amount, proofs, includeFees = false) => {
     const receiverFee = includeFees ? BigInt(wallet.getFeesToInclude(amount).toString()) : 0n;
     const selected = wallet.selectProofsToSend(proofs, amount + receiverFee, true).send;
     const fee = BigInt(wallet.getFeesForProofs(selected).toString());
-    if (!selected.length || sum(selected) < amount + receiverFee + fee) fail('There are not enough available sats at this mint.');
+    if (!selected.length || sum(selected) < amount + receiverFee + fee) fail(shortfall(wallet, Number(amount), proofs));
     return { fee, receiverFee };
   };
   const reclaimInputs=async operationId=>{
@@ -369,11 +371,11 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           if(previous.state!=='complete')requireEscrow(Number.isSafeInteger(request.max_fee) && Number(previous.fee)<=request.max_fee, 'Review the funding fee before trying again.');
           return {token:(await attempt(previous,true)).token};
         }
-        const held=sum(spendable(terms.mint));
-        requireEscrow(held>=BigInt(terms.sats), 'You need '+(BigInt(terms.sats)-held).toLocaleString()+' more sats in your wallet to pay this.');
+        const held=spendable(terms.mint);
+        requireEscrow(sum(held)>=BigInt(terms.sats), shortfall(wallet,terms.sats,held));
         await requireEscrowMint(wallet);
-        const preview=await wallet.prepareSwapToSend(terms.sats,spendable(terms.mint),{includeFees:true},
-          {send:{type:'p2pk',options:{pubkey:keys,requiredSignatures:2,sigFlag:'SIG_ALL',...(terms.refund_at===undefined?{}:{locktime:terms.refund_at,refundKeys:[terms.refund_key]})}}});
+        const preview=await wallet.prepareSwapToSend(terms.sats,held,{includeFees:true},
+          {send:{type:'p2pk',options:{pubkey:keys,requiredSignatures:2,sigFlag:'SIG_ALL',...(terms.refund_at===undefined?{}:{locktime:terms.refund_at,refundKeys:[terms.refund_key]})}}}).catch(cause=>{throw /not enough/i.test(cause?.message)?new EscrowError(shortfall(wallet,terms.sats,held)):cause;});
         // Charge the exact debit including mint input fees and any sats added for the recipient's redemption.
         const debit=preview.inputs.reduce((sum,p)=>sum+p.amount.toNumber(),0) - preview.keepOutputs.reduce((sum,o)=>sum+o.blindedMessage.amount.toNumber(),0);
         const fee=debit-terms.sats;

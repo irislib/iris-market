@@ -95,9 +95,10 @@ impl MarketWallet {
             .enable_all()
             .build()
             .map_err(error)?;
-        let inner = runtime
-            .block_on(Wallet::open(&path, &seed))
-            .map_err(error)?;
+        let inner = {
+            let (path, seed) = (path.clone(), seed.clone());
+            on_worker(&runtime, async move { Wallet::open(&path, &seed).await })?
+        };
         let wallet = Arc::new(Self {
             owner_public_key,
             inner: Arc::new(inner),
@@ -108,44 +109,19 @@ impl MarketWallet {
     }
     /// Private wallet action. Never add the response or submitted payment data to app snapshots.
     pub fn escrow(&self, request: String) -> Result<String, MarketError> {
-        // Native UI executors can have a 512 KiB stack. Poll CDK's swap on a wallet
-        // worker, including retries of a previously reserved funding operation.
-        let wallet = Arc::clone(&self.inner);
-        let operation = self
-            .runtime
-            .spawn(async move { wallet.escrow(&request).await });
-        self.runtime
-            .block_on(operation)
-            .map_err(error)?
-            .map_err(error)
+        self.run(|wallet| async move { wallet.escrow(&request).await })
     }
     pub fn snapshot(&self, refresh: bool) -> Result<String, MarketError> {
-        let snapshot = self
-            .runtime
-            .block_on(self.inner.snapshot(refresh))
-            .map_err(error)?;
-        serde_json::to_string(&snapshot).map_err(error)
+        self.json(move |wallet| async move { wallet.snapshot(refresh).await })
     }
     pub fn top_up(&self, mint: String, amount: u64) -> Result<String, MarketError> {
-        let result = self
-            .runtime
-            .block_on(self.inner.top_up(&mint, amount))
-            .map_err(error)?;
-        serde_json::to_string(&result).map_err(error)
+        self.json(move |wallet| async move { wallet.top_up(&mint, amount).await })
     }
     pub fn receive(&self, token: String, approved_mint: String) -> Result<String, MarketError> {
-        let result = self
-            .runtime
-            .block_on(self.inner.receive(&token, &approved_mint))
-            .map_err(error)?;
-        serde_json::to_string(&result).map_err(error)
+        self.json(move |wallet| async move { wallet.receive(&token, &approved_mint).await })
     }
     pub fn send(&self, mint: String, amount: u64) -> Result<String, MarketError> {
-        let result = self
-            .runtime
-            .block_on(self.inner.send(&mint, amount))
-            .map_err(error)?;
-        serde_json::to_string(&result).map_err(error)
+        self.json(move |wallet| async move { wallet.send(&mint, amount).await })
     }
     pub fn preview_send(
         &self,
@@ -153,13 +129,9 @@ impl MarketWallet {
         amount: u64,
         request_id: String,
     ) -> Result<String, MarketError> {
-        serde_json::to_string(
-            &self
-                .runtime
-                .block_on(self.inner.preview_send(&mint, amount, &request_id))
-                .map_err(error)?,
+        self.json(
+            move |wallet| async move { wallet.preview_send(&mint, amount, &request_id).await },
         )
-        .map_err(error)
     }
     pub fn send_reviewed(
         &self,
@@ -168,25 +140,14 @@ impl MarketWallet {
         max_fee: u64,
         request_id: String,
     ) -> Result<String, MarketError> {
-        serde_json::to_string(
-            &self
-                .runtime
-                .block_on(
-                    self.inner
-                        .send_reviewed(&mint, amount, max_fee, &request_id),
-                )
-                .map_err(error)?,
-        )
-        .map_err(error)
+        self.json(move |wallet| async move {
+            wallet
+                .send_reviewed(&mint, amount, max_fee, &request_id)
+                .await
+        })
     }
     pub fn preview_lightning(&self, mint: String, invoice: String) -> Result<String, MarketError> {
-        serde_json::to_string(
-            &self
-                .runtime
-                .block_on(self.inner.preview_lightning(&mint, &invoice))
-                .map_err(error)?,
-        )
-        .map_err(error)
+        self.json(move |wallet| async move { wallet.preview_lightning(&mint, &invoice).await })
     }
     pub fn pay_lightning(
         &self,
@@ -194,30 +155,52 @@ impl MarketWallet {
         quote_id: String,
         max_fee: u64,
     ) -> Result<String, MarketError> {
-        serde_json::to_string(
-            &self
-                .runtime
-                .block_on(self.inner.pay_lightning(&mint, &quote_id, max_fee))
-                .map_err(error)?,
+        self.json(
+            move |wallet| async move { wallet.pay_lightning(&mint, &quote_id, max_fee).await },
         )
-        .map_err(error)
     }
     pub fn export_backup(&self, password: String) -> Result<String, MarketError> {
-        self.runtime
-            .block_on(self.inner.export_backup(&self.owner_public_key, &password))
-            .map_err(error)
+        let owner = self.owner_public_key.clone();
+        self.run(move |wallet| async move { wallet.export_backup(&owner, &password).await })
     }
     pub fn pending_token(&self, operation_id: String) -> Result<String, MarketError> {
-        let result = self
-            .runtime
-            .block_on(self.inner.pending_token(&operation_id))
-            .map_err(error)?;
-        serde_json::to_string(&result).map_err(error)
+        self.json(move |wallet| async move { wallet.pending_token(&operation_id).await })
     }
     pub fn reclaim(&self, mint: String, operation_id: String) -> Result<u64, MarketError> {
-        self.runtime
-            .block_on(self.inner.reclaim(&mint, &operation_id))
-            .map_err(error)
+        self.run(move |wallet| async move { wallet.reclaim(&mint, &operation_id).await })
+    }
+}
+
+/// Native UI executors can have a 512 KiB stack, too small for wallet operations.
+/// Every one runs on a wallet worker with its own larger stack.
+fn on_worker<T, E>(
+    runtime: &tokio::runtime::Runtime,
+    operation: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, MarketError>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    let operation = runtime.spawn(operation);
+    runtime.block_on(operation).map_err(error)?.map_err(error)
+}
+
+impl MarketWallet {
+    fn run<T, E, F>(&self, operation: impl FnOnce(Arc<Wallet>) -> F) -> Result<T, MarketError>
+    where
+        T: Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        on_worker(&self.runtime, operation(Arc::clone(&self.inner)))
+    }
+    fn json<T, E, F>(&self, operation: impl FnOnce(Arc<Wallet>) -> F) -> Result<String, MarketError>
+    where
+        T: serde::Serialize + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        serde_json::to_string(&self.run(operation)?).map_err(error)
     }
 }
 
@@ -257,6 +240,54 @@ mod tests {
             assert!(key.join().unwrap().is_ok());
         });
         drop(open(&seed).unwrap()); // The last handle releases the service's filesystem lock.
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Phones call these from threads with small stacks; paying used to crash the app there.
+    #[test]
+    #[ignore = "needs MARKET_ESCROW_TEST_MINT, a local test mint"]
+    fn every_payment_works_from_a_phone_sized_stack() {
+        let mint = std::env::var("MARKET_ESCROW_TEST_MINT").unwrap();
+        let owner = nostr::Keys::generate().public_key().to_hex();
+        let dir = std::env::temp_dir().join(format!("iris-market-wallet-stack-{owner}"));
+        let base = dir.to_str().unwrap().to_owned();
+        let seed = wallet::generate_seed();
+        std::thread::Builder::new()
+            .stack_size(192 * 1024)
+            .spawn(move || {
+                let read = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                let wallet = MarketWallet::new(base, owner.clone(), owner, seed).unwrap();
+                wallet.top_up(mint.clone(), 100).unwrap();
+                let started = std::time::Instant::now();
+                while !read(wallet.snapshot(true).unwrap())["balances"]
+                    .to_string()
+                    .contains("100")
+                {
+                    assert!(started.elapsed().as_secs() < 30, "the test mint never paid");
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                let review = read(
+                    wallet
+                        .preview_send(mint.clone(), 5, "order-payment:test".into())
+                        .unwrap(),
+                );
+                let fee = review["max_total_sat"].as_u64().unwrap() - 5;
+                let sent = read(
+                    wallet
+                        .send_reviewed(mint.clone(), 5, fee, "order-payment:test".into())
+                        .unwrap(),
+                );
+                wallet
+                    .receive(sent["token"].as_str().unwrap().into(), mint.clone())
+                    .unwrap();
+                let sent = read(wallet.send(mint.clone(), 7).unwrap());
+                let id = sent["operation_id"].as_str().unwrap().to_owned();
+                wallet.pending_token(id.clone()).unwrap();
+                wallet.reclaim(mint, id).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

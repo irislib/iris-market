@@ -30,6 +30,8 @@ import CoreLocation
         let wasSharing = sharing; wanted = false; sharing = false; manager?.stopUpdatingLocation(); expiry?.invalidate(); expiry = nil
         if wasSharing && publishClear { cleared?() }
     }
+    /// The next position is sent at once for the new stop.
+    func next() { lastSample = .distantPast }
     func fail(_ text: String) { stop(); error = text }
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let authorization = manager.authorizationStatus
@@ -55,7 +57,6 @@ struct OrderLocationSharing: View {
     private var eligible: [MarketShipmentStop] { order.shipment.stops.filter { $0.status != "completed" && (order.seller == store.snapshot.publicKey || $0.courierPubkey == store.snapshot.publicKey) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if eligible.count > 1 { Picker("Share for stop", selection: $stopID) { ForEach(eligible) { Text($0.label.isEmpty ? "Delivery stop" : $0.label).tag($0.id) } }.disabled(session.sharing) }
             Button { if session.sharing { session.stop() } else if phase == .active && active { configure(); session.start() } } label: { Label(session.sharing ? "Stop sharing location" : "Share live location", systemImage: session.sharing ? "location.slash.fill" : "location.fill") }.disabled(eligible.isEmpty || !active || store.demo)
             Text(session.sharing ? "Shared privately while this order stays open. Stops after one hour." : "Your position is shared only after you choose to start.").font(.caption).foregroundStyle(MarketTheme.muted)
             if let error = session.error { Text(error).font(.caption).foregroundStyle(.red) }
@@ -64,8 +65,8 @@ struct OrderLocationSharing: View {
         .onDisappear { session.stop(publishClear: !order.terminal) }
         .onChange(of: phase) { value in if value != .active { session.stop() } }
         .onChange(of: active) { value in if !value { session.stop() } }
-        .onChange(of: order) { value in if value.terminal || !eligible.contains(where: { $0.id == stopID }) { session.stop(publishClear: !value.terminal); stopID = eligible.first?.id ?? "" }; configure() }
-        .onChange(of: stopID) { _ in session.stop(); configure() }
+        .onChange(of: order) { value in if value.terminal || eligible.isEmpty { session.stop(publishClear: !value.terminal) }; if !eligible.contains(where: { $0.id == stopID }) { stopID = eligible.first?.id ?? "" }; configure() } // Goes on to the next stop, so the customer can follow the whole trip.
+        .onChange(of: stopID) { _ in session.next(); configure() }
     }
     private func configure() {
         let id = order.id, stop = stopID, targetStore = store

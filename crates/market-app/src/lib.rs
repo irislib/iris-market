@@ -226,6 +226,12 @@ pub fn build_push_request(
     serde_json::to_string(&request).map_err(error)
 }
 
+/// The public page of a listing, for sharing.
+#[uniffi::export]
+pub fn listing_link(id: String) -> Option<String> {
+    iris_market_core::listing::link(&id)
+}
+
 #[uniffi::export]
 pub fn public_key_for_secret(secret: String) -> Result<String, MarketError> {
     iris_market_core::identity::public_key(&secret).map_err(error)

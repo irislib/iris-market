@@ -278,6 +278,23 @@
     const gave=t.cosigners[direction==='release'?'refund':'release']?.includes(owner);
     if(!t.payouts[direction] && !gave){await claim(api,owner,t,direction,seen.token);return 'payout';}
   }
+  /**
+   * Runs `advance` on trades no page is showing, so nobody waits for someone to reopen one.
+   * A trade that can’t move, such as without a wallet or connection, rests before the next try.
+   */
+  function tender(api,rest=60000){
+    const seen={}, until={};
+    return async(owner,ids)=>{
+      let moved=0;
+      for(const id of ids){
+        if(until[id]>Date.now())continue;
+        const memory=seen[owner+id]??={};
+        try{for(let i=0;i<4;i++){const t=await project(await api('records',{trade_id:id}),id,owner);if(!t || !await advance(api,owner,t,memory))break;moved++;}}
+        catch{until[id]=Date.now()+rest;}
+      }
+      return moved;
+    };
+  }
   /** Creates the order and invites the seller and the provider. Retrying with the same id repeats nothing. */
   async function propose(api,owner,{id,listing,provider,mint,sats,order,onOrder}){
     const d=dealFromListing(listing,owner,provider,mint,sats,{refund_at:refundTime()});
@@ -291,6 +308,18 @@
     await join(api,owner,t);
     return t;
   }
+  /** The order total in whole sats, when the listing or today’s rate gives one. */
+  function orderSats(l,quantity=1){
+    const unit=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency)?Number(l.price):l.sats_estimate;
+    return Number.isSafeInteger(unit) && unit>0 ? unit*quantity : null;
+  }
+  /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
+  async function request(api,context,{id,listing_id,provider,order,onOrder}){
+    const listing=await api('listing',{id:listing_id}), sats=orderSats(listing,order.quantity);
+    const mint=context.mints.find(m=>!isTestCurrency(listing.currency)||isTestMint(m));
+    insist(sats && mint,'This price can’t be protected yet. Agree on a price in sats with the seller.');
+    return propose(api,context.owner,{id,listing,provider,mint,sats,order,onOrder});
+  }
   function list(records, owner) {
     const items=new Map(),joined=new Set(records.filter(r=>r.mine && r.step?.action==='join').map(r=>r.step.trade_id));
     for(const r of records){
@@ -300,5 +329,5 @@
     }
     return [...items.values()].reverse();
   }
-  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,list,advance,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
+  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
 })();

@@ -1,0 +1,97 @@
+import SwiftUI
+
+/// What a payment needs that the wallet does not have yet.
+struct MoneyNeeded: Identifiable, Equatable {
+    let mint: String, sats: UInt64
+    var id: String { mint + "\n" + String(sats) }
+}
+
+/// Adds what one payment needs, notices when it arrives and goes back to that payment.
+struct AddMoneyView: View {
+    @EnvironmentObject private var store: MarketStore
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var wallet = NativeWalletModel()
+    let needed: MoneyNeeded
+    @State private var amount = ""
+    @State private var before: UInt64?
+    @State private var start: UInt64?
+    @State private var copied = false
+    @State private var fullWallet = false
+    private var value: UInt64? { UInt64(amount).flatMap { $0 > 0 ? $0 : nil } }
+    private var balance: NativeWalletBalance? { wallet.snapshot.balances.first { $0.mint == needed.mint } }
+    private var isTest: Bool { balance?.testOnly == true || wallet.invoice?.isTest == true || NativeWalletUnits.isTest(needed.mint) }
+    private var arrived: Bool {
+        guard let before, let invoice = wallet.invoice else { return false }
+        return (balance?.amount ?? 0) >= before + invoice.amount
+    }
+    private func money(_ sats: UInt64) -> String {
+        let rate = store.snapshot.satsDisplayPrice
+        return NativeMoney.display(sats: sats, currency: store.snapshot.settings.currency, testOnly: isTest, rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
+    }
+    var body: some View {
+        MarketNavigationContainer {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if arrived {
+                        Label("Money added", systemImage: "checkmark.circle.fill").font(.title2.weight(.semibold)).foregroundStyle(MarketTheme.green)
+                        Text("Your payment is next.").foregroundStyle(MarketTheme.muted)
+                    } else if let invoice = wallet.invoice { pay(invoice) }
+                    else { choose }
+                    if let error = wallet.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                    if wallet.opened && !arrived {
+                        Button("Other ways to add money") { wallet.clear(); fullWallet = true }.font(.system(size: 14, weight: .semibold)).disabled(wallet.busy)
+                    }
+                }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+            }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Add money").marketInlineTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                // Only one page can hold the wallet, so it is handed over and taken back.
+                .marketPage(isPresented: $fullWallet, onDismiss: { open() }) { WalletView().marketSheetScope() }
+        }
+        .onAppear { open() }
+        .onDisappear { wallet.clear() }
+        .onChange(of: wallet.opened) { opened in
+            guard opened else { return }
+            let have = balance?.amount ?? 0
+            // Money may have come in another way while the whole wallet was open.
+            if let start, have >= start + needed.sats { dismiss() } else if start == nil { start = have; amount = String(needed.sats) }
+        }
+        .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
+        .onChange(of: arrived) { value in if value { Task { try? await Task.sleep(nanoseconds: 1_200_000_000); dismiss() } } }
+        .task(id: wallet.invoice?.invoice) {
+            while wallet.invoice != nil && !arrived && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled { wallet.refresh() }
+            }
+        }
+        .marketSheetFrame()
+    }
+    private func open() {
+        guard !wallet.opened else { return }
+        do { wallet.open(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
+    }
+    @ViewBuilder private var choose: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(value.map(money) ?? " ").font(.system(size: 34, weight: .semibold))
+            Text("What your payment and its fee still need.").foregroundStyle(MarketTheme.muted)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(isTest ? "Amount in test sats" : "Amount in sats").font(.subheadline).foregroundStyle(MarketTheme.muted)
+            TextField("Amount", text: $amount).textFieldStyle(.plain).marketDecimalKeyboard().padding(.horizontal, 16).padding(.vertical, 14)
+                .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1)).accessibilityIdentifier("addMoneyAmount")
+        }
+        Button("Continue") { if let value { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: value) } }
+            .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
+        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "\(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+    }
+    @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {
+        Text(money(invoice.amount)).font(.system(size: 34, weight: .semibold))
+        if invoice.isTest { Text("Test money arrives by itself. Don’t pay this with real bitcoin.").foregroundStyle(MarketTheme.muted) }
+        else {
+            Text("Scan or open this in a Lightning wallet.").foregroundStyle(MarketTheme.muted)
+            MarketQRCode(text: "lightning:" + invoice.invoice, label: "Payment code", size: 240).frame(maxWidth: .infinity)
+            if let url = URL(string: "lightning:" + invoice.invoice) { Button("Open wallet app") { MarketPlatform.openExternalURL(url) }.buttonStyle(PrimaryButton()) }
+            Button(copied ? "Copied" : "Copy payment code") { MarketPlatform.copyPaymentToClipboard(invoice.invoice); copied = true }.buttonStyle(PrimaryButton(dark: false))
+        }
+        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Waiting for the money. This page closes when it arrives.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted) }
+    }
+}

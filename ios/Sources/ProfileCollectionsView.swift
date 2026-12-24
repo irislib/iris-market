@@ -106,7 +106,7 @@ private struct CollectionEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(original == nil ? "New collection" : "Edit collection").font(.headline)
-            TextField("Collection name", text: $title).textFieldStyle(.roundedBorder)
+            TextField("Collection name", text: $title).marketField()
             if name.unicodeScalars.count > 160 { Text("Use a name of 160 characters or fewer.").font(.caption).foregroundStyle(.red) }
             Text("Choose from your listings and saved items. Only the items you select will appear in this public collection.").font(.subheadline).foregroundStyle(MarketTheme.muted)
             if candidates.isEmpty { Text("Save a listing or post your own to start a collection.").font(.subheadline) }

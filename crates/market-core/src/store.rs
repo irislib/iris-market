@@ -279,7 +279,7 @@ impl Store {
             .map(|v| serde_json::from_str(&v).context("Read settings"))
             .unwrap_or_else(|| Ok(Settings::default()))?;
         settings.ai.interests = settings.ai.home_feed_prompt();
-        Ok(settings)
+        Ok(settings.with_default_escrow(crate::escrow::default_provider().is_some()))
     }
     /// Existing explicit Off is a choice too; never infer intent from default values.
     pub fn ai_configured(&self) -> Result<bool> {

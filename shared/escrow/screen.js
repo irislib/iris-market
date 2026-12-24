@@ -12,10 +12,10 @@
   /** `inline` leaves out what the order page around it already shows. */
   function mount(host,api,selection,{inline=false}={}){
     const order=selection.order;
-    const draft={amount:'',mint:'',provider:order?.provider||'',query:'',changing:false};
+    const draft={amount:'',mint:'',provider:order?.provider||'',query:'',changing:!!order?.choose};
     const pendingTradeId=selection.trade_id||E.uid();
     const open={talk:false,trouble:false,details:false};
-    let savedOrderId, comment='', pendingComment, reason='', directory, directoryChecked=false;
+    let savedOrderId, comment='', pendingComment, reason='', wrong='', directory, directoryChecked=false, looked=false, looking=false;
     let id=selection.trade_id, listingId=selection.listing_id, context, fee, pending=false, disposed=false, epoch=0, prompt='', lastState='', error='';
     // What this screen has already checked, so automatic steps do not repeat themselves.
     const seen={}; let auto={busy:false,error:'',at:0};
@@ -29,7 +29,7 @@
       try{await action();}catch(e){error=e?.message||'This action could not be completed.';}
       finally{pending=false;if(!disposed)await render(true);}
     }
-    function walletButton(label='Open wallet'){const b=node('button',label,'esc-primary');b.type='button';b.onclick=()=>void call('openWallet').catch(()=>{});return b;}
+    function walletButton(label='Open wallet',needed){const b=node('button',label,'esc-primary');b.type='button';b.onclick=()=>void call('openWallet',needed).catch(()=>{});return b;}
     function problem(parent,text){
       if(!text)return;const note=node('p',text,'esc-error');note.setAttribute('role','alert');parent.append(note);
       // A missing or locked wallet is a step, not a dead end.
@@ -51,6 +51,7 @@
       if(!trade)throw Error('The private invitation has not reached this device yet.');
       return trade;
     }
+    async function findProviders(){directory=await call('discoverProviders',{listing_id:listingId});directoryChecked=true;}
     async function start(){
       const l=await call('listing',{id:listingId});
       if(l.escrow_candidates?.length || directory){
@@ -65,6 +66,11 @@
       const inSats=testMoney || ['SAT','SATS'].includes(l.currency?.toUpperCase());
       const iris=suggested();
       if(!draft.provider && !draft.changing && iris && iris.profile!==context.owner && iris.profile!==l.author)draft.provider=iris.profile;
+      // Someone who must choose, or asked to, gets the list at once.
+      if(!looked && !fixed && (order?.choose||!iris)){
+        looked=looking=true;
+        void findProviders().catch(()=>{}).then(()=>{looking=false;if(!disposed&&!id)return render(true);});
+      }
       const form=node('form',null,'esc-panel');if(!inline)form.append(heading(l.title));
       const bitcoin=l.escrow?.trade==='bitcoin_fiat';
       const fiat=bitcoin?fiatPayment({price:l.price,currency:l.currency,method:l.escrow.method}):'';
@@ -113,9 +119,10 @@
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
         }
-        status.textContent=matches.childElementCount?'':value||directoryChecked?'No provider found. Try another name or paste a profile address.':'Search by name, or look up people who offer escrow.';
+        status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value||directoryChecked?'No provider found. Try another name or paste a profile address.':'Search by name, or look up people who offer escrow.';
         status.hidden=!status.textContent;
-        chooser.append(field('Search',search),status,matches,button('Find people who offer escrow',async()=>{directory=await call('discoverProviders',{listing_id:listingId});directoryChecked=true;},true));
+        chooser.append(field('Search',search),status,matches);
+        if(!looking)chooser.append(button(directoryChecked?'Look again':'Find people who offer escrow',findProviders,true));
       }
       search.oninput=()=>{draft.query=search.value;const at=search.selectionStart;refresh();search.focus();search.setSelectionRange(at,at);};
       sats.oninput=()=>{draft.amount=sats.value;};mint.onchange=()=>{draft.mint=mint.value;};
@@ -130,13 +137,17 @@
         if(current.event_id!==l.event_id)throw Error('The listing changed. Reopen the listing to review it.');
         const sent=await E.propose(call,context.owner,{id:pendingTradeId,listing:current,provider:third,mint:mint.value,sats:Number(sats.value),order,onOrder:saved=>{savedOrderId=saved;}});
         id=sent.id;
+        // The order page shows the rest, so an app may close this one.
+        if(order)await call('sent',{trade_id:id}).catch(()=>{});
       });};
       return form;
     }
     async function advance(t){
       if(auto.busy||pending||disposed||auto.error&&Date.now()-auto.at<RETRY)return;
-      auto.busy=true;let moved;
+      auto.busy=true;let moved;const known=seen.token;
       try{moved=await E.advance(call,context.owner,t,seen);
+        // A payment that just passed its check is news, even when nothing had to be sent.
+        if(seen.token!==known)moved||='checked';
         if(!moved && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
           fee=await E.wallet(call,t.id,'preview_fund',{terms:t.terms});moved='fee';
         }
@@ -145,7 +156,10 @@
       finally{auto.busy=false;}
       if(moved&&!disposed&&!pending)await render(true);
     }
-    const retry=()=>button('Try again',async()=>{auto.error='';auto.at=0;},true);
+    const retry=(label='Try again')=>button(label,async()=>{auto.error='';auto.at=0;},true);
+    /** Too little money is a step for the buyer, not a fault. */
+    const short=text=>/insufficient|not enough/i.test(text||'');
+    const missing=text=>Number(/Add (\d+) sats/.exec(text||'')?.[1])||0;
     /** One card that says what happens now, for the person looking at it. */
     function next(t){
       const {d}=t, me=context.owner, order_=!!d.order_id;
@@ -203,8 +217,8 @@
             const limit=fee.fee;fee=null;
             const {token}=await E.wallet(call,s.id,'fund',{terms:s.terms,max_fee:limit});await say('funded',{token});
           }));
-        }else if(auto.error)box.append(walletButton('Top up wallet'));
-        else box.append(caption('Checking your wallet…'));
+        }else if(short(auto.error))box.append(caption('Your wallet doesn’t have enough for this and the fee yet.'),walletButton('Add money',{mint:d.mint,sats:missing(auto.error)||d.sats}),retry('Check again'));
+        else if(!auto.error)box.append(caption('Checking your wallet…'));
         if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});
         return box;
       }
@@ -217,8 +231,9 @@
       }
       if(me===d.provider)return judge(t,{say,sign,buyer,seller});
       let box;
+      const told=t.messages.some(m=>m.author===me);
       if(me===d.funder){
-        box=t.disputed?panel(helper+' is looking into this','Say what happened under Messages. The money stays locked until you both agree or '+helper+' decides.','esc-now')
+        box=t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened under Messages. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
           :panel('Paid and locked','Release the money when you have your order and it’s right.','esc-now');
         ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':'I got it, release the money',question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed,action:sign('release')});
@@ -226,9 +241,10 @@
       }else{
         const safe=!!seen.token;
         box=!safe?panel('Checking the payment…','Don’t hand anything over yet.','esc-now')
-          :t.disputed?panel(helper+' is looking into this','Say what happened under Messages. The money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened under Messages. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :t.returnAsked?panel(buyer+' asks for the money back','Agree, talk it through, or ask '+helper+' to decide.','esc-now')
           :d.fiat?panel('The bitcoin is locked','Send '+fiatPayment(d.fiat)+' now. '+buyer+' releases the bitcoin when it arrives.','esc-now')
+          :t.shipped?panel('Paid and locked',buyer+' releases the money after checking the order.','esc-now')
           :panel('Paid and locked, go ahead','Hand over the order. '+buyer+' releases the money when they have it.','esc-now');
         if(safe && t.returnAsked)ask(box,'giveback',{label:'Give the money back',question:'Send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Give it back',action:sign('refund')});
       }
@@ -246,10 +262,11 @@
       const box=panel('Your help is needed','Read the messages, ask questions, then decide who gets '+amount(d.sats,d.mint)+'.','esc-now');
       const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.oninput=()=>{reason=why.value;};
       box.append(field('Your reason, shown to both',why));
+      // Both choices look the same, so the screen does not take a side.
       for(const direction of ['release','refund']){
         const to=person(E.recipient(d,direction));
         if(!t.payouts[direction]){box.append(caption(to+' must open Market once before you can send them the money.'));continue;}
-        ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',secondary:direction==='refund',
+        ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',secondary:true,
           action:async()=>{const text=reason.trim();if(!text)throw Error('Write a short reason first.');
             await say('comment',{message_id:await E.hash([t.id,direction,text]),text});await sign(direction)();reason='';}});
       }
@@ -259,12 +276,23 @@
       const {d}=t, me=context.owner;
       if(me===d.provider || !t.token || t.settled.release || t.settled.refund || Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
       const box=fold('trouble','Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
-      if(me===d.funder && !t.returnAsked)box.append(button('Ask '+person(d.beneficiary)+' for my money back',()=>say('return'),true));
+      // Say what is wrong together with the request, so nobody has to ask first.
+      const explain=action=>async()=>{
+        const text=wrong.trim();if(!text)throw Error('Write what’s wrong first.');
+        await say(action);open.talk=true;comment=text;pendingComment={message_id:E.uid(),text};wrong='';
+        await say('comment',pendingComment);comment='';pendingComment=null;
+      };
+      const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
+      const canReturn=me===d.funder && !t.returnAsked, canHelp=!t.disputed && !soon;
+      if(canReturn || canHelp){
+        const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.oninput=()=>{wrong=what.value;};
+        box.append(field('What’s wrong?',what));
+      }
+      if(canReturn)box.append(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true));
       if(me===d.beneficiary && !t.returnAsked && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
         const swap=t.payouts.refund;await E.sameKey(call,me,t);const token=await E.verify(call,t);
         const out=await E.wallet(call,t.id,'cosign',{terms:t.terms,token,direction:'refund',recipient_key:t.joins[d.funder].key,swap});await say('cosign',{direction:'refund',swap:out.swap});}});
-      const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
-      if(!t.disputed && !soon)box.append(button('Ask '+helper+' for help',async()=>{await say('dispute');open.talk=true;},true),caption(helper+' reads what you both write, then decides who gets the money.'));
+      if(canHelp)box.append(button('Ask '+helper+' for help',explain('dispute'),true),caption(helper+' reads what you both write, then decides who gets the money.'));
       return box;
     }
     function talk(t){
@@ -303,8 +331,13 @@
       const revision=++epoch, stale=()=>disposed||revision!==epoch;
       try{
         const t=await state();if(stale())return;
-        if(!t){if(!force&&host.childElementCount)return;const form=await start();if(stale())return;problem(form,error);host.replaceChildren(form);return;}
-        const fingerprint=await E.hash([t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
+        if(!t){if(!force&&host.childElementCount)return;const form=await start();if(stale())return;problem(form,error);
+          const searching=host.contains(document.activeElement)&&document.activeElement.type==='search';
+          host.replaceChildren(form);if(searching)form.querySelector('input[type=search]')?.focus();return;}
+        // Once the order is on its way, the seller only waits.
+        t.shipped=!!t.token && !!t.d.order_id && context.owner===t.d.beneficiary && ['in-transit','delivered'].includes((await call('order',{id:t.d.order_id}).catch(()=>null))?.status);
+        if(stale())return;
+        const fingerprint=await E.hash([t.shipped,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
         if(stale())return;
         if(force||fingerprint!==lastState){
           lastState=fingerprint;
@@ -314,7 +347,8 @@
           const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
           ['Accepted','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.min(now,2))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
-          problem(card,error||(!t.settled.release&&!t.settled.refund?auto.error:''));if(auto.error&&!error)card.append(retry());
+          const topUp=!t.token&&short(auto.error);
+          problem(card,error||(!t.settled.release&&!t.settled.refund&&!topUp?auto.error:''));if(auto.error&&!error&&!topUp)card.append(retry());
           view.append(card,rail);
           const folds=node('div',null,'esc-folds');for(const part of [trouble(t),talk(t),details(t)])if(part)folds.append(part);
           view.append(folds);
@@ -329,7 +363,7 @@
     // Dates pass and connections return without any new message arriving.
     const timer=setInterval(()=>{if(!pending&&!disposed&&id&&!document.hidden)void render();},RETRY);
     // reload also redraws checkout, while the reader is not typing in it, so names that arrive later replace placeholders.
-    return {refresh:()=>{if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);host.replaceChildren();}};
+    return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);host.replaceChildren();}};
   }
   globalThis.IrisEscrow.mount=mount;
 })();

@@ -11,9 +11,10 @@ export function mountNativeArea({createPicker=setupServiceAreaPicker}:{createPic
     else if(value.type==='ready')host.MarketMapBridge?.areaReady();
     else if(value.type==='area')host.MarketMapBridge?.areaChanged(JSON.stringify(value.areas));
     else if(value.type==='locate')host.MarketMapBridge?.locate(value.id);
+    else if(value.type==='place')host.MarketMapBridge?.areaPlace?.(value.name);
   };
   const fail=(id:string)=>{const entry=pending.get(id);if(!entry)return;pending.delete(id);clearTimeout(entry.timer);entry.failure?.({code:2,message:'Location unavailable'} as GeolocationPositionError);};
-  const picker=createPicker({onChange:areas=>{projection=JSON.stringify(areas);post({type:'area',areas});},geolocation:{getCurrentPosition(success,failure){if(closed)return;const id=String(++serial);const timer=setTimeout(()=>fail(id),12000);pending.set(id,{success,failure,timer});post({type:'locate',id});}}});
+  const picker=createPicker({onChange:areas=>{projection=JSON.stringify(areas);post({type:'area',areas});},onPlace:name=>post({type:'place',name:name.slice(0,120)}),geolocation:{getCurrentPosition(success,failure){if(closed)return;const id=String(++serial);const timer=setTimeout(()=>fail(id),12000);pending.set(id,{success,failure,timer});post({type:'locate',id});}}});
   const canvas=document.getElementById('map-canvas');canvas.replaceWith(picker.element);
   document.querySelector<HTMLElement>('.map-storage').hidden=true;document.getElementById('map-status').hidden=true;
   const api={

@@ -27,7 +27,7 @@
 {/snippet}
 
 <nav class="orders-tabs courier-tabs" aria-label="Transport">
-  {#each sections as [key, label] (key)}<button type="button" aria-pressed={v.section === key ? 'true' : 'false'} onclick={() => w.openSection(key)}>{label}</button>{/each}
+  {#each sections as [key, label] (key)}<button type="button" aria-pressed={v.section === key ? 'true' : 'false'} onclick={() => w.openSection(key)}>{label}{key === 'jobs' && w.activeJobs ? ` · ${w.activeJobs}` : ''}</button>{/each}
 </nav>
 <form class="courier-controls" hidden={v.section === 'jobs'} onsubmit={submit}>
   <div class="segments courier-types" role="radiogroup" aria-label="Transport type">

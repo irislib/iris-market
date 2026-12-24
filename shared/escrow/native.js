@@ -19,7 +19,34 @@
     response.error?entry.reject(Error(response.error)):entry.resolve(response.result);
   };
   const host=document.querySelector('#trade');
-  void call('selection').then(selection=>{screen=window.IrisEscrow.mount(host,call,selection);}).catch(()=>{host.textContent='Reopen this trade to continue.';});
+  /** Carries trades along while no page shows them. The app says which ones need it. */
+  function tend(){
+    const E=window.IrisEscrow, run=E.tender(call);let again=false, busy=false;
+    const go=async()=>{
+      if(busy){again=true;return;}
+      busy=true;
+      try{do{again=false;const {owner,ids}=await call('trades');await run(owner,ids);}while(again);}catch{}
+      finally{busy=false;}
+    };
+    setInterval(go,60000);void go();
+    return {refresh:()=>void go(),close(){}};
+  }
+  void call('selection').then(selection=>{
+    if(selection.background){screen=tend();return;}
+    if(selection.request){
+      const {id,provider}=selection.request;
+      void call('context').then(context=>window.IrisEscrow.request(call,context,{id,provider,listing_id:selection.listing_id,order:selection.order}))
+        .then(()=>call('requested'),error=>call('requested',{error:error?.message||'Could not send this order.'}));
+      return;
+    }
+    if(selection.inline){
+      document.documentElement.classList.add('esc-embedded');host.classList.add('esc-inline');
+      // The order page around this one gives it exactly the room it needs.
+      let last=0;const fit=()=>{const height=Math.ceil(host.getBoundingClientRect().height);if(height!==last){last=height;void call('size',{height}).catch(()=>{});}};
+      new ResizeObserver(fit).observe(host);
+    }
+    screen=window.IrisEscrow.mount(host,call,selection,{inline:!!selection.inline});
+  }).catch(()=>{host.textContent='Reopen this trade to continue.';});
   window.escrowRefresh=()=>{screen?.refresh();};
   window.addEventListener('pagehide',()=>{screen?.close();pending.clear();});
 })();

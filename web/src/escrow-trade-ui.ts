@@ -16,17 +16,18 @@ import {buildReviewDraft} from './reviews.ts';
 import {configuredLocalTestMint,DEFAULT_SUPPORTED_MINTS,mintUnitLabel} from './wallet/mints.ts';
 import {createSurface} from './surface.ts';
 
-type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean};
+type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean};
 type Selection={trade_id?:string;listing_id?:string;order?:Checkout};
 type ProviderDraft={title:string;side:'offer';category:'services';tags:string[]};
 type OpenOptions={onOrder?:(order:OrderView)=>void;maker?:string;inline?:boolean};
 type Call=(method:string,args:Record<string,any>)=>Promise<unknown>;
 const engine=(globalThis as unknown as {IrisEscrow:{mount:(host:HTMLElement,api:Call,selection:Selection,options?:{inline?:boolean})=>{refresh():void;reload?():void;close():void};list:(records:unknown[],owner:string)=>Array<{id:string;title:string;status:string;joined:boolean;deal:Record<string,string>}>}}).IrisEscrow;
 
-const protocol=engine as unknown as {uid():string;isTestCurrency(value:unknown):boolean;isTestMint(value:string):boolean;propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>};
+const protocol=engine as unknown as {uid():string;isTestCurrency(value:unknown):boolean;isTestMint(value:string):boolean;propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
 
-export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null}:{satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>any;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
-  const showing=new Set<ReturnType<typeof engine.mount>>();
+export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>any;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
+  /** Trades on screen, and which trade each one is on. */
+  const showing=new Map<ReturnType<typeof engine.mount>,()=>string|undefined>();
   let screen:ReturnType<typeof createSurface>;
   const enabled=()=>marketplaceToolEnabled('escrow')&&!isPreview();
   const canProvide=()=>{const s=account()?.state();return s?.status==='ready'&&s.canSign&&s.mode==='local';};
@@ -45,7 +46,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       const s=a.state();if(!allowed()||s.ownerPubkey!==owner||s.status!=='ready')throw Error('Sign back in to this profile to continue.');
       switch(method){
         case 'context':{
-          const names=Object.fromEntries((s.tradeSteps??[]).flatMap(row=>{const d=row.step.deal;return d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k)).map(k=>[k,nameFor(k)]):[];}));warmProfiles(Object.keys(names));
+          const names=Object.fromEntries([{seller:maker},...(s.tradeSteps??[]).map(row=>row.step.deal)].flatMap(d=>d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k??'')).map(k=>[k,nameFor(k)]):[]));warmProfiles(Object.keys(names));
           return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter(Boolean)};}
         case 'discoverProviders':{
           if(!allowed() || activeTrade || args.listing_id!==selection.listing_id)throw Error('Open checkout and enable escrow to find providers.');
@@ -109,12 +110,16 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           if(!s.canSend&&['fund','prepare','cosign','complete'].includes(args.op))throw Error('Approve this device for private messages before moving funds.');
           return wallet().escrow(args);
         }
-        case 'openWallet':{leave();wallet().open();return true;}
+        case 'sent':leave();return true;
+        case 'openWallet':{
+          const orderId=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade)?.deal.order_id, sats=Number(args?.sats);
+          leave();wallet().open(Number.isSafeInteger(sats)&&sats>0&&args.mint?{sats,mint:args.mint,then:()=>{if(orderId)openOrder(orderId);}}:undefined);return true;
+        }
         case 'rate':return a.messaging.publishEvent(buildReviewDraft({target:args.profile,author:owner,rating:args.rating}));
         default:throw Error('Unavailable trade action.');
       }
     };
-    return {call,owner,valid,directory};
+    return {call,owner,valid,directory,trade:()=>activeTrade};
   }
   function styles(){if(!document.querySelector('link[data-escrow-style]')){const css=document.createElement('link');css.rel='stylesheet';css.href=new URL('escrow.css',document.baseURI).href;css.dataset.escrowStyle='true';document.head.append(css);}}
   /** Shows one trade in `body` until `stop` or until the profile changes. */
@@ -122,7 +127,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     styles();const a=account(), link=connect(selection,options), mounted=engine.mount(body,link.call,selection,{inline:!!options.inline});let ended=false;
     const stop=()=>{if(ended)return;ended=true;listener?.();window.removeEventListener('market-tools-change',changed);showing.delete(mounted);mounted.close();};
     const changed=()=>{if(!link.valid()){stop();onEnd();}else mounted.refresh();};
-    showing.add(mounted);
+    showing.set(mounted,link.trade);
     // Providers and traders are known by key; load their chosen names in the background, then redraw.
     const deals=(a.state().tradeSteps??[]).flatMap(row=>row.step.deal?[row.step.deal.buyer,row.step.deal.seller,row.step.deal.provider]:[]);
     const keys=[...new Set([...(selection.listing_id?advertisedProviders(inventory(),link.directory):[]),...deals])].filter(k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k)).slice(0,64);
@@ -150,7 +155,9 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function inbox(host:HTMLElement,peer?:string,listing?:string){
     const a=account();if(isPreview()||a?.state().status!=='ready')return;
     const coordinate=listing?.replace(/^30402:/,'');
-    const s=a.state(), trades=engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>(enabled()||t.joined)&&(!peer||[t.deal.buyer,t.deal.seller,t.deal.provider].includes(peer))&&(!coordinate||coordinate===t.deal.listing_id));
+    // Orders and Escrow jobs already show their own.
+    const s=a.state(), ordered=new Set((s.orders??[]).map(o=>o.escrowTradeId));
+    const trades=engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>!ordered.has(t.id)&&(peer||t.deal.provider!==s.ownerPubkey)&&(enabled()||t.joined)&&(!peer||[t.deal.buyer,t.deal.seller,t.deal.provider].includes(peer))&&(!coordinate||coordinate===t.deal.listing_id));
     if(!trades.length)return;
     const group=document.createElement('section');group.dataset.escrowTrades='true';group.setAttribute('aria-label','Escrow trades');
     for(const t of trades)group.append(entry('Escrow · '+t.title+' · '+Number(t.deal.sats).toLocaleString()+' sats · '+(jobStatus[t.status]??t.status),{trade_id:t.id}));
@@ -162,12 +169,15 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     return engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>t.deal.provider===s.ownerPubkey&&(enabled()||t.joined));
   }
   const jobStatus:Record<string,string>={'Release receipt':'Seller paid','Refund receipt':'Buyer refunded'};
+  const offerServices=()=>{if(enabled()&&canProvide())onOffer({title:'Escrow services',side:'offer',category:'services',tags:['escrow-provider']});};
+  // Settings offers this too: people without jobs have no Escrow jobs list.
+  if(typeof window!=='undefined')window.addEventListener('offer-escrow-services',offerServices);
   function jobs(host:HTMLElement){
     const trades=providerJobs();
     const header=node('div',undefined,'escrow-jobs-heading');header.append(node('h3','Escrow jobs'));
     if(enabled()&&canProvide()){
       const offer=node('button','Offer escrow services','button secondary');offer.type='button';
-      offer.onclick=()=>{if(enabled()&&canProvide())onOffer({title:'Escrow services',side:'offer',category:'services',tags:['escrow-provider']});};header.append(offer);
+      offer.onclick=offerServices;header.append(offer);
     }
     host.append(header);
     if(!trades.length){host.append(node('p',canProvide()?'Private invitations will appear here for you to accept or decline.':'To offer escrow services, open Iris on a device that stores your profile key.','small muted'));return;}
@@ -189,8 +199,19 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   /** Once escrow funds are locked or settled, cancelling the order would no longer match the money. */
   function locked(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&((s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='funded'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder)||['Release receipt','Refund receipt','Help requested'].includes(t.status));}
+  /** The buyer let the money go, even if the seller has not collected it yet. */
+  function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
   /** Someone asked for help, or the money went back: nothing should be handed over now. */
   function stopped(order:OrderView){const s=account()?.state();return !!order.escrowTradeId&&s?.status==='ready'&&['Refund receipt','Help requested'].includes(matchingTrade(order,s)?.status);}
+  /** What is wrong with a protected payment, as the order list and page say it. */
+  function trouble(order:OrderView):'tell'|'wait'|'return'|'refunded'|undefined {
+    const s=account()?.state(), t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;
+    if(!t)return;
+    if(t.status==='Refund receipt')return 'refunded';
+    const rows=(s.tradeSteps??[]).filter(r=>r.step?.trade_id===t.id), at=(action:string,mine?:boolean)=>rows.filter(r=>r.step.action===action&&(mine===undefined||r.mine===mine)).map(r=>r.created_at);
+    if(t.status==='Help requested')return Math.max(-1,...at('comment',true))>=Math.min(...at('dispute'))?'wait':'tell';
+    if(!released(order)&&rows.some(r=>r.step.action==='return'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder))return 'return';
+  }
   function matchingTrade(order:OrderView,state){
     return engine.list(state.tradeSteps??[],state.ownerPubkey).find(t=>t.id===order.escrowTradeId&&t.deal.order_id===order.id&&
       t.deal.provider===order.escrowProvider&&t.deal.seller===order.seller&&t.deal.buyer===order.buyer&&
@@ -238,9 +259,36 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     }catch(error){if(!saved)throw error;} // The order page finishes an invitation that could not be sent yet.
     if(saved)onOrder(saved);
   }
+  /** Trades whose automatic steps may still be ahead, except those a page already looks after. */
+  function unattended(){
+    const s=account()?.state();if(isPreview()||s?.status!=='ready'||!s.canSend)return [];
+    return engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>t.joined&&![...showing.values()].some(trade=>trade()===t.id)&&(!['Release receipt','Refund receipt','Declined'].includes(t.status)||
+      t.status==='Refund receipt'&&s.orders?.some(o=>o.id===t.deal.order_id&&o.buyer===s.ownerPubkey&&!['delivered','cancelled'].includes(o.status)))).map(t=>t.id);
+  }
+  const links=new Map<string,Call>();
+  const carry=protocol.tender((method,args)=>{
+    const key=account().state().ownerPubkey+tending;
+    let call=links.get(key);if(!call)links.set(key,call=connect({trade_id:tending},{linked:true}).call);
+    return call(method,args);
+  });
+  let tending='', carrying=false, soon:ReturnType<typeof setTimeout>|undefined, last='';
+  /** Takes the steps that need no decision for every open trade, whichever page is showing. */
+  async function tend(){
+    if(carrying)return;carrying=true;
+    try{for(const id of unattended()){tending=id;await carry(account().state().ownerPubkey,[id]);}}
+    finally{carrying=false;}
+  }
+  /** Call when account data changes; repeats now and then, because connections come back quietly. */
+  function schedule(){
+    const s=account()?.state(), ids=unattended();
+    const mark=ids.length?[s.ownerPubkey,s.tradeSteps?.length,...ids,...(s.orders??[]).filter(o=>o.escrowTradeId).map(o=>o.status)].join():'';
+    if(!ids.length||mark===last)return;last=mark;
+    clearTimeout(soon);soon=setTimeout(()=>void tend().then(schedule),1500);
+  }
+  setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
-  return {inbox,jobs,attention,locked,stopped,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
+  return {schedule,inbox,jobs,attention,locked,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
     canCheckout:(l:any)=>enabled() && offersGoodsEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();
@@ -250,6 +298,5 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     },
     checkout:(l:any,order:Checkout,onOrder:(order:OrderView)=>void)=>open({listing_id:l.id,order},{maker:l.author,onOrder}),
     entry:(l:any)=>enabled()&&l.escrow&&(l.side==='request'||l.escrow.trade==='bitcoin_fiat')&&l.author!==account()?.state().ownerPubkey?entry('Arrange escrow',{listing_id:l.id},{maker:l.author}):null,
-    refresh:()=>showing.forEach(view=>view.refresh())};
-
+    refresh:()=>[...showing.keys()].forEach(view=>view.refresh())};
 }

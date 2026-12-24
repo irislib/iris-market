@@ -20,6 +20,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var profileSetupRequested = false
     private var profileSheets = NativeProfileSheetStack()
     @Published var activeOrderID: String?
+    /// Pages showing a protected payment. The background leaves trades alone while one is open.
+    @Published var escrowPages = 0
     @Published private(set) var deviceLinkURL: String?
     private var deviceLink: MarketDeviceLink?
     private var linkingSecret: String?
@@ -126,13 +128,34 @@ final class MarketStore: ObservableObject {
             }
             snapshot = next
             syncPush()
-            if next.profileNameRequired != true || demo { dismissProfileSetup() }
+            if next.profileNameRequired != true || demo {
+                profileSetupRequested = false
+                if let held = heldForName {
+                    heldForName = nil
+                    if held.owner == next.publicKey { held.run() } else { held.cancel() }
+                }
+            }
         }
     }
     func requestProfileSetup() {
         if ready && !demo && snapshot.profileNameRequired == true { profileSetupRequested = true }
     }
-    func dismissProfileSetup() { profileSetupRequested = false }
+    func dismissProfileSetup() {
+        profileSetupRequested = false
+        let held = heldForName; heldForName = nil
+        held?.cancel()
+    }
+    /// What someone was doing when they were asked for a name. It continues once they gave one.
+    private struct HeldForName { let owner: String; let run: () -> Void; let cancel: () -> Void }
+    private var heldForName: HeldForName?
+    private func holdForName(cancel: @escaping () -> Void = {}, run: @escaping () -> Void) {
+        let earlier = heldForName
+        heldForName = HeldForName(owner: snapshot.publicKey, run: run, cancel: cancel)
+        earlier?.cancel(); requestProfileSetup()
+    }
+    func whenNamed(_ action: @escaping () -> Void) {
+        if ready && !demo && snapshot.profileNameRequired == true { holdForName(run: action) } else { action() }
+    }
     func registerSheet(_ id: UUID) {
         profileSheets.register(id); activeSheetCount = profileSheets.ids.count; activeSheetID = profileSheets.top
     }
@@ -338,13 +361,19 @@ final class MarketStore: ObservableObject {
         }
     }
     private struct HandoffReply: Decodable { let handoffPass: String? }
+    private struct PublishReply: Decodable { let published: MarketListing? }
     func command(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, completion: ((Bool) -> Void)? = nil) {
         runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, completion: completion)
+    }
+    /// Posts a listing and hands back the live one.
+    func publish(_ draft: [String: Any], expiry: NativeListingExpiry, completion: @escaping (Bool, MarketListing?) -> Void) {
+        var live: MarketListing?
+        runCommand(["type": "publish", "draft": draft], publishExpiry: expiry, onPublished: { live = $0 }) { completion($0, live) }
     }
     func showOrderHandoff(_ request: [String: Any], onPass: @escaping (String) -> Void, completion: @escaping (Bool) -> Void) {
         runCommand(request, onHandoffPass: onPass, completion: completion)
     }
-    private func runCommand(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, onHandoffPass: ((String) -> Void)? = nil, completion: ((Bool) -> Void)?) {
+    private func runCommand(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, onHandoffPass: ((String) -> Void)? = nil, onPublished: ((MarketListing) -> Void)? = nil, completion: ((Bool) -> Void)?) {
         #if DEBUG
         if NativeMessageFixture.enabled && messageFixture.apply(value) {
             snapshot = messageFixture.project(snapshot); completion?(true); return
@@ -352,14 +381,17 @@ final class MarketStore: ObservableObject {
         #endif
         guard let app else { completion?(false); return }
         if NativeProfileSetupGate.requiresSetup(command: value["type"] as? String ?? "", nameRequired: snapshot.profileNameRequired == true, demo: demo) {
-            requestProfileSetup(); completion?(false); return
+            holdForName(cancel: { completion?(false) }) { [weak self] in
+                self?.runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, onHandoffPass: onHandoffPass, onPublished: onPublished, completion: completion)
+            }
+            return
         }
         let cmdType = value["type"] as? String ?? ""
         let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -401,10 +433,12 @@ final class MarketStore: ObservableObject {
                     let next = try MarketJSON.decoder().decode(MarketSnapshot.self, from: data)
                     // A handoff pass belongs only to the open code screen, never the observable snapshot.
                     let pass = try onHandoffPass == nil ? nil : MarketJSON.decoder().decode(HandoffReply.self, from: data).handoffPass
+                    let published = try onPublished == nil ? nil : MarketJSON.decoder().decode(PublishReply.self, from: data).published
                     Task { @MainActor in
                         guard self?.accountGeneration == generation else { completion?(false); return }
                         if onHandoffPass == nil { self?.lastSnapshotJSON = response }
                         self?.acceptSnapshot(next)
+                        if let published { onPublished?(published) }
                         if showsBusy { self?.operationCount -= 1; self?.busy = (self?.operationCount ?? 0) > 0 }
                         if let error = next.error, !error.isEmpty { if !backgroundReview { self?.alert = error }; completion?(false) }
                         else if let onHandoffPass {
@@ -492,10 +526,11 @@ final class MarketStore: ObservableObject {
     /// Zero removes the line.
     func setBasketQuantity(_ id: String, _ quantity: Int) { command(["type": "set_basket_quantity", "id": id, "quantity": max(0, min(999, quantity))]) }
     /// Completes with the new order's ID, or nil when the request failed.
-    func requestBasketOrder(seller: String, note: String, fulfillment: MarketFulfillment?, completion: @escaping (String?) -> Void) {
+    func requestBasketOrder(seller: String, note: String, fulfillment: MarketFulfillment?, deliverTo: MarketDeliveryPlace? = nil, completion: @escaping (String?) -> Void) {
         let existing = Set(snapshot.orders.map(\.id))
         var request: [String: Any] = ["type": "request_basket_order", "seller": seller, "note": note]
         request["fulfillment"] = fulfillment?.rawValue
+        request["deliver_to"] = try? deliverTo?.projection()
         command(request) { success in
             completion(success ? self.snapshot.orders.first { !existing.contains($0.id) && $0.buyer == self.snapshot.publicKey && $0.seller == seller }?.id ?? "" : nil)
         }
@@ -508,10 +543,11 @@ final class MarketStore: ObservableObject {
         settings.escrowUi = true
         saveSettings(settings, key: "", replaceKey: false) { success in if success { open() } }
     }
-    func requestOrder(_ listing: MarketListing, quantity: Int, note: String, fulfillment: MarketFulfillment? = nil, deliveryRequest: MarketDeliveryRequest? = nil, completion: @escaping (Bool) -> Void) {
+    func requestOrder(_ listing: MarketListing, quantity: Int, note: String, fulfillment: MarketFulfillment? = nil, deliverTo: MarketDeliveryPlace? = nil, deliveryRequest: MarketDeliveryRequest? = nil, completion: @escaping (Bool) -> Void) {
         let existing = Set(snapshot.orders.map(\.id))
         var request: [String: Any] = ["type": "request_order", "listing_id": listing.id, "quantity": quantity, "note": note]
         request["fulfillment"] = fulfillment?.rawValue
+        request["deliver_to"] = try? deliverTo?.projection()
         do { if let deliveryRequest { request["delivery_request"] = try deliveryRequest.projection() } }
         catch { alert = error.localizedDescription; completion(false); return }
         command(request) { success in
@@ -545,7 +581,7 @@ final class MarketStore: ObservableObject {
             command(["type": "send_order_payment_token", "order_id": orderID, "token": token]) { continuation.resume(returning: $0) }
         }
         guard generation == accountGeneration else { throw CancellationError() }
-        guard success else { throw MarketError.Operation(reason: "Payment is saved in your wallet. Retry sending it to this order.") }
+        guard success else { throw NativePaymentNotSent(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
     func archiveOrder(_ order: MarketOrder, completion: ((Bool) -> Void)? = nil) {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)

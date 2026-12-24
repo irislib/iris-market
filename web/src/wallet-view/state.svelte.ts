@@ -7,6 +7,7 @@ import type {OrderView} from '../orders.ts'
 import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
+import {shortfallIn} from '../wallet/shortfall.ts'
 import {
   handleSharedWalletEmbedMessage,
   isSharedWalletEnabled,
@@ -37,6 +38,7 @@ export interface WalletOptions {
   hasLegacyLocalVault?: () => Promise<boolean>
 }
 
+export interface AddMoney {sats: number; mint: string; then?: () => void}
 const escrowLabels = {funding: 'Escrow deposit', payout: 'Escrow payout', refund: 'Escrow refund'}
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
 const invoiceLabels: Record<string, string> = {UNPAID: 'Waiting for payment', PENDING: 'Waiting for payment', PAID: 'Arriving', ISSUED: 'Received', EXPIRED: 'Expired'}
@@ -106,6 +108,8 @@ export class WalletView {
   receiveFormHidden = $state(true)
   invoiceShown = $state(false)
   invoiceAmount = $state('')
+  /** Adding the money one payment is missing, and what to go on with afterwards. */
+  adding = $state.raw<AddMoney | undefined>()
   invoiceImage = $state('')
   invoiceUri = $state('')
   invoicePresented = $state(false)
@@ -258,6 +262,10 @@ export class WalletView {
     const existingLocal = !shared && payment && state.history?.find(item => item.id === operationId)
     const existingShared = shared && payment ? this.getPendingOrderToken(operationId) : undefined
     const sharedMintAvail = shared && payment ? this.sharedMintBalance(payment.mint) : null
+    // The exact amount to add before this payment goes through; nothing while it already went out.
+    const short = !payment || existingLocal || existingShared ? 0
+      : shared ? (sharedMintAvail !== null && sharedMintAvail < Number(payment.amount) ? Number(payment.amount) - sharedMintAvail + 2 : 0)
+      : shortfallIn(this.errorText)
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
     return {
       shared,
@@ -269,6 +277,8 @@ export class WalletView {
       testMoney: isTestMint(state.selectedMint || ''),
       order: payment ? {
         title: order.items[0].title,
+        short, missing: short ? this.reviewedAmount(String(short), payment.mint) : '',
+        mintUrl: payment.mint,
         amount: this.preferred(payment.amount, payment.mint),
         mint: mintName(payment.mint) + (isTestMint(payment.mint) ? ' · Test money' : ''),
         fee: shared
@@ -340,6 +350,7 @@ export class WalletView {
       this.invoicePresented = !!presentation; this.invoiceImage = presentation?.image || ''; this.invoiceUri = presentation?.uri || ''
     }
     this.invoiceShown = !!invoice && invoice.state.toUpperCase() !== 'ISSUED'
+    if (this.adding && invoice?.state.toUpperCase() === 'ISSUED') queueMicrotask(() => { if (this.adding && this.invoiceId === invoice.id && !this.busy) this.finishAdding() })
     this.version++
     if (ready && this.dialog.open && this.pendingToken) {
       this.receiveText = this.pendingToken; this.pendingToken = ''; this.receiveToken = ''; this.receiveQuote = null
@@ -441,7 +452,8 @@ export class WalletView {
     try { await share(text); this.dialog.hide() } catch (cause) { this.error(cause) }
   }
 
-  async open() {
+  async open(add?: AddMoney) {
+    this.adding = undefined
     if (!this.dialog.open) this.dialog.showModal()
     if (this.options.isPreview()) { this.previewNotice = true; this.statusNote = PREVIEW_NOTICE; return }
     if (this.useShared) {
@@ -452,9 +464,33 @@ export class WalletView {
       this.render()
       void this.checkLegacyLocalVault()
       if (this.paymentOrder) void this.refreshSharedSnapshot()
+      if (add) this.addMoney(add)
       return
     }
     await this.load(); this.render()
+    if (add) await this.addMoney(add)
+  }
+
+  /** Opens the way to add money with the right amount filled in. */
+  async addMoney(add: AddMoney) {
+    if (!this.useShared) {
+      if (this.wallet.status === 'ready') await this.run(async () => {
+        if (!this.wallet.mints.some(mint => mint.url === add.mint)) await this.client.addMint(add.mint)
+        await this.client.selectMint(add.mint)
+      })
+      else this.enableMint = add.mint
+      this.invoiceId = undefined; this.invoiceAmount = String(add.sats)
+      this.sendShown = false; this.receiveShown = true; this.setReceiveMode('lightning')
+    }
+    this.adding = add; this.render()
+  }
+
+  /** The money is there, or the person wants to go back: carry on with the payment. */
+  finishAdding() {
+    const then = this.adding?.then
+    this.adding = undefined; this.receiveShown = false; this.invoiceId = undefined; this.invoiceAmount = ''
+    if (this.paymentOrder) { this.render(); void (this.useShared ? this.refreshSharedSnapshot() : this.quoteOrder()) }
+    else { this.dialog.hide(); then?.() }
   }
 
   private async inspectSharedToken(token: string, revision: number) {
@@ -628,7 +664,7 @@ export class WalletView {
     this.paymentQuote = undefined; this.paymentOrder = undefined; this.paymentSend = undefined; this.paymentDone = undefined; this.receivedDone = undefined
     this.pendingToken = ''; this.receiveText = ''; this.payInvoice = ''; this.tokenText = ''; this.tokenShown = false
     this.receiveToken = ''; this.receiveQuote = this.sendQuote = null; this.sharedReceivePreview = null
-    this.receiveShown = false; this.receivePreviewShown = false
+    this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined
   }
 
   enable() { return this.run(async () => { await this.client.enable({mintUrl: this.enableMint.trim()}); this.wallet = this.client.state(); this.render() }) }

@@ -76,7 +76,7 @@ private struct ChatTimerEditor: View {
                 } else { Text("Off").tag("off");Text("Expire new messages after…").tag("expire") }
             }.pickerStyle(.menu)
             if mode=="expire" { HStack {
-                TextField("Duration",text:$amount).textFieldStyle(.roundedBorder)
+                TextField("Duration",text:$amount).marketField()
                 Picker("Unit",selection:$unit){ForEach(chatUnits.map(\.1),id:\.self){ n in Text(chatUnits.first{$0.1==n}!.0).tag(n)}}.pickerStyle(.menu)
             }}
             MarketInlineError()

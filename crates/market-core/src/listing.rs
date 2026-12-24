@@ -1,6 +1,10 @@
 use crate::model::{Draft, Listing};
 use anyhow::{Context, Result, bail};
-use nostr::{Event, EventBuilder, JsonUtil, Keys, Kind, Tag, Timestamp};
+use nostr::{
+    Event, EventBuilder, JsonUtil, Keys, Kind, Tag, Timestamp,
+    nips::nip01::Coordinate,
+    nips::nip19::{Nip19Coordinate, ToBech32},
+};
 
 pub const LISTING_KIND: u16 = 30402;
 pub const P2P_KIND: u16 = 38383;
@@ -28,6 +32,30 @@ pub(crate) fn coordinate(
         }
         _ => format!("{author}:{identifier}"),
     }
+}
+
+/// The public page of a listing, for sharing. The web app makes the same address.
+pub fn link(id: &str) -> Option<String> {
+    let (kind, rest) = match id.strip_prefix(&format!("{P2P_KIND}:")) {
+        Some(rest) => (P2P_KIND, rest),
+        None => (LISTING_KIND, id),
+    };
+    let (author, identifier) = rest.split_once(':')?;
+    let author = nostr::PublicKey::from_hex(author).ok()?;
+    if identifier.is_empty() || identifier.len() > 160 {
+        return None;
+    }
+    let mut url = url::Url::parse("https://market.iris.to/").ok()?;
+    if kind == P2P_KIND || matches!(identifier, "." | "..") {
+        let at = Coordinate::new(Kind::Custom(kind), author).identifier(identifier);
+        url.set_path(&Nip19Coordinate::new(at, []).to_bech32().ok()?);
+    } else {
+        url.path_segments_mut()
+            .ok()?
+            .push(&author.to_bech32().ok()?)
+            .push(identifier);
+    }
+    Some(url.into())
 }
 
 pub fn now() -> u64 {
@@ -84,6 +112,20 @@ fn normalized_tag(value: &str) -> Option<String> {
     .then_some(value)
 }
 
+/// A price as people type it: `18,50` and `1 200` are fine. Listings carry plain decimals.
+pub fn typed_price(text: &str) -> Result<String> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let Some((whole, rest)) = text.split_once(',') else {
+        return Ok(text);
+    };
+    // `1,200` means a thousand to some and one to others, so ask instead of guessing.
+    anyhow::ensure!(
+        !rest.contains([',', '.']) && (rest.len() != 3 || whole == "0") && !whole.contains('.'),
+        "Write the price like 1200 or 18.50"
+    );
+    Ok(format!("{whole}.{rest}"))
+}
+
 pub fn validate(d: &Draft) -> Result<()> {
     if let Some(offer) = &d.escrow {
         offer.validate(d)?;
@@ -119,19 +161,72 @@ pub fn validate(d: &Draft) -> Result<()> {
             bail!("Enter a non-negative price");
         }
     }
-    if let Some(image) = &d.image_url
-        && !image.is_empty()
-    {
-        let url = url::Url::parse(image).context("Use a full HTTPS image URL")?;
-        if url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            bail!("Images need an HTTPS URL without credentials");
+    if d.photos.len() >= MAX_PHOTOS {
+        bail!("Choose up to {MAX_PHOTOS} photos");
+    }
+    for image in d.image_url.iter().chain(&d.photos) {
+        if !image.is_empty() {
+            check_photo(image)?;
         }
     }
     Ok(())
+}
+/// Photos in one listing, counting the first.
+const MAX_PHOTOS: usize = 8;
+fn check_photo(image: &str) -> Result<()> {
+    let url = url::Url::parse(image).context("Use a full HTTPS image URL")?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("Images need an HTTPS URL without credentials");
+    }
+    Ok(())
+}
+/// Every photo after the first. Unusable ones are left out instead of hiding the listing.
+fn more_photos(event: &Event) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    event
+        .tags
+        .iter()
+        .filter(|tag| tag.as_slice().first().is_some_and(|name| name == "image"))
+        .filter_map(|tag| tag.as_slice().get(1))
+        .filter(|url| seen.insert(url.as_str()))
+        .skip(1)
+        .filter(|url| check_photo(url).is_ok())
+        .take(MAX_PHOTOS - 1)
+        .cloned()
+        .collect()
+}
+/// Prepares a listing for the screen: private image addresses, and no image markup in the text
+/// for photos that are shown on their own.
+pub(crate) fn present_photos(listing: &mut Listing, signer: &crate::image_proxy::ProxySigner) {
+    let shown: Vec<String> = listing
+        .image_url
+        .iter()
+        .chain(&listing.photos)
+        .map(|url| format!("]({url})"))
+        .collect();
+    let markup = |line: &str| {
+        let line = line.trim();
+        line.starts_with("![") && shown.iter().any(|end| line.ends_with(end.as_str()))
+    };
+    if listing.description.lines().any(markup) {
+        let text: Vec<&str> = listing
+            .description
+            .lines()
+            .filter(|line| !markup(line))
+            .collect();
+        listing.description = text.join("\n").trim().to_owned();
+    }
+    let proxied = |url: &str| signer.url(url, 800, 800, false);
+    listing.image_url = listing.image_url.as_deref().and_then(proxied);
+    listing.photos = listing
+        .photos
+        .iter()
+        .filter_map(|url| proxied(url))
+        .collect();
 }
 
 pub fn build(
@@ -202,6 +297,9 @@ pub(crate) fn builder(
     }
     if let Some(image) = d.image_url.as_ref().filter(|x| !x.is_empty()) {
         tags.push(vec!["image".into(), image.clone()]);
+    }
+    for photo in d.photos.iter().filter(|x| !x.is_empty()) {
+        tags.push(vec!["image".into(), photo.clone()]);
     }
     if let Some(expiry) = d.expires_at {
         tags.push(vec!["expiration".into(), expiry.to_string()]);
@@ -297,6 +395,7 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
             .find(|t| t.as_slice().first().is_some_and(|s| s == "image"))
             .and_then(|t| t.as_slice().get(1))
             .cloned(),
+        photos: more_photos(event),
         expires_at: field(event, "expiration")?
             .map(|v| v.parse())
             .transpose()
@@ -332,6 +431,7 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
         tags: draft.tags,
         service_areas: draft.service_areas,
         image_url: draft.image_url,
+        photos: draft.photos,
         created_at: event.created_at.as_secs(),
         expires_at: draft.expires_at,
         status,
@@ -399,6 +499,99 @@ pub fn draft_from(l: &Listing) -> Draft {
         tags: l.tags.clone(),
         service_areas: l.service_areas.clone(),
         image_url: l.image_url.clone(),
+        photos: l.photos.clone(),
         expires_at: l.expires_at,
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn listing_links_match_the_web_app() {
+        let author = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let page = "https://market.iris.to/npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+        assert_eq!(
+            super::link(&format!("{author}:oak table/ä")).unwrap(),
+            format!("{page}/oak%20table%2F%C3%A4")
+        );
+        for id in [format!("38383:{author}:offer"), format!("{author}:..")] {
+            let link = super::link(&id).unwrap();
+            assert!(link.starts_with("https://market.iris.to/naddr1"), "{link}");
+        }
+        assert_eq!(super::link("preview"), None);
+        assert_eq!(super::link(&format!("{author}:")), None);
+    }
+}
+#[cfg(test)]
+mod price_tests {
+    #[test]
+    fn prices_can_be_typed_with_a_comma() {
+        for (typed, price) in [
+            ("18,50", "18.50"),
+            ("18.50", "18.50"),
+            ("0,001", "0.001"),
+            ("1 200", "1200"),
+            ("1\u{a0}200,5", "1200.5"),
+            ("", ""),
+        ] {
+            assert_eq!(super::typed_price(typed).unwrap(), price);
+        }
+        for unclear in ["1,200", "1,200.50", "1.200,50", "1,2,3"] {
+            assert!(super::typed_price(unclear).is_err(), "{unclear}");
+        }
+    }
+}
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+
+    #[test]
+    fn every_photo_is_kept_shown_once_and_survives_closing() {
+        let keys = nostr::Keys::generate();
+        let photo = |n: u8| format!("https://cdn.example/{n}.jpg");
+        let mut draft = draft_from(&parse(&signed(&keys, vec![]), now()).unwrap());
+        assert!(draft.image_url.is_none() && draft.photos.is_empty());
+        draft.image_url = Some(photo(1));
+        draft.photos = vec![photo(2), photo(3)];
+        let sold = parse(&build(&keys, &draft, "bike", now(), true).unwrap(), now()).unwrap();
+        assert_eq!(sold.image_url, draft.image_url);
+        assert_eq!(sold.photos, draft.photos);
+
+        // The website writes its photos into the text as well. Bad and repeated ones are left out.
+        let mut tags = vec![
+            photo(1),
+            photo(2),
+            photo(1),
+            "http://plain.example/x.jpg".into(),
+        ];
+        tags.extend((3..20).map(photo));
+        let mut listing = parse(&signed(&keys, tags), now()).unwrap();
+        assert_eq!(listing.photos.len(), MAX_PHOTOS - 1);
+        assert_eq!(listing.photos[..2], [photo(2), photo(3)]);
+        present_photos(
+            &mut listing,
+            &crate::image_proxy::ProxySigner::new(&crate::model::ImageProxySettings {
+                enabled: false,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            listing.description,
+            "A bike.\n\n![elsewhere](https://other.example/a.jpg)"
+        );
+        draft.photos = (2..20).map(photo).collect();
+        assert!(validate(&draft).is_err());
+    }
+
+    fn signed(keys: &nostr::Keys, photos: Vec<String>) -> Event {
+        let mut tags = vec![vec!["d", "bike"], vec!["title", "Bike"], vec!["t", "home"]];
+        tags.extend(photos.iter().map(|url| vec!["image", url.as_str()]));
+        nostr::EventBuilder::new(
+            Kind::from(30402),
+            "A bike.\n\n![elsewhere](https://other.example/a.jpg)\n\n![one\\].jpg](https://cdn.example/1.jpg)\n\n![](https://cdn.example/2.jpg)",
+        )
+        .tags(tags.into_iter().map(|tag| nostr::Tag::parse(tag).unwrap()))
+        .sign_with_keys(keys)
+        .unwrap()
     }
 }

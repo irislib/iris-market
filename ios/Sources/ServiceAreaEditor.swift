@@ -5,13 +5,15 @@ import CoreLocation
 /// Edits a local public-coverage draft. This surface cannot publish or share live location.
 struct ServiceAreaEditor: View {
     @Binding var areas: MarketServiceAreas?
+    /// The name of a searched pickup place.
+    var onPlace: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
     @State private var retry = 0
     var body: some View {
         MarketNavigationContainer {
             ZStack {
-                ServiceAreaContent(areas: $areas, retry: retry, onFailure: { failed = true })
+                ServiceAreaContent(areas: $areas, onPlace: onPlace, retry: retry, onFailure: { failed = true })
                 if failed { MarketMapUnavailable { failed = false; retry += 1 } }
             }.navigationTitle("Service areas").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
@@ -21,6 +23,7 @@ struct ServiceAreaEditor: View {
 
 private struct ServiceAreaContent: MarketMapRepresentable {
     @Binding var areas: MarketServiceAreas?
+    let onPlace: (String) -> Void
     let retry: Int
     let onFailure: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -46,12 +49,13 @@ private struct ServiceAreaContent: MarketMapRepresentable {
     }
     private func update(_ context: Context) {
         let coordinator = context.coordinator
-        coordinator.changed = { areas = $0 }; coordinator.failure = onFailure
+        coordinator.changed = { areas = $0 }; coordinator.placed = onPlace; coordinator.failure = onFailure
         coordinator.update(areas: areas, dark: scheme == .dark, retry: retry)
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, CLLocationManagerDelegate {
         weak var web: WKWebView?
         var changed: ((MarketServiceAreas?) -> Void)?
+        var placed: ((String) -> Void)?
         var failure: (() -> Void)?
         private var areas: MarketServiceAreas?
         private var dark = false, ready = false, closed = false
@@ -88,6 +92,8 @@ private struct ServiceAreaContent: MarketMapRepresentable {
                     let data = try? JSONSerialization.data(withJSONObject: area, options: [.fragmentsAllowed]), data.count <= 32832 {
                 if area is NSNull { areas = nil; changed?(nil) }
                 else if let decoded = try? JSONDecoder().decode(MarketServiceAreas.self, from: data) { areas = decoded; changed?(decoded) }
+            } else if type == "place", let name = value["name"] as? String, !name.isEmpty, name.count <= 120 {
+                placed?(name)
             } else if type == "locate", let id = value["id"] as? String, id.count <= 20, id.allSatisfy(\.isNumber) {
                 if let previous = locationID { finishLocation(previous, point: nil) }
                 locationID = id

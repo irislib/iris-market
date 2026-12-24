@@ -10,7 +10,7 @@ import {LISTING_CATEGORIES,LEGACY_CATEGORIES} from './categories.ts';
 import {isTransportTag,transportTypeTags} from './transport-type.ts';
 import {deliveryDraft,validateDelivery} from './delivery.ts';
 import {serviceAreaTags} from './service-area.ts';
-import {formatPrice} from './currency.ts';
+import {formatPrice,typedPrice} from './currency.ts';
 import Composer from './composer-view/Composer.svelte';
 import {ComposerState,type ComposerOptions} from './composer-view/state.svelte.ts';
 
@@ -25,7 +25,7 @@ export function composerControlState({busy=false,editing=false,shippingEnabled=f
   return {deliveryDisabled:busy||!shippingEnabled,transportDisabled:busy||category!=='transport',keepDisabled:busy||!editing};
 }
 
-const MAX_FILES=4, MAX_FILE_BYTES=8*1024*1024;
+const MAX_FILES=8, MAX_FILE_BYTES=8*1024*1024;
 const rasterTypes=new Set(['image/jpeg','image/png','image/webp']);
 const markdownLabel=value=>value.replace(/[\\[\]`*_]/g,'\\$&').replace(/[\r\n]/g,' ');
 function attachment(value) {
@@ -37,7 +37,7 @@ function attachment(value) {
 }
 export function listingDraft(values, { identifier=crypto.randomUUID(), createdAt=Math.floor(Date.now()/1000), attachments=[], previousExpiration=undefined }={}) {
   validateDelivery(values.shipping);
-  const title=String(values.title||'').trim(), description=String(values.description||'').trim(), price=String(values.price??'').trim(), currency=String(values.currency||'EUR').trim().toUpperCase(), location=String(values.location||'').trim(), image=String(values.image||'').trim();
+  const title=String(values.title||'').trim(), description=String(values.description||'').trim(), price=typedPrice(String(values.price??'')), currency=String(values.currency||'EUR').trim().toUpperCase(), location=String(values.location||'').trim(), image=String(values.image||'').trim();
   if(!title||Array.from(title).length>160)throw new Error('Choose a title of up to 160 characters.');
   if(price!==''&&(!/^\d+(?:\.\d{1,8})?$/.test(price)||price.length>24||!Number.isFinite(Number(price))))throw new Error('Enter a positive price, or leave it blank.');
   if(!/^[A-Z]{3,12}$/.test(currency))throw new Error('Choose a currency.');
@@ -45,7 +45,7 @@ export function listingDraft(values, { identifier=crypto.randomUUID(), createdAt
   if(!['offer','request'].includes(values.side))throw new Error('Choose Selling or Buying.');
   if(!LISTING_CATEGORIES.some(([value])=>value===values.category)&&!LEGACY_CATEGORIES.includes(values.category)&&!/^[\p{L}\p{N}_-]{1,60}$/u.test(values.category??''))throw new Error('Choose a category.');
   if(image){let url;try{url=new URL(image)}catch{throw new Error('Use a secure image URL.')}if(url.protocol!=='https:'||url.username||url.password)throw new Error('Use a secure image URL.');}
-  if(!Array.isArray(attachments)||attachments.length>MAX_FILES)throw new Error('Choose up to four photos or files.');
+  if(!Array.isArray(attachments)||attachments.length>MAX_FILES)throw new Error(`Choose up to ${MAX_FILES} photos or files.`);
   const files=attachments.map(attachment), links=files.map(file=>`${file.isImage?'!':''}[${markdownLabel(file.name)}](${file.url})`);
   const content=[description,...links].filter(Boolean).join('\n\n');
   if(new TextEncoder().encode(content).length>12000)throw new Error('The description is too long. Leave room for attachment links.');
@@ -126,7 +126,7 @@ export async function signedListingPublication(values,{previous=undefined,identi
 export function createAttachmentSelection(upload) {
   let entries=[];
   return {
-    add(files){const next=[...files];if(entries.length+next.length>MAX_FILES)throw new Error('Choose up to four photos or files.');for(const file of next)if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>MAX_FILE_BYTES||typeof file.arrayBuffer!=='function')throw new Error('Each file must be between 1 byte and 8 MiB.');entries.push(...next.map(file=>({file,result:null})));},
+    add(files){const next=[...files];if(entries.length+next.length>MAX_FILES)throw new Error(`Choose up to ${MAX_FILES} photos or files.`);for(const file of next)if(!file||!Number.isSafeInteger(file.size)||file.size<1||file.size>MAX_FILE_BYTES||typeof file.arrayBuffer!=='function')throw new Error('Each file must be between 1 byte and 8 MiB.');entries.push(...next.map(file=>({file,result:null})));},
     remove(index){entries.splice(index,1);},
     clear(){entries=[];},
     items(){return entries.map(entry=>({file:entry.file,uploaded:Boolean(entry.result)}));},

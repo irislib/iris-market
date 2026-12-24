@@ -30,7 +30,7 @@ pub enum OrderStatus {
     Cancelled,
 }
 impl OrderStatus {
-    fn terminal(&self) -> bool {
+    pub(crate) fn terminal(&self) -> bool {
         matches!(self, Self::Delivered | Self::Cancelled)
     }
     fn rank(&self) -> u8 {
@@ -145,6 +145,14 @@ pub struct OrderPayment {
     pub unit: String,
     pub status: PaymentStatus,
 }
+impl OrderPayment {
+    /// The sent money is what was asked for: the same mint and unit, and at least the amount.
+    pub fn is_met_by(&self, paid: &crate::messaging::CashuPayment) -> bool {
+        paid.mint == self.mint
+            && paid.unit == self.unit
+            && matches!((paid.amount.parse::<u64>(), self.amount.parse::<u64>()), (Ok(paid), Ok(due)) if paid >= due)
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DeliveryPlace {
     pub label: String,
@@ -254,6 +262,14 @@ pub struct OrderView {
     /// What this person does or waits for next.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_step: Option<crate::order_next_step::NextStep>,
+    /// The buttons this person has now, the most useful first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<crate::order_next_step::Action>,
+    /// Protected money is not locked, or is disputed or returned: hand nothing over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_order_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +280,9 @@ pub struct OrderView {
         skip_serializing_if = "Option::is_none"
     )]
     pub display_price: Option<crate::rates::DisplayPrice>,
+    /// The agreed total in sats at today's rate, to suggest when asking for payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_sats: Option<u64>,
     /// A proxied thumbnail of the ordered item, for order lists.
     #[serde(
         default,
@@ -1102,11 +1121,63 @@ fn message_text(event: &Envelope, order: &Order) -> String {
         }
         _ => format!(
             "Order {}: {title}.",
-            parse::<OrderStatus>(event.payload["status"].clone())
-                .map(|v| v.label())
-                .unwrap_or("updated")
+            match parse::<OrderStatus>(event.payload["status"].clone()) {
+                Ok(OrderStatus::InTransit) => "on the way",
+                Ok(status) => status.label(),
+                Err(_) => "updated",
+            }
         ),
     }
+}
+/// What this person chose before, read from their own orders on this device.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Used {
+    /// Where they had something delivered last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<DeliveryPlace>,
+    /// Where something was collected from them last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup: Option<DeliveryPlace>,
+    /// Couriers who finished a delivery for them, latest first.
+    pub couriers: Vec<String>,
+}
+pub(crate) fn used(orders: &[OrderView], owner: &str) -> Used {
+    let mut recent: Vec<&Order> = orders.iter().map(|view| &view.order).collect();
+    recent.sort_by_key(|order| std::cmp::Reverse(order.created_at));
+    let mut used = Used::default();
+    for order in recent {
+        if order.buyer == owner {
+            if used.delivery.is_none() {
+                used.delivery = order.deliver_to.clone();
+            }
+            if let Some(job) = &order.delivery_request {
+                if used.pickup.is_none()
+                    && job.collection.as_ref().is_some_and(|c| c.merchant == owner)
+                {
+                    used.pickup = Some(job.pickup.clone());
+                }
+                if order.status == OrderStatus::Delivered && !used.couriers.contains(&order.seller)
+                {
+                    used.couriers.push(order.seller.clone());
+                }
+            }
+        } else if order.seller == owner
+            && used.pickup.is_none()
+            && matches!(
+                order.fulfillment,
+                Some(Fulfillment::Pickup | Fulfillment::BuyerCourier)
+            )
+            && let Some(stop) = order.shipment.stops.first()
+            && !stop.address.is_empty()
+        {
+            used.pickup = Some(DeliveryPlace {
+                label: stop.label.clone(),
+                address: stop.address.clone(),
+                coordinates: stop.coordinates,
+            });
+        }
+    }
+    used
 }
 impl OrderBook {
     pub(crate) fn get(&self, id: &str) -> Option<&Order> {
@@ -1122,7 +1193,11 @@ impl OrderBook {
             order.buyer == owner,
             "Only the buyer can send this order payment",
         )?;
-        require(!order.status.terminal(), "This order is finished")?;
+        // Couriers and shops are often paid after delivery.
+        require(
+            order.status != OrderStatus::Cancelled,
+            "This order was cancelled",
+        )?;
         require(
             order.escrow.escrow_trade_id.is_none(),
             "Use the escrow agreement for this payment",
@@ -1171,9 +1246,13 @@ impl OrderBook {
                         pickup_receipt,
                         handoffs: r.handoff_views(owner),
                         next_step: None,
+                        actions: vec![],
+                        held: false,
+                        pickup_code: None,
                         source_order_id: r.source_order_id.clone(),
                         delivery_order_id: r.delivery_order_id.clone(),
                         display_price: None,
+                        ask_sats: None,
                         display_image: None,
                         role: role(&order, owner).map(str::to_string),
                         order,
@@ -1357,6 +1436,9 @@ impl OrderBook {
         let id = order.id.clone();
         self.local(&id, "request", json!(order), owner, device, now)?;
         Ok(id)
+    }
+    pub(crate) fn developer_mint(&self) -> Option<&str> {
+        self.developer_mint.as_deref()
     }
     /// Explicit test-fixture policy only; normal native constructors never enable HTTP mints.
     pub fn set_developer_mint(&mut self, mint: Option<&str>) -> Result<()> {
@@ -1655,11 +1737,7 @@ impl OrderBook {
             if order.status.terminal() || order.delivery_organizer() != Some(owner) {
                 continue;
             }
-            let (own, escrow, status) = (
-                order.seller == owner,
-                order.escrow.escrow_trade_id.is_some(),
-                order.status.clone(),
-            );
+            let (own, status) = (order.seller == owner, order.status.clone());
             let progress = job.order.status.clone();
             if progress == OrderStatus::Cancelled && !job.pickup_confirmed() {
                 if order.pickup_authorization.is_some() {
@@ -1678,7 +1756,7 @@ impl OrderBook {
             if status == OrderStatus::Accepted {
                 self.move_job(&id, OrderStatus::InTransit, owner, device, now)?;
             }
-            if progress == OrderStatus::Delivered && !escrow {
+            if progress == OrderStatus::Delivered {
                 self.move_job(&id, OrderStatus::Delivered, owner, device, now)?;
             }
         }
@@ -2703,6 +2781,103 @@ mod tests {
         assert_eq!(a.records[&id].order.status, OrderStatus::Delivered);
         b.follow_deliveries(&seller, &seller, 1000).unwrap();
         assert!(b.jobs.is_empty(), "repeating it sends nothing");
+    }
+    #[test]
+    fn only_the_whole_payment_from_the_same_mint_counts_as_paid() {
+        let due = OrderPayment {
+            mint: "https://mint.example".into(),
+            amount: "100".into(),
+            unit: "sat".into(),
+            status: PaymentStatus::Requested,
+        };
+        let paid = |mint: &str, amount: &str, unit: &str| crate::messaging::CashuPayment {
+            token: String::new(),
+            amount: amount.into(),
+            mint: mint.into(),
+            unit: unit.into(),
+            status: "unverified".into(),
+        };
+        assert!(due.is_met_by(&paid("https://mint.example", "100", "sat")));
+        assert!(due.is_met_by(&paid("https://mint.example", "101", "sat")));
+        assert!(!due.is_met_by(&paid("https://mint.example", "99", "sat")));
+        assert!(!due.is_met_by(&paid("https://other.example", "100", "sat")));
+        assert!(!due.is_met_by(&paid("https://mint.example", "100", "usd")));
+        assert!(!due.is_met_by(&paid("https://mint.example", "", "sat")));
+    }
+    #[test]
+    fn a_delivered_order_can_still_be_paid_but_a_cancelled_one_cannot() {
+        let (buyer, seller) = ("a".repeat(64), "b".repeat(64));
+        let request = json!({"payment":{"mint":"https://testnut.cashu.space","amount":"8","unit":"sat","status":"requested"}});
+        for (finished, payable) in [("delivered", true), ("cancelled", false)] {
+            let mut book = OrderBook::default();
+            let mut shop = OrderBook::default();
+            let id = book
+                .request(&listing(&seller), 1, "", &buyer, &buyer, 1000)
+                .unwrap();
+            receive(&mut shop, &take(&book, "request", &seller), &buyer, &seller);
+            shop.update(&id, json!({"status":"accepted"}), &seller, &seller, 1001)
+                .unwrap();
+            receive(&mut book, &take(&shop, "status", &buyer), &seller, &buyer);
+            shop.update(&id, request.clone(), &seller, &seller, 1002)
+                .unwrap();
+            receive(&mut book, &take(&shop, "payment", &buyer), &seller, &buyer);
+            shop.update(&id, json!({"status":finished}), &seller, &seller, 1003)
+                .unwrap();
+            receive(&mut book, &take(&shop, "status", &buyer), &seller, &buyer);
+            assert_eq!(
+                book.buyer_payment_request(&id, &buyer).is_ok(),
+                payable,
+                "{finished}"
+            );
+        }
+    }
+    #[test]
+    fn earlier_orders_offer_their_addresses_and_couriers_again() {
+        let me = "1".repeat(64);
+        let place = |address: &str| json!({"label":"x","address":address});
+        let view = |buyer: &str, seller: &str, at: u64, status: &str, change: Value| -> OrderView {
+            let mut full = json!({"id":"o","buyer":buyer,"seller":seller,"items":[],"createdAt":at,
+                "updatedAt":at,"shipment":{"stops":[]},"status":status,"archived":false,"sync":"sent",
+                "locationFresh":false});
+            for (name, value) in change.as_object().unwrap() {
+                full[name] = value.clone();
+            }
+            serde_json::from_value(full).unwrap()
+        };
+        let job = |collected_from: &str| {
+            json!({"deliveryRequest":{"pickup":place("Shop"),"destination":place("Buyer"),
+                "collection":{"merchant":collected_from,"reference":"r"}}})
+        };
+        let orders = [
+            view(
+                &me,
+                "shop",
+                1,
+                "delivered",
+                json!({"deliverTo":place("Old home")}),
+            ),
+            view(
+                &me,
+                "shop",
+                2,
+                "accepted",
+                json!({"deliverTo":place("Home")}),
+            ),
+            view(&me, "cora", 3, "delivered", job(&me)),
+            view(&me, "finn", 4, "cancelled", job("someone else")),
+            view(
+                "someone",
+                &me,
+                5,
+                "accepted",
+                json!({"deliverTo":place("Their home")}),
+            ),
+        ];
+        let found = used(&orders, &me);
+        assert_eq!(found.delivery.unwrap().address, "Home");
+        assert_eq!(found.pickup.unwrap().address, "Shop");
+        assert_eq!(found.couriers, ["cora"]);
+        assert_eq!(used(&orders, "nobody"), Used::default());
     }
     #[test]
     fn merchant_books_private_parcel_without_charging_buyer_or_sharing_the_product() {

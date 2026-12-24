@@ -316,3 +316,13 @@ export function formatPrice(listing: PriceListing, { preferredCurrency = DEFAULT
   return { primary: `${changed ? displayAmount(conversion.amount, preferred, locale, !conversion.approximate) : original}`, original: changed ? original : null,
     approximate: conversion.approximate, source: conversion.source, updatedAt: conversion.updatedAt, converted: conversion.amount, stale: conversion.stale, currency: preferred }
 }
+
+/** A price as people type it: `18,50` and `1 200` are fine. Listings carry plain decimals. */
+export function typedPrice(text:string):string {
+  const value=text.replace(/\s/g,''), comma=value.indexOf(',');
+  if(comma<0)return value;
+  const whole=value.slice(0,comma), rest=value.slice(comma+1);
+  // `1,200` means a thousand to some and one to others, so ask instead of guessing.
+  if(/[.,]/.test(rest)||whole.includes('.')||rest.length===3&&whole!=='0')throw new Error('Write the price like 1200 or 18.50.');
+  return `${whole}.${rest}`;
+}

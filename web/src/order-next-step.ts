@@ -2,11 +2,19 @@ import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
 
 /** What happens next in an order, for one person in it. The native apps use the same texts and test cases. */
 export type NextStepKey = keyof typeof steps;
-export interface NextStep {key:NextStepKey; yours:boolean; title:string; detail:string}
+export interface NextStep {
+  key:NextStepKey; yours:boolean; title:string; detail:string
+  /** A protected payment's own card already says this. */
+  protected?:boolean
+}
 interface OrderFacts {
   status:string; fulfillment?:string; escrowTradeId?:string;
+  /** Something is wrong with a protected payment: tell or wait for help, money back asked, money went back. */
+  trouble?:'tell'|'wait'|'return'|'refunded';
   /** The buyer's money for a protected order is locked. */
-  locked?:boolean; payment?:{status:string}|null;
+  locked?:boolean;
+  /** The buyer has released the protected money. */
+  released?:boolean; payment?:{status:string}|null;
   /** The buyer's payment for this order is in the messages, and the seller has not confirmed it yet. */
   paymentSent?:boolean;
   deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
@@ -21,7 +29,13 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
   if (status === 'cancelled') return 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
+  if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
+  if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
+  if (order.trouble) return `trouble-${order.trouble}`;
   const sent = payment?.status === 'requested' && !!order.paymentSent;
+  // The goods have arrived, but protected money waits until the buyer has checked them.
+  const unreleased = !!order.escrowTradeId && !!order.locked && !order.released;
+  if (status === 'delivered' && unreleased) return buyer ? 'check-arrival' : 'wait-release';
   if (status === 'delivered') {
     // Finished is not the same as paid: a courier is often paid at the end.
     if (!order.escrowTradeId && payment?.status === 'requested') return sent ? buyer ? 'wait-collect' : 'collect-payment' : buyer ? 'pay' : 'wait-late-payment';
@@ -37,7 +51,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   if (status === 'requested') return buyer ? 'wait-accept' : 'decide';
   if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
   if (buyer && fulfillment === 'pickup' && order.pickupReceipt) return 'wait-handover';
-  if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && !order.escrowTradeId) return 'confirm-arrival';
+  if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && (unreleased || !order.escrowTradeId)) return order.escrowTradeId ? 'check-arrival' : 'confirm-arrival';
   if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
   if (order.escrowTradeId && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
   if (sent) return buyer ? 'wait-collect' : 'collect-payment';
@@ -54,6 +68,6 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
   if (!key) return;
-  const {yours, title, detail} = steps[key], named = (text:string) => text.replaceAll('{other}', () => other);
-  return {key, yours, title:named(title), detail:named(detail)};
+  const {yours, title, detail, protected:covered} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
+  return {key, yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {})};
 }

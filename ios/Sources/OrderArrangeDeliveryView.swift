@@ -9,15 +9,26 @@ struct OrderArrangeDeliveryView: View {
     @State private var destination = MarketDeliveryPlace(label: "Destination")
     @State private var selected: String?
     @State private var error: String?
-    @State private var prior: (query: String, side: String, ai: Bool)?
+    @State private var prior: (query: String, side: String, ai: Bool, network: Bool?)?
     private var merchant: Bool { order.seller == store.snapshot.publicKey }
     private var mayRequest: Bool { merchant ? order.canBookMerchantCourier(store.snapshot.publicKey) : order.canBookBuyerCourier(store.snapshot.publicKey) }
     private var services: [MarketListing] {
         let now = Int64(Date().timeIntervalSince1970)
+        // Every courier is listed, so a new shop can deliver too. Those you used before and people you know come first.
+        let distance = { (service: MarketListing) in used(service) ? 0 : store.snapshot.people[service.author]?.connection.followDistance ?? .max }
         return store.snapshot.listings.filter { service in
             service.side == "offer" && service.status == "active" && (service.expiresAt ?? .max) > now &&
                 service.author != order.seller && service.author != order.buyer && NativeTransportType.parcel.includes(service.tags ?? [])
-        }
+        }.enumerated().sorted { (distance($0.element), $0.offset) < (distance($1.element), $1.offset) }.map(\.element)
+    }
+    private func used(_ service: MarketListing) -> Bool { store.snapshot.used?.couriers.contains(service.author) == true }
+    @ViewBuilder private func familiarity(_ service: MarketListing) -> some View {
+        let connection = store.snapshot.people[service.author]?.connection
+        Group {
+            if used(service) { Label("Delivered for you before", systemImage: "checkmark.seal.fill") }
+            else if let connection, connection.followDistance != nil { Label(connection.description, systemImage: "person.2.fill") }
+            else { Label("New to you", systemImage: "person.fill.questionmark") }
+        }.font(.caption).foregroundStyle(MarketTheme.muted)
     }
     var body: some View {
         MarketNavigationContainer {
@@ -29,10 +40,15 @@ struct OrderArrangeDeliveryView: View {
                     Text("Choose a delivery service").font(.title3.weight(.semibold))
                     let options = services
                     let provider = options.first { $0.id == selected }
-                    if options.isEmpty { Text("No delivery services found.").foregroundStyle(MarketTheme.muted); Button("Refresh services") { store.command(["type": "refresh"]) } }
+                    if options.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(merchant ? "No couriers found yet. You can also deliver it yourself and mark the order as on the way." : "No couriers found yet. Ask the seller to deliver it, or try again later.").font(.subheadline).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                            Button { store.command(["type": "refresh"]) } label: { Label("Look again", systemImage: "arrow.clockwise") }.buttonStyle(.bordered).disabled(store.busy)
+                        }
+                    }
                     ForEach(options) { service in
                         Button { selected = service.id } label: {
-                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text(service.formattedPrice).font(.subheadline) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle") }
+                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.name ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").font(.system(size: 22)).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
                                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
                         }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
                     }
@@ -58,10 +74,10 @@ struct OrderArrangeDeliveryView: View {
                             Text("\(service.title) · \(service.formattedPrice)\nPickup: \(merchant ? pickup.address : order.shipment.stops.first?.address ?? "")\nDestination: \(destination.address)\nSending this request shares both addresses privately with the selected delivery service.")
                         }
                 }.padding(24)
-            }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Arrange delivery").marketInlineTitle()
+            }.marketKeyboardDismissal().background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Book a courier").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-                .onAppear { if prior == nil { prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch); store.filter(query: "", side: "offer") } }
-                .onDisappear { if let prior { store.filter(query: prior.query, side: prior.side, aiSearch: prior.ai) } }
+                .onAppear { if prior == nil { if merchant, pickup.address.isEmpty, let place = store.snapshot.used?.pickup { pickup = MarketDeliveryPlace(label: "Pickup", address: place.address, coordinates: place.coordinates) }; if merchant, let place = order.deliverTo, destination.address.isEmpty { destination = MarketDeliveryPlace(label: "Destination", address: place.address, coordinates: place.coordinates) }; prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly); store.filter(query: "", side: "offer", networkOnly: false) } }
+                .onDisappear { if let prior { store.filter(query: prior.query, side: prior.side, aiSearch: prior.ai, networkOnly: prior.network) } }
         }
     }
 }

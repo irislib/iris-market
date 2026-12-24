@@ -412,3 +412,71 @@ fn three_ratchets_keep_the_trade_room_and_private_provider_dm_separate() {
         assert_eq!(ordinary.contains("private access code"), i != 1);
     }
 }
+
+#[test]
+fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
+    let trade = || {
+        let mut t = Trade::new();
+        t.deal["order_id"] = "order".into();
+        t.receive(t.buyer, 1, &t.step("invite"));
+        t.send_join();
+        t.receive(t.buyer, 20, &t.step("join"));
+        t.receive(t.provider, 21, &t.step("join"));
+        t
+    };
+    let step = |t: &Trade, name: &str, direction: &str| {
+        let mut s = t.step(name);
+        s["terms_hash"] = id(11).to_hex().into();
+        if !direction.is_empty() {
+            s["direction"] = direction.into();
+        }
+        s
+    };
+    let state = |t: &Trade| {
+        let order = serde_json::from_value(json!({
+            "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":"accepted",
+            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
+            "escrowTradeId":id(0),"escrowProvider":t.provider,
+        }))
+        .unwrap();
+        let money = t.chat.protected_payment(&order);
+        (money.locked, money.released, money.stopped, money.trouble)
+    };
+    let mut t = trade();
+    let everyone = [t.buyer, t.provider].into();
+    let approve = step(&t, "approve", "");
+    t.chat.send_trade_step(everyone, id(3), approve).unwrap();
+    assert_eq!(state(&t), (false, false, false, None));
+    t.receive(t.buyer, 4, &step(&t, "funded", ""));
+    assert_eq!(state(&t), (true, false, false, None));
+    // Only the buyer can ask for the buyer's money.
+    t.receive(t.provider, 5, &step(&t, "return", ""));
+    assert_eq!(state(&t), (true, false, false, None));
+    t.receive(t.buyer, 6, &step(&t, "return", ""));
+    assert_eq!(state(&t), (true, false, false, Some(Trouble::Return)));
+    t.receive(t.buyer, 7, &step(&t, "dispute", ""));
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Tell)));
+    let mut comment = step(&t, "comment", "");
+    comment["text"] = "It was fine when it left.".into();
+    comment["message_id"] = json!(id(55));
+    // Someone else's words are not this person's side.
+    t.receive(t.buyer, 8, &comment);
+    assert_eq!(state(&t).3, Some(Trouble::Tell));
+    let everyone = [t.buyer, t.provider].into();
+    t.chat.send_trade_step(everyone, id(9), comment).unwrap();
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Wait)));
+    t.receive(t.buyer, 10, &step(&t, "payout", "refund"));
+    t.receive(t.provider, 11, &step(&t, "cosign", "refund"));
+    t.receive(t.buyer, 12, &step(&t, "settled", "refund"));
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Refunded)));
+
+    // Letting the money go ends an earlier request to get it back.
+    let mut t = trade();
+    let everyone = [t.buyer, t.provider].into();
+    let approve = step(&t, "approve", "");
+    t.chat.send_trade_step(everyone, id(3), approve).unwrap();
+    t.receive(t.buyer, 4, &step(&t, "funded", ""));
+    t.receive(t.buyer, 5, &step(&t, "return", ""));
+    t.receive(t.buyer, 6, &step(&t, "cosign", "release"));
+    assert_eq!(state(&t), (true, true, false, None));
+}

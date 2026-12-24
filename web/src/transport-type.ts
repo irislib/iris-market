@@ -9,6 +9,14 @@ export function courierListingType(listing:{tags?:readonly string[]}):CourierTyp
   const parcel=['parcel','parcels','delivery','deliveries'].some(tag=>tags.has(tag))||!passenger&&tags.has('courier');
   return passenger&&parcel?'both':passenger?'passenger':parcel?'parcel':null;
 }
+/** Phone apps post the category as "Transport", the web as "transport". */
+export const isTransportCategory=(listing:{category?:string})=>clean(String(listing.category??''))==='transport';
+/** A delivery or ride to book, rather than something to buy. */
+export const isTransportService=(listing:{category?:string;tags?:readonly string[]})=>isTransportCategory(listing)||courierListingType(listing)!==null;
+export function transportRequestLabel(listing:{tags?:readonly string[]}):string {
+  const type=courierListingType(listing);
+  return type==='parcel'?'Request delivery':type==='passenger'?'Request ride':'Request transport';
+}
 export function transportTypeTags(type:unknown):string[] {
   if(type===undefined||type===null||type===''||type==='none')return [];
   if(!['parcel','passenger','both'].includes(String(type)))throw Error('Choose a transport type.');

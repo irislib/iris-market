@@ -112,6 +112,7 @@ fn two_profiles_publish_discover_and_exchange_private_enquiries_over_internet_tr
         escrow: None,
         service_areas: None,
         image_url: None,
+        photos: Vec::new(),
         expires_at: None,
     };
     alice

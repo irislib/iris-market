@@ -101,7 +101,9 @@ fn seal_key(wallet: &Wallet, id: &str) -> Result<XChaCha20Poly1305> {
 impl Wallet {
     // Most wallets never enable escrow. Reuse the CDK database opened and locked
     // by the service, and initialize this API handle only when first needed.
-    async fn escrow_db(&self) -> Result<&std::sync::Arc<cdk_sqlite::WalletSqliteDatabase>> {
+    pub(super) async fn escrow_db(
+        &self,
+    ) -> Result<&std::sync::Arc<cdk_sqlite::WalletSqliteDatabase>> {
         self.escrow_database
             .get_or_try_init(|| async {
                 Ok(std::sync::Arc::new(
@@ -470,7 +472,12 @@ impl Wallet {
             .id;
         let rates: HashMap<_, _> = keysets.iter().map(|k| (k.id, k.input_fee_ppk)).collect();
         if row.funding.is_none() {
-            let plan = wallet.prepare_send(t.sats.into(), opts.clone()).await?;
+            let plan = match wallet.prepare_send(t.sats.into(), opts.clone()).await {
+                Err(error) => {
+                    return Err(self.explain_shortfall(&t.mint, t.sats, error.into()).await);
+                }
+                Ok(plan) => plan,
+            };
             let fee = plan.fee().to_u64();
             if preview || !a.max_fee.is_some_and(|max| max >= fee) {
                 plan.cancel().await?;

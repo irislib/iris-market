@@ -1,6 +1,6 @@
 import { getEventHash } from 'nostr-tools';
 import type { UnsignedEvent } from 'nostr-tools';
-import {courierListingType} from './transport-type.ts';
+import {courierListingType,isTransportService} from './transport-type.ts';
 import {localTestMint} from './wallet/mints.ts';
 import type { Vault } from './messaging/vault.ts';
 import {PICKUP_ACK,PICKUP_RECEIPT,parsePickupQR,pickupActive,pickupContext,pickupRole,pickupTag,readPickupTag,receiptQR,signCollection,signRelease,verifyPickup,type PickupContext,type PickupProof,type PickupView,type PickupRole} from './pickup-receipt.ts';
@@ -36,7 +36,7 @@ export interface OrderListing {id:string;category?:string;tags?:readonly string[
 type CheckoutListing = Pick<OrderListing,'side'|'escrow'|'externalOrder'|'category'|'tags'|'expiration'|'status'>;
 export function goodsCheckout(listing:CheckoutListing) {
   const category=listing.category?.trim().toLowerCase();
-  return listing.side==='offer' && !listing.externalOrder && category!=='transport' && !courierListingType(listing)
+  return listing.side==='offer' && !listing.externalOrder && !isTransportService(listing)
     && (listing.escrow?.trade==='goods' || !['service','services','work','digital'].includes(category??''));
 }
 export function offersGoodsEscrow(listing:CheckoutListing) {
@@ -170,7 +170,7 @@ export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   if(event.action==='route')return `Delivery details updated for ${title}.`;
   if(event.action==='stop')return `Delivery stop ${event.payload.status} for ${title}.`;
   if(event.action==='location')return event.payload===null?'Location sharing stopped.':'Delivery location shared temporarily.';
-  return `Order ${event.payload.status}: ${title}.`;
+  return `Order ${event.payload.status==='in-transit'?'on the way':event.payload.status}: ${title}.`;
 };
 
 /** Pure role/ordering gate. Only authenticated NDR owner metadata may be sender. */
@@ -493,7 +493,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       // Only the seller's word moves the goods order; a buyer who booked the courier confirms the arrival themself.
       if(order.seller!==owner||!['in-transit','delivered'].includes(job.status))continue;
       if(order.status==='accepted'){await setStatus(id,'in-transit');changed=true;}
-      if(job.status==='delivered'&&!order.escrowTradeId){await setStatus(id,'delivered');changed=true;}
+      if(job.status==='delivered'){await setStatus(id,'delivered');changed=true;}
     }
     return changed;
   }

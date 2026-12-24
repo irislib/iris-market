@@ -44,7 +44,7 @@
 
 <button class="dialog-close icon-button" id="wallet-close" aria-label="Close wallet" onclick={() => w.dialog.close()}>×</button>
 <div class="wallet-head">
-  <h2>Wallet</h2>
+  <h2>{w.adding ? 'Add money' : view.order ? 'Pay order' : 'Wallet'}</h2>
   {#if view.shared}
     <div class="wallet-head-actions">
       {#if w.legacyLocalExists}
@@ -58,18 +58,24 @@
     </div>
   {/if}
 </div>
-<p id="wallet-error" class="error" role="alert">{w.errorText}</p>
+<p id="wallet-error" class="error" role="alert">{view.order?.short ? '' : w.errorText}</p>
 <p id="wallet-status" class="small muted" role="status">{w.statusNote || view.status}</p>
 
 {#if view.shared && !w.previewNotice}
   <div id="wallet-shared">
+    {#if w.adding}
+      <section id="wallet-adding" class="wallet-flow">
+        <p>Add {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} to your wallet below, then carry on with your payment.</p>
+        <button class="button primary" onclick={() => w.finishAdding()}>Carry on</button>
+      </section>
+    {/if}
     {#if view.order}
       <section id="wallet-order-payment" class="wallet-flow">
-        <h3>Pay order</h3>
         <p id="wallet-order-title">{view.order.title}</p>
         <p id="wallet-order-amount">{view.order.amount}</p>
         <p id="wallet-order-mint" class="small muted">{view.order.mint}</p>
         {#if view.order.fee}<p id="wallet-order-fee" class="small muted">{view.order.fee}</p>{/if}
+        {#if view.order.short}<p id="wallet-order-short">You need {view.order.missing} more. Add it below, then pay.</p>{/if}
         <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order.action}</button>
         <button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
       </section>
@@ -110,17 +116,19 @@
   </div>
   <form id="wallet-unlock" hidden={!view.locked} onsubmit={unlock}><label id="wallet-password-label" hidden={view.passwordHidden}>Password<input name="password" type="password" autocomplete="current-password"></label><button class="button primary" disabled={view.disabled}>Unlock wallet</button></form>
   <div id="wallet-ready" hidden={w.previewNotice || !view.ready}>
-    <section id="wallet-order-payment" class="wallet-flow" hidden={!view.order}>
-      <h3>Pay order</h3><p id="wallet-order-title">{view.order?.title ?? ''}</p><p id="wallet-order-amount">{view.order?.amount ?? ''}</p><p id="wallet-order-mint" class="small muted">{view.order?.mint ?? ''}</p><p id="wallet-order-fee" class="small muted">{view.order?.fee ?? ''}</p>
-      <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order?.action ?? 'Review payment'}</button><button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
+    <section id="wallet-order-payment" class="wallet-flow" hidden={!view.order || !!w.adding}>
+      <p id="wallet-order-title">{view.order?.title ?? ''}</p><p id="wallet-order-amount">{view.order?.amount ?? ''}</p><p id="wallet-order-mint" class="small muted">{view.order?.mint ?? ''}</p><p id="wallet-order-fee" class="small muted">{view.order?.fee ?? ''}</p>
+      {#if view.order?.short}<p id="wallet-order-short">You need {view.order.missing} more to pay this.</p><button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: view.order.short, mint: view.order.mintUrl})}>Add money</button>{/if}<button id="wallet-order-pay" class="button primary" hidden={!!view.order?.short} disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order?.action ?? 'Review payment'}</button><button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
     </section>
+    {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more. Once it arrives, you go straight on with your payment. <button class="text-button" onclick={() => w.finishAdding()}>Back</button></p>{/if}
+    <div hidden={!!view.order && !w.adding}>
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
     <label class="sr-only" for="wallet-mint">Mint</label><select id="wallet-mint" aria-label="Wallet mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
-    <div class="wallet-actions"><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Receive</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
+    <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Receive</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
     <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Reclaim</button>{/if}</div>{/each}</div>
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>
-    <h3>Receive</h3>
+    <h3 hidden={!!w.adding}>Receive</h3>
     <div class="segments">{#each [['lightning', 'Lightning'], ['cashu', 'Cashu']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
     <form id="wallet-invoice-form" hidden={w.invoiceFormHidden} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Create invoice</button></form>
     <div id="wallet-invoice" hidden={!w.invoiceShown}>
@@ -150,15 +158,16 @@
     <h3>Reclaim payment</h3><p id="wallet-reclaim-summary">{w.reclaimSummary}</p><p class="small muted">If it is still unspent, this returns the funds to your wallet and invalidates the token you shared.</p>
     <div class="wallet-actions"><button id="wallet-reclaim-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReclaim()}>Reclaim payment</button><button id="wallet-reclaim-cancel" class="button secondary" onclick={() => w.cancelReclaim()}>Cancel</button></div>
   </section>
-  <div class="wallet-history">
+  <div class="wallet-history" hidden={!!w.adding}>
     <div class="wallet-history-head"><h3>Activity</h3><button id="wallet-refresh" class="text-button" disabled={view.disabled} onclick={() => void w.refresh()}>Refresh</button></div>
     <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{row.detail}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show token</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Reclaim payment</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
-  <details class="wallet-settings">
+  <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Back up before adding funds. Messages and your Nostr profile do not back up this wallet.</p>
     <form id="wallet-backup" onsubmit={backup}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label><button class="button secondary" disabled={view.disabled}>Download encrypted backup</button></form>
     <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Add a mint<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add mint</button></form>
     <button id="wallet-lock" class="text-button" onclick={() => void w.lock()}>Lock wallet</button>
   </details>
+  </div>
   </div>
 {/if}

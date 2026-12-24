@@ -2,10 +2,17 @@ import SwiftUI
 
 struct PrivateDeliveryPlaceField: View {
     @Binding var place: MarketDeliveryPlace
+    @FocusState private var typing: Bool
+    /// An address wraps on screen but is one line, so return means done.
+    private func type(_ text: String) {
+        if text.contains(where: \.isNewline) { typing = false }
+        let address = String(text.filter { !$0.isNewline }.prefix(500))
+        if address != place.address { place.address = address; place.coordinates = nil }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(place.label).font(.headline)
-            TextField("Address or meeting point", text: Binding(get: { place.address }, set: { place.address = String($0.prefix(500)); place.coordinates = nil }), axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder)
+            TextField("Address or meeting point", text: Binding(get: { place.address }, set: type), axis: .vertical).focused($typing).submitLabel(.done).lineLimit(1...4).textContentType(.fullStreetAddress).marketField()
                 .accessibilityIdentifier("deliveryPlaceAddress." + place.label.lowercased())
             PlaceSearchButton(value: place) { place = $0 }
             if place.coordinates != nil { Text("Map point selected").font(.caption).foregroundStyle(MarketTheme.muted) }

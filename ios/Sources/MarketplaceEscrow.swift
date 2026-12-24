@@ -2,32 +2,80 @@ import SwiftUI
 import WebKit
 import CryptoKit
 
+/// Protected payments that are not part of an order, in the inbox or a chat.
 struct EscrowInboxCards: View {
     @EnvironmentObject private var store: MarketStore
     @State private var selected: String?
     var peer: String? = nil
     var listing: String? = nil
-    var jobsOnly = false
-    private var invites: [EscrowCard] {
-        store.snapshot.escrowCards.filter { card in
+    private var trades: [EscrowCard] {
+        let snapshot = store.snapshot, ordered = Set(snapshot.orders.compactMap(\.escrowTradeId))
+        return snapshot.escrowCards.filter { card in
             let d = card.deal
-            if jobsOnly && d.provider != store.snapshot.publicKey { return false }
+            // Orders and Escrow jobs already show their own.
+            if ordered.contains(card.id) || peer == nil && d.provider == snapshot.publicKey { return false }
             if let peer, ![d.buyer, d.seller, d.provider].contains(peer) { return false }
             if let listing, let id = d.listingId, listing != id && listing != "30402:" + id { return false }
             return true
         }
     }
     var body: some View {
-        if jobsOnly && invites.isEmpty {
-            MarketEmptyState(symbol: "lock.shield.fill", title: "No escrow jobs yet", description: "Private invitations to provide escrow appear here. You choose which jobs to accept.")
-        }
-        ForEach(invites) { card in
-            let role = card.deal.provider == store.snapshot.publicKey ? "Escrow job" : "Escrow"
+        ForEach(trades) { card in
             let amount = card.deal.sats.map { $0.formatted() + " sats" }
-            let label = [role, card.deal.title, amount, card.status].compactMap { $0 }.joined(separator: " · ")
-            Button { selected = card.id } label: { Label(label, systemImage: "lock.shield.fill") }
-        }.marketPage(isPresented: Binding(get:{selected != nil},set:{if !$0 { selected=nil }})) {
-            if let selected { MarketplaceEscrowView(tradeID:selected).marketSheetScope() }
+            Button { selected = card.id } label: {
+                Label(["Escrow", card.deal.title, amount, card.status].compactMap { $0 }.joined(separator: " · "), systemImage: "lock.shield.fill")
+            }
+        }.escrowTradePage($selected)
+    }
+}
+
+/// What a provider settles for others: what needs them first, then the rest.
+struct EscrowJobsList: View {
+    @EnvironmentObject private var store: MarketStore
+    @State private var selected: String?
+    private func name(_ key: String?) -> String? { key.map { (store.snapshot.people[$0] ?? .unnamed($0)).name } }
+    var body: some View {
+        let jobs = store.snapshot.escrowJobs
+        VStack(alignment: .leading, spacing: 12) {
+            if jobs.isEmpty {
+                MarketEmptyState(symbol: "lock.shield.fill", title: "No escrow jobs yet", description: "Private invitations to provide escrow appear here. You choose which jobs to accept.")
+            }
+            section("Invitations", jobs.filter { !$0.joined && !$0.past })
+            section("In progress", jobs.filter { $0.joined && !$0.past })
+            section("Past jobs", jobs.filter(\.past))
+        }.escrowTradePage($selected)
+    }
+    @ViewBuilder private func section(_ title: String, _ jobs: [EscrowCard]) -> some View {
+        if !jobs.isEmpty {
+            Text(title).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+            ForEach(jobs) { job in
+                Button { selected = job.id } label: { row(job) }.buttonStyle(.plain)
+            }
+        }
+    }
+    private func row(_ job: EscrowCard) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 15) {
+                Text(job.deal.title ?? "Protected payment").font(.system(size: 17, weight: .semibold)).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if let sats = job.deal.sats { Text("\(sats.formatted()) sats").font(.system(size: 16, weight: .medium)) }
+            }
+            HStack {
+                Text([name(job.deal.buyer), name(job.deal.seller)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
+                Spacer()
+                if !job.needsProvider { Text(job.status) }
+            }.font(.system(size: 12))
+            if job.needsProvider {
+                Label(job.joined ? "They need your help" : "Accept or decline", systemImage: "arrow.right.circle.fill").font(.system(size: 13, weight: .semibold))
+            }
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+private extension View {
+    func escrowTradePage(_ selected: Binding<String?>) -> some View {
+        marketPage(isPresented: Binding(get: { selected.wrappedValue != nil }, set: { if !$0 { selected.wrappedValue = nil } })) {
+            if let id = selected.wrappedValue { MarketplaceEscrowView(tradeID: id).marketSheetScope() }
         }
     }
 }
@@ -39,10 +87,14 @@ struct EscrowCheckout: Identifiable {
     var delivery: MarketDeliveryRequest?
     var resumeOrder: MarketOrder?
     var fulfillment: MarketFulfillment?
+    var deliverTo: MarketDeliveryPlace?
     var consumeBasket = false
+    /// The buyer asked for another provider than the suggested one.
+    var choosesProvider = false
 
     var selection: [String: Any] {
         var value: [String: Any] = ["quantity": quantity, "note": note]
+        if choosesProvider { value["choose"] = true }
         if let resumeOrder {
             value["resume"] = true
             value["provider"] = resumeOrder.escrowProvider
@@ -59,54 +111,206 @@ struct MarketplaceEscrowView: View {
     var checkout: EscrowCheckout?
     var onOrderCreated: ((String) -> Void)?
     @State private var chatPeer: String?
+    @State private var wallet = false
+    @State private var needed: MoneyNeeded?
     var body: some View {
         MarketNavigationContainer {
-            EscrowWeb(store:store, owner:store.snapshot.publicKey, listingID:listingID, tradeID:tradeID, checkout:checkout, onOrderCreated:onOrderCreated, onContact:{ chatPeer = $0 }, revision:UInt64(store.snapshot.tradeSteps?.count ?? 0))
-                .navigationTitle("Escrow trade").marketInlineTitle()
+            EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: listingID, tradeID: tradeID, checkout: checkout,
+                      events: EscrowEvents(orderCreated: onOrderCreated, sent: { dismiss() }, contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }),
+                      revision: store.escrowRevision &+ (wallet || needed != nil ? 1 : 0))
+                .background(MarketTheme.paper.ignoresSafeArea()).marketPlainBar()
+                .navigationTitle("Protected payment").marketInlineTitle()
                 .toolbar { ToolbarItem(placement:.cancellationAction) { MarketDoneButton { dismiss() } } }
-                .marketPage(isPresented: Binding(get: { chatPeer != nil }, set: { if !$0 { chatPeer = nil } })) {
-                    if let peer = chatPeer {
-                        ConversationView(conversation: store.snapshot.conversations.first { $0.id == peer } ?? MarketConversation(id: peer, name: "Conversation", messages: []),
-                            context: nil, threadKey: "general").marketSheetScope()
-                    }
-                }
+                .modifier(EscrowDestinations(chatPeer: $chatPeer, wallet: $wallet, needed: $needed))
                 .onChange(of:store.snapshot.publicKey) { _ in dismiss() }
+                .onAppear { store.escrowPages += 1 }.onDisappear { store.escrowPages -= 1 }
         }
     }
 }
-private actor EscrowWalletSession {
-    private var wallet: MarketWallet?
-    func call(_ request: String, material: WalletCredentials.Material) throws -> String {
-        if wallet == nil { wallet = try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed) }
-        guard let wallet else { throw CancellationError() }
-        return try wallet.escrow(request:request)
+
+/// The private chat and the wallet, which a trade opens on request.
+private struct EscrowDestinations: ViewModifier {
+    @EnvironmentObject private var store: MarketStore
+    @Binding var chatPeer: String?
+    @Binding var wallet: Bool
+    @Binding var needed: MoneyNeeded?
+    func body(content: Content) -> some View {
+        content
+            .marketPage(isPresented: Binding(get: { chatPeer != nil }, set: { if !$0 { chatPeer = nil } })) {
+                if let peer = chatPeer {
+                    ConversationView(conversation: store.snapshot.conversations.first { $0.id == peer } ?? MarketConversation(id: peer, name: "Conversation", messages: []),
+                        context: nil, threadKey: "general").marketSheetScope()
+                }
+            }
+            .marketPage(isPresented: $wallet) { WalletView().marketSheetScope() }
+            .marketPage(item: $needed) { AddMoneyView(needed: $0).marketSheetScope() }
     }
 }
+
+/// The protected payment of an order, on the order page itself.
+struct OrderEscrowSection: View {
+    @EnvironmentObject private var store: MarketStore
+    let order: MarketOrder
+    /// Heights the panel had before, so opening an order again does not make the page jump.
+    private static var heights: [String: CGFloat] = [:]
+    @State private var height: CGFloat?
+    @State private var chatPeer: String?
+    @State private var wallet = false
+    @State private var needed: MoneyNeeded?
+    var body: some View {
+        let known = store.snapshot.escrowCards.contains { $0.matches(order) }
+        let buyer = order.buyer == store.snapshot.publicKey
+        Group {
+            if let trade = order.escrowTradeId, let item = order.items.first, known || buyer && order.status != "cancelled" {
+                EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: known ? nil : item.id, tradeID: trade,
+                          checkout: known ? nil : EscrowCheckout(quantity: item.quantity, note: order.note, delivery: order.deliveryRequest, resumeOrder: order),
+                          mode: .inline,
+                          events: EscrowEvents(contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }, height: { height = $0; Self.heights[order.id] = $0 }),
+                          revision: store.escrowRevision &+ (wallet || needed != nil ? 1 : 0))
+                    .id("\(trade).\(known)").frame(height: height ?? Self.heights[order.id] ?? 250)
+                    .overlay(alignment: .top) {
+                        // The panel takes a moment to load. Until then this shows the step the app already knows.
+                        if height == nil, let step = order.nextStep {
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(step.title).font(.system(size: 19, weight: .bold)); Text(step.detail).font(.system(size: 15)).foregroundStyle(MarketTheme.muted)
+                                }
+                                Spacer(minLength: 0); ProgressView().controlSize(.small)
+                            }.padding(17).overlay { RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 2) }.background(MarketTheme.paper)
+                        }
+                    }
+                    .onAppear { store.escrowPages += 1 }.onDisappear { store.escrowPages -= 1 }
+            } else if order.status != "cancelled" {
+                Text("The payment details are on their way from the buyer.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+            }
+        }.modifier(EscrowDestinations(chatPeer: $chatPeer, wallet: $wallet, needed: $needed))
+    }
+}
+
+/// Sends a reviewed order with the suggested provider in one step, without another page.
+struct EscrowOrderRequest: View {
+    @EnvironmentObject private var store: MarketStore
+    let listingID: String
+    let provider: String
+    let tradeID: String
+    let checkout: EscrowCheckout
+    let onOrder: (String) -> Void
+    let onFinish: (String?) -> Void
+    var body: some View {
+        EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: listingID, tradeID: nil, checkout: checkout,
+                  mode: .request(id: tradeID, provider: provider), events: EscrowEvents(orderCreated: onOrder, finished: onFinish), revision: 0)
+            .frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true)
+    }
+}
+
+/// Carries protected payments along while no page shows them, so nobody waits for someone to reopen an order.
+struct EscrowBackground: View {
+    @EnvironmentObject private var store: MarketStore
+    @Environment(\.scenePhase) private var phase
+    var body: some View {
+        if phase == .active && store.escrowPages == 0 && !store.unattendedTrades.isEmpty {
+            EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: nil, tradeID: nil, checkout: nil, mode: .background, revision: store.escrowRevision)
+                .id(store.snapshot.publicKey).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+extension MarketStore {
+    /// Changes whenever a trade or its order does.
+    var escrowRevision: UInt64 {
+        var hasher = Hasher()
+        hasher.combine(snapshot.tradeSteps?.count ?? 0)
+        for order in snapshot.orders where order.escrowTradeId != nil { hasher.combine(order.id); hasher.combine(order.status) }
+        return UInt64(bitPattern: Int64(hasher.finalize()))
+    }
+    /// Trades whose automatic steps may still be ahead.
+    var unattendedTrades: [String] {
+        guard ready, !demo, snapshot.messagingReady else { return [] }
+        return snapshot.escrowCards.filter { card in
+            guard card.joined else { return false }
+            switch card.status {
+            case "Payment released", "Declined": return false
+            case "Payment refunded": return snapshot.orders.contains { $0.id == card.deal.orderId && $0.buyer == snapshot.publicKey && !$0.terminal }
+            default: return true
+            }
+        }.map(\.id)
+    }
+}
+
+/// The wallet has one writer, so it is open only for as long as each request takes.
+private actor EscrowWalletSession {
+    func call(_ request: String, material: WalletCredentials.Material) throws -> String {
+        try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed).escrow(request:request)
+    }
+}
+private enum EscrowMode: Equatable { case page, inline, background, request(id: String, provider: String) }
+private struct EscrowEvents {
+    var orderCreated: ((String) -> Void)?
+    /// The order request is on its way, and the order page shows the rest.
+    var sent: () -> Void = {}
+    var contact: (String) -> Void = { _ in }
+    var wallet: () -> Void = {}
+    var addMoney: (MoneyNeeded) -> Void = { _ in }
+    var height: (CGFloat) -> Void = { _ in }
+    var finished: (String?) -> Void = { _ in }
+}
+#if os(macOS)
+/// Scrolling over the payment scrolls the order page around it.
+private final class EscrowPageView: WKWebView {
+    var embedded = false
+    override func scrollWheel(with event: NSEvent) { if embedded { nextResponder?.scrollWheel(with: event) } else { super.scrollWheel(with: event) } }
+}
+#else
+private typealias EscrowPageView = WKWebView
+#endif
 private struct EscrowWeb {
-    let store: MarketStore, owner: String, listingID: String?, tradeID: String?, checkout: EscrowCheckout?, onOrderCreated: ((String) -> Void)?, onContact: (String) -> Void, revision: UInt64
-    @MainActor func makeCoordinator() -> Controller { Controller(store:store,owner:owner,listing:listingID,trade:tradeID,checkout:checkout,onOrderCreated:onOrderCreated,onContact:onContact) }
+    let store: MarketStore, owner: String, listingID: String?, tradeID: String?, checkout: EscrowCheckout?
+    var mode = EscrowMode.page
+    var events = EscrowEvents()
+    let revision: UInt64
+    @MainActor func makeCoordinator() -> Controller { Controller(store:store,owner:owner,listing:listingID,trade:tradeID,checkout:checkout,mode:mode,events:events) }
     @MainActor final class Controller: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
         let store: MarketStore, owner: String, listing: String?
         let checkout: EscrowCheckout?
-        let onOrderCreated: ((String) -> Void)?
-        let onContact: (String) -> Void
+        let mode: EscrowMode
+        var events: EscrowEvents
         var trade: String?
         weak var web: WKWebView?
-        var revision: UInt64 = 0
+        var revision: UInt64?
         let wallet = EscrowWalletSession()
         let index = Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"escrow")
-        init(store: MarketStore, owner: String, listing: String?, trade: String?, checkout: EscrowCheckout?, onOrderCreated: ((String) -> Void)?, onContact: @escaping (String) -> Void) {
+        init(store: MarketStore, owner: String, listing: String?, trade: String?, checkout: EscrowCheckout?, mode: EscrowMode, events: EscrowEvents) {
             self.store = store; self.owner = owner; self.listing = listing; self.trade = trade
-            self.checkout = checkout; self.onOrderCreated = onOrderCreated; self.onContact = onContact
+            self.checkout = checkout; self.mode = mode; self.events = events
         }
+        /// The trade belongs to an order already in Orders, which stays usable when the escrow setting is off.
+        private func linked(_ id: String?) -> Bool { id != nil && store.snapshot.orders.contains { $0.escrowTradeId == id } }
         private var permitted: Bool {
-            store.snapshot.settings.escrowUi || (trade != nil && store.snapshot.tradeSteps?.contains { $0.mine && $0.step.tradeId==trade && $0.step.action=="join" } == true)
+            mode == .background || store.snapshot.settings.escrowUi || linked(trade) ||
+                (trade != nil && store.snapshot.tradeSteps?.contains { $0.mine && $0.step.tradeId==trade && $0.step.action=="join" } == true)
+        }
+        /// The one trade this page is about, or any trade the background may carry along.
+        private func covers(_ id: String?) -> Bool {
+            guard let id else { return false }
+            return mode == .background ? store.unattendedTrades.contains(id) : id == trade
         }
         func begin() -> WKWebView {
             let config=WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"escrow")
-            let view=WKWebView(frame:.zero,configuration:config)
+            let view=EscrowPageView(frame:.zero,configuration:config)
+            if mode == .inline {
+                #if os(macOS)
+                view.embedded = true
+                view.setValue(false, forKey: "drawsBackground")
+                #else
+                view.isOpaque = false; view.backgroundColor = .clear; view.scrollView.backgroundColor = .clear; view.scrollView.isScrollEnabled = false
+                #endif
+            }
+            #if !os(macOS)
+            // Pages that only work in the background are nothing to read.
+            switch mode { case .background, .request: view.accessibilityElementsHidden = true; default: break }
+            #endif
             view.navigationDelegate=self;web=view
             if let index { view.loadFileURL(index,allowingReadAccessTo:index.deletingLastPathComponent()) }
             return view
@@ -114,7 +318,7 @@ private struct EscrowWeb {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
             decisionHandler(navigationAction.targetFrame?.isMainFrame==true && navigationAction.request.url?.standardizedFileURL==index?.standardizedFileURL ? .allow : .cancel)
         }
-        func update(_ next:UInt64) { if revision != next { revision=next; web?.evaluateJavaScript("window.escrowRefresh?.()") } }
+        func update(_ next:UInt64, _ events: EscrowEvents) { self.events=events; if revision != next { revision=next; web?.evaluateJavaScript("window.escrowRefresh?.()") } }
         func stop() { web?.configuration.userContentController.removeScriptMessageHandler(forName:"escrow",contentWorld:.page);web?.navigationDelegate=nil;web=nil }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?,String?)->Void) {
             guard web != nil, message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL==index?.standardizedFileURL,
@@ -138,7 +342,32 @@ private struct EscrowWeb {
                 selection["listing_id"] = listing
                 selection["trade_id"] = trade
                 selection["order"] = checkout?.selection
+                switch mode {
+                case .page: break
+                case .inline: selection["inline"] = true
+                case .background: selection["background"] = true
+                case .request(let id, let provider): selection["request"] = ["id": id, "provider": provider]
+                }
                 return selection
+            case "size":
+                if mode == .inline, let height = args["height"] as? Double, (1...20_000).contains(height) { events.height(height) }
+                return true
+            case "requested":
+                guard case .request = mode else { throw CancellationError() }
+                events.finished(args["error"] as? String)
+                return true
+            case "trades": return ["owner": owner, "ids": mode == .background ? store.unattendedTrades : []] as [String: Any]
+            case "sent": events.sent(); return true
+            case "openWallet":
+                if let mint = args["mint"] as? String, let sats = args["sats"] as? NSNumber, sats.int64Value > 0 { events.addMoney(MoneyNeeded(mint: mint, sats: sats.uint64Value)) }
+                else { events.wallet() }
+                return true
+            case "received", "returned":
+                guard let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String }), order.buyer == owner, covers(order.escrowTradeId) else { return true }
+                if method == "received" ? ["accepted", "in-transit"].contains(order.status) : !order.terminal {
+                    _ = await withCheckedContinuation { c in store.updateOrder(order.id, patch: ["status": method == "received" ? "delivered" : "cancelled"]) { c.resume(returning: $0) } }
+                }
+                return true
             case "createOrder":
                 guard let checkout, let listing, let id, let provider = args["provider"] as? String,
                       store.snapshot.settings.escrowUi, (trade == nil || trade == id), args["listing_id"] as? String == listing,
@@ -154,7 +383,7 @@ private struct EscrowWeb {
                     }
                 }
                 if let existing = matchingOrder(), !checkout.consumeBasket {
-                    if checkout.resumeOrder == nil { onOrderCreated?(existing.id) }
+                    if checkout.resumeOrder == nil { events.orderCreated?(existing.id) }
                     return existing.id
                 }
                 guard checkout.resumeOrder == nil else { throw MarketRouteError.message("The order changed. Reopen it to continue.") }
@@ -162,14 +391,14 @@ private struct EscrowWeb {
                     "escrow_provider":provider, "quantity":checkout.quantity, "note":checkout.note]
                 request["fulfillment"] = fulfillment
                 request["delivery_request"] = delivery
+                request["deliver_to"] = try? checkout.deliverTo?.projection()
                 if checkout.consumeBasket { request["consume_basket"] = true }
                 let ok = await withCheckedContinuation { c in store.command(request) { c.resume(returning: $0) } }
                 guard ok, let order = matchingOrder() else { throw MarketRouteError.message(store.alert ?? "Could not save this order.") }
-                onOrderCreated?(order.id)
+                events.orderCreated?(order.id)
                 return order.id
             case "acceptOrder":
-                guard store.snapshot.settings.escrowUi, let trade, trade == id,
-                      let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String && $0.seller == owner }),
+                guard let trade, trade == id, let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String && $0.seller == owner }),
                       order.escrowProvider == args["provider"] as? String,
                       let card = store.snapshot.escrowCards.first(where: { $0.id == trade && $0.matches(order) }),
                       card.status != "Declined", ["requested", "accepted", "in-transit"].contains(order.status)
@@ -193,20 +422,25 @@ private struct EscrowWeb {
                 else { throw MarketRouteError.message("Choose another participant in this trade.") }
                 let ok = await withCheckedContinuation { c in store.command(["type":"contact","author":peer]) { c.resume(returning: $0) } }
                 guard ok else { throw MarketRouteError.message(store.alert ?? "Could not open this conversation.") }
-                onContact(peer)
+                events.contact(peer)
                 return true
             case "context":
                 var mints=["https://mint.coinos.io","https://testnut.cashu.space"]
                 #if DEBUG
                 if let local=ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_MINT"],local.hasPrefix("http://127.0.0.1:") {mints.insert(local,at:0)}
                 #endif
-                let names = store.snapshot.people.mapValues(\.name)
+                var names = store.snapshot.people.mapValues(\.name)
+                // Someone whose profile is not here yet keeps the name the rest of the app gives them.
+                let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
+                let others = store.snapshot.escrowCards.filter { covers($0.id) }.flatMap { [$0.deal.buyer, $0.deal.seller, $0.deal.provider] } + [seller]
+                for case let key? in others where names[key]?.isEmpty ?? true { names[key] = MarketPerson.unnamed(key).name }
                 var contacts: [String: [String: Any]] = [:]
                 for (key, name) in names where !name.isEmpty { contacts[key] = ["id": key, "name": name] }
                 for chat in store.snapshot.conversations {
                     contacts[chat.id] = ["id": chat.id, "name": names[chat.id] ?? chat.name, "contact": true]
                 }
-                return ["enabled":true, "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi, "names":names, "owner":owner,
+                let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
+                return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner,
                     "contacts":Array(contacts.values), "mints":mints] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }
@@ -216,25 +450,26 @@ private struct EscrowWeb {
                 return result?["escrow_candidates"] as? [[String: Any]] ?? []
             case "profileKey":return try escrowProfileKey(value:args["value"] as? String ?? "")
             case "records":
-                guard let trade,id==trade else {throw CancellationError()}
+                guard covers(id) else {throw CancellationError()}
                 let raw=try await store.escrowRead("records",value:"",owner:owner)
                 let rows=try parse(raw) as? [[String:Any]] ?? []
-                return rows.filter {($0["step"] as? [String:Any])?["trade_id"] as? String == trade}
+                return rows.filter {($0["step"] as? [String:Any])?["trade_id"] as? String == id}
             case "listing": return try parse(await store.escrowRead("listing",value:args["id"] as? String ?? "",owner:owner,refresh:args["latest"] as? Bool == true))
             case "certificate":
-                guard let trade, id == trade, let key = args["key"] as? String else { throw CancellationError() }
-                return try parse(await store.escrowRead("certificate", value: key, owner: owner, tradeId: trade))
+                guard let id, covers(id), let key = args["key"] as? String else { throw CancellationError() }
+                return try parse(await store.escrowRead("certificate", value: key, owner: owner, tradeId: id))
             case "send":
                 guard let step=args["step"] as? [String:Any],let next=step["trade_id"] as? String,let peers=args["peers"] as? [String],let operation=args["operation_id"] as? String else {throw CancellationError()}
-                if trade == nil {guard step["action"] as? String=="invite",let deal=step["deal"] as? [String:Any],deal["listing_id"] as? String==listing,deal["taker"] as? String==owner else {throw CancellationError()}}
+                if mode == .background { guard covers(next) else { throw CancellationError() } }
+                else if trade == nil {guard step["action"] as? String=="invite",let deal=step["deal"] as? [String:Any],deal["listing_id"] as? String==listing,deal["taker"] as? String==owner else {throw CancellationError()}}
                 else if trade != next {throw CancellationError()}
                 let ok=await withCheckedContinuation { c in store.command(["type":"send_trade_step","step":step,"peers":peers,"operation_id":operation]) {c.resume(returning:$0)} }
                 guard ok else {throw NSError(domain:"IrisEscrow",code:1,userInfo:[NSLocalizedDescriptionKey:store.alert ?? "Sending failed. Reopen the trade and retry."])}
-                trade=next;return true
+                if mode != .background { trade=next };return true
             case "wallet":
-                guard let trade,id==trade else {throw CancellationError()}
+                guard covers(id) else {throw CancellationError()}
                 let op = args["op"] as? String
-                if op == "fund" && !store.snapshot.settings.escrowUi { throw MarketRouteError.message("Enable escrow in Settings before funding this order.") }
+                if op == "fund" && !(store.snapshot.settings.escrowUi || linked(id)) { throw MarketRouteError.message("Enable escrow in Settings before funding this order.") }
                 if ["fund", "prepare", "cosign", "complete"].contains(op ?? "") && !store.snapshot.messagingReady {
                     throw MarketRouteError.message("Approve this device for private messages before moving funds.")
                 }
@@ -250,13 +485,13 @@ private struct EscrowWeb {
 #if os(macOS)
 extension EscrowWeb: NSViewRepresentable {
     func makeNSView(context:Context)->WKWebView { context.coordinator.begin() }
-    func updateNSView(_ nsView:WKWebView,context:Context) {context.coordinator.update(revision)}
+    func updateNSView(_ nsView:WKWebView,context:Context) {context.coordinator.update(revision, events)}
     static func dismantleNSView(_ nsView:WKWebView,coordinator:Controller){coordinator.stop()}
 }
 #else
 extension EscrowWeb: UIViewRepresentable {
     func makeUIView(context:Context)->WKWebView {context.coordinator.begin()}
-    func updateUIView(_ uiView:WKWebView,context:Context) {context.coordinator.update(revision)}
+    func updateUIView(_ uiView:WKWebView,context:Context) {context.coordinator.update(revision, events)}
     static func dismantleUIView(_ uiView:WKWebView,coordinator:Controller){coordinator.stop()}
 }
 #endif

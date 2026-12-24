@@ -11,6 +11,7 @@ import { HistoryCursor, relaySource, SOURCE_PRIORITY_RELAY, type NostrVerifiedEv
 import { SeenTags, observedMarketTags, TAG_LIMITS, type SearchTagExpansion } from './seen-tags.ts'
 import {publicListingCache,type PublicListingCache} from './offline-listings.ts'
 import {parseServiceAreas} from './service-area.ts'
+import {morePhotos} from './photos.ts'
 import {parseVariationTags} from './listing-variations.ts'
 import { DEFAULT_RELAYS } from './public-relays.ts'
 
@@ -81,6 +82,7 @@ export function parseEvent(input: NostrEvent, { now = seconds() } = {}) {
     if (image.protocol !== 'https:' || !image.hostname || image.username || image.password) fail('Images need an HTTPS URL without credentials')
     imageUrl = image.href
   }
+  const photos = morePhotos(event.tags, rawImage)
   const rawExpiration = singleton(event, 'expiration')
   let expiration = null
   if (rawExpiration !== undefined) {
@@ -98,7 +100,7 @@ export function parseEvent(input: NostrEvent, { now = seconds() } = {}) {
     geohash: geo?.geohash ?? null, coordinates: exactPoint ? Object.freeze(exactPoint) : geo?.coordinates ?? null, locationBounds: geo?.bounds ?? null,
     serviceAreas: parseServiceAreas(event.tags),
     isVariable: variation.isVariable, variationOf: variation.variationOf, specs: variation.specs,
-    category, tags: Object.freeze(tags), originalTags: event.tags, imageUrl, side, createdAt: event.created_at, expiration, status,
+    category, tags: Object.freeze(tags), originalTags: event.tags, imageUrl, photos, side, createdAt: event.created_at, expiration, status,
   })
 }
 

@@ -36,7 +36,8 @@ test('composer renders the editor in its original structure and opens from the p
   assert.equal(f.root.className,'composer-dialog app-page');assert.equal(f.root.hidden,true);
   assert.deepEqual([...f.root.children].map(node=>node.id||node.tagName),['post-close','H2','post-form','post-preview','post-progress','post-error']);
   assert.equal(f.$('h2').textContent,'Post a listing');
-  assert.equal(f.$('.post-side-tabs').nextElementSibling.className,'post-trade-tools','trade tools follow the listing type tabs');
+  assert.deepEqual([...f.$('#post-form').querySelectorAll('input[type=file],[name=title],[name=price],[name=description],[name=category],[name=location]')].map(field=>field.name||field.id),['post-files','title','price','description','category','location'],'photos come first');
+  assert.equal(f.$('.post-more').previousElementSibling.className,'post-trade-tools','payment options come before the rarely used ones');assert.equal(f.field('category').value,'other');
   assert.equal(f.field('location').closest('label').nextElementSibling.className,'post-service-areas');
   assert.equal(f.$('.post-service-areas').lastElementChild.className,'service-area-picker');
   assert.equal(f.field('pinPrecision').value,'4');
@@ -77,12 +78,12 @@ test('selected files are listed and removable before upload',()=>{
   const input=f.$('#post-files');
   Object.defineProperty(input,'files',{configurable:true,get:()=>[new File(['a'],'a.pdf',{type:'application/pdf'}),new File(['b'],'b.pdf',{type:'application/pdf'})]});
   fire(input,'change');
-  assert.deepEqual([...f.$('#post-file-list').children].map(row=>row.querySelector('span').textContent),['a.pdf','b.pdf']);
+  assert.deepEqual([...f.$('#post-file-list').children].map(row=>row.querySelector('span').textContent),['a.pdf','b.pdf','Add more']);
   f.root.querySelector('[aria-label="Remove a.pdf"]').click();
-  assert.deepEqual([...f.$('#post-file-list').children].map(row=>row.textContent),['b.pdfRemove']);
-  Object.defineProperty(input,'files',{configurable:true,get:()=>Array.from({length:4},(_,index)=>new File(['x'],index+'.pdf'))});
+  assert.deepEqual([...f.$('#post-file-list').children].map(row=>row.querySelector('span').textContent),['b.pdf','Add more']);
+  Object.defineProperty(input,'files',{configurable:true,get:()=>Array.from({length:8},(_,index)=>new File(['x'],index+'.pdf'))});
   fire(input,'change');
-  assert.equal(f.$('#post-error').textContent,'Choose up to four photos or files.');
+  assert.equal(f.$('#post-error').textContent,'Choose up to 8 photos or files.');
 });
 
 test('preview never publishes; only the explicit Publish control signs and queues the listing',async()=>{
@@ -138,6 +139,14 @@ test('a new listing never starts on the edit-only expiry choice',()=>{
   f.field('expiration').value='keep';
   assert.equal(f.composer.prefill({side:'offer',category:'transport',title:'Courier · Kallio',tags:['parcel']}),true);
   assert.equal(f.field('expiration').value,'90d','new listings default to three months');assert.equal(f.field('title').value,'Courier · Kallio');
+});
+
+test('offering escrow services asks only what an escrow provider can answer',()=>{
+  const f=fixture(), shown=name=>!f.field(name).closest('[hidden]');
+  assert.equal(f.composer.prefill({side:'offer',category:'services',title:'Escrow services',tags:['escrow-provider']}),true);
+  assert.equal(shown('category'),false);assert.equal(shown('location'),false);assert.equal(f.$('.post-side-tabs').hidden,true);
+  assert.equal(shown('title'),true);assert.equal(shown('price'),true);assert.match(f.field('description').placeholder,/settle disputes/);
+  assert.equal(f.field('category').value,'services');
 });
 
 test('a prefilled announcement stays an editable draft',()=>{

@@ -1,0 +1,340 @@
+import SwiftUI
+
+struct OrderDetailView: View {
+    @EnvironmentObject private var store: MarketStore
+    @Environment(\.dismiss) private var dismiss
+    let orderID: String
+    @StateObject private var wallet = NativeWalletModel()
+    @State private var editingRoute = false
+    @State private var addingPickup = false
+    @State private var cancelling = false
+    @State private var arrangingDelivery = false
+    @State private var paying = false
+    @State private var requestingPayment = false
+    @State private var confirmingPayment = false
+    @State private var showingChat = false
+    @State private var relatedOrder: OrderSelection?
+    @State private var profile: OrderSelection?
+    private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
+    private var owner: String { store.snapshot.publicKey }
+    private var busy: Bool { store.busy || store.demo || wallet.busy }
+    private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying || requestingPayment || confirmingPayment || showingChat || profile != nil || relatedOrder != nil }
+    var body: some View {
+        MarketNavigationContainer {
+            ScrollView {
+                if let order { detail(order) }
+                else { MarketEmptyState(symbol: "shippingbox.fill", title: "Order unavailable", description: "This order is not available for this profile.") }
+            }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Order").marketInlineTitle()
+                .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
+                .modifier(pages)
+                .confirmationDialog("Confirm payment received?", isPresented: $confirmingPayment, titleVisibility: .visible) { Button("Confirm received") { if let order { received(order) } }; Button("Cancel", role: .cancel) {} } message: { Text("Confirm after checking your wallet. This records your confirmation for the buyer.") }
+                .confirmationDialog(paid ? "Cancel this paid order?" : order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?", isPresented: $cancelling, titleVisibility: .visible) {
+                    Button(paid ? "Cancel anyway" : order?.status == "requested" && order?.seller == owner ? "Decline request" : "Cancel order", role: .destructive) { store.updateOrder(orderID, patch: ["status": "cancelled"]) }
+                    Button("Keep order", role: .cancel) { }
+                } message: {
+                    if paid { Text(order?.buyer == owner ? "Cancelling doesn’t return your money. Ask the seller to send it back first." : "Cancelling doesn’t return the money. Send it back to the buyer in messages first.") }
+                }
+                .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
+        }
+    }
+    private var pages: OrderDetailPages {
+        OrderDetailPages(orderID: orderID, order: order, editingRoute: $editingRoute, addingPickup: $addingPickup, arrangingDelivery: $arrangingDelivery,
+                         paying: $paying, requestingPayment: $requestingPayment, showingChat: $showingChat, relatedOrder: $relatedOrder, profile: $profile)
+    }
+    /// Payments of the whole amount asked for on this order, which the seller has not confirmed yet.
+    private func payments(_ order: MarketOrder) -> [CashuPayment] {
+        guard order.escrowTradeId == nil, let due = order.payment, due.status == "requested", let amount = UInt64(due.amount), [order.buyer, order.seller].contains(owner) else { return [] }
+        let buying = order.buyer == owner
+        return store.snapshot.conversations.first { $0.id == (buying ? order.seller : order.buyer) }?.messages
+            .filter { $0.mine == buying && $0.context?.orderId == order.id }.compactMap(\.cashu).filter { $0.mint == due.mint && $0.unit == due.unit && (UInt64($0.amount) ?? 0) >= amount } ?? []
+    }
+    private var paid: Bool { order.map { $0.payment?.status == "received" || !payments($0).isEmpty } ?? false }
+    private func received(_ order: MarketOrder) {
+        guard let payment = order.payment else { return }
+        store.updateOrder(order.id, patch: ["payment": ["mint": payment.mint, "amount": payment.amount, "unit": payment.unit, "status": "received"]])
+    }
+    private func collect(_ order: MarketOrder) {
+        guard let payment = payments(order).last else { showingChat = true; return }
+        do { wallet.collect(material: try store.walletCredentials(), token: payment.token, mint: payment.mint) { received(order) } }
+        catch { wallet.error = error.localizedDescription }
+    }
+    private func run(_ action: MarketOrderAction, _ order: MarketOrder) {
+        switch action.id {
+        case "accept": store.updateOrder(order.id, patch: ["status": "accepted"])
+        case "send": store.updateOrder(order.id, patch: ["status": "in-transit"])
+        case "finish": store.updateOrder(order.id, patch: ["status": "delivered"])
+        case "cancel": cancelling = true
+        case "book-courier": arrangingDelivery = true
+        case "pickup-address": addingPickup = true
+        case "request-payment": requestingPayment = true
+        case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
+        case "confirm-payment": confirmingPayment = true
+        case "collect": collect(order)
+        case "pay": paying = true
+        case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
+        case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
+        case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
+        case "open-source": relatedOrder = order.sourceOrderId.map { OrderSelection(id: $0) }
+        default: break
+        }
+    }
+    /// Only actions this version can carry out are shown.
+    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment", "collect", "pay", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
+        if action.id == "collect", let payment = payments(order).last { return "Collect " + payment.formattedAmount }
+        return action.label
+    }
+    @ViewBuilder private func buttons(_ order: MarketOrder, other: Bool) -> some View {
+        ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) }) { action in
+            if other {
+                Button(label(action, order), role: action.id == "cancel" ? .destructive : nil) { run(action, order) }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("order.\(action.id)")
+            } else {
+                Button { run(action, order) } label: { Text(label(action, order)) }.buttonStyle(PrimaryButton(dark: action.primary ?? false)).disabled(busy).accessibilityIdentifier("order.\(action.id)")
+            }
+        }
+    }
+
+    @ViewBuilder private func detail(_ order: MarketOrder) -> some View {
+        let seller = order.seller == owner, participant = seller || order.buyer == owner
+        let other = seller ? order.buyer : order.seller
+        let held = order.held ?? false
+        VStack(alignment: .leading, spacing: 21) {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(order.title.isEmpty ? "Order" : order.title).font(.system(size: 28, weight: .medium))
+                HStack { Text(order.statusLabel).fontWeight(.semibold); Spacer(); Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month()).foregroundStyle(MarketTheme.muted) }.font(.system(size: 13))
+            }
+            prices(order)
+            let step = step(order, held: held)
+            if let step { stepCard(step, order: order) }
+            if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) }
+            if step == nil { stepBody(order) }
+            if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
+            if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+            MarketInlineError()
+            if let error = wallet.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+            if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
+            arrival(order)
+            VStack(alignment: .leading, spacing: 14) {
+                Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest == nil ? "Seller" : "Driver or courier") }.buttonStyle(.plain)
+                if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
+                if participant {
+                    Button { store.command(["type": "contact", "author": other]) { if $0 { showingChat = true } } } label: { Label("Message", systemImage: "bubble.left.fill") }.font(.system(size: 14, weight: .medium)).disabled(busy)
+                }
+            }
+            if !order.note.isEmpty { Text(order.note).font(.system(size: 15)).lineSpacing(4) }
+            delivery(order, seller: seller, participant: participant)
+            if !store.demo && !held && order.showsPickupReceipt { OrderHandoffActions(order: order, receipt: true).id(order.id) }
+            buttons(order, other: true)
+            if order.terminal { Button(order.archived ? "Restore order" : "Archive order") { store.archiveOrder(order) { if $0 { dismiss() } } }.buttonStyle(PrimaryButton(dark: false)).disabled(store.busy) }
+        }.padding(24)
+    }
+    private func courier(_ order: MarketOrder) -> String? {
+        store.snapshot.orders.first { $0.id == order.deliveryOrderId }?.seller ?? order.pickupAuthorization?.courierPubkey
+    }
+    @ViewBuilder private func prices(_ order: MarketOrder) -> some View {
+        if order.items.count == 1, let item = order.items.first {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(order.formattedTotal).font(.system(size: 22, weight: .semibold))
+                if item.quantity > 1 { Text("\(item.quantity) × \(order.formattedPrice) each").font(.caption).foregroundStyle(MarketTheme.muted) }
+                else if order.displayPrice != nil { Text(item.formattedPrice).font(.caption).foregroundStyle(MarketTheme.muted) }
+            }
+        } else {
+            ForEach(order.items) { item in
+                HStack { Text("\(item.quantity) × \(item.title)").font(.system(size: 16, weight: .medium)); Spacer(); Text(item.lineFormattedPrice).font(.system(size: 15)) }
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text("Total").font(.system(size: 16, weight: .semibold)); Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(order.formattedTotal).font(.system(size: 20, weight: .semibold))
+                    if let total = order.itemsTotal, order.displayPrice != nil, total != order.formattedPrice { Text("≈ \(order.formattedPrice)").font(.caption).foregroundStyle(MarketTheme.muted) }
+                }
+            }
+        }
+    }
+    /// The courier or driver on their own job, on the route the customer asked for.
+    private func leg(_ order: MarketOrder) -> MarketShipmentStop? {
+        guard order.deliveryRequest != nil, order.seller == owner, ["accepted", "in-transit"].contains(order.status), order.shipment.stops.map(\.id) == ["pickup", "destination"] else { return nil }
+        return order.shipment.stops[order.status == "accepted" ? 0 : 1]
+    }
+    /// A protected payment shows its own step; collecting and delivering are this page's.
+    private func step(_ order: MarketOrder, held: Bool) -> MarketNextStep? {
+        let covered = order.escrowTradeId != nil && (order.nextStep?.protected == true || held && order.status != "in-transit")
+        return covered ? nil : order.nextStep
+    }
+    /// What happens now, whose turn it is, and the button for it.
+    private func stepCard(_ step: MarketNextStep, order: MarketOrder) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(step.title).font(.system(size: 20, weight: .semibold)).accessibilityIdentifier("orderNextStep")
+            Text(step.detail).font(.system(size: 14)).foregroundStyle(MarketTheme.muted)
+            stepBody(order)
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+            .overlay { RoundedRectangle(cornerRadius: 20).stroke(step.yours ? MarketTheme.action : MarketTheme.line, lineWidth: step.yours ? 2 : 1) }
+    }
+    @ViewBuilder private func stepBody(_ order: MarketOrder) -> some View {
+        if let leg = leg(order) {
+            HStack(alignment: .top) {
+                Text(leg.address.isEmpty ? leg.label : leg.address).font(.system(size: 15, weight: .semibold)); Spacer(minLength: 10)
+                if let url = navigationURL(leg.address, leg.coordinates) { Link("Directions", destination: url).font(.system(size: 14, weight: .semibold)) }
+            }
+        }
+        if let code = order.pickupCode {
+            VStack(alignment: .leading, spacing: 3) { Text("Pickup code").font(.caption).foregroundStyle(MarketTheme.muted); Text(code).font(.system(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled) }.accessibilityElement(children: .combine)
+        }
+        buttons(order, other: false)
+        if !store.demo && !(order.held ?? false) && (order.scansPickup || !order.currentHandoffs.isEmpty) { OrderHandoffActions(order: order).id(order.id) }
+        if leg(order) != nil && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
+    }
+    @ViewBuilder private func arrival(_ order: MarketOrder) -> some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            if let estimate = marketArrivalEstimate(eta: order.shipment.eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)), let eta = order.shipment.eta {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Estimated arrival").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
+                    Text(estimate).font(.system(size: 28, weight: .semibold))
+                    Text(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened)).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                }
+            }
+        }
+        if order.shipment.hasMap {
+            ShipmentMapView(shipment: order.shipment).frame(height: 250).clipShape(RoundedRectangle(cornerRadius: 20))
+            if order.shipment.stops.count > 1 { Text("Stops joined directly; not driving directions.").font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
+        }
+    }
+    private func place(_ title: String, _ address: String, _ coordinates: [Double]?, directions: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.headline); Text(address).font(.system(size: 15)).textSelection(.enabled)
+            if directions, let url = navigationURL(address, coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.font(.system(size: 14, weight: .semibold)) }
+        }
+    }
+    @ViewBuilder private func delivery(_ order: MarketOrder, seller: Bool, participant: Bool) -> some View {
+        let booked = courier(order) != nil, open = ["accepted", "in-transit"].contains(order.status)
+        // Where the buyer or their courier comes to: an address, not a stop on anyone's route.
+        let address = [MarketFulfillment.pickup.rawValue, MarketFulfillment.buyerCourier.rawValue].contains(order.fulfillment ?? "") && order.shipment.stops.count == 1
+            && order.shipment.stops[0].courierPubkey == nil && order.shipment.trackingUrl == nil ? order.shipment.stops[0] : nil
+        if participant, !booked, let value = order.fulfillment, let choice = MarketFulfillment(rawValue: value) {
+            Label(choice.label, systemImage: choice == .pickup ? "shippingbox.fill" : "truck.box.fill").font(.subheadline)
+        }
+        if let address {
+            place("Pickup address", address.address.isEmpty ? address.label : address.address, address.coordinates, directions: order.isPickup && order.buyer == owner && !order.terminal)
+            if seller && order.status == "accepted" { Button("Change address") { addingPickup = true }.font(.system(size: 14, weight: .medium)) }
+        }
+        if let destination = order.deliverTo { place("Deliver to", destination.address, destination.coordinates, directions: seller && !booked && !order.terminal) }
+        if let request = order.deliveryRequest, order.shipment.stops.isEmpty {
+            VStack(alignment: .leading, spacing: 8) { Text("Requested route").font(.headline); Text("Pickup · " + request.pickup.address); Text("Destination · " + request.destination.address) }.font(.system(size: 15))
+        }
+        if address == nil {
+            ForEach(Array(order.shipment.stops.enumerated()), id: \.element.id) { index, stop in stopView(stop, number: index + 1, order: order, seller: seller) }
+        }
+        if let tracking = order.shipment.trackingLink { Link(destination: tracking) { Label("Track delivery", systemImage: "arrow.up.right.square") }.font(.system(size: 14, weight: .medium)) }
+        if seller && open && !booked && leg(order) == nil && address == nil && !(order.actions ?? []).contains(where: { $0.id == "pickup-address" }) {
+            Button(order.shipment.stops.isEmpty && order.shipment.trackingUrl == nil ? "Add delivery details or tracking" : "Edit route") { editingRoute = true }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("editOrderDelivery")
+        }
+        if leg(order) == nil && address == nil && !order.isPickup && open && !order.shipment.stops.isEmpty && order.handlesDelivery(owner) && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
+    }
+    private func orderPayment(_ payment: MarketOrderPayment, order: MarketOrder) -> some View {
+        let amount = UInt64(payment.amount) ?? 0, rate = store.snapshot.satsDisplayPrice
+        let display = NativeMoney.display(sats: amount, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(payment.mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
+        return VStack(alignment: .leading, spacing: 9) {
+            Text(payment.status != "received" ? "Payment requested" : order.buyer == owner ? "Paid" : "Payment received").font(.headline)
+            Text(display).font(.title2.weight(.semibold)); Text(NativeWalletUnits.amount(amount, mint: payment.mint) + " · " + NativeWalletUnits.mintName(payment.mint)).font(.caption).foregroundStyle(MarketTheme.muted)
+            if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption).foregroundStyle(MarketTheme.muted) }
+        }
+    }
+    @ViewBuilder private func stopView(_ stop: MarketShipmentStop, number: Int, order: MarketOrder, seller: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top, spacing: 12) {
+                Group { if stop.status == "completed" { Image(systemName: "checkmark.circle.fill") } else { Text("\(number)").fontWeight(.semibold) } }.frame(width: 28, height: 28).background(MarketTheme.mint, in: Circle())
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(stop.label.isEmpty ? "Stop \(number)" : stop.label).font(.system(size: 16, weight: .semibold))
+                    if !stop.address.isEmpty { Text(stop.address).font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
+                    if !order.terminal || stop.status != "pending" { Text(stop.statusLabel).font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
+                }
+                Spacer(minLength: 0)
+            }
+            if let courier = stop.courierPubkey {
+                Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier", size: 30) }.buttonStyle(.plain)
+            }
+            if leg(order) == nil && ["accepted", "in-transit"].contains(order.status) && stop.status != "completed" && (seller || stop.courierPubkey == owner) {
+                if let url = navigationURL(stop.address, stop.coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.font(.system(size: 13, weight: .semibold)) }
+                Button(stop.status == "pending" ? "Mark arrived" : number == order.shipment.stops.count ? "Complete delivery" : "Complete stop") {
+                    store.updateOrder(orderID, patch: ["stopId": stop.id, "status": stop.status == "pending" ? "arrived" : "completed"])
+                }.font(.system(size: 13, weight: .semibold)).disabled(busy)
+            }
+        }.padding(17).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 19))
+    }
+}
+
+/// The pages an order opens.
+private struct OrderDetailPages: ViewModifier {
+    @EnvironmentObject private var store: MarketStore
+    let orderID: String
+    let order: MarketOrder?
+    @Binding var editingRoute: Bool
+    @Binding var addingPickup: Bool
+    @Binding var arrangingDelivery: Bool
+    @Binding var paying: Bool
+    @Binding var requestingPayment: Bool
+    @Binding var showingChat: Bool
+    @Binding var relatedOrder: OrderSelection?
+    @Binding var profile: OrderSelection?
+    func body(content: Content) -> some View {
+        content
+            .marketPage(isPresented: $arrangingDelivery) { if let order { OrderArrangeDeliveryView(order: order).marketSheetScope() } }
+            .marketPage(isPresented: $showingChat) { if let order { let peer = order.seller == store.snapshot.publicKey ? order.buyer : order.seller; ConversationView(conversation: store.snapshot.conversations.first(where: { $0.id == peer }) ?? MarketConversation(id: peer, name: "Conversation", messages: []), context: .order(order.id), threadKey: "order:" + order.id).marketSheetScope() } }
+            .marketPage(isPresented: $requestingPayment) { if let order { OrderPaymentRequestView(order: order).marketSheetScope() } }
+            .marketPage(isPresented: $paying) { NativeOrderPaymentView(orderID: orderID).marketSheetScope() }
+            .marketPage(isPresented: $addingPickup) { if let order { OrderPickupPlaceView(order: order).marketSheetScope() } }
+            .marketPage(isPresented: $editingRoute) { if let order { OrderRouteEditor(order: order).marketSheetScope() } }
+            .marketPage(item: $relatedOrder) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
+            .marketPage(item: $profile) { value in AuthorProfileView(author: value.id).marketSheetScope() }
+    }
+}
+
+/// Where the buyer or their courier picks the order up.
+struct OrderPickupPlaceView: View {
+    @EnvironmentObject private var store: MarketStore
+    @Environment(\.dismiss) private var dismiss
+    let order: MarketOrder
+    @State private var place: MarketDeliveryPlace
+    @State private var error: String?
+    init(order: MarketOrder) {
+        self.order = order
+        let current = order.shipment.stops.first
+        _place = State(initialValue: MarketDeliveryPlace(label: "Pickup address", address: current?.address ?? "", coordinates: current?.coordinates))
+    }
+    var body: some View {
+        MarketNavigationContainer {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    PrivateDeliveryPlaceField(place: $place)
+                    Text("Only \(order.isPickup ? "the buyer sees" : "the buyer and their courier see") this. Add opening hours or directions to the same line.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                    if let error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+                    MarketInlineError()
+                    Button("Save address") { save() }.buttonStyle(PrimaryButton()).disabled(store.busy || store.demo).accessibilityIdentifier("savePickupAddress")
+                }.padding(24).onAppear {
+                    if place.address.isEmpty, let last = store.snapshot.used?.pickup { place.address = last.address; place.coordinates = last.coordinates }
+                }
+            }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Pickup address").marketInlineTitle()
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+    private func save() {
+        do {
+            var stop = try place.projection()
+            stop["id"] = order.shipment.stops.first?.id ?? "pickup"; stop["label"] = "Pickup"; stop["status"] = order.shipment.stops.first?.status ?? "pending"
+            error = nil
+            var shipment: [String: Any] = ["stops": [stop]]
+            shipment["eta"] = order.shipment.eta; shipment["trackingUrl"] = order.shipment.trackingUrl
+            store.updateOrder(order.id, patch: ["shipment": shipment]) { if $0 { dismiss() } }
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private func navigationURL(_ address: String, _ coordinates: [Double]?) -> URL? {
+    let destination: String
+    if let point = coordinates, MarketShipment.validCoordinates(point) { destination = "\(point[1]),\(point[0])" }
+    else { destination = address.trimmingCharacters(in: .whitespacesAndNewlines) }
+    guard !destination.isEmpty else { return nil }
+    var url = URLComponents(string: "https://maps.apple.com/")!
+    url.queryItems = [URLQueryItem(name: "daddr", value: destination), URLQueryItem(name: "dirflg", value: "d")]
+    return url.url
+}

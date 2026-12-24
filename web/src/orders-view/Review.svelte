@@ -4,6 +4,7 @@
   import {art} from '../art.ts'
   import type {createDeliveryPlaceInput} from '../delivery-place-ui.ts'
   import {place} from '../svelte/place.ts'
+  import {courierListingType, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import Person from './Person.svelte'
   import {goodsCheckout, offersGoodsEscrow, type Fulfillment} from '../orders.ts'
   import {linePrice, orderPrice} from './summary.ts'
@@ -19,6 +20,7 @@
   const extra = lines.slice(1)
   const places = [...s.editors]
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersGoodsEscrow(listing))
+  const service = !!listing && isTransportService(listing)
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
   let fulfillment = $state<Fulfillment>('merchant-delivery')
   const imageConfig = readImageSettings()
@@ -57,7 +59,7 @@
       if (protect) {
         if (inOneStep) return void await escrow.request(listing, draft, saved, tradeId)
         if (!escrow.canCheckout(listing)) escrow.enableCheckout(listing)
-        await escrow.checkout(listing, draft, saved)
+        await escrow.checkout(listing, {...draft, ...(otherProvider ? {choose: true} : {})}, saved)
       } else saved(await account.messaging.requestOrder(listing, draft))
     })
   }
@@ -78,9 +80,9 @@
         {/if}
       </div>
     </div>
-    <Person orders={s} pubkey={listing.author} label="Seller" />
+    <Person orders={s} pubkey={listing.author} label={!service ? 'Seller' : courierListingType(listing) === 'passenger' ? 'Driver' : 'Courier'} />
     {#if places.length === 2}{#each places as value}<span hidden use:editor={value}></span>{/each}{/if}
-    <label class="order-field" hidden={extra.length > 0}><span>Quantity</span><input bind:value={quantity} type="number" required min="1" max="999" step="1"></label>
+    <label class="order-field" hidden={extra.length > 0 || service}><span>Quantity</span><input bind:value={quantity} type="number" required min="1" max="999" step="1"></label>
     {#if extra.length}
       <div class="order-basket-items">
         {#each lines as item (item.listing.id)}<p class="order-basket-row"><span>{item.quantity} × {item.listing.title}</span><span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span></p>{/each}
@@ -96,7 +98,7 @@
       </div>
       {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
     {/if}
-    <label class="order-field"><span>Message to the seller</span><textarea bind:this={note} value="" maxlength="2000" placeholder="Optional" rows="3"></textarea></label>
+    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. For example what you’re sending, or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}
       <fieldset class="order-protection">
         <legend>Payment</legend>
@@ -113,7 +115,7 @@
       </fieldset>
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
-    <p class="small muted">{protect ? 'You pay only after the seller accepts.' : 'The seller confirms your request first. No payment is taken here.'}</p>
-    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? 'Choose escrow provider' : 'Send order request'}</button>
+    <p class="small muted">{protect ? 'You pay only after the seller accepts.' : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
+    <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? 'Choose escrow provider' : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>
 {/if}

@@ -22,6 +22,7 @@ function fixture(options={}){
   const announced=[],edited=[],opened=[],reviewed=[],storage=new Map();let signIns=0;
   let selected=null;const picker={element:document.createElement('section'),getValue:()=>selected,validate:()=>selected,setValue:value=>{selected=value;},async show(){this.element.hidden=false;},hide(){this.element.hidden=true;},async destroy(){this.element.remove();}};
   const ui=setupCourierWorkspace({getListings:()=>rows,getOwner:()=>owner,getOrders:()=>jobs,onListing:item=>opened.push(item),onAnnounce:value=>announced.push(value),onEditListing:item=>edited.push(item),onReviews:key=>reviewed.push(key),onSignIn:()=>signIns++,renderOrder:job=>{const button=document.createElement('button');button.textContent=`Job ${job.id}`;return button;},storage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},createAreaPicker:()=>picker,...options});
+  if(options.section!==null)ui.element.querySelector('nav button').click();
   return {ui,picker,root:ui.element,announced,edited,opened,reviewed,storage,get signIns(){return signIns;},setRows:value=>{rows=value;ui.refresh();},setOwner:value=>{owner=value;ui.refresh();}};
 }
 
@@ -66,6 +67,18 @@ test('completed-job review links work in both directions without exposing order 
   assert.deepEqual(orderReviewParticipants(delivered,outsider),[]);
   assert.deepEqual(orderReviewParticipants(order(),buyer),[]);
   assert.deepEqual(orderReviewParticipants({...delivered,status:'cancelled'},buyer),[]);
+});
+
+test('someone with a job sees it first; a page in use stays open; others start with finding work',()=>{
+  const pressed=root=>root.querySelector('nav [aria-pressed="true"]').textContent;
+  const busy=fixture({section:null});assert.equal(pressed(busy.root),'My jobs · 1');assert(find(busy.root,'Job order'));
+  find(busy.root,'Find work').click();busy.ui.refresh();assert.equal(pressed(busy.root),'Find work');busy.ui.destroy();
+  const free=fixture({section:null});free.setOwner(outsider);assert(find(free.root,'My jobs'),'no count without a job');free.ui.destroy();
+});
+
+test('a new job without a route counts for its courier only',()=>{
+  const job=order({seller:courier,deliveryRequest:{pickup:{},destination:{}},shipment:{stops:[]}});
+  assert.deepEqual(courierJobs([job],courier).map(item=>item.id),['order']);assert.deepEqual(courierJobs([job],buyer),[]);
 });
 
 test('workspace defaults to parcels, preserves preference, and never treats untagged purchases as work',()=>{

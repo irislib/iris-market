@@ -13,7 +13,7 @@ use std::{
 fn tools() -> Value {
     json!([
      {"name":"market_search","description":"Search this user's verified public marketplace listings. This does not publish or contact anyone.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"side":{"type":"string","enum":["all","offer","request"]}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-     {"name":"market_publish","description":"Publish an offer or request publicly and enable private enquiries. Confirm the exact listing with the user before calling.","inputSchema":{"type":"object","properties":{"draft":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"side":{"type":"string","enum":["offer","request"]},"price":{"type":"string"},"currency":{"type":"string"},"location":{"type":"string"},"category":{"type":"string"},"image_url":{"type":["string","null"]},"escrow":{"oneOf":[{"type":"object","properties":{"trade":{"const":"goods"}},"required":["trade"],"additionalProperties":false},{"type":"object","properties":{"trade":{"const":"bitcoin_fiat"},"sats":{"type":"integer","minimum":1,"maximum":1_000_000_000_000u64},"method":{"enum":["cash","bank_transfer"]}},"required":["trade","sats","method"],"additionalProperties":false}]},"expires_at":{"type":"integer"}},"required":["title","description","side"]}},"required":["draft"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
+     {"name":"market_publish","description":"Publish an offer or request publicly and enable private enquiries. Confirm the exact listing with the user before calling.","inputSchema":{"type":"object","properties":{"draft":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"side":{"type":"string","enum":["offer","request"]},"price":{"type":"string"},"currency":{"type":"string"},"location":{"type":"string"},"category":{"type":"string"},"image_url":{"type":["string","null"]},"photos":{"type":"array","maxItems":7,"description":"More photo links, shown after image_url","items":{"type":"string"}},"escrow":{"oneOf":[{"type":"object","properties":{"trade":{"const":"goods"}},"required":["trade"],"additionalProperties":false},{"type":"object","properties":{"trade":{"const":"bitcoin_fiat"},"sats":{"type":"integer","minimum":1,"maximum":1_000_000_000_000u64},"method":{"enum":["cash","bank_transfer"]}},"required":["trade","sats","method"],"additionalProperties":false}]},"expires_at":{"type":"integer"}},"required":["title","description","side"]}},"required":["draft"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_save","description":"Toggle a local bookmark for a listing.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
      {"name":"market_contact","description":"Start a private ratcheted conversation with the verified listing author. Requires user authorisation to contact that person.","inputSchema":{"type":"object","properties":{"author":{"type":"string"},"listing_id":{"type":"string"}},"required":["author","listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_send_message","description":"Send a private message in an existing conversation. Obtain user authorisation before contacting someone.","inputSchema":{"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
@@ -86,6 +86,7 @@ fn validate_mcp_call(
                     "location",
                     "category",
                     "image_url",
+                    "photos",
                     "escrow",
                     "expires_at",
                 ],
@@ -316,9 +317,10 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
         Mode::Profile { author } => json!({"type":"load_profile","author":author}),
         Mode::Search { query, side } => json!({"type":"set_filter","query":query,"side":side}),
         Mode::Publish { source } => {
-            let draft: iris_market_core::model::Draft =
+            let mut draft: iris_market_core::model::Draft =
                 serde_json::from_str(&input(source, true, stdin)?)
                     .map_err(|_| anyhow::anyhow!("Invalid draft JSON"))?;
+            draft.price = iris_market_core::listing::typed_price(&draft.price)?;
             iris_market_core::listing::validate(&draft)?;
             json!({"type":"publish","draft":draft})
         }
@@ -527,9 +529,13 @@ fn result(mode: &Mode, before: &Value, state: &Value) -> Value {
         Mode::Preview | Mode::Snapshot | Mode::Command { .. } => return state.clone(),
         Mode::Search { .. } => return public_results(state),
         Mode::Publish { .. } => {
-            output["listing"] = published_listing(before, state)
-                .cloned()
-                .unwrap_or(Value::Null);
+            let listing = published_listing(before, state);
+            output["link"] = json!(
+                listing
+                    .and_then(|row| row["id"].as_str())
+                    .and_then(iris_market_core::listing::link)
+            );
+            output["listing"] = listing.cloned().unwrap_or(Value::Null);
         }
         Mode::Save { id } => {
             output["id"] = json!(id);

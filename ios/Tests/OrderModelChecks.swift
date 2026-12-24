@@ -3,16 +3,16 @@ import Foundation
 /// Synthetic projections only. This executable has no networking, wallet, identity or location access.
 @main struct OrderModelChecks {
     static var checks = 0
-    static func check(_ value: @autoclosure () -> Bool, _ message: String) {
+    static func check(_ value: @autoclosure () throws -> Bool, _ message: String) rethrows {
         checks += 1
-        if !value() { fatalError(message) }
+        if try !value() { fatalError(message) }
     }
     static func main() throws {
         let source = #"{"id":"order-1","buyer":"buyer","seller":"seller","items":[{"id":"listing","title":"Lamp","price":"12","currency":"EUR","quantity":2}],"note":"Private note","status":"accepted","createdAt":1000,"updatedAt":1100,"shipment":{"stops":[{"id":"stop-1","label":"Pickup","address":"Private address","coordinates":[24.9,60.2],"courierPubkey":"courier","status":"pending"}],"trackingUrl":"https://example.invalid/private","eta":1400,"location":{"coordinates":[24.8,60.1],"at":1180,"courierPubkey":"courier","stopId":"stop-1"}},"archived":false,"role":"seller","sync":"queued","locationFresh":true}"#
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         let order = try decoder.decode(MarketOrder.self, from: Data(source.utf8))
         check(order.createdAt == 1000 && order.shipment.trackingUrl != nil, "Camel-case order fields must decode through the main snapshot decoder")
-        check(order.items[0].formattedPrice == "€12", "Order price formatting")
+        check(order.items[0].formattedPrice == NativeMoney.amount(12, "EUR"), "Order price formatting")
         check(order.statusLabel == "Accepted" && !order.terminal, "Order status presentation")
         check(MarketOrderList.purchases.contains(order, owner: "buyer"), "Buyer purchases")
         check(MarketOrderList.sales.contains(order, owner: "seller"), "Seller sales")
@@ -51,10 +51,12 @@ import Foundation
             return try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: product))
         }
         check(order.handoffs == nil, "Previous snapshots decode without a handoff")
-        for (kind, action, expected) in [("pickup", "show", "Show collection code"), ("pickup", "scan", "Scan collection code"), ("dropoff", "checked", "Receipt checked")] {
+        for (kind, action, expected) in [("pickup", "show", "Show pickup code"), ("pickup", "scan", "Scan pickup code"), ("dropoff", "checked", "Drop-off verified on this device")] {
             let handoff = try product(.pickup, extra: ["handoffs": [["kind": kind, "action": action]]])
             check(handoff.handoffs?.first?.buttonLabel == expected, "A handoff exposes only the action projected by the core")
         }
+        let dropoff: [String: Any] = ["handoffs": [["kind": "dropoff", "action": "show"]]]
+        try check(try product(.merchantDelivery, extra: dropoff).currentHandoffs.isEmpty && product(.merchantDelivery, status: "in-transit", extra: dropoff).currentHandoffs.count == 1, "A drop-off code shows once the order is on its way")
         check(MarketOrderHandoff(kind: "pickup", action: "future").buttonLabel == nil && MarketOrderHandoff(kind: "unknown", action: "show").buttonLabel == nil, "Unknown handoffs expose no actions")
         check(MarketOrderHandoff.passInput("lightning:invoice") == nil && MarketOrderHandoff.passInput("iris-handoff:1:private\nvalue") == nil && MarketOrderHandoff.passInput("iris-handoff:1:" + String(repeating: "a", count: 220)) == nil, "Reject unrelated, multiline and oversized QR input before verification")
         check(order.pickupReceiptRole == nil && order.pickupReceipt == nil && order.previousPickupReceipts == nil, "Existing orders decode without pickup receipts")
@@ -111,7 +113,7 @@ import Foundation
         let decoded = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: checkout))
         check(decoded.payment?.amount == "16" && decoded.deliveryRequest?.collection?.reference == "opaque-reference", "Separate delivery request and payment decode")
         check(decoded.pickupAuthorization?.courierPubkey == "courier" && decoded.sourceOrderId == "source-local-only" && decoded.deliveryOrderId == "delivery-local-only", "Authorization and local links decode")
-        check(decoded.formattedTotal == "€24" && decoded.formattedTotal != decoded.formattedPrice, "Two €12 units show €24 due rather than a converted unit price")
+        check(decoded.formattedTotal == NativeMoney.amount(24, "EUR") && decoded.formattedTotal != decoded.formattedPrice, "Two €12 units show €24 due rather than a converted unit price")
         check(decoded.displayPrice?.currency == "USD", "Selected display currency is a local order projection")
         let request = try decoded.deliveryRequest!.projection()
         let privateJSON = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)

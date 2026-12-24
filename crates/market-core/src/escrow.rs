@@ -39,6 +39,34 @@ pub(crate) fn local_test_mint() -> Option<String> {
 }
 const MAX_SATS: u64 = 1_000_000_000_000;
 
+/// The provider suggested at checkout, from the file the shared escrow screen also uses.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DefaultProvider {
+    pub profile: String,
+    pub name: String,
+    /// Shown to the buyer and the seller before either of them agrees.
+    pub notice: String,
+}
+pub fn default_provider() -> Option<&'static DefaultProvider> {
+    static PROVIDER: std::sync::LazyLock<Option<DefaultProvider>> =
+        std::sync::LazyLock::new(|| {
+            let test = cfg!(debug_assertions)
+                .then(|| std::env::var("MARKET_ESCROW_TEST_PROVIDER").ok())
+                .flatten();
+            read_provider(include_str!("../data/escrow-default-provider.js"), test)
+        });
+    PROVIDER.as_ref()
+}
+fn read_provider(source: &str, test: Option<String>) -> Option<DefaultProvider> {
+    let json = &source[source.find('{')?..=source.rfind('}')?];
+    let mut provider: DefaultProvider = serde_json::from_str(json).ok()?;
+    if let Some(profile) = test {
+        provider.profile = profile;
+    }
+    let key = nostr::PublicKey::from_hex(&provider.profile).ok()?;
+    (key.to_hex() == provider.profile).then_some(provider)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FiatMethod {
@@ -243,6 +271,7 @@ pub struct Terms {
 }
 impl Terms {
     /// True once `key` may take the money back without a second signature.
+    #[cfg(feature = "cashu-wallet")]
     pub(crate) fn refund_open(&self, key: PublicKey, now: u64) -> bool {
         self.refund_key == Some(key) && self.refund_at.is_some_and(|at| now > at)
     }
@@ -434,6 +463,23 @@ async fn query_public(
         .collect())
 }
 
+impl crate::State {
+    /// The signed listing, with today's estimate in sats when it is priced in another currency.
+    fn trade_listing_json(&self, event: &Event, at: u64) -> Result<serde_json::Value> {
+        let listing = listing::parse(event, at)?;
+        let estimate = self
+            .rates
+            .convert(&listing.price, &listing.currency, "SATS", at)
+            .map(|price| price.amount.round())
+            .filter(|sats| (1.0..=MAX_SATS as f64).contains(sats));
+        let mut result = serde_json::to_value(listing)?;
+        if let Some(sats) = estimate {
+            result["sats_estimate"] = (sats as u64).into();
+        }
+        Ok(result)
+    }
+}
+
 impl crate::Market {
     pub(crate) fn discover_escrow_providers(&self) -> Result<()> {
         use nostr::{Filter, Kind};
@@ -534,7 +580,7 @@ impl crate::Market {
                     .event(id)
                     .context("Open the listing and retry")?;
                 let at = listing::now();
-                let mut result = serde_json::to_value(listing::parse(&event, at)?)?;
+                let mut result = state.trade_listing_json(&event, at)?;
                 if state.settings.escrow_ui && !state.demo {
                     state.profiles.refresh_public_cache();
                     let owner = state.owner;
@@ -587,10 +633,8 @@ impl crate::Market {
             observed,
             "No relay could confirm this listing. Reconnect and retry."
         );
-        Ok(serde_json::to_string(&listing::parse(
-            &state.store.event(id)?,
-            at,
-        )?)?)
+        let current = state.store.event(id)?;
+        Ok(state.trade_listing_json(&current, at)?.to_string())
     }
     /// Resolve only the private agreement explicitly selected by the caller.
     pub fn escrow_proposal(&self, peer: &str, proposal: EventId) -> Result<Proposal> {
@@ -638,4 +682,20 @@ pub fn authorize_provider_key(
     let profile = nostr::Keys::parse(profile_secret).context("Invalid profile key")?;
     let trade = parse_trade_id(trade_id)?;
     Ok(Provider::authorize(&profile, trade, spending_key.parse()?))
+}
+
+#[cfg(test)]
+mod default_provider_tests {
+    use super::read_provider;
+
+    #[test]
+    fn a_configured_provider_is_suggested_with_its_notice() {
+        let source = include_str!("../data/escrow-default-provider.js");
+        let key = nostr::Keys::generate().public_key().to_hex();
+        let provider = read_provider(source, Some(key.clone())).expect("suggested provider");
+        assert_eq!(provider.profile, key);
+        assert!(!provider.name.is_empty() && !provider.notice.is_empty());
+        assert!(read_provider(source, Some("not a key".into())).is_none());
+        assert!(read_provider(source, Some(String::new())).is_none());
+    }
 }

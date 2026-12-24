@@ -20,6 +20,7 @@ pub mod mobile_push;
 pub mod private_matches;
 mod trade_steps;
 pub use controls::Reaction;
+pub(crate) use trade_steps::ProtectedPayment;
 
 use std::{
     collections::BTreeMap,
@@ -96,6 +97,10 @@ pub struct CashuPayment {
     pub status: String,
 }
 
+/// Written the way orders write it, without a slash at the end.
+fn bare_url(url: &url::Url) -> String {
+    url.as_str().trim_end_matches('/').to_owned()
+}
 pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
     use std::str::FromStr;
     let mut clean = String::new();
@@ -119,7 +124,8 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
             && let Ok(token) = cashu::Token::from_str(candidate)
             && let (Ok(amount), Ok(mint)) = (token.value(), token.mint_url())
             && let Ok(url) = url::Url::parse(&mint.to_string())
-            && url.scheme() == "https"
+            && (url.scheme() == "https"
+                || crate::escrow::local_test_mint().as_deref() == Some(bare_url(&url).as_str()))
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
@@ -128,7 +134,7 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
             payment = Some(CashuPayment {
                 token: candidate.into(),
                 amount: amount.to_string(),
-                mint: url.to_string(),
+                mint: bare_url(&url),
                 unit: token
                     .unit()
                     .map(|u| u.to_string())
@@ -2211,7 +2217,9 @@ impl Messaging {
             let _ = self.store.sql("ROLLBACK");
             // Protocol operations may have mutated memory before SQLite failed.
             // Reload the committed snapshot instead of continuing a divergent ratchet.
+            let mint = self.state.orders.developer_mint().map(str::to_owned);
             self.state = read_state(&self.store)?;
+            self.state.orders.set_developer_mint(mint.as_deref())?;
             self.engine = make_engine(Arc::clone(&self.store), self.owner, &self.keys)?;
             if let Some(keys) = &self.owner_keys {
                 self.engine

@@ -1050,7 +1050,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     tradeSteps(){requireReady();return tradeBook.rows(true);},
     async sendTradeStep(peers:string[],step:Parameters<typeof tradeBook.send>[1],operationId:string){
       requireChat(); // Saved now and sent once this device is ready, like every other private update.
-      if(['invite','join'].includes(step.action) && !marketplaceToolEnabled('escrow',account.owner))throw Error('Enable escrow in Settings to start or join a trade.');
+      // An order in Orders keeps its payment usable whatever the setting says.
+      if(['invite','join'].includes(step.action) && !marketplaceToolEnabled('escrow',account.owner) && !orders.state().some(order=>order.escrowTradeId===step.trade_id))throw Error('Enable escrow in Settings to start or join a trade.');
       await tradeBook.send(peers,step,operationId);notify();scheduleBackground();
     },
     escrowProvider(key:string, tradeId:string){requireReady();

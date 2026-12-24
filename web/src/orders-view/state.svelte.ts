@@ -5,8 +5,9 @@ import {nameFor} from '../people.ts';
 import { createSurface, type Surface } from '../surface.ts';
 import { createUnreadTracker, orderNotifications, readingSurface } from '../notifications.ts';
 import { element as node } from '../dom.ts';
-import { setupCourierWorkspace, type CourierFeedOptions } from '../courier-ui.ts';
+import { courierJobs, setupCourierWorkspace, type CourierFeedOptions } from '../courier-ui.ts';
 import { nextTransportStop } from '../transport-job.ts';
+import { isTransportService } from '../transport-type.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
 import type { DeliveryPlace, OrderView } from '../orders.ts';
 import { orderArrival } from '../order-arrival.ts';
@@ -82,6 +83,7 @@ export class OrdersState {
   onNavigate:(id?:string,tab?:string)=>void;
   dialog:Surface;
   unread:ReturnType<typeof createUnreadTracker>;
+  waiting = 0;
   courierUI:ReturnType<typeof setupCourierWorkspace>|undefined;
   data:any;
   pending:any;
@@ -101,7 +103,7 @@ export class OrdersState {
   #cleanup:(()=>void)[] = [];
 
   constructor(options:OrdersOptions) {
-    const {account, page, onClose = () => {}, onUnread = (_count:number) => {}} = options;
+    const {account, page, onClose = () => {}} = options;
     this.options = options;
     this.account = account;
     // Until the saved profile has been restored, a signed-out state is not yet an answer.
@@ -116,12 +118,12 @@ export class OrdersState {
     this.imageFor = options.imageFor ?? (() => undefined);
     this.basket = options.basket;
     this.satsFor = options.satsFor ?? (item => ['SATS', 'TESTSAT'].includes(String(item?.currency).toUpperCase()) && Number(item.price) > 0 ? Math.ceil(Number(item.price) * (item.quantity || 1)) : null);
-    this.unread = createUnreadTracker({kind:'orders', onUnread});
+    this.unread = createUnreadTracker({kind:'orders'});
     this.data = account.state();
     this.dialog = createSurface({className:'orders-dialog', label:'Orders', pageHost:page, onOpen:() => this.onNavigate(this.view === 'detail' ? this.selected : undefined, this.tab), onClose});
     this.dialog.id = 'orders-dialog'; this.dialog.setAttribute('aria-labelledby', 'orders-title');
     const courier = this.courier;
-    this.courierUI = courier ? setupCourierWorkspace({...courier, getOwner:() => this.data.status === 'ready' ? this.owner() : undefined, getOrders:() => this.orders(), renderOrder:order => this.card(order),
+    this.courierUI = courier ? setupCourierWorkspace({...courier, getOwner:() => this.data.status === 'ready' ? this.owner() : undefined, getOrders:() => this.orders(), isOpen:order => !terminal(order) || !!this.openStep(order), renderOrder:order => this.card(order),
       onReviews:key => { this.dialog.hide(); this.onReview(key); }, onSignIn:() => { this.pending = {type:'history', section:'deliveries'}; account.showAccount(); }, isPreview:this.isPreview}) : undefined;
     this.#listen();
   }
@@ -140,17 +142,16 @@ export class OrdersState {
     const peer = role === 'buyer' ? order.seller : order.buyer;
     return (this.data.conversations?.find(thread => thread.pubkey === peer)?.messages || []).filter(message => message.mine === (role === 'buyer') && message.context?.order_id === order.id && containsCashu(message.text));
   }
-  /** What this person does or waits for next; undefined while a protected payment is being settled. */
+  /** What this person does or waits for next. */
   nextStep(order:OrderView) {
-    if (order.escrowTradeId && this.escrow?.stopped?.(order)) return;
     const role = this.role(order), receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return orderNextStep({...order, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, paymentSent: this.payments(order).length > 0, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order)}, role, nameFor(role === 'buyer' ? order.seller : order.buyer));
+    return orderNextStep({...order, trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, paymentSent: this.payments(order).length > 0, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(role === 'buyer' ? order.seller : order.buyer));
   }
   announce(text:string) { this.announcement = text; }
 
   card(order):HTMLElement {
-    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:terminal(order) && !order.payment ? undefined : this.nextStep(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
+    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:this.openStep(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
   }
   openProfile(pubkey:string) { this.dialog.hide(); this.onProfile(pubkey); }
   clearEditors() { for (const editor of this.editors) editor.destroy(); this.editors = []; }
@@ -158,7 +159,13 @@ export class OrdersState {
   syncUnread() {
     const visible = this.view === 'detail' && readingSurface(this.dialog);
     this.unread.update(this.data.status === 'ready' && !this.isPreview() ? this.data.ownerPubkey : null, orderNotifications(this.data.conversations, this.data.orders || []), visible ? this.selected : null);
+    const waiting = this.isPreview() ? 0 : (this.data.orders || []).filter(order => this.unread.unread(order.id) || this.waitsForMe(order)).length;
+    if (waiting !== this.waiting) { this.waiting = waiting; this.options.onUnread?.(waiting); }
   }
+  /** A finished order's status already says so. */
+  openStep(order:OrderView) { const step = this.nextStep(order); return step && ['done-buyer', 'done-seller', 'cancelled'].includes(step.key) ? undefined : step; }
+  /** The next move is this person's, so Orders says so until they make it. */
+  waitsForMe(order:OrderView) { return !order.archived && this.openStep(order)?.yours === true; }
   async perform(task:() => unknown) {
     if (this.busy) return;
     this.error = ''; this.busy = true;
@@ -189,7 +196,7 @@ export class OrdersState {
   /** An empty tab nobody picked gives way to one that has something in it, news first. */
   private leaveEmptyTab() {
     if (!this.autoTab || this.data.status !== 'ready' || this.filteredOrders(this.tab).length || this.tab === 'purchases' && this.basket?.count()) return;
-    const tabs = ['purchases', 'sales', ...(this.escrow?.showJobs() ? ['escrow'] : [])];
+    const tabs = ['purchases', 'sales', 'deliveries', ...(this.escrow?.showJobs() ? ['escrow'] : [])];
     this.tab = tabs.find(tab => this.tabUnread(tab)) ?? tabs.find(tab => tab !== 'escrow' && this.filteredOrders(tab).length) ?? this.tab;
   }
   requestReady(intent) {
@@ -202,7 +209,7 @@ export class OrdersState {
     this.autoTab = !id && (!section || section === 'purchases');
     this.data = this.account.state();
     // Opening Orders from its badge shows the unread order rather than an empty tab.
-    if (!section && !id && !this.tabUnread(this.tab)) this.tab = ['purchases', 'sales', ...(this.escrow?.showJobs() ? ['escrow'] : [])].find(tab => this.tabUnread(tab)) ?? (['purchases', 'sales'].includes(this.tab) ? this.tab : 'purchases');
+    if (!section && !id && !this.tabUnread(this.tab)) this.tab = ['purchases', 'sales', 'deliveries', ...(this.escrow?.showJobs() ? ['escrow'] : [])].find(tab => this.tabUnread(tab)) ?? (['purchases', 'sales'].includes(this.tab) ? this.tab : 'purchases');
     this.leaveEmptyTab();
     const guestBasket = !this.isPreview() && !id && this.tab === 'purchases' && this.data.status === 'signed-out' && this.basket?.count();
     if (!guestBasket && !(this.courierUI && this.tab === 'deliveries' && !id) && !this.requestReady({ type: 'history', id, section })) return;
@@ -227,6 +234,8 @@ export class OrdersState {
       if (order.seller === owner && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && order.shipment.stops[0]?.address) return order.shipment.stops[0];
     }
   }
+  /** This courier already finished a delivery for this person. */
+  usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && order.status === 'delivered'); }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
   sections():[string,string][] {
     if (this.data.status === 'signed-out') return [];
@@ -242,7 +251,7 @@ export class OrdersState {
   }
   basketChanged() { this.basketVersion++ }
   /** True when an order on this tab has an update the reader has not opened. */
-  tabUnread(tab:string) { return tab === 'escrow' ? (this.escrow?.attention?.() ?? 0) > 0 : ['purchases', 'sales'].includes(tab) && this.filteredOrders(tab).some(order => !!this.unread.unread(order.id)) }
+  tabUnread(tab:string) { return tab === 'escrow' ? (this.escrow?.attention?.() ?? 0) > 0 : ['purchases', 'sales', 'deliveries'].includes(tab) && this.filteredOrders(tab).some(order => !!this.unread.unread(order.id) || this.waitsForMe(order)) }
   /** The current tab after the history filters; unread dots and tab choice ignore these filters. */
   visibleOrders() { return ['purchases', 'sales', 'archived'].includes(this.tab) ? filterOrders(this.filteredOrders(), {period: this.period, status: this.statusFilter}) : this.filteredOrders() }
   exportCsv() {
@@ -253,7 +262,9 @@ export class OrdersState {
   }
   filteredOrders(tab = this.tab) {
     const owner = this.owner();
-    return this.orders().filter(order => tab === 'archived' ? order.archived : !order.archived && (tab === 'purchases' ? order.buyer === owner : tab === 'sales' ? order.seller === owner : order.shipment?.stops?.some(stop => stop.courierPubkey === owner || order.seller === owner)))
+    if (tab === 'deliveries') return courierJobs(this.orders(), owner);
+    // A courier's jobs are under Transport, not among the things they sell.
+    return this.orders().filter(order => tab === 'archived' ? order.archived : !order.archived && (tab === 'purchases' ? order.buyer === owner : order.seller === owner && !order.deliveryRequest))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
   shipmentMap(order):HTMLElement|null {
@@ -284,7 +295,7 @@ export class OrdersState {
         const coordinates = [position.coords.longitude, position.coords.latitude].map(value => Math.round(value * 100000) / 100000);
         if (!coordinates.every(Number.isFinite) || Math.abs(coordinates[0]) > 180 || Math.abs(coordinates[1]) > 90) return;
         session.lastAt = at; session.sending = true;
-        void this.account.messaging.updateOrder(order.id, { location: { coordinates:coordinates as [number,number], stopId: stop.id } }).catch(cause => { if (this.sharing === session) { this.stopLocation(); this.error = cause.message || 'Could not share location.'; this.render(); } }).finally(() => { session.sending = false; });
+        void this.account.messaging.updateOrder(order.id, { location: { coordinates:coordinates as [number,number], stopId: session.stopId } }).catch(cause => { if (this.sharing === session) { this.stopLocation(); this.error = cause.message || 'Could not share location.'; this.render(); } }).finally(() => { session.sending = false; });
       }, failed, { enableHighAccuracy: false, maximumAge: 10000, timeout: 15000 });
       session.timeout = setTimeout(() => { if (this.sharing === session) { this.stopLocation(); this.render(); } }, 60 * 60 * 1000);
       this.error = ''; this.render();
@@ -301,7 +312,7 @@ export class OrdersState {
     if (this.view === 'detail' && !this.current()) { this.showHistory(); return; }
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
-    if (this.view === 'review' && this.listing?.category === 'transport') this.editors = [createDeliveryPlaceInput({label:'Pickup'}), createDeliveryPlaceInput({label:'Destination'})];
+    if (this.view === 'review' && this.listing && isTransportService(this.listing)) this.editors = [createDeliveryPlaceInput({label:'Pickup'}), createDeliveryPlaceInput({label:'Destination'})];
     // Typed home addresses stay on this device until the order is sent, so nothing is looked up while typing.
     else if (this.view === 'review' && this.listing) this.editors = [createDeliveryPlaceInput({label:'Delivery', title:'Delivery address', plain:true, optional:true, searchPlaces:async () => [], ...this.placeValue(this.usedPlace('delivery'))})];
     if (this.view === 'pickup-place') this.editors = [createDeliveryPlaceInput({label:'Pickup', title:'Pickup address', plain:true, searchPlaces:async () => [], ...this.placeValue(this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'))})];
@@ -320,7 +331,10 @@ export class OrdersState {
     this.courierUI?.refresh();
     this.syncUnread();
     const order = this.current(), sharing = this.sharing;
-    const sharedStop = sharing && order?.shipment?.stops?.find(stop => stop.id === sharing.stopId && stop.status !== 'completed' && (order.seller === this.owner() || stop.courierPubkey === this.owner()));
+    // Sharing goes on to the next stop, so the customer can follow the whole trip.
+    const open = sharing && order?.shipment?.stops?.filter(stop => stop.status !== 'completed' && (order.seller === this.owner() || stop.courierPubkey === this.owner()));
+    const sharedStop = open && (open.find(stop => stop.id === sharing.stopId) ?? open[0]);
+    if (sharedStop && sharedStop.id !== sharing.stopId) { sharing.stopId = sharedStop.id; sharing.lastAt = 0; }
     if (sharing && (!order || terminal(order) || !sharedStop || order.archived || document.visibilityState === 'hidden')) this.stopLocation();
     if (this.pending && this.data.status === 'ready') { const intent = this.pending; this.pending = undefined; this.account.closeAccount?.(); if (intent.type === 'buy') this.buy(intent.listing, intent.basketSelection, intent.withEscrow); else this.open(intent.id, intent.section); return; }
     if (this.dialog.open && this.view === 'history') this.leaveEmptyTab();

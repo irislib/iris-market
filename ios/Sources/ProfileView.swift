@@ -19,7 +19,7 @@ struct ProfileView: View {
                     // A profile already exists here; this opens setup for a fresh one or switches to another key.
                     profileRow(store.snapshot.profileNameRequired == true ? "Set up profile" : "Use another profile", symbol: "person.crop.circle.badge.checkmark") { signIn = true }.disabled(store.demo)
                     Divider().padding(.leading, 61)
-                    profileRow("Wallet", subtitle: "Cashu tokens and Lightning top ups", symbol: "wallet.pass.fill") { wallet = true }.accessibilityIdentifier("walletSettingsRow")
+                    profileRow("Wallet", subtitle: "Pay, get paid and add money", symbol: "wallet.pass.fill") { wallet = true }.accessibilityIdentifier("walletSettingsRow")
                     Divider().padding(.leading, 61)
                     profileRow("Transport", subtitle: "Find work, manage jobs and offer your service", symbol: "car.fill") { transport = true }.accessibilityIdentifier("transportWorkspace")
                     Divider().padding(.leading, 61)

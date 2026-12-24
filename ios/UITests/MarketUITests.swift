@@ -248,7 +248,7 @@ final class MarketUITests: XCTestCase {
         openSettings()
         let matching = app.switches["Find a match privately"]
         for _ in 0..<6 where !matching.isHittable { app.swipeUp() }
-        setSwitch("Escrow", enabled: true)
+        setSwitch("Protected payments", enabled: true)
         setSwitch("Find a match privately", enabled: true)
         app.buttons["Private matches"].tap()
         app.buttons["Helping"].tap()
@@ -371,7 +371,7 @@ final class MarketUITests: XCTestCase {
         app.terminate(); app.launchArguments = []; app.launch()
         let create = app.buttons["createListing"]
         XCTAssertTrue(create.waitForExistence(timeout: 15)); create.tap()
-        let existing = app.buttons["Existing profile"]
+        let existing = app.buttons["I already have a profile"]
         XCTAssertTrue(existing.waitForExistence(timeout: 12))
         XCTAssertFalse(app.buttons["Remote signer"].exists)
         existing.tap()
@@ -402,7 +402,7 @@ final class MarketUITests: XCTestCase {
         key.typeText(String(repeating: "1", count: 64))
         app.buttons["accountSignIn"].tap()
         let closed = NSPredicate(format: "exists == false")
-        expectation(for: closed, evaluatedWith: app.navigationBars["Sign in"])
+        expectation(for: closed, evaluatedWith: app.navigationBars["Your name"])
         waitForExpectations(timeout: 5)
         app.buttons["tabExplore"].tap()
         XCTAssertTrue(app.textFields["marketSearch"].waitForExistence(timeout: 5))
@@ -542,13 +542,15 @@ final class MarketUITests: XCTestCase {
             XCTAssertTrue(card.exists, "\(title) arrives from the relay")
             card.tap()
             if escrowFixture && title == first {
-                let protected = app.buttons["buyWithEscrow"]
-                for _ in 0..<5 where !protected.isHittable { app.swipeUp() }
-                XCTAssertTrue(protected.isHittable)
-                protected.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["protectedPaymentAvailable"].exists)
+                app.buttons["buyListing"].tap()
                 XCTAssertTrue(app.navigationBars["Review order"].waitForExistence(timeout: 5))
+                let protected = app.buttons["protectedPayment"]
+                for _ in 0..<5 where !protected.isHittable { app.swipeUp() }
+                protected.tap()
                 let choose = app.buttons["requestOrder"]
-                XCTAssertEqual(choose.label, "Enable escrow and choose provider")
+                for _ in 0..<5 where !choose.isHittable { app.swipeUp() }
+                XCTAssertEqual(choose.label, "Choose escrow provider")
                 visitProviderSelection(choose, screenshot: "basket-01-listing-escrow")
                 app.navigationBars["Review order"].buttons["Cancel"].tap()
             }
@@ -570,7 +572,7 @@ final class MarketUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["3 items"].exists)
         if escrowFixture {
             let line = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "basketEscrow.")).firstMatch
-            XCTAssertEqual(line.label, "Order this item with escrow")
+            XCTAssertEqual(line.label, "Order this item with protected payment")
             visitProviderSelection(line, screenshot: "basket-03-line-escrow")
             XCTAssertTrue(app.staticTexts["3 items"].exists)
         }

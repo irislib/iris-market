@@ -46,11 +46,16 @@ struct MarketSnapshot: Decodable {
     var satsDisplayPrice: MarketDisplayPrice?
     var supportedCurrencies: [String]?
     var tradeSteps: [EscrowInboxRow]?
+    /// The escrow provider suggested at checkout, once one is configured.
+    var escrowDefault: EscrowDefault? = nil
+    var used: MarketUsed? = nil
     var conversations: [MarketConversation] = []
     var orders: [MarketOrder] = []
     var invite: String?
     static let empty = MarketSnapshot()
 }
+
+struct EscrowDefault: Decodable, Hashable { let profile: String; let name: String; let notice: String }
 
 struct EscrowInboxRow: Decodable {
     struct Step: Decodable {
@@ -73,6 +78,9 @@ struct EscrowCard: Identifiable {
     let deal: EscrowInboxRow.Step.Deal
     let joined: Bool
     let status: String
+    var past: Bool { ["Payment released", "Payment refunded", "Declined"].contains(status) }
+    /// A job this provider has to answer or settle.
+    var needsProvider: Bool { status == "Help requested" || !joined && !past }
     func matches(_ order: MarketOrder) -> Bool {
         id == order.escrowTradeId && deal.orderId == order.id && deal.provider == order.escrowProvider &&
             deal.buyer == order.buyer && deal.seller == order.seller && deal.listingId == order.items.first?.id
@@ -80,13 +88,24 @@ struct EscrowCard: Identifiable {
 }
 
 extension MarketSnapshot {
+    /// Trades this person settles for others, the ones that need them first.
+    var escrowJobs: [EscrowCard] {
+        let cards = escrowCards.filter { $0.deal.provider == publicKey }
+        return cards.filter(\.needsProvider) + cards.filter { !$0.needsProvider }
+    }
+    /// This person already has a listing where people find them as a provider.
+    var offersEscrow: Bool { listings.contains { $0.mine && $0.tags?.contains("escrow-provider") == true } }
+    /// How many orders and escrow jobs wait for this person.
+    var waitingForMe: Int { orders.filter(\.waitsForMe).count + escrowJobs.filter(\.needsProvider).count }
     var escrowCards: [EscrowCard] {
         let rows = tradeSteps ?? []
         let joined = Set(rows.filter { $0.mine && $0.step.action == "join" }.map { $0.step.tradeId })
+        // An order in Orders keeps its payment usable whatever the setting says.
+        let linked = Set(orders.compactMap(\.escrowTradeId))
         var seen = Set<String>()
         return rows.reversed().compactMap { row in
             let id = row.step.tradeId
-            guard (settings.escrowUi || joined.contains(id)), row.step.action == "invite", let deal = row.step.deal,
+            guard (settings.escrowUi || joined.contains(id) || linked.contains(id)), row.step.action == "invite", let deal = row.step.deal,
                   deal.taker == (row.mine ? publicKey : row.peer), [deal.buyer, deal.seller, deal.provider].contains(publicKey),
                   seen.insert(id).inserted else { return nil }
             let status: String
@@ -142,6 +161,8 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     let category: String
     var tags: [String]? = nil
     let imageUrl: String?
+    /// More photos, shown after `imageUrl`.
+    var photos: [String]? = nil
     let createdAt: Int64
     let expiresAt: Int64?
     let status: String
@@ -202,14 +223,7 @@ struct MarketDisplayPrice: Decodable, Hashable {
     let updatedAt: Int64?
     let stale: Bool
     var formatted: String {
-        let code = currency.uppercased(), formatter = NumberFormatter(), suffix = stale ? " · older rate" : ""
-        if ["SAT", "SATS", "BTC", "TESTSAT", "TESTSATS"].contains(code) {
-            formatter.numberStyle = .decimal; formatter.maximumFractionDigits = code == "BTC" ? 8 : 0
-            let unit = code == "BTC" ? "BTC" : code.hasPrefix("TEST") ? "test sats" : "sats"
-            return "\(formatter.string(from: NSNumber(value: amount)) ?? String(amount)) \(unit)\(suffix)"
-        }
-        formatter.numberStyle = .currency; formatter.currencyCode = code
-        return "\(formatter.string(from: NSNumber(value: amount)) ?? "\(amount) \(code)")\(suffix)"
+        NativeMoney.amount(amount, currency) + (stale ? " · older rate" : "")
     }
 }
 

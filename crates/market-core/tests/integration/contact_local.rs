@@ -85,6 +85,7 @@ fn listing_contact_checks_the_verified_cached_author_before_opening() {
         escrow: None,
         service_areas: None,
         image_url: None,
+        photos: Vec::new(),
         expires_at: None,
     };
     app.ingest_event(

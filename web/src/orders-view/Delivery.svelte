@@ -21,6 +21,7 @@
     void s.providers
     return courier.getListings().filter((value): value is CourierListing & OrderListing => value.price != null && !!value.currency && value.side === 'offer' && value.author !== order.buyer && value.author !== order.seller && value.status !== 'sold'
       && (!value.expiration || value.expiration > Date.now() / 1000) && ['parcel', 'both'].includes(courierListingType(value) || ''))
+      .sort((a, b) => Number(s.usedCourier(b.author)) - Number(s.usedCourier(a.author)))
   })
 
   const service = $derived(offers.find(value => value.id === selectedId))
@@ -52,7 +53,7 @@
       {#each offers as value (value.id)}
         <div class="order-service-row">
           <button type="button" class="button secondary order-service-option" data-order-action disabled={s.busy} aria-pressed={service?.id === value.id} onclick={() => { selectedId = value.id }}>
-            <strong>{value.title}</strong><span class="small muted">{s.price(value)}</span>
+            <strong>{value.title}</strong><span class="small muted">{s.price(value)}{s.usedCourier(value.author) ? ' · Delivered for you before' : ''}</span>
           </button>
           <Person orders={s} pubkey={value.author} />
         </div>

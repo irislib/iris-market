@@ -121,6 +121,7 @@ pub fn parse(event: &Event, id: &str) -> Result<Listing> {
         ],
         service_areas: None,
         image_url: None,
+        photos: Vec::new(),
         created_at: event.created_at.as_secs(),
         expires_at,
         status: if active { "active" } else { "sold" }.into(),

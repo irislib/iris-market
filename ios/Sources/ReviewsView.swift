@@ -29,7 +29,7 @@ struct ReviewsView: View {
             }
             if writing {
                 HStack { ForEach(1...5, id: \.self) { value in Button { rating = value } label: { Image(systemName: value <= rating ? "star.fill" : "star").font(.title2) }.buttonStyle(.plain).accessibilityLabel("\(value) stars") } }
-                TextField("Your experience (optional)", text: $bodyText, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
+                TextField("Your experience (optional)", text: $bodyText, axis: .vertical).lineLimit(3...6).marketField()
                 Text("Your review will be public.").font(.caption).foregroundStyle(MarketTheme.muted)
                 if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
                 Button(publishing ? "Publishing…" : "Publish review") {

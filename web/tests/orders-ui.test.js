@@ -80,6 +80,18 @@ test('live location is explicitly per-job, stoppable, and stale callbacks cannot
   }finally{f.cleanup();}
 });
 
+test('sharing carries on to the next stop and ends with the last one',async()=>{
+  const f=fixture();try{
+    f.job.shipment.stops.push({id:'dropoff',label:'Destination',address:'Private door',status:'pending',courierPubkey:courier});f.setState({});
+    f.ui.open('job','deliveries');find(f.page,'Share live location').click();
+    const move=async(longitude)=>{geo.calls[0].success({coords:{longitude,latitude:60}});await settle();return f.updates.at(-1).patch.location;};
+    assert.equal((await move(25)).stopId,'pickup');
+    f.job.shipment.stops[0].status='completed';f.setState({});assert(find(f.page,'Stop sharing location'));assert.equal(geo.cleared.length,0);
+    assert.equal((await move(25.1)).stopId,'dropoff');
+    f.job.shipment.stops[1].status='completed';f.setState({});await settle();assert.equal(geo.cleared.length,1);assert.equal(f.updates.at(-1).patch.location,null);
+  }finally{f.cleanup();}
+});
+
 test('leaving or hiding a job stops its GPS watch and clears the shared position',async()=>{
   for(const reason of ['route','background']){
     const f=fixture();try{

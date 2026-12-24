@@ -12,6 +12,8 @@ type MapInstance = Awaited<ReturnType<MapFactory>>
 export interface PickerOptions {
   value?: ServiceAreas | null
   onChange?: (value: ServiceAreas | null) => void
+  /** The name of a searched pickup place, to suggest as the listing's location. */
+  onPlace?: (name: string) => void
   readOnly?: boolean
   createMap?: MapFactory
   geolocation?: Pick<Geolocation, 'getCurrentPosition'>
@@ -135,6 +137,7 @@ export class ServiceAreaPickerState {
           choose: () => {
             if (version !== this.searchTicket || role !== this.active) return
             this.choose([place.lng, place.lat]); search.value = place.name; this.cancelSearch(); this.overlay?.focus(role)
+            if (role === 'pickup') this.options.onPlace?.(place.name)
           },
         }))
       } catch {

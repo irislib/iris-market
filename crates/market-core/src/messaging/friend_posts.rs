@@ -76,7 +76,9 @@ impl Request {
             "Listing has expired"
         );
         ensure!(
-            self.draft.image_url.is_none() && self.draft.service_areas.is_none(),
+            self.draft.image_url.is_none()
+                && self.draft.photos.is_empty()
+                && self.draft.service_areas.is_none(),
             "Friend posts accept text listings only"
         );
         let copy = serde_json::to_string(&self.draft)?.to_ascii_lowercase();

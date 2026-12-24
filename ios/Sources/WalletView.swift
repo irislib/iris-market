@@ -176,7 +176,7 @@ struct WalletView: View {
             Text("Mint").font(.caption).foregroundStyle(MarketTheme.muted)
             Picker("Mint", selection: $mint) { ForEach(mintOptions, id: \.self) { value in Text(NativeWalletUnits.mintName(value) + (NativeWalletUnits.isTest(value) ? " · Test money" : "")).tag(value) } }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
             if NativeWalletUnits.isTest(mint) { Text("Test sats have no bitcoin value.").font(.caption).foregroundStyle(MarketTheme.muted) }
-            TextField(NativeWalletUnits.isTest(mint) ? "Amount in test sats" : "Amount in sats", text: $amount).textFieldStyle(.roundedBorder).controlSize(.large).marketDecimalKeyboard()
+            TextField(NativeWalletUnits.isTest(mint) ? "Amount in test sats" : "Amount in sats", text: $amount).marketDecimalKeyboard().marketField()
             if actionMode == "lightning" {
                 Button("Create Lightning invoice") { if let value = amountValue { wallet.topUp(mint: mint, amount: value) } }.buttonStyle(.borderedProminent).controlSize(.large).disabled(wallet.busy || amountValue == nil)
             } else {

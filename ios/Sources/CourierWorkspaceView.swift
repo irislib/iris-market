@@ -3,18 +3,19 @@ import SwiftUI
 struct CourierWorkspaceView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
-    @State private var section = "work"
+    @State private var section: String
     @AppStorage("market.transport.type") private var typeValue = NativeTransportType.parcel.rawValue
     @State private var area = ""
     @State private var appliedArea = ""
     @FocusState private var areaFocused: Bool
     @State private var selected: MarketListing?
     @State private var order: TransportOrderSelection?
-    @State private var serviceAreas: MarketServiceAreas?
-    @State private var chooseServiceAreas = false
     @State private var compose = false
+    @State private var published: MarketListing?
+    @State private var liveID: String?
     @State private var inbox = false
-    @State private var previousFilter: (query: String, side: String, ai: Bool)?
+    @State private var previousFilter: (query: String, side: String, ai: Bool, network: Bool?)?
+    init(section: String = "work") { _section = State(initialValue: section) }
     private var type: NativeTransportType { NativeTransportType(rawValue: typeValue) ?? .parcel }
     private var jobs: [MarketOrder] {
         store.snapshot.orders.filter { !$0.archived && $0.handlesDelivery(store.snapshot.publicKey) }
@@ -26,8 +27,7 @@ struct CourierWorkspaceView: View {
         return store.snapshot.listings.filter { listing in
             listing.status == "active" && (listing.expiresAt ?? .max) > now &&
             (service ? listing.side == "offer" && listing.author == owner : listing.side == "request" && listing.author != owner) &&
-            serviceType.includes(listing.tags ?? []) &&
-            (appliedArea.isEmpty || listing.location.localizedStandardContains(appliedArea))
+            (service ? NativeTransportType.classify(listing.tags ?? []) != nil : serviceType.includes(listing.tags ?? []) && (appliedArea.isEmpty || listing.location.localizedStandardContains(appliedArea)))
         }.sorted { $0.createdAt > $1.createdAt }
     }
     var body: some View {
@@ -43,20 +43,21 @@ struct CourierWorkspaceView: View {
                         if jobs.isEmpty { MarketEmptyState(symbol: "car.fill", title: "No jobs yet", description: "Agree on work through a private enquiry. Assigned delivery stops appear here.") }
                         ForEach(jobs) { job in jobCard(job) }
                     } else {
-                        Picker("Service type", selection: $typeValue) { ForEach(NativeTransportType.allCases) { Text($0.label).tag($0.rawValue) } }.pickerStyle(.segmented).accessibilityIdentifier("transportType")
-                        HStack {
-                            TextField("City or area", text: $area).textFieldStyle(.plain).submitLabel(.search).focused($areaFocused).onSubmit { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            Button("Apply") { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        }.padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 15))
-                        PlaceSearchButton(value: MarketDeliveryPlace(label: area, address: area)) { place in
-                            area = place.label
-                            appliedArea = place.label
-                        }
                         if section == "service" {
-                            Button { chooseServiceAreas = true } label: { Label(serviceAreas == nil ? "Choose service areas" : "Edit service areas", systemImage: "map.fill") }.disabled(store.demo).accessibilityIdentifier("chooseTransportServiceAreas")
-                            Button { compose = true } label: { Label("Announce your service", systemImage: "plus.circle.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("announceTransport")
-                            Text("Create a public listing with your service area, rates and availability. Exact routes stay in private orders.").font(.footnote).foregroundStyle(MarketTheme.muted)
-                        } else { Text("Public requests · agree on the route and price privately before taking a job.").font(.footnote).foregroundStyle(MarketTheme.muted) }
+                            Button { compose = true } label: { Label("Offer deliveries or rides", systemImage: "plus.circle.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("announceTransport")
+                            Text("You choose your area, prices and hours. Exact addresses stay in private orders.").font(.footnote).foregroundStyle(MarketTheme.muted)
+                        } else {
+                            Picker("Service type", selection: $typeValue) { ForEach(NativeTransportType.allCases) { Text($0.label).tag($0.rawValue) } }.pickerStyle(.segmented).accessibilityIdentifier("transportType")
+                            HStack {
+                                TextField("City or area", text: $area).textFieldStyle(.plain).submitLabel(.search).focused($areaFocused).onSubmit { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                Button("Apply") { areaFocused = false; appliedArea = area.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            }.padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 15))
+                            PlaceSearchButton(value: MarketDeliveryPlace(label: area, address: area)) { place in
+                                area = place.label
+                                appliedArea = place.label
+                            }
+                            Text("Public requests · agree on the route and price privately before taking a job.").font(.footnote).foregroundStyle(MarketTheme.muted)
+                        }
                         let listings = self.listings
                         if listings.isEmpty { MarketEmptyState(symbol: "mappin.and.ellipse", title: section == "service" ? "No service listings" : "No matching requests", description: section == "service" ? "Tell people where and when you can help." : "Try another area or service type.") }
                         ForEach(listings) { listing in
@@ -75,23 +76,22 @@ struct CourierWorkspaceView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
                 .refreshable { store.command(["type": "refresh"]) }
                 .onAppear {
-                    if previousFilter == nil { previousFilter = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch) }
-                    if section != "jobs" { store.filter(query: "", side: section == "service" ? "offer" : "request") }
+                    if previousFilter == nil { previousFilter = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly) }
+                    if section != "jobs" { store.filter(query: "", side: section == "service" ? "offer" : "request", networkOnly: false) }
                 }
                 .onChange(of: section) { value in
-                    if value != "jobs" { store.filter(query: "", side: value == "service" ? "offer" : "request") }
+                    if value != "jobs" { store.filter(query: "", side: value == "service" ? "offer" : "request", networkOnly: false) }
                 }
                 .onDisappear {
                     #if !os(macOS)
                     // A phone sheet returns to the feed underneath it. Desktop
                     // sidebar navigation applies its destination's filter instead.
-                    if let previousFilter { store.filter(query: previousFilter.query, side: previousFilter.side, aiSearch: previousFilter.ai) }
+                    if let previousFilter { store.filter(query: previousFilter.query, side: previousFilter.side, aiSearch: previousFilter.ai, networkOnly: previousFilter.network) }
                     #endif
                 }
-                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, onContact: { inbox = true }, onOrder: { section = "jobs" }).marketSheetScope() }
+                .marketPage(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { inbox = true }, onOrder: { section = "jobs" }).marketSheetScope() }
                 .marketPage(item: $order) { value in OrderDetailView(orderID: value.id).marketSheetScope() }
-                .marketPage(isPresented: $chooseServiceAreas) { ServiceAreaEditor(areas: $serviceAreas).marketSheetScope() }
-                .marketPage(isPresented: $compose) { NewListingView(transport: type, area: area.trimmingCharacters(in: .whitespacesAndNewlines), serviceAreas: serviceAreas).marketListingEditorSheetScope() }
+                .marketPage(isPresented: $compose, onDismiss: { liveID = published?.id; selected = published; published = nil }) { NewListingView(transport: type, onPublished: { published = $0 }).marketListingEditorSheetScope() }
                 .marketPage(isPresented: $inbox) { MarketNavigationContainer { InboxView().navigationTitle("Inbox").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { inbox = false } } } }.marketSheetScope() }
         }
     }

@@ -6,6 +6,8 @@ export type CourierSection = 'work' | 'jobs' | 'service'
 export interface CourierWorkspaceOptions extends CourierFeedOptions {
   getOwner: () => string | undefined
   getOrders: () => readonly OrderView[]
+  /** Whether a job still needs something, such as payment after the delivery. */
+  isOpen?: (order: OrderView) => boolean
   renderOrder: (order: OrderView) => HTMLElement
   onReviews: (pubkey: string) => void
   onSignIn: () => void
@@ -34,6 +36,7 @@ export class CourierWorkspaceState {
   section = $state<CourierSection>('work')
   type = $state<CourierType>('parcel')
   notice = $state('')
+  activeJobs = $state(0)
   view = $state.raw<CourierView | undefined>()
   more = $state.raw({hidden: true, disabled: false, text: 'Load more'})
 
@@ -48,6 +51,7 @@ export class CourierWorkspaceState {
   private limit = 24
   private loading = false
   private destroyed = false
+  private chosen = false
   private generation = 0
   private previousOwner: string | undefined
 
@@ -62,15 +66,15 @@ export class CourierWorkspaceState {
   }
 
   chooseType(value: CourierType) {
-    this.type = value; this.limit = 24
+    this.chosen = true; this.type = value; this.limit = 24
     try { this.storage?.setItem(preferenceKey, value) } catch { /* Session preferences still work. */ }
     this.refresh()
   }
 
-  openSection(value: CourierSection) { this.section = value; this.notice = ''; this.refresh() }
+  openSection(value: CourierSection) { this.chosen = true; this.section = value; this.notice = ''; this.refresh() }
 
   submit() {
-    this.notice = ''
+    this.chosen = true; this.notice = ''
     if (this.section === 'work') { this.filterArea = this.area.value.trim(); this.limit = 24; this.refresh(); return }
     if (this.section === 'service' && !this.isPreview()) {
       try { this.options.onAnnounce(courierServiceDraft(this.type, this.area.value, this.picker.validate())) }
@@ -80,9 +84,14 @@ export class CourierWorkspaceState {
 
   refresh() {
     if (this.destroyed) return
-    const owner = this.options.getOwner(), section = this.section, preview = this.isPreview()
+    const owner = this.options.getOwner(), preview = this.isPreview()
+    const jobs = owner ? courierJobs(this.options.getOrders(), owner) : [], open = this.options.isOpen ?? (order => !terminal(order)), active = jobs.filter(open)
+    // Someone with a job wants to see it before looking for more work, but never pull a page away from someone using it.
+    if (!this.chosen && !this.area?.value && active.length) this.section = 'jobs'
+    this.activeJobs = active.length
+    const section = this.section
     if (owner !== this.previousOwner) {
-      this.previousOwner = owner
+      this.previousOwner = owner; this.chosen = false
       if (this.area) this.area.value = ''
       this.filterArea = ''; this.picker.setValue(null); this.limit = 24; this.notice = ''; this.generation++
     }
@@ -92,8 +101,7 @@ export class CourierWorkspaceState {
     this.view = view
     if (section === 'jobs') {
       if (!owner) return
-      const jobs = courierJobs(this.options.getOrders(), owner)
-      view.active = jobs.filter(order => !terminal(order)); view.finished = jobs.filter(terminal)
+      view.active = active; view.finished = jobs.filter(order => !open(order))
       return
     }
     if (preview) return

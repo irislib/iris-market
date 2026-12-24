@@ -10,8 +10,9 @@ import {byId, formFields} from '../dom.ts'
 import {parseEvent} from '../market.ts'
 import {createDraftFiles, type DraftFile, type PriceNode} from '../composer-preview.ts'
 import {DEFAULT_EXPIRY, relativeExpiry} from '../expiry.ts'
-import {courierListingType,isTransportTag} from '../transport-type.ts'
+import {courierListingType,isTransportCategory,isTransportTag} from '../transport-type.ts'
 import {validateDelivery} from '../delivery.ts'
+import {typedPrice} from '../currency.ts'
 import {parseServiceAreas} from '../service-area.ts'
 import {setupServiceAreaPicker} from '../service-area-ui.ts'
 import type {Surface} from '../surface.ts'
@@ -50,6 +51,8 @@ export class ComposerState {
   pinHint = $state('Only a wider area, about 20–40 km across, is public.')
   category = $state('other')
   areaHidden = $state(false)
+  /** Offering escrow services: what, where and how to deliver need no asking. */
+  escrowService = $state(false)
   shippingEnabled = $state(false)
   countries = $state<string[]>([])
   canRemoveDelivery = $state(false)
@@ -93,7 +96,7 @@ export class ComposerState {
   constructor(options: ComposerOptions, dialog: Surface) {
     this.options = options
     this.dialog = dialog
-    this.areaPicker = setupServiceAreaPicker({onChange: () => { this.areaTouched = true; this.clearPending() }})
+    this.areaPicker = setupServiceAreaPicker({onChange: () => { this.areaTouched = true; this.clearPending() }, onPlace: name => { if (!this.fields.location.value.trim()) this.fields.location.value = name }})
     const {account, loadUploader = () => import('../uploads.ts')} = options
     this.selection = createAttachmentSelection(async (file, uploadOptions) => {
       if (!this.uploader) {
@@ -114,6 +117,7 @@ export class ComposerState {
   /** Runs once the form is in the document: the trade tools insert their own controls into it. */
   attach() {
     this.tradeTools = composerTradeTools(this.form)
+    this.fields.category.value = 'other'
     this.resetExpiry()
     this.dialog.addEventListener('close', () => { this.pinRequest++; this.uploadController?.abort(); this.releasePreview(); this.areaPicker.hide() })
   }
@@ -263,12 +267,13 @@ export class ComposerState {
       // An area without words gets the name of its largest town, from the place list on this device.
       const cell = area ? decodeGeohash(area) : null, name = cell && !String(values.location ?? '').trim() ? areaName(cell.bounds) : null
       if (name) values.location = name + ' area'
+      values.price = typedPrice(String(values.price ?? ''))
       Object.assign(values, this.tradeTools.choices())
       if (this.editing && (values.transportType === undefined || values.transportType === this.initialTransportType)) {
         if (values.transportType === this.initialTransportType) delete values.transportType
         values.tags = [...String(values.tags || '').split(','), ...this.preservedTransportTags]
       } else if (this.editing && values.transportType === '') values.transportType = 'none'
-      if (!this.editing || fields.shippingEnabled.checked || this.removeExistingDelivery) values.shipping = validateDelivery(fields.shippingEnabled.checked ? {countries: [...this.countries], price: fields.shippingPrice.value.trim()} : null)
+      if (!this.editing || fields.shippingEnabled.checked || this.removeExistingDelivery) values.shipping = validateDelivery(fields.shippingEnabled.checked ? {countries: [...this.countries], price: typedPrice(fields.shippingPrice.value)} : null)
       if (this.areaTouched) values.serviceAreas = this.areaPicker.validate()
       this.reviewedValues = values; this.reviewOwner = account.state().ownerPubkey
       this.drawPreview()
@@ -308,8 +313,8 @@ export class ComposerState {
       const receipts = await account.messaging.publishSignedEvents([...(this.pendingShipping ? [this.pendingShipping] : []), signed])
       if (values.pinCoordinates && values.pinPrecision !== 'exact' && published.geohash) this.areaMemory.remember(published.geohash)
       const showSaved = this.dialog.open
-      this.clearPending(); this.editing = null; this.draftId = crypto.randomUUID()
-      this.form.reset(); this.expiryChosen = false; this.resetExpiry(); this.pinTouched = false; this.pinRequest++; this.paintPin(); this.mapPin.open = false
+      this.clearPending(); this.editing = null; this.escrowService = false; this.draftId = crypto.randomUUID()
+      this.form.reset(); this.fields.category.value = 'other'; this.expiryChosen = false; this.resetExpiry(); this.pinTouched = false; this.pinRequest++; this.paintPin(); this.mapPin.open = false
       this.shippingTouched = false; this.countries = []; this.removeExistingDelivery = false; this.canRemoveDelivery = false; this.paintDelivery()
       this.selection.clear(); this.currencyTouched = false; this.areaPicker.setValue(null); this.areaTouched = false; this.areaEditor.open = false
       this.showEditor(); this.dialog.hide()
@@ -331,7 +336,7 @@ export class ComposerState {
   edit(listing) {
     const {account} = this.options
     if (listing.author !== account.state().ownerPubkey) return
-    this.editing = listing; this.tradeTools.setEditingOffer(listing.escrow); this.draftId = listing.identifier; this.clearPending()
+    this.editing = listing; this.escrowService = false; this.tradeTools.setEditingOffer(listing.escrow); this.draftId = listing.identifier; this.clearPending()
     this.selection.clear(); this.paintFiles()
     const fields = this.fields, precision = this.precision
     this.side = listing.side ?? ''
@@ -353,10 +358,10 @@ export class ComposerState {
     if (category && ![...categories.options].some(option => option.value === category)) { const option = new Option(category[0].toUpperCase() + category.slice(1), category); option.dataset.previous = 'true'; categories.add(option) }
     categories.value = category || 'other'
     fields.image.value = listing.imageUrl || ''
-    this.initialTransportType = listing.category === 'transport' ? courierListingType(listing) || '' : ''
+    this.initialTransportType = isTransportCategory(listing) ? courierListingType(listing) || '' : ''
     this.preservedTransportTags = (listing.tags || []).filter(isTransportTag)
     fields.transportType.value = this.initialTransportType
-    fields.tags.value = (listing.tags || []).filter(tag => tag !== listing.category && (listing.category !== 'transport' || !isTransportTag(tag))).join(', ')
+    fields.tags.value = (listing.tags || []).filter(tag => tag !== listing.category && (!isTransportCategory(listing) || !isTransportTag(tag))).join(', ')
     fields.expiration.value = 'keep'; fields.shippingEnabled.checked = false; fields.shippingPrice.value = ''
     this.countries = []; this.shippingTouched = false; this.removeExistingDelivery = false
     const hasDelivery = !!listing.originalTags?.some(tag => tag[0] === 'shipping_option')
@@ -379,6 +384,7 @@ export class ComposerState {
     this.side = String(values.side ?? '')
     for (const key of ['category', 'title', 'description', 'price', 'location']) fields[key].value = String(values[key] ?? '')
     const incomingTags = Array.isArray(values.tags) ? values.tags : String(values.tags || '').split(',')
+    this.escrowService = incomingTags.includes('escrow-provider')
     fields.transportType.value = values.category === 'transport' ? courierListingType({tags: incomingTags}) || '' : ''
     fields.tags.value = incomingTags.filter(tag => values.category !== 'transport' || !isTransportTag(tag)).join(', ')
     this.areaPicker.setValue(values.serviceAreas ?? null); this.areaTouched = Object.hasOwn(values, 'serviceAreas'); this.areaEditor.open = !!values.serviceAreas

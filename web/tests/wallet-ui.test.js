@@ -32,6 +32,22 @@ test('order payment reviews fees, labels test sats, retries identical payment af
  await click(field('wallet-order-pay'));assert.equal(done,0);assert.match(field('wallet-error').textContent,/Delivery unavailable/);
  await click(field('wallet-order-pay'));assert.equal(done,1);assert.equal(sent,2);assert.deepEqual(calls.send[0],calls.send[1]);assert.equal(calls.send[0].maxFee,'2');assert.equal(calls.send[0].idempotencyKey,'order-payment:one:'+TEST_MINT+':16');
 });
+test('a payment without enough money asks for exactly the missing amount and then goes on',async t=>{
+ let rich=false,made;const {ui,field,client,calls}=fixture(t,{balance:'4',overrides:{previewSend:async amount=>{if(!rich)throw Error('Not enough money in this wallet. Add 14 sats');return{amount,fee:'2',maxTotal:'18'};},createInvoice:async amount=>{made=amount;return{id:'top-up'};}}});
+ await ui.payOrder(order(),async()=>{},()=>{});await settle();
+ assert.match(field('wallet-order-short').textContent,/14 test sats/);assert.equal(field('wallet-order-pay').hidden,true);assert.equal(field('wallet-error').textContent,'');
+ await click(field('wallet-order-add'));assert.equal(field('wallet-order-payment').hidden,true);assert.equal(field('wallet-invoice-form').elements.amount.value,'14');
+ await submit(field('wallet-invoice-form'));assert.equal(made,'14');
+ rich=true;buttons(field('wallet-adding')).find(button=>button.textContent==='Back').click();await settle();
+ assert.equal(field('wallet-order-payment').hidden,false);assert.equal(field('wallet-order-short'),null);assert.equal(field('wallet-order-pay').hidden,false);assert.match(field('wallet-order-fee').textContent,/2 test sats/);assert.equal(calls.send.length,0);
+});
+test('adding money for a protected payment returns to its order',async t=>{
+ const {ui,field}=fixture(t,{balance:'4'});let returned=0;
+ await ui.open({sats:36,mint:TEST_MINT,then:()=>returned++});await settle();
+ assert.equal(field('wallet-invoice-form').elements.amount.value,'36');assert.match(field('wallet-adding').textContent,/36 test sats/);
+ buttons(field('wallet-adding'))[0].click();await settle();assert.equal(returned,1);
+ await ui.open();await settle();assert.equal(field('wallet-adding'),null);
+});
 test('duplicate pay clicks serialize; closing during mint selection prevents burn and callback',async t=>{
  const wait=defer();const {ui,field,calls}=fixture(t,{overrides:{selectMint:()=>wait.promise}});let sent=0;
  await ui.payOrder(order(),async()=>sent++,()=>{});field('wallet-order-pay').click();await click(field('wallet-order-pay'));ui.hide();wait.resolve();await settle();

@@ -11,6 +11,10 @@ struct MarketRootView: View {
     #endif
     @State private var tab = MarketTab.browse
     @State private var compose = false
+    @State private var composeAfterName = false
+    /// Set when a listing was just posted, until its page opens.
+    @State private var published: MarketListing?
+    @State private var liveID: String?
     @State private var transport = false
     @State private var wallet = false
     @State private var aiSettings = false
@@ -26,11 +30,25 @@ struct MarketRootView: View {
     private var ownPerson: MarketPerson {
         store.snapshot.people[store.snapshot.publicKey] ?? MarketPerson(author: store.snapshot.publicKey, name: NativeProfileNames.name(seed: store.snapshot.publicKey), pictureUrl: nil, connection: MarketPerson.unnamed(store.snapshot.publicKey).connection)
     }
+    private var needsName: Bool { store.snapshot.profileNameRequired == true && !store.demo }
+    /// A new person gives a name first; the form then opens by itself.
+    private func startListing() {
+        if needsName { composeAfterName = true; store.requestProfileSetup() } else { compose = true }
+    }
+    private func waiting(_ item: MarketTab) -> Int { item == .orders ? store.snapshot.waitingForMe : 0 }
+    private func showPublished() {
+        guard let listing = published else { return }
+        published = nil; liveID = listing.id; selected = listing
+    }
+    private func continueListing() {
+        let wanted = composeAfterName; composeAfterName = false
+        if wanted && !needsName { compose = true }
+    }
     var body: some View {
         #if os(macOS)
-        desktopBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }
+        desktopBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }.background { EscrowBackground() }
         #else
-        mobileBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }
+        mobileBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }.background { EscrowBackground() }
         #endif
     }
     private var mobileBody: some View {
@@ -41,7 +59,7 @@ struct MarketRootView: View {
                 if NativeTestStorage.enabled { Text("LOCAL TEST").font(.system(size: 9, weight: .bold)).padding(5).background(MarketTheme.peach, in: Capsule()) }
                 if store.demo { Text("PREVIEW").font(.system(size: 9, weight: .bold)).tracking(1).padding(.horizontal, 7).padding(.vertical, 5).background(MarketTheme.peach.opacity(0.65), in: Capsule()).accessibilityIdentifier("previewBadge") }
                 Spacer(minLength: 2)
-                Button { if store.snapshot.profileNameRequired == true && !store.demo { store.requestProfileSetup() } else { compose = true } } label: { Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 41, height: 41).background(MarketTheme.action, in: Circle()).foregroundStyle(MarketTheme.onAction) }
+                Button { startListing() } label: { Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 41, height: 41).background(MarketTheme.action, in: Circle()).foregroundStyle(MarketTheme.onAction) }
                     .accessibilityLabel("Create a listing").accessibilityIdentifier("createListing")
                 Menu {
                     if hasProfile {
@@ -92,6 +110,7 @@ struct MarketRootView: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Image(systemName: item.symbol).font(.system(size: 19, weight: .medium)).frame(height: 24)
+                                    .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item)).offset(x: 13, y: -5) } }
                                 Text(item.rawValue).font(.system(size: 10, weight: tab == item ? .semibold : .medium))
                             }.foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted.opacity(0.85))
                                 .frame(maxWidth: .infinity).padding(.top, 13).padding(.bottom, 8)
@@ -101,12 +120,12 @@ struct MarketRootView: View {
                 }
             }.background(MarketTheme.paper)
         }.background(MarketTheme.paper)
-            .sheet(isPresented: Binding(get: { store.profileSetupRequested && store.activeSheetCount == 0 }, set: { if !$0 { store.dismissProfileSetup() } })) { ProfileNameEntryView().environmentObject(store) }
+            .sheet(isPresented: Binding(get: { store.profileSetupRequested && store.activeSheetCount == 0 }, set: { if !$0 { store.dismissProfileSetup() } }), onDismiss: continueListing) { ProfileNameEntryView().environmentObject(store) }
             .sheet(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             .sheet(isPresented: $wallet) { WalletView().marketSheetScope() }
             .sheet(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
-            .sheet(isPresented: $compose) { NewListingView().marketListingEditorSheetScope() }
-            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, onContact: { tab = .inbox }, onOrder: { tab = .orders }).marketSheetScope() }
+            .sheet(isPresented: $compose, onDismiss: showPublished) { NewListingView { published = $0 }.marketListingEditorSheetScope() }
+            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { tab = .inbox }, onOrder: { tab = .orders }).marketSheetScope() }
             .onAppear { openPushRoute() }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
             .onChange(of: scenePhase) { _ in openPushRoute() }
@@ -124,8 +143,7 @@ struct MarketRootView: View {
                 }.padding(.top, 16)
                 Button {
                     desktopNavigation.reset()
-                    if store.snapshot.profileNameRequired == true && !store.demo { store.requestProfileSetup() }
-                    else { compose = true }
+                    startListing()
                 } label: {
                     Label("Post a listing", systemImage: "plus").frame(maxWidth: .infinity).padding(.vertical, 12)
                         .background(MarketTheme.action, in: RoundedRectangle(cornerRadius: 12)).foregroundStyle(MarketTheme.onAction)
@@ -154,7 +172,7 @@ struct MarketRootView: View {
             NavigationStack {
                 Group {
                     if let listing = selected {
-                        ListingDetailView(listing: listing, onContact: { desktopNavigation.reset(); tab = .inbox }, onOrder: { desktopNavigation.reset(); tab = .orders }, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
+                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, onContact: { desktopNavigation.reset(); tab = .inbox }, onOrder: { desktopNavigation.reset(); tab = .orders }, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
                     } else {
                         switch tab {
                         case .browse: BrowseView(selected: $selected, query: searchText, side: $browseSide, photoFilter: $photoFilter, desktopSearch: desktopSearchBar)
@@ -169,11 +187,11 @@ struct MarketRootView: View {
                     }
                 }.buttonStyle(.plain).frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.paper)
                     .navigationTitle(selected != nil ? "Listing" : (tab == .browse && !store.snapshot.query.isEmpty ? "Search results" : tab.rawValue))
-                    .marketPage(isPresented: $compose) { NewListingView().marketListingEditorSheetScope() }
+                    .marketPage(isPresented: $compose, onDismiss: showPublished) { NewListingView { published = $0 }.marketListingEditorSheetScope() }
                     .marketPage(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             }.id(tab)
         }.id(desktopNavigation.generation).navigationSplitViewStyle(.balanced).environmentObject(desktopNavigation)
-            .sheet(isPresented: Binding(get: { store.profileSetupRequested }, set: { if !$0 { store.dismissProfileSetup() } })) { ProfileNameEntryView().environmentObject(store).marketSheetFrame() }
+            .sheet(isPresented: Binding(get: { store.profileSetupRequested }, set: { if !$0 { store.dismissProfileSetup() } }), onDismiss: continueListing) { ProfileNameEntryView().environmentObject(store).marketSheetFrame() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in desktopIsActive = true }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in desktopIsActive = false }
             .alert("Unable to complete action", isPresented: Binding(get: { desktopIsActive && store.alert != nil }, set: { if !$0 && desktopIsActive { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
@@ -212,7 +230,7 @@ struct MarketRootView: View {
             if item == .saved { store.filter(query: "", side: "all") }
             else if item == .browse { resetBrowse() }
         } label: {
-            Label(item.rawValue, systemImage: item.symbol).font(.system(size: 14, weight: tab == item ? .semibold : .regular))
+            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item)) } }.font(.system(size: 14, weight: tab == item ? .semibold : .regular))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 11)
                 .foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted)
                 .background(tab == item ? MarketTheme.mint : .clear, in: RoundedRectangle(cornerRadius: 10))
@@ -322,14 +340,18 @@ struct BrowseView: View {
         let kept = shownOrder.compactMap { byID[$0] }, keptIDs = Set(kept.map(\.id))
         return kept + listings.filter { !keptIDs.contains($0.id) }
     }
-    private var wantsPhotos: Bool { NativePhotoFilter.wantsPhotos(choice: photoFilter, query: store.snapshot.query, side: store.snapshot.side, map: showMap) }
+    private var photoChoice: Bool? {
+        NativePhotoFilter.resolved(choice: photoFilter, loading: searching || store.snapshot.status == "Connecting", anyPhotos: store.snapshot.listings.contains { !($0.imageUrl ?? "").isEmpty })
+    }
+    private var wantsPhotos: Bool { NativePhotoFilter.wantsPhotos(choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap) }
     var body: some View {
         // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
         let homeFallback = store.homeFilterActive && store.searchPaused
         let browsing = store.snapshot.query.isEmpty
         let requireMatch = curationActive && !showAllMatches && !homeFallback
+        let photoChoice = photoChoice
         let visibleListings = store.snapshot.listings.filter { listing in
-            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoFilter, query: store.snapshot.query, side: store.snapshot.side, map: showMap, bitcoin: listing.isBitcoinOffer)
+            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, bitcoin: listing.isBitcoinOffer)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -431,6 +453,9 @@ struct BrowseView: View {
                         }
                         MarketMapView(listings: visibleListings, fitKey: mapFitKey, onSelect: { searchFocused = false; selected = $0 }).frame(height: 440).clipShape(RoundedRectangle(cornerRadius: 20))
                     }
+                } else if visibleListings.isEmpty && wantsPhotos && store.snapshot.listings.contains(where: { !requireMatch || $0.matchesSearch }) {
+                    // The photo filter starts on, so say so instead of claiming there is nothing here.
+                    MarketEmptyState(symbol: "photo.fill", title: "No listings with photos", description: "There are listings without photos.", action: "Show them") { photoFilter = false }
                 } else if visibleListings.isEmpty && !store.demo && store.snapshot.status.hasPrefix("Offline") {
                     MarketEmptyState(symbol: "wifi.slash", title: "You’re offline", description: "No message servers are set up, so only saved listings are available. Add a server in Settings under Connection details.")
                 } else if visibleListings.isEmpty && (!curationActive || homeFallback) && !store.demo && networkOnly {
@@ -528,7 +553,7 @@ private struct ListingFiltersView: View {
                 Toggle(isOn: $ai.curateFeed) { Label("Home feed", systemImage: "sparkles") }.accessibilityIdentifier("homeFeedFilter")
                 Text("What would you like to see?").font(.subheadline)
                 TextField("Inspiring, positive and useful listings", text: $ai.interests, axis: .vertical)
-                    .lineLimit(4...7).textFieldStyle(.roundedBorder).accessibilityIdentifier("homeFeedPrompt")
+                    .lineLimit(4...7).marketField().accessibilityIdentifier("homeFeedPrompt")
                     .onChange(of: ai.interests) { value in if value.count > 1000 { ai.interests = String(value.prefix(1000)) } }
                 Text("Uses your selected AI when enabled. Search keeps its own query.").font(.caption).foregroundStyle(MarketTheme.muted)
             }.padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -682,7 +707,7 @@ struct ProfileNameEntryView: View {
                         Text("or").font(.footnote).foregroundStyle(MarketTheme.muted)
                         Rectangle().fill(MarketTheme.line).frame(height: 1)
                     }
-                    Button("Existing profile") { nameFocused = false; existingProfile = true }
+                    Button("I already have a profile") { nameFocused = false; existingProfile = true }
                         .font(.system(size: 15, weight: .semibold))
                         .frame(maxWidth: .infinity)
                     MarketInlineError()
@@ -693,7 +718,7 @@ struct ProfileNameEntryView: View {
             }
             .background(MarketTheme.paper)
             .marketKeyboardDismissal()
-            .navigationTitle("Sign in").marketInlineTitle()
+            .navigationTitle("Your name").marketInlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { nameFocused = false; close() } } }
             .sheet(isPresented: $existingProfile) { AccountSignInView().environmentObject(store).marketSheetFrame() }
             .onChange(of: store.snapshot.profileNameRequired) { required in if required != true { close() } }

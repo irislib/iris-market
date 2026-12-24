@@ -14,10 +14,17 @@ enum NativeMoney {
             value = Double(sats) * rate
         }
         guard value.isFinite else { return sats.formatted() + " sats" }
-        let format = NumberFormatter()
-        if currency == "BTC" { format.numberStyle = .decimal; format.maximumFractionDigits = 8; return (format.string(from: NSNumber(value: value)) ?? String(value)) + " BTC" }
-        format.numberStyle = .currency; format.currencyCode = currency
-        if value != 0 && (abs(value) < 0.01 || abs(value) < pow(10, -Double(format.maximumFractionDigits)) / 2) { format.maximumFractionDigits = 8 }
-        return (format.string(from: NSNumber(value: value)) ?? "\(value) \(currency)") + (stale && sats > 0 ? " · older rate" : "")
+        return amount(value, currency) + (stale && sats > 0 ? " · older rate" : "")
+    }
+    /// One way to write every price, however small.
+    static func amount(_ value: Double, _ currency: String) -> String {
+        let code = currency.uppercased(), format = NumberFormatter()
+        if ["SAT", "SATS", "BTC", "TESTSAT", "TESTSATS"].contains(code) {
+            format.numberStyle = .decimal; format.maximumFractionDigits = code == "BTC" ? 8 : 0
+            return (format.string(from: NSNumber(value: value)) ?? String(value)) + (code == "BTC" ? " BTC" : code.hasPrefix("TEST") ? " test sats" : " sats")
+        }
+        format.numberStyle = .currency; format.currencyCode = code
+        if value != 0 && (abs(value) < 0.01 || abs(value) < pow(10, -Double(format.maximumFractionDigits)) / 2) { format.maximumFractionDigits = min(8, Int((-log10(abs(value))).rounded(.up)) + 1) } // Two digits that mean something, as on the web.
+        return format.string(from: NSNumber(value: value)) ?? "\(value) \(code)"
     }
 }

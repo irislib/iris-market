@@ -248,10 +248,7 @@ struct ConversationView: View {
                                         if !(message.reactions ?? []).isEmpty {
                                             HStack(spacing: 6) {
                                                 ForEach(message.reactions ?? [], id: \.emoji) { reaction in
-                                                    Button { react(message.id, emoji: reaction.emoji) } label: { Text(reaction.emoji + " " + String(reaction.count)).font(.system(size: 12)) }
-                                                        .buttonStyle(.bordered).disabled(store.busy || store.demo).tint(reaction.reactedByMe ? MarketTheme.green : MarketTheme.muted)
-                                                        .accessibilityLabel(reaction.emoji + ", " + String(reaction.count) + " reactions")
-                                                        .accessibilityValue(reaction.reactedByMe ? "Selected. Tap to remove your reaction." : "Tap to react.")
+                                                    reactionButton(reaction, on: message.id)
                                                 }
                                             }
                                         }
@@ -299,6 +296,12 @@ struct ConversationView: View {
     }
     private var foregroundVisible: Bool {
         appeared && foreground && orderID == nil && reactionMessageID == nil && !store.profileSetupRequested && (sheetID == nil ? store.activeSheetCount == 0 : store.activeSheetID == sheetID) && !store.demo && store.ready && !displayedAccount.isEmpty && displayedAccount == store.snapshot.publicKey && store.snapshot.conversations.contains(where: { $0.id == conversation.id })
+    }
+    private func reactionButton(_ reaction: NativeMessageReaction, on message: String) -> some View {
+        Button { react(message, emoji: reaction.emoji) } label: { Text("\(reaction.emoji) \(reaction.count)").font(.system(size: 12)) }
+            .buttonStyle(.bordered).disabled(store.busy || store.demo).tint(reaction.reactedByMe ? MarketTheme.green : MarketTheme.muted)
+            .accessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
+            .accessibilityValue(reaction.reactedByMe ? "Selected. Tap to remove your reaction." : "Tap to react.")
     }
     private func react(_ id: String, emoji: String) {
         guard appeared, foreground, orderID == nil, !store.profileSetupRequested, (sheetID == nil ? store.activeSheetCount == 0 : store.activeSheetID == sheetID), !store.demo, displayedAccount == store.snapshot.publicKey else { return }

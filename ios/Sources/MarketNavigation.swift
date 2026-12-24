@@ -9,7 +9,7 @@ struct MarketNavigationContainer<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(MarketTheme.paper)
         #else
-        NavigationStack { content() }
+        NavigationStack { content() }.marketKeyboardDismissal()
         #endif
     }
 }

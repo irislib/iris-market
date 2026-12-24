@@ -439,7 +439,7 @@ test('a courier’s taps carry the route and the goods order along, and a declin
  await pass(c,b,courier);await b.book.followDeliveries();assert.equal(await b.book.followDeliveries(),false,'repeating it changes nothing');await pass(b,a,seller);assert.equal(at(a,order.id).status,'delivered');
 });
 
-test('protected orders and buyers who book the courier keep their own say about arrival',async()=>{
+test('a courier’s arrival reaches a protected order, whose money still waits; buyers who book the courier say it themselves',async()=>{
  const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey,key)=>{for(const job of from.book.jobs().filter(job=>job.recipient===key)){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
  const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};
  const at=(who,id)=>who.book.state().find(item=>item.id===id);
@@ -449,7 +449,7 @@ test('protected orders and buyers who book the courier keep their own say about 
   if(!escrow)await b.book.update(order.id,{shipment:{stops:[{id:'counter',...pickup}]}});await pass(b,a,seller,buyer);
   const job=await organizer.book.requestDelivery(order.id,service,home,escrow?pickup:undefined);await pass(organizer,c,key,courier);
   await c.book.update(job.id,{status:'accepted'});await c.book.update(job.id,{status:'delivered'});await pass(c,organizer,courier,key);await organizer.book.followDeliveries();
-  assert.equal(at(organizer,order.id).status,escrow?'in-transit':'accepted');
+  assert.equal(at(organizer,order.id).status,escrow?'delivered':'accepted');
  }
 });
 

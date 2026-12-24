@@ -26,11 +26,11 @@ test('public raw event is collapsed, inert and copies only original wire fields'
   const wire={id:'a'.repeat(64),pubkey:listing.author,created_at:123,kind:30402,tags:[['d','desk'],['title','<img onerror=alert(1)>']],content:'</code><script>alert(1)</script>',sig:'b'.repeat(128)};
   const root=render({...listing,rawEvent:{...wire,privateState:'never export'}});
   const details=root.querySelector('details');assert(details);assert.equal(details.open,false);assert.equal(root.lastElementChild===details,true);
-  assert.equal(details.querySelector('summary').textContent,'Raw event');
+  assert.equal(details.querySelector('summary').textContent,'Public data');
   const code=root.querySelector('code');assert.deepEqual(JSON.parse(code.textContent),wire);assert(!code.textContent.includes('privateState'));
   assert.equal(root.querySelector('script'),null,'Listing event text must never be interpreted as markup');
   assert.equal(root.querySelector('[onerror]'),null);
-  find(root,'Copy event').click();await tick();assert.deepEqual(JSON.parse(copied.at(-1)),wire);
+  find(root,'Copy data').click();await tick();assert.deepEqual(JSON.parse(copied.at(-1)),wire);
   flushSync();assert.equal(root.querySelector('[role=status]').textContent,'Copied');
 });
 
@@ -39,6 +39,20 @@ test('drafts, sample listings and records without a wire event have no raw-event
     const item=Object.keys(extra).length?{...listing,rawEvent:{content:'sample'}}:listing;
     assert.equal(render(item,extra).querySelector('details'),null);
   }
+});
+
+test('every photo is shown once, with one button each',async()=>{
+  const {morePhotos}=await import('../src/photos.ts');
+  const first=listing.imageUrl,second='https://photos.example/2.jpg';
+  const photos=morePhotos([['image',first],['image',second],['image',second],['image','http://photos.example/plain.jpg'],['image','javascript:alert(1)'],['title','x']],first);
+  assert.deepEqual(photos,[second]);
+  const root=render({...listing,photos,description:`Solid oak.\n\n![front](${first})\n\n![side](${second})\n\n![other](https://photos.example/3.jpg)`});
+  assert.equal(root.querySelectorAll('.detail-photo-strip .detail-media').length,2);
+  const buttons=[...root.querySelectorAll('.detail-thumbnails button')];
+  assert.deepEqual(buttons.map(button=>button.getAttribute('aria-label')),['Photo 1 of 2','Photo 2 of 2']);
+  assert.deepEqual([...root.querySelectorAll('.detail-description img')].map(image=>image.alt),['other'],'photos are not repeated in the text');
+  buttons[1].click();assert.equal(buttons[1].getAttribute('aria-pressed'),'true');
+  assert.equal(render(listing).querySelector('.detail-thumbnails'),null,'one photo needs no strip');
 });
 
 test('images start still; only explicit original/pause actions change their source',()=>{

@@ -10,7 +10,8 @@ export function composerTradeTools(form:HTMLFormElement){
   // Svelte event root (which re-runs the composer's own delegated handlers). Its listeners are direct.
   const fragment=document.createDocumentFragment();
   const tools=mount(TradeTools,{target:fragment as unknown as Element,props:{form}});
-  flushNow();tabs.after(...fragment.childNodes);tools.sync();flushNow();
+  const more=form.querySelector('.post-more');
+  flushNow();if(more)more.before(...fragment.childNodes);else tabs.after(...fragment.childNodes);tools.sync();flushNow();
   // The composer reads the price label and field state right after these calls.
   return {
     sync(editing?:boolean){tools.sync(editing);flushNow();},

@@ -90,6 +90,11 @@ fn native_checkout_requires_opt_in_and_retries_without_duplicating_the_order() {
     let mut settings = Settings::default();
     settings.relays.clear();
     db.save_settings(&settings).unwrap();
+    let rates = json!({"rates":{"EUR":{"currency":"EUR","value":50000.0,"source":"Coinbase","updated_at":now}}});
+    db.save_exchange_rates(
+        &iris_market_core::rates::RateBook::from_cache(&rates.to_string(), now).unwrap(),
+    )
+    .unwrap();
     drop(db);
     let app = Market::open(
         directory.path(),
@@ -97,6 +102,10 @@ fn native_checkout_requires_opt_in_and_retries_without_duplicating_the_order() {
         false,
     )
     .unwrap();
+    // A price in euros still says how many sats to lock.
+    let offered: serde_json::Value =
+        serde_json::from_str(&app.trade_listing(&id, false).unwrap()).unwrap();
+    assert_eq!(offered["sats_estimate"], 25_000);
     let provider = Keys::generate().public_key().to_hex();
     let trade = "a".repeat(64);
     let request=json!({"type":"request_order","listing_id":id,"quantity":2,"escrow_trade_id":trade,"escrow_provider":provider}).to_string();
@@ -116,6 +125,21 @@ fn native_checkout_requires_opt_in_and_retries_without_duplicating_the_order() {
     assert_eq!(orders[0]["escrowProvider"], provider);
     assert_eq!(orders[0]["escrowTradeId"], trade);
     assert_eq!(orders[0]["items"][0]["quantity"], 2);
+    // Switching escrow off stops new trades, not the payment of an order already placed.
+    settings.escrow_ui = false;
+    app.command(&json!({"type":"set_settings","settings":settings}).to_string())
+        .unwrap();
+    let join = |trade: &str| {
+        let step = json!({"v":1,"trade_id":trade,"action":"join","deal_hash":"c".repeat(64),"key":format!("02{}", "d".repeat(64))});
+        app.command(
+            &json!({"type":"send_trade_step","peers":[provider],"operation_id":"e".repeat(64),"step":step}).to_string(),
+        )
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+    };
+    assert!(join(&"b".repeat(64)).contains("Enable escrow"));
+    assert!(!join(&trade).contains("Enable escrow"));
     app.shutdown();
 }
 #[test]

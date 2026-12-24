@@ -51,6 +51,7 @@ fn author_subscription_streams_signed_winners_before_eose_and_closes_on_navigati
         escrow: None,
         service_areas: None,
         image_url: None,
+        photos: Vec::new(),
         expires_at: None,
     };
     let active = listing::build(&author, &draft, "visible", now, false).unwrap();

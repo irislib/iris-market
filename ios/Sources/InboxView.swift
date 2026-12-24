@@ -273,7 +273,8 @@ struct ConversationView: View {
                 }.padding(16)
             }.background(MarketTheme.paper).navigationTitle("").marketInlineTitle()
                 #if os(macOS)
-                .navigationBarBackButtonHidden(true)
+                // An order opened from here needs its own Back button.
+                .navigationBarBackButtonHidden(orderID == nil)
                 #else
                 .toolbar {
                     ToolbarItem(placement: .principal) {

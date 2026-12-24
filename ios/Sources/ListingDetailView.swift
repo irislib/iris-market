@@ -188,7 +188,8 @@ struct ListingDetailView: View {
                     }
                 }
                 #if os(macOS)
-                .navigationBarBackButtonHidden(true)
+                // Only while this page is on top: a page above it would lose its own Back button.
+                .navigationBarBackButtonHidden(!(showEscrow || authorProfile || invitation || checkingOut))
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
                 .onAppear {
@@ -228,7 +229,7 @@ struct ListingDetailView: View {
                     if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
                 } }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
-                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { OrderReviewView(listing: current) { orderRequested = true }.marketSheetScope() }
+                .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); onOrder?() } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
         }
     }
 }

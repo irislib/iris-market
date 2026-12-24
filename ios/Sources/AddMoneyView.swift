@@ -43,7 +43,7 @@ struct AddMoneyView: View {
                     }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Add money").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
                 // Only one page can hold the wallet, so it is handed over and taken back.
                 .marketPage(isPresented: $fullWallet, onDismiss: { open() }) { WalletView().marketSheetScope() }
         }

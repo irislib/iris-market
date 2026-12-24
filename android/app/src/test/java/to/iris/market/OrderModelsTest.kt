@@ -114,6 +114,17 @@ class OrderModelsTest {
         assertEquals(OrderList.PURCHASES, OrderList.first(listOf(purchase, sale.copy(nextStep = null)), "seller"))
         assertEquals(OrderList.PURCHASES, OrderList.first(emptyList(), "seller"))
     }
+    @Test fun lockedMoneyKeepsTheOrderInTheList() {
+        val delivered = { key: String -> order("delivered").copy(nextStep = OrderNextStep(key, true, "", "")) }
+        assertTrue(delivered("check-arrival").moneyWaits && delivered("trouble-wait").moneyWaits)
+        assertTrue(!delivered("refunded-buyer").moneyWaits && !delivered("done-buyer").moneyWaits)
+    }
+    @Test fun eachPersonReadsWhoArrangesTheDelivery() {
+        assertEquals("You arrange delivery", OrderFulfillment.MERCHANT_DELIVERY.label(buyer = false))
+        assertEquals("Seller arranges delivery", OrderFulfillment.MERCHANT_DELIVERY.label(buyer = true))
+        assertEquals("You arrange delivery", OrderFulfillment.BUYER_COURIER.label(buyer = true))
+        assertEquals("Buyer picks up", OrderFulfillment.PICKUP.label(buyer = false))
+    }
     @Test fun aPickupAddressIsNotARoute() {
         val pickup = order(stops = listOf(stop("pickup"))).copy(fulfillment = "pickup")
         assertEquals("pickup", pickup.pickupAddress?.id)

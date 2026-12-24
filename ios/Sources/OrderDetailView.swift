@@ -126,7 +126,7 @@ struct OrderDetailView: View {
             delivery(order, seller: seller, participant: participant)
             if !store.demo && !held && order.showsPickupReceipt { OrderHandoffActions(order: order, receipt: true).id(order.id) }
             buttons(order, other: true)
-            if order.terminal { Button(order.archived ? "Restore order" : "Archive order") { store.archiveOrder(order) { if $0 { dismiss() } } }.buttonStyle(PrimaryButton(dark: false)).disabled(store.busy) }
+            if order.terminal, order.archived || !order.moneyWaits { Button(order.archived ? "Restore order" : "Archive order") { store.archiveOrder(order) { if $0 { dismiss() } } }.buttonStyle(PrimaryButton(dark: false)).disabled(store.busy) }
         }.padding(24)
     }
     private func courier(_ order: MarketOrder) -> String? {
@@ -233,7 +233,7 @@ struct OrderDetailView: View {
         let address = [MarketFulfillment.pickup.rawValue, MarketFulfillment.buyerCourier.rawValue].contains(order.fulfillment ?? "") && order.shipment.stops.count == 1
             && order.shipment.stops[0].courierPubkey == nil && order.shipment.trackingUrl == nil ? order.shipment.stops[0] : nil
         if participant, !booked, let value = order.fulfillment, let choice = MarketFulfillment(rawValue: value) {
-            Label(choice.label, systemImage: choice == .pickup ? "shippingbox.fill" : "truck.box.fill").font(.subheadline)
+            Label(choice.label(buyer: order.buyer == owner), systemImage: choice == .pickup ? "shippingbox.fill" : "truck.box.fill").font(.subheadline)
         }
         if let address {
             place("Pickup address", address.address.isEmpty ? address.label : address.address, address.coordinates, directions: order.isPickup && order.buyer == owner && !order.terminal)
@@ -336,7 +336,7 @@ struct OrderPickupPlaceView: View {
                     if place.address.isEmpty, let last = store.snapshot.used?.pickup { place.address = last.address; place.coordinates = last.coordinates }
                 }
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Pickup address").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     private func save() {

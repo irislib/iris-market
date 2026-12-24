@@ -104,6 +104,12 @@ import Foundation
         protected["escrowProvider"] = "provider-fixture"
         let linked = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
         check(linked.escrowTradeId == "trade-fixture" && linked.escrowProvider == "provider-fixture", "Checkout keeps the exact trade and provider")
+        for (key, waits) in [("check-arrival", true), ("trouble-wait", true), ("refunded-buyer", false), ("done-buyer", false)] {
+            protected["nextStep"] = ["key": key, "yours": true, "title": "", "detail": ""]
+            let stored = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
+            check(stored.moneyWaits == waits, "Locked money keeps the order in the list: \(key)")
+        }
+        check(MarketFulfillment.merchantDelivery.label(buyer: false) == "You arrange delivery" && MarketFulfillment.merchantDelivery.label(buyer: true) == "Seller arranges delivery" && MarketFulfillment.buyerCourier.label(buyer: true) == "You arrange delivery", "Each person reads who arranges the delivery")
         checkout["payment"] = ["mint": "https://testnut.cashu.space", "amount": "16", "unit": "sat", "status": "requested"]
         checkout["deliveryRequest"] = ["pickup": ["label": "Shop", "address": "Shop entrance", "coordinates": [24.9, 60.2]], "destination": ["label": "Home", "address": "Private meeting point"], "collection": ["merchant": "seller", "reference": "opaque-reference"]]
         checkout["pickupAuthorization"] = ["courierPubkey": "courier", "reference": "opaque-reference"]

@@ -247,12 +247,13 @@ struct BasketCheckoutView: View {
                     OrderPaymentSender(choice: payment) { onRequested($0); dismiss() }
                 }.padding(24)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
+                .escrowProviderPage(payment)
                 .marketPage(item: $escrowReview, onDismiss: {
                     if let createdOrderID { onRequested(createdOrderID); dismiss() }
                 }) { review in
                     MarketplaceEscrowView(listingID: review.id, checkout: review.checkout, onOrderCreated: { createdOrderID = $0 }).marketSheetScope()
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
 }
@@ -297,6 +298,10 @@ private struct FulfillmentPicker: View {
     /// The buyer tried to order without the address the seller needs.
     let missing: Bool
     var body: some View {
+        #if !os(macOS)
+        // A menu hides its own title on phones.
+        Text("Delivery or pickup").font(.headline).accessibilityHidden(true)
+        #endif
         Picker("Delivery or pickup", selection: $selection) {
             ForEach(MarketFulfillment.allCases, id: \.self) { option in Text(option.checkoutLabel).tag(Optional(option)) }
             Text("Agree in chat").tag(nil as MarketFulfillment?)
@@ -318,7 +323,8 @@ struct OrderReviewView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     let listing: MarketListing
-    let onRequested: () -> Void
+    /// A binding, not a callback: a new callback on every redraw makes the Mac rebuild this page without end.
+    @Binding var requested: Bool
     @State private var quantity = 1
     @State private var note = ""
     @State private var pickup = MarketDeliveryPlace(label: "Pickup")
@@ -330,10 +336,6 @@ struct OrderReviewView: View {
     @State private var checkout: EscrowCheckout?
     @State private var createdOrderID: String?
     @State private var fulfillment: MarketFulfillment? = .merchantDelivery
-    init(listing: MarketListing, onRequested: @escaping () -> Void) {
-        self.listing = listing
-        self.onRequested = onRequested
-    }
     private var canUseEscrow: Bool { !store.demo && listing.offersOrderEscrow }
     private var protected: Bool { canUseEscrow && payment.protected }
     private var submitLabel: String {
@@ -374,20 +376,21 @@ struct OrderReviewView: View {
                                 let review = EscrowCheckout(quantity: quantity, note: orderNote, delivery: delivery, fulfillment: choice, deliverTo: address, choosesProvider: payment.otherProvider)
                                 store.whenNamed { store.startEscrowCheckout { if payment.choosesProvider { checkout = review } else { payment.send(listing.id, review) } } }
                             } else {
-                                store.requestOrder(listing, quantity: quantity, note: orderNote, fulfillment: choice, deliverTo: address, deliveryRequest: delivery) { success in if success { dismiss(); onRequested() } }
+                                store.requestOrder(listing, quantity: quantity, note: orderNote, fulfillment: choice, deliverTo: address, deliveryRequest: delivery) { success in if success { dismiss(); requested = true } }
                             }
                         } catch { requestError = error.localizedDescription }
                     } label: { Text(submitLabel) }
                         .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || payment.sending != nil || !store.snapshot.canSign).accessibilityIdentifier("requestOrder")
-                    OrderPaymentSender(choice: payment) { store.activeOrderID = $0; dismiss(); onRequested() }
+                    OrderPaymentSender(choice: payment) { store.activeOrderID = $0; dismiss(); requested = true }
                 }.padding(24)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
+                .escrowProviderPage(payment)
                 .marketPage(item: $checkout, onDismiss: {
-                    if let createdOrderID { store.activeOrderID = createdOrderID; dismiss(); onRequested() }
+                    if let createdOrderID { store.activeOrderID = createdOrderID; dismiss(); requested = true }
                 }) { review in
                     MarketplaceEscrowView(listingID: listing.id, checkout: review, onOrderCreated: { createdOrderID = $0 }).marketSheetScope()
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
 }

@@ -75,7 +75,7 @@ struct OrderArrangeDeliveryView: View {
                         }
                 }.padding(24)
             }.marketKeyboardDismissal().background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Book a courier").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
                 .onAppear { if prior == nil { if merchant, pickup.address.isEmpty, let place = store.snapshot.used?.pickup { pickup = MarketDeliveryPlace(label: "Pickup", address: place.address, coordinates: place.coordinates) }; if merchant, let place = order.deliverTo, destination.address.isEmpty { destination = MarketDeliveryPlace(label: "Destination", address: place.address, coordinates: place.coordinates) }; prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly); store.filter(query: "", side: "offer", networkOnly: false) } }
                 .onDisappear { if let prior { store.filter(query: prior.query, side: prior.side, aiSearch: prior.ai, networkOnly: prior.network) } }
         }

@@ -39,7 +39,7 @@ struct OrderRouteEditor: View {
                     Button { save() } label: { Text("Save route") }.buttonStyle(PrimaryButton()).disabled(store.busy || store.demo).accessibilityIdentifier("saveDeliveryRoute")
                 }.padding(24)
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Delivery route").marketInlineTitle()
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     private func moveUp(_ id: String) { if let index = stops.firstIndex(where: { $0.id == id }), index > 0 { stops.swapAt(index, index - 1) } }

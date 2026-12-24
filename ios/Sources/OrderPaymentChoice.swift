@@ -6,10 +6,12 @@ import SwiftUI
         static func == (a: Self, b: Self) -> Bool { a.checkout.id == b.checkout.id } }
     @Published var protected = false
     @Published var otherProvider = false
+    /// Shows the suggested provider's profile.
+    @Published var about = false
     @Published var error: String?
     @Published fileprivate(set) var sending: Request?
     /// The suggested provider, when it can be used for this order in one step.
-    @Published fileprivate var provider: EscrowDefault?
+    @Published fileprivate(set) var provider: EscrowDefault?
     fileprivate var decided = false
     /// Stays the same for this checkout, so trying again never creates a second order.
     fileprivate let tradeID = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
@@ -25,7 +27,6 @@ struct OrderPaymentChoiceView: View {
     @ObservedObject var choice: OrderPaymentChoice
     let listing: MarketListing
     let quantity: Int
-    @State private var about = false
     /// The total in sats, when the price or today's rate gives one.
     private var sats: UInt64? { store.sats(listing, quantity: quantity) }
     private var suggested: EscrowDefault? {
@@ -38,13 +39,12 @@ struct OrderPaymentChoiceView: View {
             let helper = suggested.flatMap { choice.otherProvider ? nil : $0.name } ?? "An escrow provider"
             option(true, "Protected payment", "Your money is locked until you have your order. Something wrong? \(helper) helps settle it.").accessibilityIdentifier("protectedPayment")
             if choice.protected, let suggested {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(choice.otherProvider ? "You choose the provider next." : suggested.notice).font(.caption).foregroundStyle(MarketTheme.muted)
                     if !choice.otherProvider {
-                        Button("About \(suggested.name)") { about = true }.font(.system(size: 13, weight: .semibold))
-                            .marketPage(isPresented: $about) { AuthorProfileView(author: suggested.profile).marketSheetScope() }
+                        Button { choice.about = true } label: { link("About \(suggested.name)") }
                     }
-                    Button(choice.otherProvider ? "Use \(suggested.name)" : "Use another escrow provider") { choice.otherProvider.toggle() }.font(.system(size: 13, weight: .semibold))
+                    Button { choice.otherProvider.toggle() } label: { link(choice.otherProvider ? "Use \(suggested.name)" : "Use another escrow provider") }
                     if !choice.otherProvider, let sats, !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(listing.currency.uppercased()) {
                         Text("You will lock \(sats.formatted()) sats at today’s rate.").font(.caption).foregroundStyle(MarketTheme.muted)
                     }
@@ -54,6 +54,9 @@ struct OrderPaymentChoiceView: View {
             if let error = choice.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
         }
         .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
+    }
+    private func link(_ title: String) -> some View {
+        Text(title).font(.system(size: 13, weight: .semibold)).frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
     }
     private func sync() {
         choice.provider = suggested
@@ -72,6 +75,15 @@ struct OrderPaymentChoiceView: View {
                 .overlay { RoundedRectangle(cornerRadius: 16).stroke(choice.protected == value ? MarketTheme.ink : MarketTheme.line, lineWidth: choice.protected == value ? 2 : 1) }
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(choice.protected == value ? .isSelected : [])
+    }
+}
+
+extension View {
+    /// The provider's profile over the whole page: on the Mac, a page opened from inside a scrolling form never settles.
+    func escrowProviderPage(_ choice: OrderPaymentChoice) -> some View {
+        marketPage(isPresented: Binding(get: { choice.about }, set: { choice.about = $0 })) {
+            if let provider = choice.provider { AuthorProfileView(author: provider.profile).marketSheetScope() }
+        }
     }
 }
 

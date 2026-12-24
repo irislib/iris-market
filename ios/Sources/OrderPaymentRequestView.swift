@@ -49,7 +49,7 @@ struct OrderPaymentRequestView: View {
                     }
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
-                .navigationTitle("Request payment").marketInlineTitle().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+                .navigationTitle("Request payment").marketInlineTitle().toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     private func name(_ mint: String) -> String {

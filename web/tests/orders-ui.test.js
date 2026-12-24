@@ -226,6 +226,19 @@ test('orders with a protected payment show it in place, suppress direct payment 
   }finally{f.cleanup();}}
 });
 
+test('a delivered order stays in the list until its protected money is released or returned',()=>{
+  let released=false,trouble;
+  const escrow={showJobs:()=>false,locked:()=>true,released:()=>released,trouble:()=>trouble,attach:()=>()=>{}};
+  for(const owner of [buyer,seller]){released=false;trouble=undefined;const f=fixture({buyerView:true,escrow});try{
+    f.job.escrowTradeId='d'.repeat(64);f.job.escrowProvider=courier;f.job.fulfillment='merchant-delivery';f.job.status='delivered';f.setState({ownerPubkey:owner});f.ui.open('job');
+    assert(!find(f.page,'Archive order'));assert(!f.page.textContent.includes('Archiving only'));
+    trouble='wait';f.setState({});assert(!find(f.page,'Archive order'),'someone is looking into it');
+    trouble='refunded';f.setState({});assert(find(f.page,'Archive order'));
+    trouble=undefined;released=true;f.setState({});assert(find(f.page,'Archive order'));
+    released=false;f.job.archived=true;f.setState({});assert(find(f.page,'Restore order'));
+  }finally{f.cleanup();}}
+});
+
 test('a direct payment shows as paid to the buyer and is collected and confirmed in one tap by the seller',async()=>{
   const collected=[],text='cashuBpayment',f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');}});
   const thread=mine=>[{pubkey:mine?seller:buyer,messages:[{mine,text,context:{order_id:'job'}},{mine,text:'cashuBother',context:{order_id:'another'}}]}];

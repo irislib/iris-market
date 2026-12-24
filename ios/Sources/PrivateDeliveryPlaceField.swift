@@ -21,7 +21,7 @@ struct PrivateDeliveryPlaceField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(place.label).font(.headline)
-            TextField("Address or meeting point", text: Binding(get: { place.address }, set: type), axis: .vertical).focused($typing).submitLabel(.done).lineLimit(1...4).textContentType(.fullStreetAddress).marketField()
+            TextField("Address or meeting point", text: Binding(get: { place.address }, set: type), axis: .vertical).focused($typing).submitLabel(.done).lineLimit(1...4).textContentType(.fullStreetAddress).autocorrectionDisabled().marketField()
                 .accessibilityIdentifier("deliveryPlaceAddress." + place.label.lowercased())
             if place.coordinates != nil { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
             let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

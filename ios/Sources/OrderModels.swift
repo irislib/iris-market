@@ -105,6 +105,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
 /// What this person does or waits for next, worded by the core.
 extension MarketOrder {
     /// The next move is this person's, so the Orders tab says so.
+    /// Protected money is still locked, so the order must not be put away.
+    var moneyWaits: Bool { ["check-arrival", "wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait"].contains(nextStep?.key) }
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.
     var openStep: MarketNextStep? { ["done-buyer", "done-seller", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
@@ -182,6 +184,14 @@ enum MarketFulfillment: String, CaseIterable {
         case .merchantDelivery: return "Seller arranges delivery"
         case .pickup: return "Pickup"
         case .buyerCourier: return "Buyer arranges delivery"
+        }
+    }
+    /// The same, said to the person who does it.
+    func label(buyer: Bool) -> String {
+        switch self {
+        case .merchantDelivery where !buyer, .buyerCourier where buyer: return "You arrange delivery"
+        case .pickup: return buyer ? "You pick it up" : "Buyer picks up"
+        default: return label
         }
     }
 }

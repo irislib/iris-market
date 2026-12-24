@@ -77,6 +77,12 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
     PICKUP("pickup", "Pickup"),
     BUYER_COURIER("buyer-courier", "Buyer arranges delivery", "I’ll arrange my own delivery",
         "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference.");
+    /** The same, said to the person who does it. */
+    fun label(buyer: Boolean) = when {
+        this == PICKUP -> if (buyer) "You pick it up" else "Buyer picks up"
+        (this == BUYER_COURIER) == buyer -> "You arrange delivery"
+        else -> statusLabel
+    }
 }
 data class PickupReceipt(val state: String, val collectedAt: Long, val confirmedAt: Long?) {
     companion object {
@@ -145,6 +151,8 @@ data class MarketOrder(
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "wait-late-request", "cancelled") }
     /** The next move is this person's, so the Orders tab says so. */
+    /** Protected money is still locked, so the order must not be put away. */
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait")
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
     val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && (it.protected || held && status != "in-transit") }

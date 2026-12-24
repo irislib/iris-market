@@ -7,6 +7,7 @@
   import {renderCashuContent, cashuTokens} from '../cashu-content.ts'
   import {isTestMint, mintUnitLabel} from '../wallet/mints.ts'
   import {orderArrival} from '../order-arrival.ts'
+  import {moneyWaits} from '../order-next-step.ts'
   import {DELIVER_TO} from '../live-delivery.ts'
   import {insert} from './actions.ts'
   import {createStaticImage} from '../media.ts'
@@ -83,10 +84,11 @@
     }
     if (['buyer', 'seller'].includes(role)) also(order.deliveryRequest ? (role === 'buyer' ? 'Message courier' : 'Message customer') : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) })
     if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (order.payment?.status === 'received' || payments.length) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
-    if (done) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
+    const archivable = done && (!!order.archived || !moneyWaits(next?.key))
+    if (archivable) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
     const funds = role === 'seller' && onReceiveToken ? payments.slice(-2) : []
     return {
-      order, source, owner, role, done, stops, place, funds, step, held, wantsAddress, payments, driving,
+      order, source, owner, role, done, archivable, stops, place, funds, step, held, wantsAddress, payments, driving,
       receipt: !held && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -221,7 +223,7 @@
     <Person orders={s} pubkey={order.seller} label={!order.deliveryRequest ? 'Seller' : order.deliveryRequest.collection ? 'Courier' : 'Driver or courier'} />
     {#if d.courier}<Person orders={s} pubkey={d.courier} label="Courier" />{/if}
   </div>
-  {#if order.fulfillment && !d.courier}<p class="order-fulfillment">{order.fulfillment === 'merchant-delivery' ? 'Seller arranges delivery' : order.fulfillment === 'buyer-courier' ? 'Buyer arranges delivery' : 'Buyer picks up'}</p>{/if}
+  {#if order.fulfillment && !d.courier}<p class="order-fulfillment">{order.fulfillment === 'pickup' ? (d.role === 'buyer' ? 'You pick it up' : 'Buyer picks up') : d.role === (order.fulfillment === 'merchant-delivery' ? 'seller' : 'buyer') ? 'You arrange delivery' : order.fulfillment === 'merchant-delivery' ? 'Seller arranges delivery' : 'Buyer arranges delivery'}</p>{/if}
   {#if d.place}
     {@const directions = d.role === 'buyer' && order.fulfillment === 'pickup' && !d.done ? stopDirections(d.place) : null}
     <section class="order-address"><h3>Pickup address</h3><p>{d.place.address || d.place.label}</p>
@@ -285,7 +287,7 @@
     </section>
   {/if}
   {@render actions(d.others)}
-  {#if d.done}<p class="small muted order-archive-note">Archiving only changes your history.</p>{/if}
+  {#if d.archivable}<p class="small muted order-archive-note">Archiving only changes your history.</p>{/if}
 {/if}
 
 {#snippet location(leg: NonNullable<NonNullable<typeof d>['leg']>)}

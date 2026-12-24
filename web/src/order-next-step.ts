@@ -68,6 +68,9 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   return buyer ? 'wait-send' : 'send';
 }
 
+/** Protected money is still locked, so the order must not be put away. */
+export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait'].includes(key ?? '');
+
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
   if (!key) return;

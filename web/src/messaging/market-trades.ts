@@ -88,6 +88,8 @@ function receiptHints(rows:Row[], owner:string) {
 
 function summary(row:Row,receipt:(row:Row)=>string|undefined):Row {
   const step:Step = {v:1, trade_id:row.step.trade_id, action:row.step.action};
+  // Which way the money goes says whether a seller has checked it and whether a buyer has released it.
+  if (row.step.direction === 'release' || row.step.direction === 'refund') step.direction = row.step.direction;
   if (step.action === 'invite' && object(row.step.deal)) {
     const value = row.step.deal, deal:Record<string, string | number> = {};
     for (const field of dealStrings) {

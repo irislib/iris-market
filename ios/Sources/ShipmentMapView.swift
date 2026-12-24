@@ -11,7 +11,7 @@ struct ShipmentMapView: View {
             ShipmentMapContent(route: route, retry: retry, onFailure: { unavailable = true })
                 .opacity(unavailable ? 0 : 1).allowsHitTesting(!unavailable).accessibilityHidden(unavailable)
             if unavailable { MarketMapUnavailable { unavailable = false; retry += 1 } }
-        }
+        }.background(MarketTheme.surface)
     }
 }
 

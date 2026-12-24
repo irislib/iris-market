@@ -190,7 +190,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
                 TextButton(enabled = !blocked, onClick = { perform(action) }, modifier = Modifier.testTag("order.${action.id}")) { Text(action.label, color = if (action.id == "cancel" && !blocked) MaterialTheme.colorScheme.error else LocalContentColor.current) }
             }
         }
-        if (order.terminal) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = ::archive)
+        if (order.terminal && (order.archived || !order.moneyWaits)) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = ::archive)
     }
 }
 
@@ -269,7 +269,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
     }
     if ((seller || order.buyer == owner) && !booked) OrderFulfillment.entries.firstOrNull { it.wire == order.fulfillment }?.let { choice ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(if (choice == OrderFulfillment.PICKUP) Icons.Filled.Inventory2 else Icons.Filled.LocalShipping, null, Modifier.size(18.dp)); Text(choice.statusLabel, style = MaterialTheme.typography.bodyMedium)
+            Icon(if (choice == OrderFulfillment.PICKUP) Icons.Filled.Inventory2 else Icons.Filled.LocalShipping, null, Modifier.size(18.dp)); Text(choice.label(order.buyer == owner), style = MaterialTheme.typography.bodyMedium)
         }
     }
     address?.let {

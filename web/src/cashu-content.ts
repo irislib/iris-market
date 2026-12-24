@@ -53,11 +53,11 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
       if(part.text)fragment.append(containsCashu(part.text)?hiddenText(doc,part.text,'Show message'):node('p',part.text));
       continue;
     }
-    const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Cashu token');
-    card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Cashu token','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
+    const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Payment code');
+    card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Payment code','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
     const actions=node('div',undefined,'chat-token-actions'),status=node('span','Not checked','small muted');status.setAttribute('role','status');
     if(onToken){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}
-    const copy=node('button','Copy token','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied · Not checked'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
+    const copy=node('button','Copy payment code','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied · Not checked'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
     card.append(actions,status,hiddenText(doc,part.token,'Show token'));fragment.append(card);
   }
   return fragment;

@@ -6,7 +6,7 @@ import { createUserName, warmProfiles } from '../people.ts';
 import { createStaticImage } from '../media.ts';
 
 /** An order row. Built as a plain element because the courier workspace also lists it. */
-export function createOrderCard(order, {owner, deliveries, step, unread, price, onOpen, image}:{owner?:string;deliveries:boolean;step?:{yours:boolean;title:string;key:string};unread:boolean;price:(item:any)=>string;onOpen:()=>void;image?:string}):HTMLElement {
+export function createOrderCard(order, {owner, deliveries, step, trip, unread, price, onOpen, image}:{owner?:string;/** A courier's job in one line: how far, from where and to where. */trip?:string;deliveries:boolean;step?:{yours:boolean;title:string;key:string};unread:boolean;price:(item:any)=>string;onOpen:()=>void;image?:string}):HTMLElement {
   const card = node('button', undefined, 'order-card'); card.type = 'button'; card.onclick = onOpen;
   const text = node('div', undefined, 'order-card-copy'), amount = node('div', undefined, 'order-card-aside');
   const title = node('span', order.items?.map(item => item.title).join(', ') || 'Order', 'order-card-title');
@@ -17,8 +17,9 @@ export function createOrderCard(order, {owner, deliveries, step, unread, price, 
     if (stop && !order.deliveryRequest) text.append(node('span', `${stop.status === 'arrived' ? 'At' : 'Next'}: ${stop.label || 'Stop'}${stop.address ? ` · ${stop.address}` : ''}`, 'order-next-label'));
     if (progress.total && !order.deliveryRequest) text.append(node('span', `${progress.completed} of ${progress.total} stops completed`, 'small muted'));
   }
+  if (trip) text.append(node('span', trip, 'order-next-label'));
   // Whose move it is, without opening the order.
-  if (step && !['cancelled', 'done-buyer', 'done-seller'].includes(step.key)) text.append(node('span', step.title, `order-card-step${step.yours ? ' yours' : ''}`));
+  if (step && !['cancelled', 'done-buyer', 'done-seller', 'wait-late-request'].includes(step.key)) text.append(node('span', step.title, `order-card-step${step.yours ? ' yours' : ''}`));
   // Name the other person, so two orders for the same item can be told apart.
   const other = owner && order.seller === owner ? order.buyer : owner && order.buyer === owner ? order.seller : '';
   const meta = node('span', `${date(order.createdAt)}${order.items?.[0]?.quantity > 1 ? ` · ${order.items[0].quantity} items` : ''}`, 'small muted');

@@ -124,6 +124,8 @@ fn invitation_hash(deal: &Value) -> String {
 #[derive(Default)]
 pub(crate) struct ProtectedPayment {
     pub locked: bool,
+    /// The buyer says it is locked, but this device has not confirmed it.
+    pub checking: bool,
     /// Someone asked for help or the money went back: hand nothing over.
     pub stopped: bool,
     /// The buyer let the money go, even if the seller has not collected it yet.
@@ -188,13 +190,34 @@ impl Messaging {
             None if !released && payer_did("return", None) => Some(Trouble::Return),
             _ => None,
         };
+        let locked =
+            payer_did("funded", None) || matches!(outcome, Some("release" | "refund" | "disputed"));
+        // A device asks for its share of the money only after checking it at the mint.
+        let checked = rows.iter().any(|r| {
+            r.mine
+                && r.step["action"] == "payout"
+                && r.step["trade_id"] == trade
+                && r.step["direction"] == "release"
+        });
         ProtectedPayment {
             trouble,
-            locked: payer_did("funded", None)
-                || matches!(outcome, Some("release" | "refund" | "disputed")),
+            locked,
+            checking: locked
+                && !checked
+                && !matches!(outcome, Some("release" | "refund"))
+                && invite.step["deal"]["beneficiary"] == self.owner.to_hex(),
             stopped: matches!(outcome, Some("refund" | "disputed")),
             released,
         }
+    }
+    /// Someone who only takes part in a trade, with nothing to read yet, is no conversation.
+    pub(crate) fn only_trades_with(&self, conversation: &super::Conversation) -> bool {
+        conversation.messages.is_empty()
+            && self
+                .state
+                .trade_steps
+                .iter()
+                .any(|row| row.peer.to_hex() == conversation.id)
     }
     pub(crate) fn trade_steps(&self, private: bool) -> Vec<Value> {
         let rows = &self.state.trade_steps;

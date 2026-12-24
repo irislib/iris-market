@@ -13,6 +13,8 @@ interface OrderFacts {
   trouble?:'tell'|'wait'|'return'|'refunded';
   /** The buyer's money for a protected order is locked. */
   locked?:boolean;
+  /** The buyer says it is locked, but this seller’s device has not checked it yet. */
+  checking?:boolean;
   /** The buyer has released the protected money. */
   released?:boolean; payment?:{status:string}|null;
   /** The buyer's payment for this order is in the messages, and the seller has not confirmed it yet. */
@@ -39,7 +41,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   if (status === 'delivered') {
     // Finished is not the same as paid: a courier is often paid at the end.
     if (!order.escrowTradeId && payment?.status === 'requested') return sent ? buyer ? 'wait-collect' : 'collect-payment' : buyer ? 'pay' : 'wait-late-payment';
-    if (order.deliveryRequest && !payment && !buyer) return 'ask-late-payment';
+    if (order.deliveryRequest && !payment) return buyer ? 'wait-late-request' : 'ask-late-payment';
     return buyer ? 'done-buyer' : 'done-seller';
   }
   if (order.deliveryRequest) {
@@ -54,6 +56,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && (unreleased || !order.escrowTradeId)) return order.escrowTradeId ? 'check-arrival' : 'confirm-arrival';
   if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
   if (order.escrowTradeId && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
+  if (order.escrowTradeId && order.checking && !buyer) return 'protected-verify';
   if (sent) return buyer ? 'wait-collect' : 'collect-payment';
   if (payment?.status === 'requested') return buyer ? 'pay' : 'wait-payment';
   if (courier && order.courierStatus === 'requested') return 'wait-courier-accept';

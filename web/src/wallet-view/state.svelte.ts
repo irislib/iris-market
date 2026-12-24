@@ -117,12 +117,12 @@ export class WalletView {
   receivePreviewShown = $state(false)
   receiveSummary = $state('')
   receiveConfirmHidden = $state(false)
-  receiveConfirmLabel = $state('Receive token')
+  receiveConfirmLabel = $state('Receive')
   sendAmount = $state('')
   payInvoice = $state('')
   sendPreviewShown = $state(false)
   sendSummary = $state('')
-  sendConfirmLabel = $state('Create token')
+  sendConfirmLabel = $state('Create code')
   tokenText = $state('')
   tokenShown = $state(false)
   reclaimShown = $state(false)
@@ -503,12 +503,12 @@ export class WalletView {
       this.sharedReceivePreview = preview
       const amountText = preview.amountBits !== undefined
         ? this.reviewedAmount(String(preview.amountBits), preview.mintUrl)
-        : 'Cashu token'
+        : 'Payment code'
       const mintLabel = mintName(preview.mintUrl) + (isTestMint(preview.mintUrl) ? ' · Test money' : '')
       this.receiveSummary = 'Receive ' + amountText + ' · ' + mintLabel
         + (preview.trusted ? '' : ' · Untrusted mint')
       this.receiveConfirmHidden = false
-      this.receiveConfirmLabel = preview.trusted ? 'Receive token' : 'Trust mint and receive'
+      this.receiveConfirmLabel = preview.trusted ? 'Receive' : 'Trust mint and receive'
       this.receivePreviewShown = true
     })
   }
@@ -516,7 +516,7 @@ export class WalletView {
   async openToken(token: string, onReceived?: () => void) {
     this.walletRevision++; this.receivedDone = onReceived; this.paymentOrder = undefined; this.paymentQuote = undefined
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
-    if (typeof token !== 'string' || token.length > 16000 || !/^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(token)) throw new Error('This Cashu token is invalid.')
+    if (typeof token !== 'string' || token.length > 16000 || !/^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(token)) throw new Error('This payment code is not valid.')
     const revision = this.walletRevision
     if (this.useShared) {
       this.receiveText = token; this.receiveToken = token; this.sharedReceivePreview = null
@@ -710,7 +710,7 @@ export class WalletView {
         ? (supported ? 'Add ' + mintName(quote.mint) + (isTestMint(quote.mint) ? ' · Test money' : '') : 'This mint is not supported by this wallet.')
         : 'Receive ' + this.reviewedAmount(quote.received, quote.mint) + ' · ' + mintName(quote.mint) + (quote.fee !== '0' ? ' · Fee ' + this.reviewedAmount(quote.fee, quote.mint) : '')
       this.receiveConfirmHidden = !!quote.unknownMint && !supported
-      this.receiveConfirmLabel = quote.unknownMint ? 'Add mint and review' : 'Receive token'
+      this.receiveConfirmLabel = quote.unknownMint ? 'Add mint and review' : 'Receive'
       this.receivePreviewShown = true
     })
   }
@@ -720,7 +720,7 @@ export class WalletView {
       return this.run(async () => {
         const shared = this.sharedHelper, revision = this.walletRevision, token = this.receiveToken, preview = this.sharedReceivePreview, done = this.receivedDone
         const active = () => this.dialog.open && revision === this.walletRevision && this.useShared && this.receiveToken === token
-        if (!shared || !preview || !token || !active()) throw new Error('Review a token first.')
+        if (!shared || !preview || !token || !active()) throw new Error('Review a payment code first.')
         await shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId())
         void this.refreshSharedSnapshot()
         if (!active()) return
@@ -732,14 +732,14 @@ export class WalletView {
     return this.run(async () => {
       const client = this.client, revision = this.walletRevision, token = this.receiveToken, quote = this.receiveQuote, done = this.receivedDone
       const active = () => this.dialog.open && revision === this.walletRevision && this.wallet.status === 'ready' && this.receiveText.trim() === token
-      if (!quote || !active()) throw new Error('Review a token first.')
+      if (!quote || !active()) throw new Error('Review a payment code first.')
       if (quote.unknownMint) {
         if (!this.supportedMints.includes(quote.mint)) throw new Error('This mint is not supported by this wallet.')
         await client.addMint(quote.mint); if (!active()) return
         const next = await client.previewReceive(token); if (!active()) return
         this.receiveQuote = next
         this.receiveSummary = 'Receive ' + this.reviewedAmount(next.received, next.mint) + ' · Fee ' + this.reviewedAmount(next.fee, next.mint)
-        this.receiveConfirmLabel = 'Receive token'
+        this.receiveConfirmLabel = 'Receive'
         return
       }
       await client.receive(token); if (!active()) return
@@ -754,7 +754,7 @@ export class WalletView {
     const mint = this.wallet.selectedMint
     this.sendQuote = quote
     this.sendSummary = this.reviewedAmount(quote.amount, mint) + ' · Fee up to ' + this.reviewedAmount(quote.fee || '0', mint)
-    this.sendConfirmLabel = this.sendMode === 'cashu' ? 'Create token' : 'Pay invoice'
+    this.sendConfirmLabel = this.sendMode === 'cashu' ? 'Create code' : 'Pay invoice'
     this.sendPreviewShown = true
   }
 

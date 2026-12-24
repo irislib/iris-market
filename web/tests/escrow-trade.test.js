@@ -295,6 +295,42 @@ test('reopening a paid order shows it is paid once the check is done, with nothi
   }finally{page.close();}
 });
 
+test('a payment nobody could check yet is never shown as locked to the seller',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const host=document.createElement('div'),api=p.api(seller);
+  // The buyer says it is paid, and the mint cannot be reached.
+  const page=E.mount(host,async(method,args={})=>{
+    if(method==='context')return {owner:seller,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true};
+    if(method==='records')return p.log.filter(r=>(r.from===seller||r.to===seller)&&r.step.action!=='payout').map(r=>({mine:r.from===seller,peer:r.from===seller?r.to:r.from,created_at:r.created_at,step:r.step}));
+    if(method==='wallet'&&args.op==='check')throw Error('Could not reach this money’s mint.');
+    return api(method,args);
+  },{trade_id:id,listing_id:listing.id},{inline:true});
+  try{
+    for(let i=0;i<20 && !/Could not reach/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/Checking the payment/);assert.match(host.textContent,/Don’t hand anything over yet/);assert.doesNotMatch(host.textContent,/go ahead|Hand over the order/);
+    assert.equal([...host.querySelectorAll('.esc-progress li')].find(li=>li.textContent==='Money locked').className,'');
+  }finally{page.close();}
+});
+
+test('releasing the money is the main step only once the order is on its way',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const host=document.createElement('div'),api=p.api(buyer);
+  const page=E.mount(host,async(method,args={})=>method==='context'?{owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+    :method==='records'?p.log.filter(r=>r.from===buyer||r.to===buyer).map(r=>({mine:r.from===buyer,peer:r.from===buyer?r.to:r.from,created_at:r.created_at,step:r.step}))
+    :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+  const release=()=>[...host.querySelectorAll('button')].find(b=>/^I got it/.test(b.textContent)), main=()=>!release().className.includes('secondary');
+  try{
+    for(let i=0;i<20 && !release();i++)await settle();
+    assert.match(host.textContent,/Now it’s Sam Seller’s turn/);assert.equal(main(),false,'nothing has arrived yet');
+    for(const [status,text] of [['in-transit',/on the way/],['delivered',/Your order has arrived/]]){
+      p.order.status=status;page.refresh();for(let i=0;i<8;i++)await settle();
+      assert.match(host.textContent,text);assert.equal(main(),true);
+    }
+  }finally{page.close();}
+});
+
 test('asking for help or the money back always says what is wrong',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   for(const [label,action] of [[/^Ask .* for help/,'dispute'],[/for my money back$/,'return']]){
@@ -302,11 +338,13 @@ test('asking for help or the money back always says what is wrong',async()=>{
     const host=document.createElement('div'),api=p.api(buyer),sent=()=>p.log.filter(r=>r.from===buyer&&['dispute','return','comment'].includes(r.step.action));
     const page=E.mount(host,async(method,args={})=>method==='context'?{owner:buyer,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true}
       :method==='records'?p.log.filter(r=>r.from===buyer||r.to===buyer).map(r=>({mine:r.from===buyer,peer:r.from===buyer?r.to:r.from,created_at:r.created_at,step:r.step}))
-      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true,reveal:el=>shown.push(el.className)}),shown=[];
     const press=async()=>{[...host.querySelectorAll('button')].find(b=>label.test(b.textContent)).click();for(let i=0;i<20;i++)await settle();};
     try{
       for(let i=0;i<20 && !/Something wrong/.test(host.textContent);i++)await settle();
       await press();assert.match(host.textContent,/Write what’s wrong first/);assert.equal(sent().length,0);
+      // What went wrong is brought onto the screen, once.
+      page.reload();for(let i=0;i<5;i++)await settle();assert.deepEqual(shown,['esc-error']);
       const what=[...host.querySelectorAll('label')].find(l=>/What’s wrong/.test(l.textContent)).querySelector('textarea');
       what.value='One leg is broken.';what.oninput();await press();
       assert.deepEqual([...new Set(sent().map(r=>r.step.action))],[action,'comment']);

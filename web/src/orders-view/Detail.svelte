@@ -7,6 +7,7 @@
   import {renderCashuContent, cashuTokens} from '../cashu-content.ts'
   import {isTestMint, mintUnitLabel} from '../wallet/mints.ts'
   import {orderArrival} from '../order-arrival.ts'
+  import {DELIVER_TO} from '../live-delivery.ts'
   import {insert} from './actions.ts'
   import {createStaticImage} from '../media.ts'
   import {dateTime, orderStatusLabel, terminal, trackingLink} from './format.ts'
@@ -41,7 +42,7 @@
     const stop = place ? undefined : s.ownStop(order)
     const actions: Action[] = []
     // Nothing is handed over before a protected payment is locked, and releasing it says the order arrived.
-    const held = !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.stopped?.(order))
+    const held = !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.checking?.(order) || !!escrow.stopped?.(order))
     const paying = !order.escrowTradeId && order.payment?.status === 'requested', payments = s.payments(order)
     const token = role === 'seller' ? cashuTokens(payments.at(-1)?.text ?? '')[0] : undefined
     const job = s.courierJob(order)
@@ -96,7 +97,8 @@
       next: stop && !driving ? {stop, progress: transportProgress(order), directions: stopDirections(stop)} : null,
       arrival: orderArrival(order),
       routed: order.status !== 'requested' || !!order.shipment?.stops?.length,
-      leg: stop && ['accepted', 'in-transit'].includes(order.status) ? stop : undefined,
+      // Someone delivering their own goods shares the way to the buyer's address without a route.
+      leg: !['accepted', 'in-transit'].includes(order.status) ? undefined : stop ?? (s.deliversSelf(order) ? {id: DELIVER_TO} : undefined),
       tracking: trackingLink(order.shipment?.trackingUrl),
       reviewPeople: orderReviewParticipants(order, owner),
       version: s.renderVersion,
@@ -108,6 +110,11 @@
     const order = s.current()
     return (order && orderArrival(order))?.headline ?? d?.arrival?.headline
   })
+
+  const live = $derived.by(() => { void s.clock; return d ? s.live(d.order) : null })
+  /** The map leads the page once someone is moving, also while the next position is awaited. */
+  /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
+  const mapFirst = $derived(!!live && (!!live.map.location || ['requested', 'in-transit'].includes(d?.order.status ?? '')))
 
   function translation(anchor: HTMLElement, item: {title: string; description?: string}) {
     return insert(anchor, () => translateListingTitle(item, anchor.parentElement!.querySelector(':scope > h3') as HTMLElement))
@@ -152,13 +159,19 @@
     </div>
   {/each}
   {#if (order.items?.length ?? 0) > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice(order, value => s.price(value))}</span></p>{/if}
+  {#if mapFirst}
+    <section class="order-live" aria-label={order.status === 'requested' ? 'Requested trip' : 'Live delivery'}>
+      {#if live.title}<h3>{live.title}</h3><p class="small muted">{[live.detail && `${live.detail} · Estimated from the distance`, d.arrival && !d.arrival.late && `Planned for ${dateTime(d.arrival.at)}`].filter(Boolean).join(' · ')}</p>{/if}
+      {#key s.renders}<span hidden use:insert={() => s.shipmentMap(order)}></span>{/key}
+    </section>
+  {/if}
   {#if d.step}
     <section class="order-next" class:yours={d.step.yours} aria-label="What happens next">
       <h3>{d.step.title}</h3><p class="small muted">{d.step.detail}</p>
       {@render leg()}
       {#if d.receipt}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
       {@render actions(d.actions)}{@render handoffs()}
-      {#if d.driving && d.leg}{@render location(d.leg)}{/if}
+      {#if d.leg && (d.driving || d.leg.id === DELIVER_TO)}{@render location(d.leg)}{/if}
     </section>
   {/if}
   {#if order.escrowTradeId}{#key order.id}<section class="order-escrow" aria-label="Payment" use:payment={order.id}></section>{/key}{/if}
@@ -195,16 +208,14 @@
   {#key s.renders}
     {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message}<div class="order-funds" use:funds={{message, version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
   {/key}
-  {#if d.arrival}
+  {#if d.arrival && !live?.title}
     <section class="order-arrival" aria-label="Estimated arrival">
       <span class="small muted">Estimated arrival</span>
       <strong class="order-arrival-countdown">{headline}</strong>
       <time class="small muted" datetime={new Date(d.arrival.at * 1000).toISOString()}>{dateTime(d.arrival.at)}</time>
     </section>
   {/if}
-  {#if d.routed}
-    {#key s.renders}<span hidden use:insert={() => s.shipmentMap(order)}></span>{/key}
-  {/if}
+  {#if !mapFirst}{#key s.renders}<span hidden use:insert={() => s.shipmentMap(order)}></span>{/key}{/if}
   <div class="order-participants">
     <Person orders={s} pubkey={order.buyer} label={order.deliveryRequest ? 'Customer' : 'Buyer'} />
     <Person orders={s} pubkey={order.seller} label={!order.deliveryRequest ? 'Seller' : order.deliveryRequest.collection ? 'Courier' : 'Driver or courier'} />
@@ -235,7 +246,7 @@
     <section class="order-shipment">
       <h3>Route</h3>
       {#if !d.stops.length && !d.tracking && !order.pickupAuthorization}
-        <p class="small muted">{order.deliveryRequest && order.seller === d.owner ? 'Confirm the requested route to track each stop.' : 'Delivery or collection details are not set yet.'}</p>
+        <p class="small muted">{order.deliveryRequest && order.seller === d.owner ? 'Confirm the requested route to track each stop.' : order.deliverTo ? 'Sending it with a parcel service? Add the tracking link.' : 'Delivery or collection details are not set yet.'}</p>
       {:else if d.stops.length}
         <ol class="order-timeline">
           {#each d.stops as stop, index}
@@ -245,7 +256,7 @@
                 <h4>{stop.label || `Stop ${index + 1}`}</h4>
                 {#if stop.address}<p class="small muted">{stop.address}</p>{/if}
                 {#if !d.done || stop.status !== 'pending'}<span class="order-stop-state small">{stop.status === 'completed' ? 'Completed' : stop.status === 'arrived' ? 'Arrived' : 'Upcoming'}</span>{/if}
-                {#if stop.courierPubkey}<Person orders={s} pubkey={stop.courierPubkey} label="Courier" />{/if}
+                {#if stop.courierPubkey && stop.courierPubkey !== d.courier && !(order.deliveryRequest && stop.courierPubkey === order.seller)}<Person orders={s} pubkey={stop.courierPubkey} label="Courier" />{/if}
                 {#if !d.done && ['accepted', 'in-transit'].includes(order.status) && (order.seller === d.owner || stop.courierPubkey === d.owner) && stop.status !== 'completed' && !d.driving}
                   <div class="order-stop-actions">
                     {#if stop.status === 'pending'}{@render action('Mark arrived', () => s.update(order, {stopId: stop.id, status: 'arrived'}, 'Arrival saved'))}{/if}
@@ -259,7 +270,7 @@
       {/if}
       {#if d.tracking}<a class="button secondary" href={d.tracking} target="_blank" rel="noopener noreferrer">Track with carrier</a>{/if}
       {#if order.seller === d.owner && !d.done && !d.driving && !d.courier}{@render action(d.stops.length || d.tracking ? 'Edit delivery' : 'Add delivery details', () => s.openRoute())}{/if}
-      {#if d.leg && !d.driving}{@render location(d.leg)}{/if}
+      {#if d.leg && !d.driving && d.leg.id !== DELIVER_TO}{@render location(d.leg)}{/if}
     </section>
   {/if}
   {#if !d.held && (order.pickupReceiptRole || order.previousPickupReceipts?.length)}{#key order.id}<PickupReceipt orders={s} {order} part="receipt" />{/key}{/if}
@@ -282,7 +293,7 @@
     {@const on = s.sharing?.orderId === d.order.id}
     <div class="order-location-control">
       <button type="button" class="button secondary" data-order-action disabled={s.busy} aria-pressed={on} onclick={() => s.toggleLocation(d.order, leg)}>{on ? 'Stop sharing location' : 'Share live location'}</button>
-      <p class="small muted">{s.sharing ? 'Sharing while this order is open.' : 'Shared privately with the people in this order.'}</p>
+      <p class="small muted">{s.sharing ? 'Sharing while this page is open, for up to one hour.' : d.driving && d.order.deliveryRequest?.collection ? 'Only the sender and the receiver can see it.' : 'Shared privately with the people in this order.'}</p>
     </div>
   {/if}
 {/snippet}

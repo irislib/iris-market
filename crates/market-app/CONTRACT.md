@@ -91,6 +91,10 @@ These interfaces describe current source; they do not establish acceptance of a 
 - `{"type":"update_order","order_id":"...","patch":{"pickupAuthorization":{"courierPubkey":"hex","reference":"opaque-reference"}}}` is restricted to the delivery organizer on accepted/in-transit orders; null clears authorization. It does not add the courier as a product-order recipient.
 - Existing status, shipment and stop patches remain available. `{"type":"update_order","order_id":"...","patch":{"location":{"coordinates":[24.9,60.2],"stopId":"..."}}}` sends only for an authorized delivery handler and valid current stop. `{"location":null}` stops sharing. Location work is coalesced and expires after 120 seconds; old coordinates are not retained as an offline history. Unready recipient devices fail closed without disrupting ordinary chat queues. Platform UI must explicitly start sharing only in the foreground, uncovered active order view, and stop on leaving/backgrounding. This does not enable background tracking.
 
+Order views also carry local-only guidance that is never sent: `nextStep {key,yours,title,detail}`, `actions` (the buttons to show, most useful first), `held` (hand nothing over: the protected payment is unlocked, unchecked, disputed or returned), `live {map:{stops,location?},title?,detail?}` for the delivery map and its estimate, and `shareTo`, the `stopId` to use in a location patch. `live.map` never contains an address, person or order ID, so it may be passed to a map page. Clients show these values and must not derive their own.
+
+A location sent by a seller's client to the buyer uses `stopId:"deliver-to"` and may add `destination:[longitude,latitude]` when the buyer's own address has no map point.
+
 One-item order views may include local-only `display_price` using cached selected-currency conversion; wire item prices remain unchanged. Payment mint/amount/status, `deliveryRequest` and `pickupAuthorization` remain separate fields. `archive_order` changes only local visibility.
 
 ## Public uploads and reviews

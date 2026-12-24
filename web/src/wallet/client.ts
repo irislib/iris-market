@@ -118,12 +118,14 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   const assertReady = () => { if (status !== 'ready' || !data) fail('Unlock your wallet first.'); };
   /** Another tab may have used the wallet since; start every action from what is saved. */
   const catchUp = async () => { if (status === 'ready' && await vault.refresh()) data = validate(await vault.get('wallet')); };
+  /** Browsers word a failed connection differently. */
+  const unreachable = cause => cause instanceof TypeError && /failed to fetch|load failed|networkerror/i.test(cause.message);
   const serial = fn => {
     const result = queue.then(async () => {
       if (destroyed) fail('Wallet is closed.');
       busy = true; error = ''; emit();
       try { return await alone(async () => { await catchUp(); return fn(); }); }
-      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
+      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : unreachable(cause) ? 'Could not reach this money’s mint. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
       finally { busy = false; emit(); }
     });
     queue = result.catch(() => {}); return result;
@@ -309,8 +311,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   };
   const entry = (type:OperationType, mint:string, amount:unknown, fee:unknown = '0'):WalletOperation => ({ id: id(), type, mint, amount: String(amount), fee: String(fee), state: 'pending', createdAt: now() });
   const tokenInfo = token => {
-    if (typeof token !== 'string' || token.length > MAX_TOKEN || !token.startsWith('cashu')) fail('Enter a Cashu token under 256 KiB.');
-    let metadata; try { metadata = getTokenMetadata(token); } catch { fail('This Cashu token is invalid.'); }
+    if (typeof token !== 'string' || token.length > MAX_TOKEN || !token.startsWith('cashu')) fail('Enter a payment code under 256 KiB.');
+    let metadata; try { metadata = getTokenMetadata(token); } catch { fail('This payment code is not valid.'); }
     if (metadata.unit !== 'sat') fail('Only Cashu tokens in sats are supported.');
     integer(metadata.amount); return { mint: normalize(metadata.mint), amount: metadata.amount.toString() };
   };
@@ -362,7 +364,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         const saved=known.find(row=>row.type==='send');
         return {token:saved ? (await attempt(saved,true,false)).token ?? null : null};
       }
-      const wallet=await sdk(terms.mint);
+      // Accepting the trade was accepting its mint, so a new wallet takes it on. Unsupported mints still fail here.
+      const wallet=await sdk(await add(terms.mint));
       if(op==='preview_fund' || op==='fund'){
         requireEscrow(pubkey!==terms.provider.key, 'Only a trader can fund this escrow.');
         const previous=known.find(row=>row.type==='send');

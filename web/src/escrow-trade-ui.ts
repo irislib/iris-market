@@ -199,6 +199,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   /** Once escrow funds are locked or settled, cancelling the order would no longer match the money. */
   function locked(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&((s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='funded'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder)||['Release receipt','Refund receipt','Help requested'].includes(t.status));}
+  /** The buyer says the money is locked, but this device has not confirmed it. It asks for its share only after checking the money. */
+  function checking(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&t.deal.beneficiary===s.ownerPubkey&&!['Release receipt','Refund receipt'].includes(t.status)&&locked(order)&&!(s.tradeSteps??[]).some(r=>r.mine&&r.step?.trade_id===t.id&&r.step?.action==='payout'&&r.step?.direction==='release');}
   /** The buyer let the money go, even if the seller has not collected it yet. */
   function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
   /** Someone asked for help, or the money went back: nothing should be handed over now. */
@@ -288,7 +290,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
-  return {schedule,inbox,jobs,attention,locked,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
+  return {schedule,inbox,jobs,attention,locked,checking,released,stopped,trouble,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
     canCheckout:(l:any)=>enabled() && offersGoodsEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();

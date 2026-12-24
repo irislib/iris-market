@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Amount, OutputData, getEncodedToken, getDecodedToken, deserializeProofs } from '@cashu/cashu-ts';
+import { Amount, OutputData, getEncodedToken, getDecodedToken, deserializeProofs, getPubKeyFromPrivKey, schnorrSignDigest } from '@cashu/cashu-ts';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { createVault } from '../src/messaging/vault.ts';
 import { createCashuWallet, DEFAULT_MINT, normalizeMint } from '../src/wallet/client.ts';
 import { encryptBackup, decryptBackup } from '../src/wallet/backup.ts';
@@ -359,4 +360,26 @@ test('actual Cashu SDK reclaims sent token with mint fees and recovers lost resp
  const preview=await wallet.previewReclaimToken(sent.id);assert(BigInt(preview.fee)>0n);const before=BigInt(wallet.state().balance),swaps=mint.calls.swaps;
  await assert.rejects(wallet.reclaimToken(sent.id,{maxFee:'0'}),/fee changed/);assert.equal(mint.calls.swaps,swaps);
  mint.interruptNext('swap');await assert.rejects(wallet.reclaimToken(sent.id,{maxFee:preview.fee}));await wallet.lock();const restored=createCashuWallet({vault:createVault({backend})});await restored.restore();const count=mint.calls.swaps;await restored.recover(sent.id);assert.equal(mint.calls.swaps,count);assert.equal(BigInt(restored.state().balance),before+BigInt(preview.received));assert.equal(restored.state().history[0].state,'cancelled');
+});
+
+test('a wallet that never used the mint of an accepted trade can still check its payment', async () => {
+  const other = 'https://testnut.cashu.space', trade = '1'.repeat(64), key = n => Buffer.from(getPubKeyFromPrivKey(new Uint8Array(32).fill(n))).toString('hex');
+  assert.notEqual(other, DEFAULT_MINT);
+  const wallet = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: mintService().factory, allowedMints: [DEFAULT_MINT, other] });
+  await wallet.enable();
+  const mine = (await wallet.escrow({ op: 'key', trade_id: trade })).key, identity = new Uint8Array(32).fill(9), helper = key(3);
+  const signature = schnorrSignDigest(sha256(Buffer.concat([Buffer.from('iris-market/escrow-provider/cashu-2of3-v2\0'), Buffer.from(trade, 'hex'), Buffer.from(helper, 'hex')])), identity);
+  const terms = mint => ({ mint, sats: 24, buyer_key: key(2), seller_key: mine, provider: { key: helper, profile: key(9).slice(2), signature } });
+  // This stand-in mint has no payment to check, so the check itself fails; a missing mint must not be the reason.
+  await assert.rejects(wallet.escrow({ op: 'check', trade_id: trade, terms: terms(other), token: token(24, other) }), error => !/Add and select/.test(error.message));
+  assert.ok(wallet.state().mints.some(mint => mint.url === other));
+  assert.equal(wallet.state().selectedMint, DEFAULT_MINT);
+  await assert.rejects(wallet.escrow({ op: 'check', trade_id: trade, terms: terms('https://unknown.example'), token: token(24, other) }));
+  assert.ok(!wallet.state().mints.some(mint => mint.url === 'https://unknown.example'));
+});
+
+test('a mint that cannot be reached is named as the reason', async () => {
+  const service = mintService(), offline = (...args) => ({ ...service.factory(...args), loadMint: async () => { throw new TypeError('Failed to fetch'); } });
+  const wallet = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: offline });
+  await assert.rejects(wallet.enable(), /Could not reach this money’s mint/);
 });

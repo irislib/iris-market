@@ -9,6 +9,7 @@ pub mod identity;
 pub mod image_proxy;
 pub mod listing;
 pub mod literal_search;
+pub mod live_delivery;
 pub mod local_ai;
 mod merchant_notice;
 pub mod messaging;
@@ -508,6 +509,12 @@ impl State {
         }
         let conversations = raw_conversations
             .into_iter()
+            .filter(|c| {
+                !self
+                    .messaging
+                    .as_ref()
+                    .is_some_and(|m| m.only_trades_with(c))
+            })
             .map(|c| Conversation {
                 timer_seconds: self.messaging.as_ref().and_then(|m| m.chat_timer(&c.id)),
                 // An alias chat keeps its match label; it has no profile.
@@ -644,6 +651,7 @@ impl State {
         let peer = if buyer { &order.seller } else { &order.buyer };
         let messaging::ProtectedPayment {
             locked,
+            checking,
             stopped,
             released,
             trouble,
@@ -657,6 +665,7 @@ impl State {
         let facts = order_next_step::Facts {
             trouble,
             locked,
+            checking,
             released,
             payment_sent: order.payment.as_ref().is_some_and(|due| {
                 conversations.iter().any(|thread| {
@@ -680,7 +689,7 @@ impl State {
             confirmed,
         };
         let name = self.profiles.person(peer).name;
-        let held = order.escrow.escrow_trade_id.is_some() && (!locked || stopped);
+        let held = order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.next_step = order_next_step::next_step(&view.order, &role, facts.clone(), &name);
         view.held = held;
         view.pickup_code = order_next_step::pickup_code(view, held);
@@ -1030,7 +1039,7 @@ impl Market {
         );
         let mut state = State {
             show_all_results: store.show_all_results()?,
-            network_only: true,
+            network_only: store.network_only()?,
             store,
             owner,
             owner_keys,
@@ -1391,6 +1400,7 @@ impl Market {
                 ai_search,
                 show_all_results,
                 network_only,
+                remember_network,
             } => {
                 if query.len() > 300 || !["all", "offer", "request"].contains(&side.as_str()) {
                     bail!("Invalid search");
@@ -1398,6 +1408,9 @@ impl Market {
                 // Search mode cannot bypass the durable provider opt-in. Native
                 // clients separately gate platform model availability.
                 let network_only = network_only.unwrap_or(s.network_only);
+                if remember_network {
+                    s.store.set_network_only(network_only)?;
+                }
                 let show_all = show_all_results.unwrap_or(s.show_all_results);
                 let ai_search =
                     ai_search && !show_all && s.settings.ai.enabled && !query.trim().is_empty();

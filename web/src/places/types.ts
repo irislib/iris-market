@@ -19,6 +19,8 @@ export interface SearchResult {
   sourceId?: string;
   sourceTile?: [number, number];
   addressRef?: SearchAddressRef;
+  /** The map does not know this house number: the point is between its neighbours, or somewhere on the street. */
+  approximate?: boolean;
 }
 
 export interface SearchAddressRef {

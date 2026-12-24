@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {findAddress,parseAddress} from '../src/places/address.ts';
+import {createPlaceSearch} from '../src/places/search.ts';
+
+const Z=14,scale=2**Z,rad=Math.PI/180,extent=4096;
+const project=(lng,lat)=>[(lng+180)/360*scale,(1-Math.log(Math.tan(lat*rad)+1/Math.cos(lat*rad))/Math.PI)/2*scale];
+/** A map with straight streets and numbered houses, served tile by tile. */
+function town({streets=[],houses=[]}) {
+  const read=[];
+  const layer=(rows,x,y)=>{
+    const features=rows.map(({properties,points})=>({extent,properties,loadGeometry:()=>[points.map(([lng,lat])=>{const [px,py]=project(lng,lat);return {x:(px-x)*extent,y:(py-y)*extent};})]}))
+      .filter(feature=>feature.loadGeometry()[0].some(point=>point.x>=0&&point.x<extent&&point.y>=0&&point.y<extent));
+    return {length:features.length,feature:i=>features[i]};
+  };
+  return {read,readTile:async({z,x,y})=>{read.push(`${z}/${x}/${y}`);return {layers:{
+    transportation_name:layer(streets.map(([name,points])=>({properties:typeof name==='string'?{name}:name,points})),x,y),
+    housenumber:layer(houses.map(([housenumber,at])=>({properties:{housenumber},points:[at]})),x,y),
+  }};}};
+}
+const none=async()=>[];
+const near=[24.95,60.18];
+const street=(name,lng,lat,area)=>({name,displayName:'Street',type:'minor',class:'highway',lat,lng,contextParts:[area]});
+
+test('a typed address is split into street, number and town, without flat numbers or door codes',()=>{
+  const cases={
+    'Helsinginkatu 12':['Helsinginkatu','12',''],
+    'Fleminginkatu 20 B 14':['Fleminginkatu','20B',''],
+    'Hämeentie 11, 00530 Helsinki':['Hämeentie','11','Helsinki'],
+    'Mannerheimintie 5 Helsinki':['Mannerheimintie','5','Helsinki'],
+    '221B Baker Street, London':['Baker Street','221B','London'],
+    'Lönnrotinkatu 4-6':['Lönnrotinkatu','4-6',''],
+  };
+  for(const [text,[name,number,area]] of Object.entries(cases))assert.deepEqual(parseAddress(text),{street:name,number,town:area},text);
+  for(const text of ['','Kamppi','by the big clock','12','00530 Helsinki 3x'.slice(0,5)])assert.equal(parseAddress(text),null,text);
+});
+
+test('a house is found on the right street, also at a corner and for another spelling of the number',async()=>{
+  const {readTile}=town({
+    streets:[['Main Street',[[24.948,60.18],[24.952,60.18]]],['Side Street',[[24.95,60.179],[24.95,60.182]]]],
+    // Two houses number 5: one on the side street just around the corner, one on the main street.
+    houses:[['5',[24.95005,60.1803]],['5',[24.9512,60.1801]],['7 a',[24.9516,60.1801]],['9-13',[24.9519,60.1801]]],
+  });
+  const find=async text=>(await findAddress(parseAddress(text),{streets:none,readTile,near}))[0];
+  const main=await find('Main Street 5');
+  assert.equal(main.name,'Main Street 5');assert.equal(main.type,'house');assert.equal(main.approximate,undefined);
+  assert.ok(Math.abs(main.lng-24.9512)<1e-4);
+  assert.ok(Math.abs((await find('Side Street 5')).lng-24.95005)<1e-4);
+  assert.ok(Math.abs((await find('main street 7')).lng-24.9516)<1e-4);
+  assert.ok(Math.abs((await find('Main Street 11')).lng-24.9519)<1e-4);
+});
+
+test('an unknown number is placed between neighbours only when they agree',async()=>{
+  const line=[['Main Street',[[24.94,60.18],[24.96,60.18]]]];
+  const orderly=town({streets:line,houses:[['1',[24.9500,60.1801]],['3',[24.9504,60.1801]],['7',[24.9512,60.1801]],['9',[24.9516,60.1801]]]});
+  const [five]=await findAddress(parseAddress('Main Street 5'),{streets:none,readTile:orderly.readTile,near});
+  assert.equal(five.type,'house');assert.equal(five.approximate,true);assert.ok(Math.abs(five.lng-24.9508)<2e-4);
+  // Numbers that jump around say nothing about where number 5 is: offer the street, never a wrong door.
+  const messy=town({streets:line,houses:[['1',[24.9410,60.1801]],['3',[24.9590,60.1801]],['7',[24.9420,60.1801]],['9',[24.9580,60.1801]]]});
+  const [onStreet]=await findAddress(parseAddress('Main Street 5'),{streets:none,readTile:messy.readTile,near});
+  assert.equal(onStreet.type,'street');assert.equal(onStreet.name,'Main Street');assert.equal(onStreet.approximate,true);
+});
+
+test('a street in several towns gives one result a town, the nearest first, and a named town only itself',async()=>{
+  const {readTile}=town({
+    streets:[['Station Road',[[25.05,60.40],[25.054,60.40]]],['Station Road',[[24.95,60.18],[24.954,60.18]]]],
+    houses:[['4',[25.051,60.4001]],['4',[24.951,60.1801]]],
+  });
+  const all=[street('Station Road',25.051,60.40,'Kerava'),street('Station Road',24.951,60.18,'Helsinki')];
+  const streets=async query=>query.includes(',')?all.filter(item=>query.endsWith(item.contextParts[0])):all;
+  const both=await findAddress(parseAddress('Station Road 4'),{streets,readTile,near});
+  assert.deepEqual(both.map(place=>place.contextParts[0]),['Helsinki','Kerava']);
+  const one=await findAddress(parseAddress('Station Road 4, Kerava'),{streets,readTile});
+  assert.deepEqual(one.map(place=>place.contextParts[0]),['Kerava']);
+});
+
+test('a hint is only a hint: a named town wins, and a street far away is still found',async()=>{
+  const {readTile}=town({streets:[['Harbour Road',[[23.00,62.96],[23.004,62.96]]]],houses:[['5',[23.001,62.9601]]]});
+  const streets=async query=>!query.includes(',')||query.endsWith('Lapua')?[street('Harbour Road',23.001,62.96,'Lapua')]:[];
+  for(const text of ['Harbour Road 5','Harbour Road 5, Lapua','Harbour Road 5, back door'])assert.equal((await findAddress(parseAddress(text),{streets,readTile,near}))[0]?.contextParts[0],'Lapua',text);
+});
+
+test('the map is read around the street only, and stops when the text has changed',async()=>{
+  const map=town({streets:[['Main Street',[[24.948,60.18],[24.952,60.18]]]],houses:[['5',[24.951,60.1801]]]});
+  await findAddress(parseAddress('Main Street 5'),{streets:async()=>[street('Main Street',24.95,60.18,'Helsinki')],readTile:map.readTile,near});
+  assert.ok(map.read.length<=4,`${map.read.length} tiles`);
+  const stopped=town({});
+  assert.deepEqual(await findAddress(parseAddress('Nowhere 5'),{streets:none,readTile:stopped.readTile,near,active:()=>false}),[]);
+  assert.ok(stopped.read.length<=4);
+});
+
+test('place search looks up a typed address, and falls back to the catalog',async()=>{
+  const {readTile}=town({streets:[['Main Street',[[24.948,60.18],[24.952,60.18]]]],houses:[['5',[24.951,60.1801]]]});
+  const asked=[],place={name:'Main Square',displayName:'Square',type:'square',class:'place',lat:60,lng:24};
+  const search=createPlaceSearch({source:{search:async query=>{asked.push(query);return query.startsWith('Main Street')?[]:[place];}},readTile});
+  assert.equal((await search.search('Main Street 5 A 12',{near}))[0].type,'house');
+  assert.deepEqual(await search.search('Main Square'),[place]);
+  assert.deepEqual(await search.search('Elsewhere 3',{near}),[place]);
+  assert.equal(asked.at(-1),'Elsewhere 3');
+});

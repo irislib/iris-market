@@ -136,7 +136,7 @@ export class ComposerState {
       try {
         this.placeSearch ??= createPlaceSearch()
         const results = await this.placeSearch.search(query)
-        if (ticket === this.placeTicket) this.placeSuggestions = results.slice(0, 5).map(place => ({label: [place.name, place.context || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '), value: [place.name, place.context].filter(Boolean).join(', ').slice(0, 160), lat: place.lat, lng: place.lng}))
+        if (ticket === this.placeTicket) this.placeSuggestions = results.slice(0, 5).map(place => ({label: [place.name, place.context || place.contextParts?.[0] || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '), value: [place.name, place.context || place.contextParts?.[0]].filter(Boolean).join(', ').slice(0, 160), lat: place.lat, lng: place.lng}))
       } catch { if (ticket === this.placeTicket) this.placeSuggestions = [] }
     }, 300)
   }

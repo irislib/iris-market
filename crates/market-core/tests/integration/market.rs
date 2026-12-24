@@ -124,6 +124,31 @@ fn only_connected_authors_reach_home_literal_search_and_ai_candidates() {
 }
 
 #[test]
+fn choosing_to_see_everyone_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = Keys::generate().secret_key().to_secret_hex();
+    let open = || Market::open(dir.path(), &secret, false).unwrap();
+    let everyone = |market: &Market, remember: bool| {
+        let request = json!({"type":"set_filter","query":"","side":"all","network_only":false,"remember_network":remember});
+        market.command(&request.to_string()).unwrap();
+    };
+    let shown = |market: &Market| {
+        serde_json::from_str::<Value>(&market.snapshot().unwrap()).unwrap()["network_only"].clone()
+    };
+    let market = open();
+    assert_eq!(shown(&market), true);
+    everyone(&market, false);
+    assert_eq!(shown(&market), false);
+    drop(market);
+    // A page that only borrowed the filter leaves the choice alone.
+    let market = open();
+    assert_eq!(shown(&market), true);
+    everyone(&market, true);
+    drop(market);
+    assert_eq!(shown(&open()), false);
+}
+
+#[test]
 fn signed_revisions_survive_restart_without_resurrecting_closed_or_expired_offers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("market.sqlite");

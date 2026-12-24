@@ -1,7 +1,16 @@
-import {createPlaceSearch} from '../places/search.ts'
+import {createPlaceSearch, type PlaceSearchHint} from '../places/search.ts'
 import {createServiceAreaOverlay} from '../service-area-ui.ts'
 import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
+import {parseAddress} from '../places/address.ts'
+
+type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; lat: number; lng: number}
+const NOT_FOUND = 'Not found on the map. The address is used as you wrote it.'
+/** A flat number or a door code describes the same place. “Street 12” is not “Street 1”. */
+function continues(typed: string, named: string) {
+  const [text, start] = [typed.toLowerCase(), named.toLowerCase()], next = text.slice(start.length, start.length + 1), last = start.slice(-1)
+  return text.startsWith(start) && !(/\d/.test(last) && /\d/.test(next) || /\p{L}/u.test(last) && /\p{L}/u.test(next))
+}
 
 export interface DeliveryPlaceInputOptions {
   label: string
@@ -12,7 +21,9 @@ export interface DeliveryPlaceInputOptions {
   optional?: boolean; value?: DeliveryPlace; onChange?: (value: DeliveryPlace) => void; onDraftChange?: (value: DeliveryPlace) => void
   createMap?: typeof createMarketMap
   geolocation?: Pick<Geolocation, 'getCurrentPosition'>
-  searchPlaces?: (query: string) => Promise<{name: string; displayName?: string; context?: string; lat: number; lng: number}[]>
+  /** The other end of the trip, to prefer streets around it. */
+  near?: () => Coordinates | undefined
+  searchPlaces?: (query: string, hint?: PlaceSearchHint) => Promise<FoundPlace[]>
 }
 
 /** Private, transient meeting point editor. Nothing is saved or sent by this control. */
@@ -21,6 +32,8 @@ export class DeliveryPlaceState {
   status = $state('')
   suggestions = $state.raw<{label: string; choose: () => void}[]>([])
   locateBusy = $state(false)
+  /** There is an address to look for. */
+  written = $state(false)
   mapReady = $state(false)
 
   readonly label: string
@@ -40,6 +53,8 @@ export class DeliveryPlaceState {
   private readonly source: ReturnType<typeof createPlaceSearch> | null
   private readonly systemDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')
   private placeLabel: string
+  /** What the field said when the map point was chosen. */
+  private named = ''
   private destroyed = false
   private searchTicket = 0
   private locationTicket = 0
@@ -58,6 +73,8 @@ export class DeliveryPlaceState {
     this.plain = options.plain ?? false
     this.point = options.value?.coordinates ? [...options.value.coordinates] as Coordinates : undefined
     this.placeLabel = options.value?.label ?? options.label
+    this.named = options.value?.address ?? ''
+    this.written = !!this.named
     this.source = options.searchPlaces ? null : createPlaceSearch()
     globalThis.window?.addEventListener('market-themechange', this.themeChanged)
     this.systemDark?.addEventListener('change', this.themeChanged)
@@ -83,36 +100,59 @@ export class DeliveryPlaceState {
   choose = (next: Coordinates) => {
     if (this.destroyed || next.length !== 2 || !next.every(Number.isFinite) || Math.abs(next[0]) > 180 || Math.abs(next[1]) > 90) return
     this.point = [...next] as Coordinates
+    this.named = this.input.value.trim()
     this.stopLocating()
-    this.status = 'Map point selected. Add an address or meeting point.'
+    this.status = this.named ? 'Map point selected.' : 'Map point selected. Add an address or meeting point.'
     this.changed()
   }
 
-  searchAddress = () => {
+  /** The text changed. A home address is looked up only when asked, so a plain field stays quiet. */
+  typed = () => {
     if (this.destroyed) return
-    this.cancelSearch(); this.stopLocating(); this.point = undefined; this.placeLabel = this.label; this.status = ''; this.changed()
-    const input = this.input
-    if (input.value.trim().length < 2) return
+    this.cancelSearch(); this.stopLocating()
+    const text = this.input.value.trim()
+    this.written = !!text
+    if (this.point && text && continues(text, this.named)) { this.changed(); return }
+    this.point = undefined; this.placeLabel = this.label; this.status = ''; this.changed()
+    if (!this.plain) this.search(250)
+  }
+  searchAddress = () => this.search(0)
+  private search(delay: number) {
+    if (this.destroyed) return
+    this.cancelSearch()
+    const input = this.input, text = input.value.trim()
+    if (text.length < 2) return
     this.status = 'Searching places…'
-    const ticket = this.searchTicket
+    const ticket = this.searchTicket, active = () => !this.destroyed && ticket === this.searchTicket
     this.timer = setTimeout(async () => {
       try {
-        const results = await (this.options.searchPlaces ?? this.source.search)(input.value)
-        if (this.destroyed || ticket !== this.searchTicket) return
-        this.status = results.length ? '' : 'No matching places. Enter an address or choose a map point.'
+        const found = await (this.options.searchPlaces ?? this.source.search)(input.value, {near: this.options.near?.(), active})
+        if (!active()) return
+        // Without a map there is no way to move a pin, so only a house will do.
+        const results = this.plain ? found.filter(place => place.type === 'house') : found
+        // One house with this address needs no question. The text stays as typed, with its flat number.
+        if (results.length === 1 && results[0].type === 'house') { this.take(results[0]); return }
+        this.status = !results.length ? NOT_FOUND : results.every(place => place.approximate && place.type === 'street') ? 'The map doesn’t know this number. Choose the street, then move the pin to the door.' : ''
         this.suggestions = results.slice(0, 8).map(place => ({
-          label: [place.name, place.context || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '),
+          label: [place.name, place.context || place.contextParts?.[0] || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '),
           choose: () => {
-            if (this.destroyed || ticket !== this.searchTicket) return
-            input.value = [place.name, place.context].filter(Boolean).join(', ').slice(0, 500)
-            this.placeLabel = place.name.slice(0, 120)
-            this.cancelSearch(); this.choose([place.lng, place.lat])
-            this.status = 'Place selected. Add any entrance or meeting details.'
-            this.rawMap?.jumpTo({center: [place.lng, place.lat], zoom: 15})
+            if (!active()) return
+            // A typed house number says more than the street that was found for it.
+            if (!parseAddress(text) || place.type !== 'house' && place.type !== 'street') input.value = [place.name, place.context || place.contextParts?.[0]].filter(Boolean).join(', ').slice(0, 500)
+            this.take(place)
           },
         }))
-      } catch { if (!this.destroyed && ticket === this.searchTicket) this.status = 'Place search unavailable. You can enter the address yourself.' }
-    }, 250)
+      } catch { if (active()) this.status = 'Place search unavailable. You can enter the address yourself.' }
+    }, delay)
+  }
+
+  private take(place: FoundPlace) {
+    this.placeLabel = place.name.slice(0, 120)
+    this.cancelSearch(); this.choose([place.lng, place.lat])
+    this.status = place.type === 'house' ? place.approximate ? `Placed near this address.${this.plain ? '' : ' Move the pin on the map if needed.'}` : 'Found on the map.'
+      : place.approximate ? 'The map doesn’t know this number. Move the pin on the map to the door.' : 'Place selected. Add any entrance or meeting details.'
+    this.rawMap?.jumpTo({center: [place.lng, place.lat], zoom: place.type === 'house' ? 17 : 15})
+    if (place.approximate && place.type === 'street' && !this.plain && !this.details.open) void this.showMap()
   }
 
   locate() {
@@ -148,6 +188,7 @@ export class DeliveryPlaceState {
     if (this.opening) return
     this.opening = true
     const ticket = ++this.mapTicket
+    const said = this.status
     this.status = 'Loading map…'
     try {
       const factory = this.options.createMap ?? (await import('../map/index.ts')).createMarketMap
@@ -162,7 +203,8 @@ export class DeliveryPlaceState {
         return next
       }})
       if (this.destroyed || ticket !== this.mapTicket) { await instance.destroy(); return }
-      this.map = instance; this.mapReady = true; this.status = ''
+      this.map = instance; this.mapReady = true
+      if (this.status === 'Loading map…') this.status = said
       if (this.details.open) instance.resize()
       this.themeChanged()
     } catch { if (!this.destroyed) this.status = 'Map unavailable. Close and reopen Map to retry.' } finally { this.opening = false }
@@ -174,6 +216,7 @@ export class DeliveryPlaceState {
     if (this.destroyed) return
     this.cancelSearch(); this.locationTicket++
     this.input.value = next.address
+    this.written = !!next.address.trim()
     this.placeLabel = next.label || this.label
     this.point = next.coordinates ? [...next.coordinates] as Coordinates : undefined
     this.overlay?.setCenters(this.point ? {pickup: this.point} : {})

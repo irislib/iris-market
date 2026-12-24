@@ -6,6 +6,7 @@
   import {linePrice, orderPrice} from './summary.ts'
   import {offersGoodsEscrow} from '../orders.ts'
   import Person from './Person.svelte'
+  import BackupReminder from './BackupReminder.svelte'
 
   let {orders: s}: {orders: OrdersState} = $props()
 
@@ -14,7 +15,8 @@
   const totals = $derived(orderTotals(rows))
   const tab = $derived(s.tab)
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basket?.groups() ?? [] : [] })
-  const filterable = $derived(['purchases', 'sales', 'archived'].includes(tab) && all.length > 0)
+  // A handful of orders needs no filters or export.
+  const filterable = $derived(['purchases', 'sales', 'archived'].includes(tab) && all.length > 5)
 
   function courierWorkspace(anchor: HTMLElement) {
     const ui = s.courierUI!
@@ -24,6 +26,7 @@
   }
 </script>
 
+{#if ['purchases', 'sales', 'deliveries'].includes(tab)}<BackupReminder orders={s} />{/if}
 {#key s.renders + ':' + s.basketVersion}
   {#if groups.length}
     <section class="order-basket" aria-label="Basket">

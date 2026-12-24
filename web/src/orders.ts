@@ -2,6 +2,7 @@ import { getEventHash } from 'nostr-tools';
 import type { UnsignedEvent } from 'nostr-tools';
 import {courierListingType,isTransportService} from './transport-type.ts';
 import {localTestMint} from './wallet/mints.ts';
+import {DELIVER_TO,LOCATION_TTL} from './live-delivery.ts';
 import type { Vault } from './messaging/vault.ts';
 import {PICKUP_ACK,PICKUP_RECEIPT,parsePickupQR,pickupActive,pickupContext,pickupRole,pickupTag,readPickupTag,receiptQR,signCollection,signRelease,verifyPickup,type PickupContext,type PickupProof,type PickupView,type PickupRole} from './pickup-receipt.ts';
 import {checkId,createRecipientKey,expectedHandoffs,recipientKey,signHandoff,verifyHandoff,type HandoffAction,type HandoffKey,type HandoffKeys,type HandoffKind} from './order-handoff.ts';
@@ -10,7 +11,7 @@ export type OrderStatus='requested'|'accepted'|'in-transit'|'delivered'|'cancell
 export type StopStatus='pending'|'arrived'|'completed';
 export type Coordinates=[number,number];
 export interface ShipmentStop {id:string;label:string;address:string;status:StopStatus;coordinates?:Coordinates;courierPubkey?:string}
-export interface Shipment {stops:ShipmentStop[];trackingUrl?:string;eta?:number;location?:{coordinates:Coordinates;at:number;courierPubkey:string;stopId:string}}
+export interface Shipment {stops:ShipmentStop[];trackingUrl?:string;eta?:number;location?:{coordinates:Coordinates;at:number;courierPubkey:string;stopId:string;/** Where the buyer lives, when their own address has no map point but the seller found it. */destination?:Coordinates}}
 /** `id` is the replaceable listing address; `eventId` pins the exact signed revision that was ordered. */
 /** An order photo is a plain public HTTPS address, as listings publish. */
 const orderImage=(url:unknown):url is string=>{
@@ -44,7 +45,7 @@ export function offersGoodsEscrow(listing:CheckoutListing) {
 }
 export type OrderPatch={payment:OrderPayment}|{pickupAuthorization:PickupAuthorization|null}|{status:OrderStatus}|{shipment:Shipment}|{stopId:string;status:StopStatus}|{location:{coordinates:Coordinates;stopId:string}|null};
 type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:string;snapshot?:Order};
-export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates}|null});
+export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
 type PickupMatch={record:OrderRecord;ctx:PickupContext};
 type OrderRecord={order:Order;terminalAt?:number;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
@@ -54,7 +55,7 @@ interface PendingPickup {proof:PickupProof;sender:string;receivedAt:number}
 interface OrderData {pendingPickups?:PendingPickup[];records:OrderRecord[];jobs:OrderJob[];ephemeral:{id:string;orderId:string;opId:string;expiresAt:number}[];blocked:string[];pending:{event:OrderEnvelope;sender:string;senderDevice:string}[]}
 
 export const ORDER_TAG = 'iris-market-order';
-export const LOCATION_TTL = 120;
+export {LOCATION_TTL};
 const KEY = 'market/orders/v1', MAX_ORDERS = 256, MAX_JOBS = 512;
 const PENDING_TTL = 7 * 86400, MAX_PENDING = 64, MAX_PENDING_PER_PEER = 8;
 const MAX_UNSOLICITED_REQUESTS = 32, MAX_UNSOLICITED_PER_PEER = 4;
@@ -248,15 +249,17 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
       delete order.shipment.location;
     }else{
       const stop=order.shipment.stops.find(stop=>stop.id===event.payload?.stopId);
-      if(!stop||(role==='courier'&&(stop.courierPubkey!==sender||event.routeId!==order.routeId)))fail('This courier is not assigned to this delivery stop.');
+      // A seller on the way to the buyer's address needs no route for it.
+      const toBuyer=event.action==='location'&&event.payload?.stopId===DELIVER_TO&&role==='seller'&&!!order.deliverTo;
+      if(!stop&&!toBuyer||(role==='courier'&&(stop?.courierPubkey!==sender||event.routeId!==order.routeId)))fail('This courier is not assigned to this delivery stop.');
       if(event.action==='stop'){
         const next=event.payload.status;
         if(!stopValues.includes(next)||stopValues.indexOf(next)<stopValues.indexOf(stop.status))fail('Invalid delivery stop change.');
         stop.status=next;if(next==='completed'&&order.shipment.location?.stopId===stop.id)delete order.shipment.location;
       }else{
         if(event.at>at||at-event.at>=LOCATION_TTL)return {record,changed:false};
-        if(stop.status==='completed')fail('This delivery stop is complete.');
-        order.shipment.location={coordinates:coordinates(event.payload.coordinates),at:event.at,courierPubkey:sender,stopId:stop.id};
+        if(stop?.status==='completed')fail('This delivery stop is complete.');
+        order.shipment.location={coordinates:coordinates(event.payload.coordinates),at:event.at,courierPubkey:sender,stopId:event.payload.stopId,...(toBuyer&&event.payload.destination?{destination:coordinates(event.payload.destination)}:{})};
       }
     }
   }else fail('Unknown order action.');
@@ -494,8 +497,25 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(order.seller!==owner||!['in-transit','delivered'].includes(job.status))continue;
       if(order.status==='accepted'){await setStatus(id,'in-transit');changed=true;}
       if(job.status==='delivered'){await setStatus(id,'delivered');changed=true;}
+      else if(await passOnLocation(id,job))changed=true;
     }
     return changed;
+  }
+  /**
+   * The buyer follows a parcel the seller's courier has collected. The courier shares
+   * their location with the seller, whose app passes it on until they stop.
+   */
+  async function passOnLocation(id:string,job:Order):Promise<boolean> {
+    const order=find(id)?.order;
+    if(order?.status!=='in-transit'||!order.deliverTo||order.shipment.stops.length)return false;
+    const fresh=(here:Order['shipment']['location'])=>here&&now()>=here.at&&now()-here.at<LOCATION_TTL?here:undefined;
+    const shown=fresh(order.shipment.location),shared=fresh(job.shipment.location),found=shared?.courierPubkey===job.seller?shared:undefined;
+    // The buyer may have typed an address without a map point; the seller found it to book the courier.
+    const home=order.deliverTo.coordinates?undefined:job.shipment.stops.at(-1)?.coordinates;
+    if(found&&(!shown||shown.at<found.at))await local(id,'location',{stopId:DELIVER_TO,coordinates:found.coordinates,...(home?{destination:home}:{})});
+    else if(!found&&shown?.courierPubkey===owner)await local(id,'location',null);
+    else return false;
+    return true;
   }
   const isUnsolicitedRequest=(record:OrderRecord)=>record.order.buyer!==owner&&record.order.status==='requested'&&!record.order.payment&&!record.order.pickupAuthorization&&!record.order.routeId&&!record.order.shipment.stops.length&&!record.deliveryOrderId&&!record.sourceOrderId&&!(record.checkedHandoffs?.length);
   const evictUnsolicited=(records:OrderRecord[],peer?:string)=>{

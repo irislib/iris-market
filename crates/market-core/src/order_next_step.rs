@@ -50,6 +50,8 @@ pub struct Facts {
     pub trouble: Option<Trouble>,
     /// The buyer's money for a protected order is locked.
     pub locked: bool,
+    /// The buyer says it is locked, but this seller's device has not checked it yet.
+    pub checking: bool,
     /// The buyer has released the protected money.
     pub released: bool,
     /// The buyer's payment is in the messages and the seller has not confirmed it yet.
@@ -109,8 +111,8 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             } else {
                 pick("pay", "wait-late-payment")
             }
-        } else if order.delivery_request.is_some() && payment.is_none() && !buyer {
-            "ask-late-payment"
+        } else if order.delivery_request.is_some() && payment.is_none() {
+            pick("wait-late-request", "ask-late-payment")
         } else {
             pick("done-buyer", "done-seller")
         });
@@ -161,6 +163,8 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         }
     } else if escrow && !facts.locked {
         pick("protected-pay", "protected-check")
+    } else if escrow && facts.checking && !buyer {
+        "protected-verify"
     } else if sent {
         collect
     } else if requested {
@@ -414,6 +418,7 @@ mod tests {
             let facts = Facts {
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
                 locked: given["locked"] == true,
+                checking: given["checking"] == true,
                 released: given["released"] == true,
                 payment_sent: given["paymentSent"] == true,
                 courier_booked: given.get("deliveryOrderId").is_some(),

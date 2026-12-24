@@ -8,6 +8,7 @@
   import Person from './Person.svelte'
   import {goodsCheckout, offersGoodsEscrow, type Fulfillment} from '../orders.ts'
   import {linePrice, orderPrice} from './summary.ts'
+  import {profileURL} from '../routes.ts'
   import type {OrdersState} from './state.svelte.ts'
 
   let {orders: s}: {orders: OrdersState} = $props()
@@ -22,7 +23,9 @@
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersGoodsEscrow(listing))
   const service = !!listing && isTransportService(listing)
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
-  let fulfillment = $state<Fulfillment>('merchant-delivery')
+  let addressMissing = $state(false)
+  /** Empty leaves it to the chat with the seller. */
+  let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
   const imageConfig = readImageSettings()
   let image = $state(listing ? (imageUrl(listing.imageUrl, {width: 160, static: true}, imageConfig) || (imageConfig.useProxy ? null : imageUrl(listing.imageUrl, {width: 160}, imageConfig)) || art(listing)) : '')
   let fellBack = false
@@ -45,8 +48,12 @@
     event.preventDefault()
     const count = Number(quantity), message = note.value.trim()
     if (!Number.isInteger(count) || count < 1 || count > 999) { (event.currentTarget as HTMLFormElement).reportValidity(); return }
+    // The browser cannot check this itself: the field is hidden, not gone, for the other choices.
+    const delivered = physical && fulfillment === 'merchant-delivery', address = delivered ? places[0]?.readOptional() : undefined
+    addressMissing = delivered && !address
+    if (addressMissing) { places[0]?.element.querySelector('input')?.focus(); return }
     void s.perform(async () => {
-      const draft = {quantity: count, note: message, ...(physical ? {fulfillment} : {}), ...(physical && fulfillment === 'merchant-delivery' && places[0]?.readOptional() ? {deliverTo: places[0].readOptional()} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
+      const draft = {quantity: count, note: message, ...(physical && fulfillment ? {fulfillment} : {}), ...(address ? {deliverTo: address} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
       const saved = order => {
         if (selection) {
           s.basket?.consume([{id: listing.id, quantity: count}, ...extra.map(item => ({id: item.listing.id, quantity: item.quantity}))], selection.owner)
@@ -90,10 +97,11 @@
     {/if}
     {#if physical}
       <label class="order-field"><span>How would you like to receive your order?</span>
-        <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option></select>
+        <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option><option value="">Agree in chat</option></select>
       </label>
       <div class="order-address" hidden={fulfillment !== 'merchant-delivery'}>
         {#if places.length === 1}<span hidden use:editor={places[0]}></span>{/if}
+        {#if addressMissing}<p class="error" role="alert">Add your delivery address, or choose another way to get your order.</p>{/if}
         <p class="small muted">Only the seller sees your address. Agree on the delivery cost with them in messages.</p>
       </div>
       {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
@@ -106,6 +114,7 @@
         {#if protect && provider && !otherProvider}
           <div class="order-provider">
             {#if provider.notice}<p class="small muted">{provider.notice}</p>{/if}
+            <a class="link-button" href={profileURL(provider.profile)} target="_blank" rel="noopener">About {provider.name}</a>
             <button type="button" class="link-button" onclick={() => { otherProvider = true }}>Use another escrow provider</button>
           </div>
         {:else if protect && provider}
@@ -116,6 +125,7 @@
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
     <p class="small muted">{protect ? 'You pay only after the seller accepts.' : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
+    {#if s.error}<p class="error" role="alert">{s.error}</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? 'Choose escrow provider' : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>
 {/if}

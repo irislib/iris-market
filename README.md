@@ -38,6 +38,8 @@ carriers are planned backup transports, not yet implemented.
 - `crates/market-core`: listing validation, SQLite storage, relay transport, double-ratchet adapter, profiles, ranking, wallet/escrow, and AI curation
 - `crates/market-app`: UniFFI bindings shared by native apps ([CONTRACT.md](./crates/market-app/CONTRACT.md))
 - `crates/market-cli`: `iris-market` CLI and MCP server
+- `crates/market-matcher`: optional matchmaker for deliveries and rides ([README](./crates/market-matcher/README.md))
+- `shared`: escrow screen, order guidance and live delivery rules used by every app
 - `ios`, `android`: SwiftUI (iOS/macOS) and Jetpack Compose native clients
 - `web`: Svelte browser client, Hashtree map shell, and optional local AI worker
 - `site`: download landing page ([getmarket.iris.to](https://getmarket.iris.to))
@@ -54,8 +56,17 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 - **Agents use the CLI:** The JSON CLI is the main interface for agents and scripts. MCP is an optional, smaller subset.
 - **Local-first:** Profile creation and restoration, navigation and local saves never wait for relay replies, EOSE or publication acknowledgements. Persist outgoing work, sync in the background and distinguish queued from delivered.
 - **Optional AI:** The user configures AI, and provider calls require explicit opt-in. Errors must not silently hide listings, and local-only browsing stays available.
-
 - **Matchmaking is optional:** A matchmaker is separate software that anyone can run to connect delivery and ride requests with couriers and drivers. People choose whether to use one, and which. It only suggests: the customer and the provider each accept, they pay each other with the usual protected payment, and the matchmaker never holds money. It contacts only people who asked it to, and it learns an exact address only from the person who sends it.
+
+**Orders, delivery and money**
+
+- **One next step for everyone:** Buyer, seller, courier and escrow provider each see what happens next, whose turn it is and, when something goes wrong, what happens to the money. The texts and rules live in `shared/order-next-step` and are the same in the web app and the Rust core.
+- **Protected payment first:** Once an escrow provider is configured, protected payment is the default when both sides can use it, and people can choose another provider. Show who the provider is, its fee, when the money can be returned, and that Iris Escrow decisions are made by AI. It helps settle disputes. It is not a guarantee or insurance, so never call it that.
+- **Nothing is handed over unchecked:** A seller is told to send, or shown a pickup code, only after their own device has checked the locked money with the mint. Until then the order says that the payment is being checked. Only the full amount, from the agreed mint, counts as paid.
+- **Releasing is deliberate:** Releasing the money before the goods are sent is never the main button. Asking the escrow provider for help needs a reason.
+- **Addresses are private:** A delivery needs an address, or the buyer chooses to agree on it in chat. Couriers get it only when they are booked. Addresses are looked up on the device from the map itself. Typed text never leaves it, and a home address is looked up only when the person asks.
+- **Live delivery:** A courier, driver or a seller who delivers can share their location by tapping a button. Sharing is visible the whole time and ends when they stop it, when the job is done or after an hour. No history is kept. The seller's app passes their courier's position on to the buyer, so it needs the seller's app to be online. Arrival times are marked as estimates. The rules in `shared/live-delivery` are the same everywhere.
+- **The profile stays with the person:** Orders and money depend on the profile key. Remind people to back it up when they have something to lose, and copy the key only when they tap to copy it.
 
 **Architecture**
 
@@ -147,6 +158,12 @@ MCP exposes `market_search`, `market_publish`, `market_save`, `market_contact`,
 `market_update_order`, and `market_archive_order`. It cannot read incoming
 messages; use `iris-market inbox <profile-dir>`. Close any native app using the
 same profile directory before opening it with the CLI.
+
+Each order carries the same guidance the apps show:
+
+- `nextStep`: what this person does or waits for (`yours` says whose turn it is), and `actions`: what they can do now, the most useful first.
+- `held`: the protected payment is not confirmed, or is disputed or returned. Hand nothing over while it is `true`.
+- `live`: map points and an estimated arrival while a delivery is under way, and `shareTo`: the stop to name when sharing a location.
 
 ## Local test mint setup
 

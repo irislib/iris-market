@@ -5,6 +5,8 @@ Source: https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntw
 
 The pure reader, normalization and bounded asynchronous cache are reused. Account stores, mutable reference resolution and publishing are excluded. Autocomplete bounds the candidate scan to at least 24 records rather than the full Maps app’s 80, and returns at most eight suggestions. Catalog content is pinned by the searchRoot CID in manifest.json; every downloaded block is SHA-256 verified by Market's read-only bounded map cache. No query or device coordinate is sent to a geocoder.
 
+`address.ts` reads house numbers from the map tiles in the way of Iris Maps `src/lib/mapTileAddressSearch.ts` (commit `cae9aec`), rewritten to stop early, to tell corner houses apart and to place unknown numbers between their neighbours.
+
 Catalog attribution: © OpenStreetMap contributors (ODbL), OpenMapTiles, OpenFreeMap; administrative context: Overture Maps Foundation, OpenStreetMap contributors, geoBoundaries. Bundled city/country labels derive from Natural Earth (public domain), reused from Iris Maps.
 
 SPDX-License-Identifier: MIT

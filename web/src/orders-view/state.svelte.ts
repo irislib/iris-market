@@ -9,8 +9,11 @@ import { courierJobs, setupCourierWorkspace, type CourierFeedOptions } from '../
 import { nextTransportStop } from '../transport-job.ts';
 import { isTransportService } from '../transport-type.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
-import type { DeliveryPlace, OrderView } from '../orders.ts';
+import type { DeliveryPlaceInputOptions } from '../service-area-view/place-state.svelte.ts';
+import type { Coordinates, DeliveryPlace, OrderView } from '../orders.ts';
+import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
+import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { orderNextStep } from '../order-next-step.ts';
 import { containsCashu } from '../cashu-content.ts';
 import { createOrderCard } from './card.ts';
@@ -27,6 +30,7 @@ export interface OrdersOptions {
   onProfile?:(key:string)=>void;
   onReview?:(key:string)=>void;
   courier?:CourierFeedOptions;
+  searchPlaces?:DeliveryPlaceInputOptions['searchPlaces'];
   onUnread?:(count:number)=>void;
   page?:HTMLElement;
   onNavigate?:(id?:string,tab?:string)=>void;
@@ -41,7 +45,7 @@ export interface OrdersOptions {
 }
 
 type View = 'history'|'detail'|'review'|'route'|'delivery'|'payment'|'pickup-place';
-interface Sharing {orderId:string;stopId:string;owner:string;lastAt:number;sending:boolean;watch?:number;timeout?:ReturnType<typeof setTimeout>}
+interface Sharing {orderId:string;stopId:string;owner:string;until:number;awake?:WakeLockSentinel;lastAt:number;sending:boolean;send:()=>void;latest?:{coordinates:[number,number];at:number};watch?:number;repeat?:ReturnType<typeof setInterval>;timeout?:ReturnType<typeof setTimeout>}
 const formViews = ['route', 'delivery', 'payment'];
 
 /** Order history, the open order and its forms. Account data lives outside Svelte; `renders` re-reads it. */
@@ -59,6 +63,7 @@ export class OrdersState {
   error = $state('');
   announcement = $state('');
   sharing = $state.raw<Sharing|undefined>();
+  paused?: Pick<Sharing, 'orderId'|'stopId'|'until'>;
   /** Bumped whenever the original page would have been rebuilt. */
   renders = $state(0);
   /** Bumped when the delivery service list should be re-read. */
@@ -146,12 +151,12 @@ export class OrdersState {
   nextStep(order:OrderView) {
     const role = this.role(order), receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return orderNextStep({...order, trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, paymentSent: this.payments(order).length > 0, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(role === 'buyer' ? order.seller : order.buyer));
+    return orderNextStep({...order, trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, paymentSent: this.payments(order).length > 0, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(role === 'buyer' ? order.seller : order.buyer));
   }
   announce(text:string) { this.announcement = text; }
 
   card(order):HTMLElement {
-    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:this.openStep(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
+    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:this.openStep(order), trip:this.trip(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
   }
   openProfile(pubkey:string) { this.dialog.hide(); this.onProfile(pubkey); }
   clearEditors() { for (const editor of this.editors) editor.destroy(); this.editors = []; }
@@ -163,7 +168,7 @@ export class OrdersState {
     if (waiting !== this.waiting) { this.waiting = waiting; this.options.onUnread?.(waiting); }
   }
   /** A finished order's status already says so. */
-  openStep(order:OrderView) { const step = this.nextStep(order); return step && ['done-buyer', 'done-seller', 'cancelled'].includes(step.key) ? undefined : step; }
+  openStep(order:OrderView) { const step = this.nextStep(order); return step && ['done-buyer', 'done-seller', 'wait-late-request', 'cancelled'].includes(step.key) ? undefined : step; }
   /** The next move is this person's, so Orders says so until they make it. */
   waitsForMe(order:OrderView) { return !order.archived && this.openStep(order)?.yours === true; }
   async perform(task:() => unknown) {
@@ -178,10 +183,11 @@ export class OrdersState {
     this.mapGeneration++; this.map?.destroy().catch(() => {}); this.map = this.mapLoading = this.mapHost = this.mapOrderId = undefined;
   }
   stopLocation({ publish = true } = {}) {
+    this.paused = undefined;
     if (!this.sharing) return;
     const stopped = this.sharing; this.sharing = undefined;
     if (stopped.watch !== undefined) navigator.geolocation?.clearWatch(stopped.watch);
-    clearTimeout(stopped.timeout);
+    clearTimeout(stopped.timeout); clearInterval(stopped.repeat); void stopped.awake?.release().catch(() => {});
     if (publish && this.data.status === 'ready' && this.data.ownerPubkey === stopped.owner) void this.account.messaging.updateOrder(stopped.orderId, { location: null }).catch(() => {});
   }
   changeView(next:View) { this.clearEditors(); if (next !== 'history') this.courierUI?.hide(); if (next !== 'detail') this.stopLocation(); this.view = next; this.error = ''; if (next !== 'detail') this.dropMap(); }
@@ -234,6 +240,17 @@ export class OrdersState {
       if (order.seller === owner && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && order.shipment.stops[0]?.address) return order.shipment.stops[0];
     }
   }
+  /** One address field. A street that several towns have is looked for near the other end of the trip, or where orders usually go. */
+  private placeInput(label:string, value?:Partial<DeliveryPlace>, options:Partial<DeliveryPlaceInputOptions> = {}) {
+    const near = () => this.editors.find(editor => editor !== input)?.point() ?? (label === 'Destination' ? this.current()?.shipment.stops[0]?.coordinates : undefined) ?? this.usualArea();
+    const input = createDeliveryPlaceInput({label, near, ...(this.options.searchPlaces ? {searchPlaces:this.options.searchPlaces} : {}), ...options, ...this.placeValue(value)});
+    return input;
+  }
+  private usualArea():Coordinates|undefined {
+    const places = [...this.orders()].sort((a, b) => b.createdAt - a.createdAt).flatMap(order => [order.deliverTo, ...order.shipment.stops]);
+    const listed = (this.listing as {coordinates?:Coordinates|null}|null)?.coordinates, area = this.courier?.getListings().find(item => item.serviceAreas)?.serviceAreas.pickup;
+    return places.find(place => place?.coordinates)?.coordinates ?? listed ?? (area && serviceAreaCenter(area));
+  }
   /** This courier already finished a delivery for this person. */
   usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && order.status === 'delivered'); }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
@@ -267,37 +284,71 @@ export class OrdersState {
     return this.orders().filter(order => tab === 'archived' ? order.archived : !order.archived && (tab === 'purchases' ? order.buyer === owner : order.seller === owner && !order.deliveryRequest))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
+  /** The delivery while it is under way. A courier I booked for these goods has the route in their own order. */
+  trip(order:OrderView):string|undefined {
+    const from = order.shipment.stops[0]?.address ?? order.deliveryRequest?.pickup.address, to = order.shipment.stops.at(-1)?.address ?? order.deliveryRequest?.destination.address;
+    if (!order.deliveryRequest || terminal(order) || !from || !to) return;
+    return [order.status === 'requested' ? this.live(order)?.title : undefined, `${from} → ${to}`].filter(Boolean).join(' · ');
+  }
+  live(order = this.current()):Live|null { return order ? liveDelivery(order, this.courierJob(order), this.owner()) : null; }
   shipmentMap(order):HTMLElement|null {
-    const shipment = order.shipment || {}, hasLocation = shipment.stops?.some(stop => stop.coordinates) || shipment.location?.coordinates;
-    if (!hasLocation) return null;
+    const live = this.live(order);
+    if (!live) return null;
     if (!this.mapHost || this.mapOrderId !== order.id) {
       this.dropMap(); this.mapOrderId = order.id; const host = this.mapHost = node('div', undefined, 'order-map-section');
       const canvas = node('div', undefined, 'order-map'); canvas.setAttribute('aria-label', 'Route map');
       const status = node('p', '', 'small muted'); status.setAttribute('role', 'status');
-      host.append(canvas, node('p', 'Stops joined directly; not driving directions.', 'small muted'), status);
+      host.append(canvas, status);
       const generation = this.mapGeneration;
       this.mapLoading = import('../map/shipment.ts').then(({ setupShipmentMap }) => setupShipmentMap(canvas, { dark: dark(), onError: cause => { if (generation === this.mapGeneration) status.textContent = cause.message || 'Map unavailable'; } })).then(async instance => {
         if (this.destroyed || generation !== this.mapGeneration || !this.dialog.open || this.view !== 'detail') { await instance.destroy(); return; }
-        this.map = instance; this.map.setShipment(this.current()?.shipment || shipment); this.map.resize();
+        this.map = instance; this.map.setShipment((this.live() ?? live).map); this.map.resize();
       }).catch(() => { if (generation === this.mapGeneration) status.textContent = 'Map unavailable. See the delivery details below.'; });
-    } else if (this.map) this.map.setShipment(shipment);
+    } else if (this.map) this.map.setShipment(live.map);
     return this.mapHost;
   }
-  startLocation(order, stop) {
+  /** A seller on the way to the buyer's address, without a route or a courier. */
+  deliversSelf(order:OrderView) { return order.seller === this.owner() && order.status === 'in-transit' && !!order.deliverTo && !order.shipment.stops.length && !order.deliveryOrderId && !order.pickupAuthorization; }
+  /** The own stop to share the way to: the given one while it is open, or else the next. */
+  sharedStop(order:OrderView|undefined, stopId:string) {
+    if (!order || terminal(order) || order.archived) return;
+    const open = this.deliversSelf(order) ? [{ id: DELIVER_TO }] : order.shipment?.stops?.filter(stop => stop.status !== 'completed' && (order.seller === this.owner() || stop.courierPubkey === this.owner())) ?? [];
+    return open.find(stop => stop.id === stopId) ?? open[0];
+  }
+  /** Browsers give no position to a hidden page. Sharing goes on when the person comes back, such as from a map app. */
+  pauseLocation() {
+    const session = this.sharing; if (!session) return;
+    this.stopLocation({ publish: false }); this.paused = { orderId: session.orderId, stopId: session.stopId, until: session.until };
+  }
+  resumeLocation() {
+    const paused = this.paused; this.paused = undefined;
+    if (!paused || paused.until <= Date.now() || !this.dialog.open || this.view !== 'detail' || this.selected !== paused.orderId) return;
+    const order = this.current(), stop = this.sharedStop(order, paused.stopId);
+    if (stop) this.startLocation(order, stop, paused.until);
+  }
+  startLocation(order, stop, until = Date.now() + 60 * 60 * 1000) {
     if (!navigator.geolocation) { this.error = 'Location sharing is unavailable in this browser.'; this.render(); return; }
     this.stopLocation();
-    const session:Sharing = { orderId: order.id, stopId: stop.id, owner: this.owner(), lastAt: 0, sending: false, watch: undefined, timeout: undefined }; this.sharing = session;
-    const failed = cause => { if (this.sharing !== session) return; this.stopLocation(); this.error = cause?.code === 1 ? 'Location permission was not granted.' : 'Could not get your location. Try again.'; this.render(); };
+    const session:Sharing = { orderId: order.id, stopId: stop.id, owner: this.owner(), until, lastAt: 0, sending: false, send: () => send(), watch: undefined, timeout: undefined }; this.sharing = session;
+    // A tunnel or a lift is no reason to stop once there has been a position.
+    const failed = cause => { if (this.sharing !== session || session.latest && cause?.code !== 1) return; this.stopLocation(); this.error = cause?.code === 1 ? 'Location permission was not granted.' : 'Could not get your location. Try again.'; this.render(); };
+    const send = () => {
+        if (this.sharing !== session || !session.latest || document.visibilityState === 'hidden' || !this.dialog.open || this.view !== 'detail' || this.selected !== session.orderId) return;
+        const at = Date.now(); if (session.sending || at - session.lastAt < 15000) return;
+        session.lastAt = at; session.sending = true;
+        void this.account.messaging.updateOrder(order.id, { location: { coordinates: session.latest.coordinates, stopId: session.stopId } }).catch(cause => { if (this.sharing === session) { this.stopLocation(); this.error = cause.message || 'Could not share location.'; this.render(); } }).finally(() => { session.sending = false; });
+    };
     try {
       session.watch = navigator.geolocation.watchPosition(position => {
-        if (this.sharing !== session || document.visibilityState === 'hidden' || !this.dialog.open || this.view !== 'detail' || this.selected !== session.orderId) return;
-        const at = Date.now(); if (session.sending || at - session.lastAt < 15000) return;
         const coordinates = [position.coords.longitude, position.coords.latitude].map(value => Math.round(value * 100000) / 100000);
         if (!coordinates.every(Number.isFinite) || Math.abs(coordinates[0]) > 180 || Math.abs(coordinates[1]) > 90) return;
-        session.lastAt = at; session.sending = true;
-        void this.account.messaging.updateOrder(order.id, { location: { coordinates:coordinates as [number,number], stopId: session.stopId } }).catch(cause => { if (this.sharing === session) { this.stopLocation(); this.error = cause.message || 'Could not share location.'; this.render(); } }).finally(() => { session.sending = false; });
+        session.latest = { coordinates: coordinates as [number, number], at: Date.now() }; send();
       }, failed, { enableHighAccuracy: false, maximumAge: 10000, timeout: 15000 });
-      session.timeout = setTimeout(() => { if (this.sharing === session) { this.stopLocation(); this.render(); } }, 60 * 60 * 1000);
+      // Browsers report movement only. Someone waiting at a counter is still there.
+      session.repeat = setInterval(() => { if (session.latest && Date.now() - session.latest.at < 10 * 60 * 1000) send(); }, 30000);
+      session.timeout = setTimeout(() => { if (this.sharing === session) { this.stopLocation(); this.render(); } }, until - Date.now());
+      // A dark screen would end it.
+      void navigator.wakeLock?.request('screen').then(lock => { if (this.sharing === session) session.awake = lock; else void lock.release(); }).catch(() => {});
       this.error = ''; this.render();
     } catch (cause) { failed(cause); }
   }
@@ -312,14 +363,16 @@ export class OrdersState {
     if (this.view === 'detail' && !this.current()) { this.showHistory(); return; }
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
-    if (this.view === 'review' && this.listing && isTransportService(this.listing)) this.editors = [createDeliveryPlaceInput({label:'Pickup'}), createDeliveryPlaceInput({label:'Destination'})];
-    // Typed home addresses stay on this device until the order is sent, so nothing is looked up while typing.
-    else if (this.view === 'review' && this.listing) this.editors = [createDeliveryPlaceInput({label:'Delivery', title:'Delivery address', plain:true, optional:true, searchPlaces:async () => [], ...this.placeValue(this.usedPlace('delivery'))})];
-    if (this.view === 'pickup-place') this.editors = [createDeliveryPlaceInput({label:'Pickup', title:'Pickup address', plain:true, searchPlaces:async () => [], ...this.placeValue(this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'))})];
+    if (this.view === 'review' && this.listing && isTransportService(this.listing)) this.editors = [this.placeInput('Pickup'), this.placeInput('Destination')];
+    // Typed home addresses stay on this device until the order is sent, so nothing is looked up until asked.
+    else if (this.view === 'review' && this.listing) this.editors = [this.placeInput('Delivery', this.usedPlace('delivery'), {title:'Delivery address', plain:true, optional:true})];
+    if (this.view === 'pickup-place') this.editors = [this.placeInput('Pickup', this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'), {title:'Pickup address', plain:true})];
     if (this.view === 'delivery' && this.current() && this.courier) {
       const order = this.current(), stops = order.shipment.stops;
-      const place = (label:string, value?:Partial<DeliveryPlace>) => createDeliveryPlaceInput({label, ...this.placeValue(value && {...value, label})});
+      const place = (label:string, value?:Partial<DeliveryPlace>) => this.placeInput(label, value && {...value, label});
       this.editors = [...(order.seller === this.owner() ? [place('Pickup', stops[0] ?? this.usedPlace('pickup'))] : []), place('Destination', stops.length > 1 ? stops.at(-1) : order.deliverTo)];
+      // The courier needs both ends on the map to see the trip.
+      for (const editor of this.editors) if (!editor.point()) editor.searchAddress();
     }
     this.renders++;
     flushSync();
@@ -331,11 +384,13 @@ export class OrdersState {
     this.courierUI?.refresh();
     this.syncUnread();
     const order = this.current(), sharing = this.sharing;
-    // Sharing goes on to the next stop, so the customer can follow the whole trip.
-    const open = sharing && order?.shipment?.stops?.filter(stop => stop.status !== 'completed' && (order.seller === this.owner() || stop.courierPubkey === this.owner()));
-    const sharedStop = open && (open.find(stop => stop.id === sharing.stopId) ?? open[0]);
-    if (sharedStop && sharedStop.id !== sharing.stopId) { sharing.stopId = sharedStop.id; sharing.lastAt = 0; }
-    if (sharing && (!order || terminal(order) || !sharedStop || order.archived || document.visibilityState === 'hidden')) this.stopLocation();
+    if (sharing) {
+      // Sharing goes on to the next stop, so the customer can follow the whole trip.
+      const stop = this.sharedStop(order, sharing.stopId);
+      if (!stop) this.stopLocation();
+      else if (document.visibilityState === 'hidden') this.pauseLocation();
+      else if (stop.id !== sharing.stopId) { sharing.stopId = stop.id; sharing.lastAt = 0; queueMicrotask(sharing.send); }
+    }
     if (this.pending && this.data.status === 'ready') { const intent = this.pending; this.pending = undefined; this.account.closeAccount?.(); if (intent.type === 'buy') this.buy(intent.listing, intent.basketSelection, intent.withEscrow); else this.open(intent.id, intent.section); return; }
     if (this.dialog.open && this.view === 'history') this.leaveEmptyTab();
     // Preserve typing while private updates arrive in the background.
@@ -348,13 +403,13 @@ export class OrdersState {
   refreshArrival() {
     if (this.destroyed || !this.dialog.open || this.view !== 'detail' || document.visibilityState === 'hidden') return;
     const order = this.current();
-    if (order && orderArrival(order)) { this.clock++; flushSync(); }
+    if (order && (orderArrival(order) || this.live(order)?.map.location)) { this.clock++; flushSync(); }
   }
   #listen() {
     const {dialog} = this;
     dialog.addEventListener('close', () => { this.clearEditors(); this.renderVersion++; this.courierUI?.hide(); this.stopLocation(); this.dropMap(); this.syncUnread(); });
     const arrivalTimer = setInterval(() => this.refreshArrival(), 15000);
-    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') { this.stopLocation(); if (dialog.open && this.view === 'detail') this.render(); } else this.refreshArrival(); };
+    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') this.pauseLocation(); else { this.resumeLocation(); this.refreshArrival(); } };
     const focused = () => { this.syncUnread(); this.refreshArrival(); if (dialog.open && this.view === 'history') this.render(); };
     const uncovered = () => queueMicrotask(focused);
     const theme = () => { this.map?.setDark(dark()).catch(() => {}); };

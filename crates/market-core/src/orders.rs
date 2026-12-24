@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 pub const ORDER_TAG: &str = "iris-market-order";
 pub const LOCATION_TTL: u64 = 120;
+/// The stop a seller's delivery goes to when the order has no route of its own: the buyer's address.
+pub const DELIVER_TO: &str = "deliver-to";
 const MAX_ORDERS: usize = 256;
 const MAX_JOBS: usize = 512;
 type Result<T> = std::result::Result<T, String>;
@@ -92,6 +94,9 @@ pub struct ShipmentLocation {
     pub at: u64,
     pub courier_pubkey: String,
     pub stop_id: String,
+    /// Where the buyer lives, when their own address has no map point but the seller found it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<[f64; 2]>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -265,7 +270,7 @@ pub struct OrderView {
     /// The buttons this person has now, the most useful first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<crate::order_next_step::Action>,
-    /// Protected money is not locked, or is disputed or returned: hand nothing over.
+    /// Protected money is not locked or not checked yet, or is disputed or returned: hand nothing over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +301,12 @@ pub struct OrderView {
     pub role: Option<String>,
     pub sync: String,
     pub location_fresh: bool,
+    /// The delivery while it is under way, for the map and the estimate above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<crate::live_delivery::Live>,
+    /// The stop to name when this person shares their own live location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_to: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -972,15 +983,23 @@ fn apply_with_mint(
                     .shipment
                     .stops
                     .iter_mut()
-                    .find(|stop| stop.id == stop_id)
-                    .ok_or("Delivery stop not found")?;
+                    .find(|stop| stop.id == stop_id);
+                // A seller on the way to the buyer's address needs no route for it.
+                let to_buyer = event.action == "location"
+                    && stop_id == DELIVER_TO
+                    && sender_role == "seller"
+                    && order.deliver_to.is_some();
+                require(stop.is_some() || to_buyer, "Delivery stop not found")?;
                 require(
                     sender_role != "courier"
-                        || (stop.courier_pubkey.as_deref() == Some(sender)
+                        || (stop
+                            .as_ref()
+                            .is_some_and(|stop| stop.courier_pubkey.as_deref() == Some(sender))
                             && event.route_id.as_deref() == Some(&order.route_id)),
                     "This courier is not assigned to this delivery stop",
                 )?;
                 if event.action == "stop" {
+                    let stop = stop.ok_or("Delivery stop not found")?;
                     let next: StopStatus =
                         parse(event.payload.get("status").cloned().unwrap_or(Value::Null))?;
                     require(next >= stop.status, "Invalid delivery stop change")?;
@@ -999,7 +1018,7 @@ fn apply_with_mint(
                         return Ok((record, false));
                     }
                     require(
-                        stop.status != StopStatus::Completed,
+                        stop.is_none_or(|stop| stop.status != StopStatus::Completed),
                         "This delivery stop is complete",
                     )?;
                     let point: [f64; 2] = parse(
@@ -1009,8 +1028,16 @@ fn apply_with_mint(
                             .cloned()
                             .unwrap_or(Value::Null),
                     )?;
-                    require(coordinates(point), "Invalid map location")?;
+                    let destination: Option<[f64; 2]> = match event.payload.get("destination") {
+                        Some(point) if to_buyer => Some(parse(point.clone())?),
+                        _ => None,
+                    };
+                    require(
+                        coordinates(point) && destination.is_none_or(coordinates),
+                        "Invalid map location",
+                    )?;
                     order.shipment.location = Some(ShipmentLocation {
+                        destination,
                         coordinates: point,
                         at: event.at,
                         courier_pubkey: sender.into(),
@@ -1239,6 +1266,15 @@ impl OrderBook {
                     if !fresh {
                         order.shipment.location = None;
                     }
+                    let job = r
+                        .delivery_order_id
+                        .as_ref()
+                        .and_then(|id| self.records.get(id));
+                    let live =
+                        crate::live_delivery::live(&order, job.map(|job| &job.order), owner, now);
+                    let booked =
+                        r.delivery_order_id.is_some() || order.pickup_authorization.is_some();
+                    let share_to = crate::live_delivery::share_to(&order, owner, booked);
                     let (pickup_receipt_role, pickup_receipt) = r.pickup_view(owner);
                     OrderView {
                         previous_pickup_receipts: r.previous_receipt_views(owner),
@@ -1266,6 +1302,8 @@ impl OrderBook {
                         }
                         .into(),
                         location_fresh: fresh,
+                        live,
+                        share_to,
                     }
                 })
                 .collect();
@@ -1758,9 +1796,60 @@ impl OrderBook {
             }
             if progress == OrderStatus::Delivered {
                 self.move_job(&id, OrderStatus::Delivered, owner, device, now)?;
+            } else {
+                self.pass_on_location(&id, &job_id, owner, device, now)?;
             }
         }
         Ok(())
+    }
+    /// The buyer follows a parcel the seller's courier has collected. The courier
+    /// shares their location with the seller, whose app passes it on until they stop.
+    fn pass_on_location(
+        &mut self,
+        id: &str,
+        job_id: &str,
+        owner: &str,
+        device: &str,
+        now: u64,
+    ) -> Result<()> {
+        let (Some(record), Some(job)) = (self.records.get(id), self.records.get(job_id)) else {
+            return Ok(());
+        };
+        let (order, job) = (&record.order, &job.order);
+        let fresh = |p: &&ShipmentLocation| now >= p.at && now - p.at < LOCATION_TTL;
+        let shown = order.shipment.location.as_ref().filter(fresh);
+        let found = job
+            .shipment
+            .location
+            .as_ref()
+            .filter(fresh)
+            .filter(|p| p.courier_pubkey == job.seller);
+        if order.status != OrderStatus::InTransit
+            || order.deliver_to.is_none()
+            || !order.shipment.stops.is_empty()
+        {
+            return Ok(());
+        }
+        let payload = match (found, shown) {
+            (Some(found), shown) if shown.is_none_or(|shown| shown.at < found.at) => {
+                let mut payload = json!({"stopId":DELIVER_TO,"coordinates":found.coordinates});
+                // The buyer may have typed an address without a map point; the seller
+                // found it to book the courier.
+                let known = order
+                    .deliver_to
+                    .as_ref()
+                    .is_some_and(|p| p.coordinates.is_some());
+                if let Some(home) = job.shipment.stops.last().and_then(|stop| stop.coordinates)
+                    && !known
+                {
+                    payload["destination"] = json!(home);
+                }
+                payload
+            }
+            (None, Some(shown)) if shown.courier_pubkey == owner => Value::Null,
+            _ => return Ok(()),
+        };
+        self.local(id, "location", payload, owner, device, now)
     }
     fn local(
         &mut self,
@@ -2732,7 +2821,11 @@ mod tests {
             b.book_delivery(
                 &id,
                 &service,
-                place("Home street 1"),
+                // The buyer's address has no map point; the seller finds it to book the courier.
+                DeliveryPlace {
+                    coordinates: Some([24.95, 60.18]),
+                    ..place("Home street 1")
+                },
                 shop,
                 &seller,
                 &seller,
@@ -2772,6 +2865,26 @@ mod tests {
         b.follow_deliveries(&seller, &seller, 1000).unwrap();
         pass(&mut b, &mut a, &seller, &buyer);
         assert_eq!(a.records[&id].order.status, OrderStatus::InTransit);
+        // Whoever waits at home follows the parcel until the courier stops sharing.
+        let destination = c.records[&job].order.shipment.stops[1].id.clone();
+        let mut share = |b: &mut OrderBook, a: &mut OrderBook, location: Value| {
+            let patch = json!({ "location": location });
+            c.update(&job, patch, &courier, &courier, 1000).unwrap();
+            pass(&mut c, b, &courier, &seller);
+            b.follow_deliveries(&seller, &seller, 1000).unwrap();
+            assert!(b.jobs.iter().all(|job| job.recipient == buyer));
+            pass(b, a, &seller, &buyer);
+            b.follow_deliveries(&seller, &seller, 1000).unwrap();
+            assert!(b.jobs.is_empty(), "each position is passed on once");
+            let view = a.views(&buyer, 1000).remove(0);
+            view.live.map(|live| (live.title, live.map.location))
+        };
+        let here = json!({"stopId": destination, "coordinates": [24.94, 60.17]});
+        let (title, seen) = share(&mut b, &mut a, here).unwrap();
+        let seen = seen.unwrap();
+        assert_eq!((seen.coordinates, seen.at), ([24.94, 60.17], 1000));
+        assert_eq!(title.as_deref(), Some("About 6 min away"));
+        assert_eq!(share(&mut b, &mut a, Value::Null), None);
         c.update(&job, status("delivered"), &courier, &courier, 1000)
             .unwrap();
         assert!(stops(&c).iter().all(|s| s.2 == StopStatus::Completed));

@@ -127,7 +127,7 @@ test('Activity identifies escrow deposits, payouts and refunds and keeps bearer-
  const rows=[...field('wallet-history').children];
  assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Escrow deposit','Escrow payout','Escrow refund','Sent']);
  for(const row of rows.slice(0,3))assert.deepEqual(buttons(row).map(el=>el.textContent),[]);
- assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show token','Reclaim payment']);
+ assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show code','Reclaim payment']);
 });
 
 test('a top-up paid in another app is collected on return and before saying there is not enough money',async t=>{

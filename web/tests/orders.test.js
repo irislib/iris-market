@@ -430,11 +430,19 @@ test('a courier’s taps carry the route and the goods order along, and a declin
  await assert.rejects(b.book.requestDelivery(order.id,service,home,pickup),/already been requested/);
  await c.book.update(declined.id,{status:'cancelled'});await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),true);
  assert.equal(at(b,order.id).deliveryOrderId,undefined);assert.equal(at(b,order.id).pickupAuthorization,undefined);
- const job=await b.book.requestDelivery(order.id,service,home,pickup);await pass(b,c,seller);await c.book.update(job.id,{status:'accepted'});
+ // The buyer’s address has no map point; the seller finds it to book the courier.
+ const job=await b.book.requestDelivery(order.id,service,{...home,coordinates:[24.95,60.18]},pickup);await pass(b,c,seller);await c.book.update(job.id,{status:'accepted'});
  assert.deepEqual(at(c,job.id).shipment.stops.map(stop=>[stop.id,stop.address,stop.status]),[['pickup','Shop counter','pending'],['destination','Home street 1','pending']]);
  await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),false);
  await c.book.update(job.id,{status:'in-transit'});assert.equal(at(c,job.id).shipment.stops[0].status,'completed');
  await pass(c,b,courier);await b.book.followDeliveries();await pass(b,a,seller);assert.equal(at(a,order.id).status,'in-transit');
+ // Whoever waits at home follows the parcel until the courier stops sharing.
+ const share=async location=>{
+  await c.book.update(job.id,{location});await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),true);
+  await pass(b,a,seller);assert.equal(await b.book.followDeliveries(),false,'each position is passed on once');return at(a,order.id).shipment.location;
+ };
+ const seen=await share({stopId:'destination',coordinates:[24.94,60.17]});assert.deepEqual([seen.coordinates,seen.stopId,seen.courierPubkey,seen.destination],[[24.94,60.17],'deliver-to',seller,[24.95,60.18]]);
+ assert.equal(await share(null),undefined);
  await c.book.update(job.id,{status:'delivered'});assert(at(c,job.id).shipment.stops.every(stop=>stop.status==='completed'));
  await pass(c,b,courier);await b.book.followDeliveries();assert.equal(await b.book.followDeliveries(),false,'repeating it changes nothing');await pass(b,a,seller);assert.equal(at(a,order.id).status,'delivered');
 });

@@ -45,7 +45,9 @@
       let last=0;const fit=()=>{const height=Math.ceil(host.getBoundingClientRect().height);if(height!==last){last=height;void call('size',{height}).catch(()=>{});}};
       new ResizeObserver(fit).observe(host);
     }
-    screen=window.IrisEscrow.mount(host,call,selection,{inline:!!selection.inline});
+    // The page around an embedded one scrolls, so the app is told what to bring into view.
+    const reveal=el=>requestAnimationFrame(()=>{const {top,bottom}=el.getBoundingClientRect();void call('show',{top,bottom}).catch(()=>{});});
+    screen=window.IrisEscrow.mount(host,call,selection,selection.inline?{inline:true,reveal}:{});
   }).catch(()=>{host.textContent='Reopen this trade to continue.';});
   window.escrowRefresh=()=>{screen?.refresh();};
   window.addEventListener('pagehide',()=>{screen?.close();pending.clear();});

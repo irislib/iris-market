@@ -489,6 +489,9 @@ pub enum Command {
         #[serde(default)]
         show_all_results: Option<bool>,
         network_only: Option<bool>,
+        /// The person chose `network_only` themselves, so the next start keeps it.
+        #[serde(default)]
+        remember_network: bool,
     },
     SetSort {
         sort: String,

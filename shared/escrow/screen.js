@@ -3,22 +3,27 @@
   const E=globalThis.IrisEscrow;
   const node=(name,text,cls)=>{const el=document.createElement(name);if(text!=null)el.textContent=String(text);if(cls)el.className=cls;return el;};
   const caption=s=>node('p',s,'esc-caption');
-  const amount=(s,m)=>s.toLocaleString() + (E.isTestMint(m)?' test sats':' sats');
+  /** Apps pass the person's own locale; a web page already knows it. */
+  let locale;
+  const amount=(s,m)=>s.toLocaleString(locale) + (E.isTestMint(m)?' test sats':' sats');
   const fiatPayment=f=>f.price+' '+f.currency+(f.method==='cash'?' in cash':' by bank transfer');
-  const day=at=>new Date(at*1000).toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'});
+  const day=at=>new Date(at*1000).toLocaleDateString(locale,{day:'numeric',month:'long',year:'numeric'});
   const RETRY=15000;
+  const supportedLocale=tag=>{try{return Intl.getCanonicalLocales(tag||[])[0];}catch{return undefined;}};
   function field(label,control){const l=node('label',label,'esc-field');l.append(control);return l;}
   const row=(label,value)=>{const el=node('div',null,'esc-row');el.append(node('span',label),node('strong',value));return el;};
   /** `inline` leaves out what the order page around it already shows. */
-  function mount(host,api,selection,{inline=false}={}){
+  function mount(host,api,selection,{inline=false,reveal=el=>el.scrollIntoView?.({block:'nearest',behavior:globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})}={}){
     const order=selection.order;
     const draft={amount:'',mint:'',provider:order?.provider||'',query:'',changing:!!order?.choose};
     const pendingTradeId=selection.trade_id||E.uid();
     const open={talk:false,trouble:false,details:false};
     let savedOrderId, comment='', pendingComment, reason='', wrong='', directory, directoryChecked=false, looked=false, looking=false;
-    let id=selection.trade_id, listingId=selection.listing_id, context, fee, pending=false, disposed=false, epoch=0, prompt='', lastState='', error='';
+    let id=selection.trade_id, listingId=selection.listing_id, context, fee, pending=false, disposed=false, epoch=0, prompt='', lastState='', error='', shown='';
     // What this screen has already checked, so automatic steps do not repeat themselves.
     const seen={}; let auto={busy:false,error:'',at:0};
+    /** A device asks for its share only after it has checked the money, so an earlier check counts too. */
+    const confirmed=t=>!!seen.token||t.d.beneficiary===context.owner&&!!t.payouts.release;
     const checked=()=>{if(disposed)throw Error('This trade has closed.');};
     const call=async(method,args={})=>{checked();const answer=await api(method,args);checked();return answer;};
     const suggested=()=>{const p=context.defaultProvider||globalThis.IrisEscrowDefault;return p && /^[0-9a-f]{64}$/.test(p.profile)?p:null;};
@@ -44,7 +49,7 @@
       const box=node('div',null,'esc-confirm');box.append(node('p',question),button(confirm,async()=>{await action();prompt='';}),button('Not yet',async()=>{prompt='';},true));parent.append(box);
     }
     async function state(){
-      context=await call('context');if(!context.enabled||!context.owner)throw Error('Sign in to use this trade.');
+      context=await call('context');locale=supportedLocale(context.locale);if(!context.enabled||!context.owner)throw Error('Sign in to use this trade.');
       if(!id)return null;
       const trade=await E.project(await call('records',{trade_id:id}),id,context.owner);
       if(!trade && order?.resume && context.allowFunding!==false)return null;
@@ -90,7 +95,7 @@
       const mints=testMoney?context.mints.filter(E.isTestMint):context.mints;
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
       if(draft.mint && [...mint.options].some(o=>o.value===draft.mint))mint.value=draft.mint;
-      if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString()+(testMoney?' test sats':' sats')));
+      if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
       else{
         form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
         if(sats.value)form.append(caption('Converted from '+l.price+' '+l.currency+' at today’s rate. You can change it.'));
@@ -233,23 +238,26 @@
       let box;
       const told=t.messages.some(m=>m.author===me);
       if(me===d.funder){
-        box=t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened under Messages. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
+        box=t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
-          :panel('Paid and locked','Release the money when you have your order and it’s right.','esc-now');
-        ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':'I got it, release the money',question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed,action:sign('release')});
+          :t.sent==='accepted'?panel('Paid and locked','Now it’s '+seller+'’s turn. Release the money only when you have your order and it’s right.','esc-now')
+          :t.sent==='delivered'?panel('Your order has arrived','Check that it’s right, then release the money.','esc-now')
+          :panel('Paid and locked',(t.sent?'Your order is on the way. ':'')+'Release the money when you have your order and it’s right.','esc-now');
+        ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':'I got it, release the money',question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||!d.fiat&&t.sent==='accepted',action:sign('release')});
         if(E.refundDue(t,me))ask(box,'timeout',{label:'Take the money back',question:'The refund date has passed. Only take the money back if you didn’t get what you paid for.',confirm:'Take '+total+' back',action:async()=>{const s=await fresh();if(!s.payouts.refund)await E.claim(call,me,s,'refund',await E.verify(call,s));await E.collect(call,me,await state(),'refund',seen.token||t.token);},secondary:true});
       }else{
-        const safe=!!seen.token;
+        const safe=confirmed(t);
         box=!safe?panel('Checking the payment…','Don’t hand anything over yet.','esc-now')
-          :t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened under Messages. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :t.returnAsked?panel(buyer+' asks for the money back','Agree, talk it through, or ask '+helper+' to decide.','esc-now')
           :d.fiat?panel('The bitcoin is locked','Send '+fiatPayment(d.fiat)+' now. '+buyer+' releases the bitcoin when it arrives.','esc-now')
-          :t.shipped?panel('Paid and locked',buyer+' releases the money after checking the order.','esc-now')
+          :t.sent && t.sent!=='accepted'?panel('Paid and locked',buyer+' releases the money after checking the order.','esc-now')
           :panel('Paid and locked, go ahead','Hand over the order. '+buyer+' releases the money when they have it.','esc-now');
         if(safe && t.returnAsked)ask(box,'giveback',{label:'Give the money back',question:'Send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Give it back',action:sign('refund')});
       }
       if(me===d.funder && t.returnAsked)box.append(caption('You asked '+seller+' for the money back.'));
       const soon=d.refund_at && !t.disputed && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
+      if(me===d.beneficiary && !confirmed(t))return box;
       if(soon)box.append(caption('Still not released. If you handed the order over, ask for help before '+day(d.refund_at)+', or '+buyer+' can take the money back.'),button('Ask '+helper+' for help',async()=>{await say('dispute');open.talk=true;}));
       else if(d.refund_at)box.append(caption(me===d.funder?'If nobody settles this by '+day(d.refund_at)+', you can take the money back.':t.disputed?'If nobody settles this by '+day(d.refund_at)+', '+buyer+' can take the money back.'
         :'If '+buyer+' doesn’t release the money, ask '+helper+' for help before '+day(d.refund_at)+'. After that '+buyer+' can take it back.'));
@@ -297,7 +305,7 @@
     }
     function talk(t){
       const {d}=t, me=context.owner;
-      const room=fold('talk','Messages'+(t.messages.length?' ('+t.messages.length+')':''));
+      const room=fold('talk','Shared chat'+(t.messages.length?' ('+t.messages.length+')':''));
       if(t.terms && !t.declined){
         room.append(caption(E.parties(d).filter(p=>p!==me).map(person).join(' and ')+' can read these.'));
         const log=node('div',null,'esc-log');log.setAttribute('aria-label','Trade messages');
@@ -334,16 +342,17 @@
         if(!t){if(!force&&host.childElementCount)return;const form=await start();if(stale())return;problem(form,error);
           const searching=host.contains(document.activeElement)&&document.activeElement.type==='search';
           host.replaceChildren(form);if(searching)form.querySelector('input[type=search]')?.focus();return;}
-        // Once the order is on its way, the seller only waits.
-        t.shipped=!!t.token && !!t.d.order_id && context.owner===t.d.beneficiary && ['in-transit','delivered'].includes((await call('order',{id:t.d.order_id}).catch(()=>null))?.status);
+        // How far the goods are decides whose turn it is.
+        const goods=t.token && t.d.order_id && context.owner!==t.d.provider?(await call('order',{id:t.d.order_id}).catch(()=>null))?.status:'';
+        t.sent=['accepted','in-transit','delivered'].includes(goods)?goods:'';
         if(stale())return;
-        const fingerprint=await E.hash([t.shipped,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
+        const fingerprint=await E.hash([t.sent,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
         if(stale())return;
         if(force||fingerprint!==lastState){
           lastState=fingerprint;
           if(t.disputed && !t.settled.release && !t.settled.refund)open.talk=true;
           const view=node('div',null,'esc-trade');if(!inline)view.append(heading(t.d.title));
-          const now=t.settled.release||t.settled.refund?3:t.token?2:t.approved.size===3?1:0;
+          const now=t.settled.release||t.settled.refund?3:t.token&&(context.owner!==t.d.beneficiary||confirmed(t))?2:t.approved.size===3?1:0;
           const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
           ['Accepted','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.min(now,2))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
@@ -355,6 +364,8 @@
           const typing=host.contains(document.activeElement)&&document.activeElement.tagName==='TEXTAREA'?[...host.querySelectorAll('textarea')].indexOf(document.activeElement):-1;
           host.replaceChildren(view);
           if(typing>=0){const input=view.querySelectorAll('textarea')[typing];input?.focus();input?.setSelectionRange(input.value.length,input.value.length);}
+          // The question someone just opened, or what went wrong, must not stay below the edge of the screen.
+          const news=error||prompt, spot=news&&news!==shown&&view.querySelector(error?'.esc-error':'.esc-confirm');shown=news;if(spot)reveal(spot);
         }
         void advance(t);
       }catch(e){if(stale())return;const box=panel('Can’t open this trade',e?.message||'Try reopening it.');box.append(button('Try again',async()=>{}));host.replaceChildren(box);}

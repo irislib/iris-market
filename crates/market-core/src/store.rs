@@ -412,6 +412,23 @@ impl Store {
         )?)
     }
 
+    /// Browsing starts with people in your network, until someone chooses to see everyone.
+    pub(crate) fn network_only(&self) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM preferences WHERE key='audience' AND value='everyone')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn set_network_only(&self, network_only: bool) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO preferences VALUES ('audience', ?1)",
+            [if network_only { "network" } else { "everyone" }],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn change_result_view(&mut self, show_all: bool) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute(

@@ -19,13 +19,15 @@
 
 <button type="button" class="dialog-close icon-button" aria-label="Close orders" onclick={() => s.dialog.close()}>×</button>
 <button type="button" class="text-button orders-back" hidden={s.view === 'history' && !transport} onclick={() => transport && s.view === 'history' ? s.showTab('purchases') : s.showHistory()}>← {transport && s.view !== 'history' ? 'Transport' : 'Orders'}</button>
-<h2 id="orders-title">{heading}</h2>
+<!-- An order's own page opens with its status and item, so the title is only read aloud. -->
+<h2 id="orders-title" class:sr-only={s.view === 'detail'}>{heading}</h2>
 <nav class="orders-tabs" aria-label="Order history" hidden={!sections.length || s.view !== 'history' || !!s.courier && s.tab === 'deliveries'}>
   {#each sections as [key, label] (key)}
     <button type="button" aria-pressed={s.tab === key} onclick={() => s.showTab(key)}>{label}{#if unreadTabs.has(key)}<span class="unread-dot" aria-hidden="true"></span><span class="sr-only"> · new</span>{/if}</button>
   {/each}
 </nav>
-<p class="error orders-error" role="alert">{s.error}</p>
+<!-- Checkout shows it beside its button, at the end of a long page. -->
+<p class="error orders-error" role="alert">{s.view === 'review' ? '' : s.error}</p>
 <div class="orders-body">
   {#if s.view === 'detail'}
     <Detail orders={s} />

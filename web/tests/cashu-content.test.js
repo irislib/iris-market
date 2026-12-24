@@ -38,7 +38,7 @@ test('rendering creates a hidden token card and makes no wallet or mint calls',a
     assert.match(visibleText(fragment),/8 sats/);assert.match(visibleText(fragment),/Not checked/);assert(!visibleText(fragment).includes(value));
     const nodes=descendants(fragment);assert.equal(nodes.find(node=>node.tag==='textarea').value,value);
     nodes.find(node=>node.textContent==='Open in wallet').onclick();assert.equal(opened,1);
-    nodes.find(node=>node.textContent==='Copy token').onclick();await new Promise(resolve=>setImmediate(resolve));assert.equal(copied,1);
+    nodes.find(node=>node.textContent==='Copy payment code').onclick();await new Promise(resolve=>setImmediate(resolve));assert.equal(copied,1);
     assert.equal(fetched,0);
   }finally{globalThis.fetch=previous;}
 });

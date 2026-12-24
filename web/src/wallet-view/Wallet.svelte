@@ -83,11 +83,11 @@
 
     {#if w.receiveShown && w.receiveText}
       <section id="wallet-shared-receive" class="wallet-flow">
-        <h3>Receive Cashu token</h3>
+        <h3>Receive a payment code</h3>
         {#if w.receivePreviewShown}
           <p id="wallet-receive-summary">{w.receiveSummary}</p>
         {:else}
-          <p class="small muted">Checking token…</p>
+          <p class="small muted">Checking the code…</p>
         {/if}
         <div class="wallet-actions">
           <button id="wallet-receive-confirm" type="button" class="button primary" hidden={w.receiveConfirmHidden || !w.receivePreviewShown} disabled={view.disabled} onclick={() => void w.confirmReceive()}>{w.receiveConfirmLabel}</button>
@@ -139,7 +139,7 @@
     </div>
     <div id="wallet-saved-invoices">{#each view.invoices as row}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
     <form id="wallet-receive-form" hidden={w.receiveFormHidden} oninput={() => w.receiveEdited()} onsubmit={submit(() => void w.reviewReceive())}>
-      <label>Cashu token<textarea name="token" rows="3" autocomplete="off" spellcheck="false" required bind:value={w.receiveText}></textarea></label><button class="button primary" disabled={view.disabled}>Review token</button>
+      <label>Payment code<textarea name="token" rows="3" autocomplete="off" spellcheck="false" required bind:value={w.receiveText}></textarea></label><button class="button primary" disabled={view.disabled}>Review</button>
       <div id="wallet-receive-preview" hidden={!w.receivePreviewShown}><p id="wallet-receive-summary">{w.receiveSummary}</p><button id="wallet-receive-confirm" type="button" class="button primary" hidden={w.receiveConfirmHidden} disabled={view.disabled} onclick={() => void w.confirmReceive()}>{w.receiveConfirmLabel}</button></div>
     </form>
   </section>
@@ -150,17 +150,17 @@
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.clearQuote()} onsubmit={submit(() => void w.reviewPayment())}><label>Lightning invoice<textarea name="invoice" rows="3" autocomplete="off" spellcheck="false" required bind:value={w.payInvoice}></textarea></label><button class="button primary" disabled={view.disabled}>Review payment</button></form>
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>
     <div id="wallet-token" hidden={!w.tokenShown}>
-      <label>Cashu token<textarea id="wallet-token-text" readonly rows="3" value={w.tokenText}></textarea></label><p class="small muted">Anyone with this token can redeem it.</p>
-      <div class="wallet-actions"><button id="wallet-copy-token" class="button primary" onclick={() => void w.copy(w.tokenText)}>Copy token</button><button id="wallet-share-token" class="button secondary" hidden={!hasShare} onclick={() => w.shareToken()}>Add to message</button></div>
+      <label>Payment code<textarea id="wallet-token-text" readonly rows="3" value={w.tokenText}></textarea></label><p class="small muted">Anyone who has this code can take the money.</p>
+      <div class="wallet-actions"><button id="wallet-copy-token" class="button primary" onclick={() => void w.copy(w.tokenText)}>Copy payment code</button><button id="wallet-share-token" class="button secondary" hidden={!hasShare} onclick={() => w.shareToken()}>Add to message</button></div>
     </div>
   </section>
   <section id="wallet-reclaim" class="wallet-flow" hidden={!w.reclaimShown}>
-    <h3>Reclaim payment</h3><p id="wallet-reclaim-summary">{w.reclaimSummary}</p><p class="small muted">If it is still unspent, this returns the funds to your wallet and invalidates the token you shared.</p>
+    <h3>Reclaim payment</h3><p id="wallet-reclaim-summary">{w.reclaimSummary}</p><p class="small muted">If it is still unspent, this returns the funds to your wallet and the code you shared stops working.</p>
     <div class="wallet-actions"><button id="wallet-reclaim-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReclaim()}>Reclaim payment</button><button id="wallet-reclaim-cancel" class="button secondary" onclick={() => w.cancelReclaim()}>Cancel</button></div>
   </section>
   <div class="wallet-history" hidden={!!w.adding}>
     <div class="wallet-history-head"><h3>Activity</h3><button id="wallet-refresh" class="text-button" disabled={view.disabled} onclick={() => void w.refresh()}>Refresh</button></div>
-    <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{row.detail}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show token</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Reclaim payment</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
+    <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{row.detail}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Reclaim payment</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Back up before adding funds. Messages and your Nostr profile do not back up this wallet.</p>

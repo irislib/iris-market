@@ -237,6 +237,12 @@ pub fn public_key_for_secret(secret: String) -> Result<String, MarketError> {
     iris_market_core::identity::public_key(&secret).map_err(error)
 }
 
+/// The profile's key in the form people save and restore it with.
+#[uniffi::export]
+pub fn secret_key_backup(secret: String) -> Result<String, MarketError> {
+    iris_market_core::identity::backup_key(&secret).map_err(error)
+}
+
 #[uniffi::export]
 pub fn register_identity_device(
     owner_secret: String,

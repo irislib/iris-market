@@ -19,6 +19,8 @@ interface PeopleOptions { getRelays:()=>string[]; isPreview:()=>boolean; onChang
 export function setupPeople(options:PeopleOptions) { resetPeople();watchMetadata=options.watchMetadata??watchProfileMetadata;loadBootstrap=options.loadBootstrap??defaultBootstrap;getRelays = options.getRelays; isPreview = options.isPreview; onChange = options.onChange || (() => {}); relationshipFor = options.relationshipFor || (() => undefined); makeRelationshipBadge = options.makeRelationshipBadge || (() => null);seedProfiles(); }
 export const personFor = key => readProfileMetadata(key, { relays: getRelays() });
 export const nameFor = key => personFor(key).name;
+/** Whether this person is someone the user follows, or known through them. */
+export const isConnected = (key:string) => relationshipFor(key)?.distance != null;
 const identicon = key => `data:image/svg+xml,${encodeURIComponent(minidenticon(key, 65, 55))}`;
 function paintAvatar(image, person) {
   const fallback = identicon(person.pubkey), config = readImageSettings(), size = image.width || 28;

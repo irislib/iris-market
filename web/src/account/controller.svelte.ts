@@ -460,6 +460,13 @@ export class AccountController {
     })
   }
   copyId() { return navigator.clipboard.writeText(npubEncode(this.state.ownerPubkey)).then(() => { this.accountStatus = 'Profile ID copied' }).catch(this.fail) }
+  /** How to save the way back into this profile, or null when a signer or an extension keeps its key. */
+  backup():{url:string}|{copy:()=>Promise<void>}|null {
+    if (this.preview || this.state.status !== 'ready') return null
+    if (this.state.mode === 'shared' && this.state.ownerPubkey) return { url: getSharedLoginBackupUrl(npubEncode(this.state.ownerPubkey), getSharedLoginOrigin()) }
+    if (this.state.mode !== 'local') return null
+    return { copy: async () => navigator.clipboard.writeText(await this.messaging.exportKey()) }
+  }
   copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.accountStatus = 'Backup key copied. Store it privately.' }).catch(() => {}) }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */
   showInvitePanel() {

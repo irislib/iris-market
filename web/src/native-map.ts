@@ -152,7 +152,7 @@ export async function mountNativeMap() {
   if(params.get('mode')==='place'){document.documentElement.dataset.appearance=params.get('theme')==='dark'?'dark':'light';return mountNativePlace();}
   const dark = params.get('theme') === 'dark';
   let disposed = false, instance: Awaited<ReturnType<typeof createMarketMap>> | null = null;
-  const showError = (_error: unknown) => { if (!disposed) $('map-status').textContent = 'Map unavailable'; };
+  const showError = (_error: unknown) => { if (!disposed) { $('map-status').hidden = false; $('map-status').textContent = 'Map unavailable'; } };
   const send = (type: 'ready' | 'select', id?: string) => {
     if (disposed || shipmentMode && type === 'select') return;
     if (window.webkit?.messageHandlers?.marketMap) window.webkit.messageHandlers.marketMap.postMessage({ type, ...(id ? {id} : {}) });
@@ -197,7 +197,7 @@ export async function mountNativeMap() {
       instance = await createMarketMap($('map-canvas'), { dark, thumbnailSettings: { ...DEFAULT_IMAGE_SETTINGS, useProxy: false }, cacheMiB: Number($<HTMLSelectElement>('map-cache').value), onSelect: listing => send('select', listing.id), onViewport:view=>discovery?.update(view), onError: showError });
       await controller.attach(instance); await stats();
     }
-    if (!disposed) { $('map-status').textContent = shipmentMode ? 'Stops joined directly; not driving directions.' : 'Approximate locations shared by authors'; send('ready'); }
+    if (!disposed) { $('map-status').textContent = shipmentMode ? '' : 'Approximate locations shared by authors';$('map-status').hidden = shipmentMode; send('ready'); }
   } catch(error) { showError(error); }
   return controller;
 }

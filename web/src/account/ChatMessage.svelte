@@ -25,7 +25,7 @@
     if (payment) { node.append(renderPaymentNote(payment)); return }
     if (translated) { node.append(c.prose(message, text => translatedParagraph(text))); return }
     if (!cashu) return
-    const placeholder = document.createElement('p'); placeholder.className = 'muted'; placeholder.textContent = 'Cashu token'; node.append(placeholder)
+    const placeholder = document.createElement('p'); placeholder.className = 'muted'; placeholder.textContent = 'Payment code'; node.append(placeholder)
     void renderCashuContent(message.text, {isActive: active, onToken: token => { if (!active()) return; c.inbox.hide(); return c.options.onToken(token) }})
       .then(content => { if (active()) { node.replaceChildren(content); if (nearBottom) c.area.scrollTop = c.area.scrollHeight } })
       .catch(() => { if (active()) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Token unavailable. Reopen this conversation to retry.'; node.replaceChildren(p) } })

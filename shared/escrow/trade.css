@@ -53,9 +53,12 @@
 .esc-provider {display:grid;gap:.5rem}
 .esc-chosen {display:flex;align-items:center;justify-content:space-between;gap:1rem}
 .esc-link {font:600 .95rem/1.3 system-ui,sans-serif;color:var(--ec-green);background:none;border:0;min-height:44px;padding:0 .4rem;cursor:pointer;text-decoration:underline}
+.esc-confirm,.esc-error {scroll-margin-block:1.5rem}
 .esc-confirm {display:grid;gap:.55rem;padding:.8rem;border-radius:.7rem;background:color-mix(in srgb,var(--ec-green) 9%,var(--ec-bg))}
 /* The apps have no page styles of their own, so their colors are set here. */
 @supports (color:light-dark(#000,#fff)) {.esc-native {--bg:light-dark(#fff,#14161b);--ink:light-dark(#222,#eeeef2);--muted:light-dark(#686868,#a5a8b3);--line:light-dark(#e5e5e7,#343842);--accent:light-dark(#252525,#c2b5f5);--on-accent:light-dark(#fff,#252036);--ec-mark:light-dark(#252525,#c2b5f5);background:var(--bg)}}
-.esc-embedded .esc-root {padding:0;border:0;border-radius:0;background:transparent}
+/* On the order page it lines up with the rest of the page. */
+/* A phone may show a fraction less than a whole pixel of this page, which would cut off the borders on the right. */
+.esc-embedded .esc-root {padding:0;border:0;border-radius:0;background:transparent;max-width:none;margin:0 1px 0 0}
 .esc-embedded,.esc-embedded body {margin:0;background:transparent;overflow:hidden}
 .esc-progress li.done {border-color:var(--ec-green)}

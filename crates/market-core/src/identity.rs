@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iris_chat_protocol::{AppKeys, DeviceEntry, Invite, app_keys_event_is_acceptable_for_owner};
-use nostr::{Event, Filter, JsonUtil, Keys, Kind, PublicKey, SecretKey, Tags};
+use nostr::{
+    Event, Filter, JsonUtil, Keys, Kind, PublicKey, SecretKey, Tags, nips::nip19::ToBech32,
+};
 use nostr_double_ratchet::{DeviceMembership, VerifiedAppKeysIndex};
 use nostr_identity::{
     CreateNostrIdentityDeviceApprovalRequestOptions, NostrIdentityDeviceApprovalBootstrap,
@@ -16,6 +18,11 @@ use std::{path::Path, time::Duration};
 
 pub fn public_key(secret: &str) -> Result<String> {
     Ok(Keys::parse(secret)?.public_key().to_hex())
+}
+
+/// The form people save a profile's key in, and sign in with elsewhere.
+pub fn backup_key(secret: &str) -> Result<String> {
+    Ok(Keys::parse(secret)?.secret_key().to_bech32()?)
 }
 
 pub fn prepare_registration(
@@ -461,5 +468,19 @@ impl DeviceLink {
                 .extend(crate::network::discover_authorization(&self.relays, owner).await?);
         }
         self.apply_approval(directory, &authorization)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_key_opens_the_same_profile_again() {
+        let secret = Keys::generate().secret_key().to_secret_hex();
+        let saved = backup_key(&secret).unwrap();
+        assert!(saved.starts_with("nsec1"));
+        assert_eq!(public_key(&saved).unwrap(), public_key(&secret).unwrap());
+        assert!(backup_key("not a key").is_err());
     }
 }

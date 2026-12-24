@@ -19,6 +19,36 @@ test('private point requires address, never auto-locates, and typing drops previ
  input.value='';fire(input,'input');assert.throws(()=>ui.read(),/Enter the destination/);
  find(ui,'Use my location for destination').click();assert.equal(gps,1);ui.destroy();
 });
+test('a flat number keeps the chosen point, a different address does not',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const ui=createDeliveryPlaceInput({label:'Delivery',searchPlaces:async()=>[{name:'Helsinginkatu 12',context:'Helsinki',lat:60.18,lng:24.95}],geolocation:{getCurrentPosition(success){success({coords:{longitude:25,latitude:61}});}}});
+ const input=find(ui,'Delivery address or meeting point'),type=value=>{input.value=value;fire(input,'input');};
+ type('Helsingin');await tick(t);find(ui,'Helsinginkatu 12 · Helsinki').click();
+ type('Helsinginkatu 12, Helsinki, A 5');assert.deepEqual(ui.read(),{label:'Helsinginkatu 12',address:'Helsinginkatu 12, Helsinki, A 5',coordinates:[24.95,60.18]});
+ type('Mannerheimintie 1');assert.equal(ui.read().coordinates,undefined);
+ type('');find(ui,'Use my location for delivery').click();type('My street 3 B');assert.deepEqual(ui.read().coordinates,[25,61]);
+ type('');assert.throws(()=>ui.read());type('Elsewhere');assert.equal(ui.read().coordinates,undefined);ui.destroy();
+});
+const house=(name,town='Helsinki',extra={})=>({name,displayName:'Address',type:'house',class:'building',contextParts:[town],lat:60.18,lng:24.95,...extra});
+test('one matching house is taken as typed, and a longer number is another address',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let found=[house('Helsinginkatu 1')],hint;const ui=createDeliveryPlaceInput({label:'Destination',near:()=>[24.9,60.1],createMap:async()=>({resize(){},setDark:async()=>{},destroy:async()=>{}}),searchPlaces:async(_query,given)=>{hint=given;return found;}});
+ const input=find(ui,'Destination address or meeting point'),type=async value=>{input.value=value;fire(input,'input');await tick(t);};
+ await type('Helsinginkatu 1 A 5');assert.deepEqual(ui.read(),{label:'Helsinginkatu 1',address:'Helsinginkatu 1 A 5',coordinates:[24.95,60.18]});
+ assert.deepEqual(hint.near,[24.9,60.1]);assert.match(ui.element.textContent,/Found on the map/);
+ await type('Helsinginkatu 1');found=[];await type('Helsinginkatu 12');assert.equal(ui.read().coordinates,undefined);
+ found=[house('Kalevankatu 40'),house('Kalevankatu 40','Kerava')];await type('Kalevankatu 40 B 2');assert.equal(ui.read().coordinates,undefined);
+ find(ui,'Kalevankatu 40 · Helsinki').click();assert.equal(ui.read().address,'Kalevankatu 40 B 2');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
+ found=[{...house('Aleksanterinkatu'),type:'street',displayName:'Street',approximate:true}];await type('Aleksanterinkatu 1');assert.equal(ui.read().coordinates,undefined);
+ find(ui,'Aleksanterinkatu · Helsinki').click();for(let i=0;i<9;i++)await Promise.resolve();flushSync();assert.equal(ui.read().address,'Aleksanterinkatu 1');assert.match(ui.element.textContent,/Move the pin/);ui.destroy();
+});
+test('a home address at checkout is looked up only when asked',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let searches=0;const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>{searches++;return [house('Helsinginkatu 12')];}});
+ const input=find(ui,'Delivery address or meeting point'),button=find(ui,'Find on the map, to follow the delivery');assert.equal(button.hidden,true);
+ input.value='Helsinginkatu 12 A 5';fire(input,'input');await tick(t);assert.equal(searches,0);assert.equal(button.hidden,false);
+ button.click();await tick(t);assert.equal(searches,1);assert.deepEqual(ui.read().coordinates,[24.95,60.18]);assert.equal(ui.read().address,'Helsinginkatu 12 A 5');assert.equal(button.hidden,true);ui.destroy();
+});
 test('local suggestion adds a point and stale suggestions or GPS cannot alter a destroyed editor',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  let callback;const ui=createDeliveryPlaceInput({label:'Pickup',searchPlaces:async()=>[{name:'Station',displayName:'Central station',lat:60,lng:24}],geolocation:{getCurrentPosition(success){callback=success;}}});

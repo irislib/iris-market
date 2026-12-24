@@ -410,6 +410,15 @@ fn three_ratchets_keep_the_trade_room_and_private_provider_dm_separate() {
         let ordinary = json!(c.conversations()).to_string();
         assert!(!ordinary.contains("shared collection time"));
         assert_eq!(ordinary.contains("private access code"), i != 1);
+        // Conversations that only carry trades stay out of the inbox. A real message brings one back.
+        for conversation in c.conversations() {
+            assert_eq!(
+                c.only_trades_with(&conversation),
+                !json!(conversation)
+                    .to_string()
+                    .contains("private access code")
+            );
+        }
     }
 }
 
@@ -449,6 +458,23 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     assert_eq!(state(&t), (false, false, false, None));
     t.receive(t.buyer, 4, &step(&t, "funded", ""));
     assert_eq!(state(&t), (true, false, false, None));
+    // The buyer's word is not enough: this device has to check the money before anything is handed over.
+    let checking = |t: &Trade| {
+        let order = serde_json::from_value(json!({
+            "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":"accepted",
+            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
+            "escrowTradeId":id(0),"escrowProvider":t.provider,
+        }))
+        .unwrap();
+        t.chat.protected_payment(&order).checking
+    };
+    assert!(checking(&t));
+    t.receive(t.buyer, 41, &step(&t, "payout", "release"));
+    assert!(checking(&t));
+    let everyone = [t.buyer, t.provider].into();
+    let payout = step(&t, "payout", "release");
+    t.chat.send_trade_step(everyone, id(42), payout).unwrap();
+    assert!(!checking(&t));
     // Only the buyer can ask for the buyer's money.
     t.receive(t.provider, 5, &step(&t, "return", ""));
     assert_eq!(state(&t), (true, false, false, None));

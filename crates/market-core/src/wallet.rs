@@ -905,7 +905,11 @@ mod wallet_acceptance {
         assert_eq!(normalize_token(&format!("cashu://{encoded}")), encoded);
         assert!(mint_url("http://127.0.0.1:3338").is_err());
         assert!(test_mint(TEST_MINT));
-        assert!(crate::mints::offered().iter().all(|mint| !test_mint(mint)));
+        for mint in crate::mints::offered() {
+            assert!(!test_mint(&mint));
+            // Also when the mint lives under a path, capitals included.
+            assert_eq!(normalize_mint(&mint, None).unwrap(), mint);
+        }
     }
     /// Start a fresh owned CDK FakeWallet fixture, then explicitly opt into this test.
     #[tokio::test]

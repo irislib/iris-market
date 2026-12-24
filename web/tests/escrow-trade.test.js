@@ -407,3 +407,13 @@ test('choosing another provider opens the list, with the seller named',async()=>
     assert.match(host.querySelector('.esc-chosen').textContent,/Nina/);
   }finally{page.close();}
 });
+
+test('a protected payment goes to the best open mint, and practice money never pays for something real',async()=>{
+  const {PAYMENT_MINTS,TEST_MINT}=await import('../src/wallet/mints.ts'),mints=[...PAYMENT_MINTS,TEST_MINT],real={...listing,currency:'EUR'},practice={...listing,currency:'TESTSAT'};
+  assert.deepEqual(E.mintsFor({mints},real),PAYMENT_MINTS);
+  assert.deepEqual(E.mintsFor({mints},practice),[TEST_MINT]);
+  assert.deepEqual(E.mintsFor({mints,closed:[PAYMENT_MINTS[0]]},real),PAYMENT_MINTS.slice(1));
+  assert.deepEqual(E.mintsFor({mints,closed:PAYMENT_MINTS},real),[],'nothing real is locked with practice money');
+  // Every listed mint makes a valid deal, also one that lives under a path.
+  for(const url of PAYMENT_MINTS)assert.equal(E.validateDeal(E.dealFromListing({...listing,currency:'SATS'},buyer,provider,url,32)).mint,url);
+});

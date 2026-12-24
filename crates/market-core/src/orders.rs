@@ -2895,6 +2895,16 @@ mod tests {
         assert!(b.jobs.is_empty(), "repeating it sends nothing");
     }
     #[test]
+    fn every_offered_mint_can_be_asked_for_a_payment() {
+        for mint in crate::mints::offered() {
+            let asked = payment(
+                parse(json!({"mint":mint,"amount":"8","unit":"sat","status":"requested"})).unwrap(),
+                None,
+            );
+            assert_eq!(asked.unwrap().mint, mint);
+        }
+    }
+    #[test]
     fn only_the_whole_payment_from_the_same_mint_counts_as_paid() {
         let due = OrderPayment {
             mint: "https://mint.example".into(),

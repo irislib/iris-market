@@ -1,4 +1,7 @@
 {
-  "payment": ["https://mint.coinos.io"],
+  "payment": [
+    "https://mint.minibits.cash/Bitcoin",
+    "https://mint.coinos.io"
+  ],
   "test": "https://testnut.cashu.space"
 }

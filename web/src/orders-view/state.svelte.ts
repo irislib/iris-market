@@ -17,16 +17,18 @@ import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { cancelQuestion, nothingLeft, orderNextStep, paymentTitle } from '../order-next-step.ts';
 import { askedMore, directMoney, leastRefund, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
+import { mintUnitLabel } from '../wallet/mints.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
 
 export interface OrdersOptions {
   escrow?:ReturnType<typeof import('../escrow-trade-ui.ts').setupEscrowTrade>;
   /** Pays the seller, or sends the money for a cancelled order back. `round` tells a new payment from another try at the same one. */
-  onPay?:(order:OrderView, options?:{returning?:boolean;round?:number;warning?:string})=>unknown;
+  onPay?:(order:OrderView, options?:{returning?:boolean;round?:number;warning?:(order:OrderView)=>string})=>unknown;
   onReceiveToken?:(token:string,orderId:string)=>unknown;
   /** Puts the buyer's payment into this person's wallet; fails when it does not match what they asked for. */
-  onCollect?:(token:string,order:OrderView)=>Promise<void>;
+  /** Collects the money and tells how much it was. */
+  onCollect?:(token:string,order:OrderView)=>Promise<string>;
   /** Brings back money the buyer sent, while nobody has collected it. */
   onTakeBack?:(token:string,order:OrderView)=>Promise<void>;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
@@ -173,6 +175,10 @@ export class OrdersState {
   agreedSats(order:OrderView) {
     return order.payment?.status === 'requested' && !order.escrowTradeId && this.role(order) === 'buyer' ? askedMore(order, Number(order.payment.amount), line => this.satsFor(line)) : undefined;
   }
+  askedTooMuch = (order:OrderView) => {
+    const agreed = this.agreedSats(order);
+    return agreed ? `This order comes to ${new Intl.NumberFormat().format(agreed)} ${mintUnitLabel(order.payment!.mint)}. You are asked for more than that.` : '';
+  };
   takenBack(order:OrderView) { return takenBack(order, this.messages(order)); }
   paymentTitle(order:OrderView) { return paymentTitle({...order, money:this.money(order).money}, this.role(order)); }
   /** What to ask before cancelling an order that was paid. */

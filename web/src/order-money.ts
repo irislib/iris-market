@@ -49,7 +49,8 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
     if (elsewhere) return {money:'returned-elsewhere'};
   }
   // Whatever the buyer sent waits to be collected, also when the seller asks for another amount now.
-  const payments = sent(buyer), waiting = (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
+  // Once the seller has said that it arrived, another code is not this order's payment.
+  const payments = sent(buyer), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
   if (waiting) return {money:'sent', message:waiting};
   for (const {money} of payments) {
     if (money === 'kept') return {money:buyer ? 'back' : 'taken'};

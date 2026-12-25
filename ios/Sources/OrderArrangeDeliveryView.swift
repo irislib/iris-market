@@ -8,6 +8,7 @@ struct OrderArrangeDeliveryView: View {
     @State private var confirm = false
     @State private var destination = MarketDeliveryPlace(label: "Destination")
     @State private var selected: String?
+    @State private var carried = ""
     @State private var error: String?
     @State private var prior: (query: String, side: String, ai: Bool, network: Bool?)?
     private var merchant: Bool { order.seller == store.snapshot.publicKey }
@@ -37,6 +38,11 @@ struct OrderArrangeDeliveryView: View {
                     if merchant { PrivateDeliveryPlaceField(place: $pickup) }
                     else if let pickup = order.shipment.stops.first { Text("Pickup").font(.headline); Text(pickup.address); if let point = pickup.coordinates { ShipmentMapView(route: MarketLiveMap(stops: [.init(id: "pickup", label: pickup.label, status: "pending", coordinates: point)])).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: 16)) } }
                     PrivateDeliveryPlaceField(place: $destination)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("What they carry").font(.headline)
+                        TextField("What they carry", text: $carried, axis: .vertical).lineLimit(1...4).marketField().accessibilityIdentifier("courierCarries")
+                        Text("Only the courier you choose sees this. Add how big or heavy it is.").font(.caption).foregroundStyle(MarketTheme.muted)
+                    }
                     Text("Choose a delivery service").font(.title3.weight(.semibold))
                     let options = services
                     let provider = options.first { $0.id == selected }
@@ -48,7 +54,7 @@ struct OrderArrangeDeliveryView: View {
                     }
                     ForEach(options) { service in
                         Button { selected = service.id } label: {
-                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.name ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").marketFont(size: 22).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
+                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.displayName ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").marketFont(size: 22).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
                                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
                         }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
                     }
@@ -64,19 +70,19 @@ struct OrderArrangeDeliveryView: View {
                         } catch { self.error = error.localizedDescription }
                     }.buttonStyle(PrimaryButton()).disabled(store.busy || !mayRequest || provider == nil)
                         .accessibilityIdentifier("reviewCourierRequest")
-                        .confirmationDialog("Send a private delivery request?", isPresented: $confirm, titleVisibility: .visible, presenting: provider) { service in
+                        .alert("Send a private delivery request?", isPresented: $confirm, presenting: provider) { service in
                             Button("Send request") {
                                 guard mayRequest, services.contains(where: { $0.id == service.id }) else { return }
-                                store.requestDelivery(sourceOrderID: order.id, listing: service, pickup: merchant ? pickup : nil, destination: destination) { success in if success { dismiss() } }
+                                store.requestDelivery(sourceOrderID: order.id, listing: service, pickup: merchant ? pickup : nil, destination: destination, note: String(carried.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))) { success in if success { dismiss() } }
                             }
                             Button("Cancel", role: .cancel) {}
                         } message: { service in
-                            Text("\(service.title) · \(service.formattedPrice)\nPickup: \(merchant ? pickup.address : order.shipment.stops.first?.address ?? "")\nDestination: \(destination.address)\nSending this request shares both addresses privately with the selected delivery service.")
+                            Text("\(service.title) · \(service.formattedPrice)\nPickup: \(merchant ? pickup.address : order.shipment.stops.first?.address ?? "")\nDestination: \(destination.address)\(carried.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\nThey carry: " + carried.trimmingCharacters(in: .whitespacesAndNewlines))\nOnly this courier sees the addresses.")
                         }
                 }.padding(24)
             }.marketKeyboardDismissal().background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Book a courier").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
-                .onAppear { if prior == nil { if merchant, pickup.address.isEmpty, let place = store.snapshot.used?.pickup { pickup = MarketDeliveryPlace(label: "Pickup", address: place.address, coordinates: place.coordinates) }; if merchant, let place = order.deliverTo, destination.address.isEmpty { destination = MarketDeliveryPlace(label: "Destination", address: place.address, coordinates: place.coordinates) }; prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly); store.filter(query: "", side: "offer", networkOnly: false) } }
+                .onAppear { if prior == nil { carried = order.contents; if merchant, pickup.address.isEmpty, let place = store.snapshot.used?.pickup { pickup = MarketDeliveryPlace(label: "Pickup", address: place.address, coordinates: place.coordinates) }; if merchant, let place = order.deliverTo, destination.address.isEmpty { destination = MarketDeliveryPlace(label: "Destination", address: place.address, coordinates: place.coordinates) }; prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly); store.filter(query: "", side: "offer", networkOnly: false) } }
                 .onDisappear { if let prior { store.filter(query: prior.query, side: prior.side, aiSearch: prior.ai, networkOnly: prior.network) } }
         }
     }

@@ -13,6 +13,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var busy = false
     @Published var messageDrafts = NativeMessageDrafts()
+    /// Opened photos of private messages, for this account only.
+    let privatePhotos: NSCache<NSString, PrivatePhoto> = { let cache = NSCache<NSString, PrivatePhoto>(); cache.totalCostLimit = 150 * 1024 * 1024; return cache }()
     @Published var alert: String?
     @Published private(set) var refreshProblem: String?
     @Published private(set) var activeSheetCount = 0
@@ -186,7 +188,7 @@ final class MarketStore: ObservableObject {
         let previous = app
         pushRoute = nil; activePushPeerID = nil; activePushThreadID = nil
         invalidateAITest()
-        app = nil; ready = false; activeOrderID = nil; lastSnapshotJSON = nil; dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; busy = false
+        app = nil; ready = false; activeOrderID = nil; lastSnapshotJSON = nil; dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; busy = false; privatePhotos.removeAllObjects()
         _ = aiIntentGate.advance()
         let generation = accountGeneration
         let observer = signerObserver()
@@ -560,6 +562,18 @@ final class MarketStore: ObservableObject {
         guard generation == accountGeneration else { throw CancellationError() }
         return try JSONDecoder().decode(ListingMediaUpload.self, from: Data(raw.utf8))
     }
+    /// Locks and uploads one photo. Returns the line that goes into the message.
+    func sendPrivatePhoto(_ file: PreparedListingFile, number: Int, expectedOwner: String) async throws -> String {
+        guard let app, !demo, snapshot.publicKey == expectedOwner else { throw CancellationError() }
+        return try await Task.detached(priority: .userInitiated) { try app.sendPrivatePhoto(bytes: file.data, number: UInt32(number)) }.value
+    }
+    func openPrivateFile(_ nhash: String) async throws -> Data {
+        guard let app, !demo else { throw CancellationError() }
+        let owner = snapshot.publicKey
+        let data = try await Task.detached(priority: .userInitiated) { try app.openPrivateFile(nhash: nhash) }.value
+        guard owner == snapshot.publicKey else { throw CancellationError() }
+        return data
+    }
     func inBasket(_ listing: MarketListing) -> Bool { snapshot.basket?.contains { $0.items.contains { $0.listing.id == listing.id } } ?? false }
     func addToBasket(_ listing: MarketListing) { command(["type": "add_to_basket", "id": listing.id]) }
     /// Zero removes the line.
@@ -596,10 +610,10 @@ final class MarketStore: ObservableObject {
             completion(success)
         }
     }
-    func requestDelivery(sourceOrderID: String, listing: MarketListing, pickup: MarketDeliveryPlace? = nil, destination: MarketDeliveryPlace, completion: @escaping (Bool) -> Void) {
+    func requestDelivery(sourceOrderID: String, listing: MarketListing, pickup: MarketDeliveryPlace? = nil, destination: MarketDeliveryPlace, note: String, completion: @escaping (Bool) -> Void) {
         let existing = Set(snapshot.orders.map(\.id))
         do {
-            var request: [String: Any] = ["type": "request_delivery", "source_order_id": sourceOrderID, "listing_id": listing.id, "destination": try destination.projection()]
+            var request: [String: Any] = ["type": "request_delivery", "source_order_id": sourceOrderID, "listing_id": listing.id, "note": note, "destination": try destination.projection()]
             if let pickup { request["pickup"] = try pickup.projection() }
             command(request) { success in
                 if success { self.activeOrderID = self.snapshot.orders.first { !existing.contains($0.id) && $0.buyer == self.snapshot.publicKey && $0.items.contains { $0.id == listing.id } }?.id }

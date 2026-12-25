@@ -16,6 +16,7 @@ const {setupAccount}=await import('../src/account-ui.ts');
 const {sellerNoticeControl}=await import('../src/merchant-notice-ui.ts');
 const {editChatTimer}=await import('../src/chat-timers-ui.ts');
 const {setupPeople}=await import('../src/people.ts');
+const {createPrivatePhotos}=await import('../src/private-photos.ts');
 setupPeople({getRelays:()=>[],isPreview:()=>true});
 
 const owner='a'.repeat(64),peer='b'.repeat(64),other='c'.repeat(64);
@@ -247,4 +248,39 @@ test('somebody who has a profile is asked for the backup key first, and is told 
     surface.querySelector('#account-cancel-connect').click();assert.equal(options.signal.aborted,true);
   }finally{context.mock.timers.reset();}
   await settle();assert.equal(surface.querySelector('#account-connect').hidden,true);assert.deepEqual(calls,[]);
+});
+
+test('photos go out locked with Send, wait for a tap when a stranger sent them, and never follow into another chat',async t=>{
+  const blobs=new Map(),puts=[];let refuse=true;const before=globalThis.fetch;
+  globalThis.fetch=async(url,options={})=>{
+    if(options.method==='PUT'){puts.push(url);if(refuse)return new Response('',{status:503});blobs.set(options.headers['X-SHA-256'],new Uint8Array(await options.body.arrayBuffer()));return new Response('{}',{status:201});}
+    const data=blobs.get(String(url).match(/[a-f0-9]{64}/)?.[0]);return data?new Response(data):new Response('',{status:404});
+  };
+  const jpeg=new Uint8Array(4000).fill(7);jpeg.set([0xff,0xd8,0xff,0xe0]);
+  globalThis.createImageBitmap=async()=>({width:40,height:30,close(){}});
+  globalThis.OffscreenCanvas=class{getContext(){return{drawImage(){}};}async convertToBlob(){return new Blob([jpeg],{type:'image/jpeg'});}};
+  t.after(()=>{globalThis.fetch=before;delete globalThis.createImageBitmap;delete globalThis.OffscreenCanvas;});
+  const now=Math.floor(Date.now()/1000),ready={...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true};
+  const talk=(...messages)=>[{pubkey:peer,messages:messages.map((message,index)=>({id:'p'+index,createdAt:now-60+index,delivery:'received',reactions:[],...message}))},{pubkey:other,messages:[{id:'o1',text:'Hey',mine:false,createdAt:now-90,delivery:'received',reactions:[]}]}];
+  const {api,calls,emit}=setup({...ready,conversations:talk({text:'Is it whole?',mine:false},{text:'Yes',mine:true})});await api.restored;await settle();await api.showInbox();
+  const inbox=inboxSurface(),row=key=>[...inbox.querySelectorAll('#chat-list .chat-row')].find(node=>node.dataset.person===key);
+  const choose=files=>{const input=inbox.querySelector('#chat-photos');Object.defineProperty(input,'files',{configurable:true,value:files});input.dispatchEvent(new Event('change',{bubbles:true}));flushSync();};
+  const wait=async done=>{for(let i=0;i<200&&!done();i++){await new Promise(resolve=>setTimeout(resolve,5));flushSync();}assert.ok(done());};
+  const photo=()=>new File(['camera'],'IMG_0042.JPG',{type:'image/jpeg'}),drafts=()=>inbox.querySelectorAll('.chat-photo-draft li').length;
+  row(peer).click();choose([photo()]);assert.equal(drafts(),1);row(other).click();flushSync();assert.equal(drafts(),0,'a photo stays with the person it was chosen for');
+  row(peer).click();choose([new File(['x'],'a.pdf',{type:'application/pdf'})]);assert.match(inbox.querySelector('#chat-error').textContent,/JPEG/);assert.equal(drafts(),0);
+  choose([photo(),photo()]);assert.equal(puts.length,0,'nothing leaves before Send');inbox.querySelector('[aria-label="Remove photo 2"]').click();flushSync();assert.equal(drafts(),1);
+  const text=inbox.querySelector('#chat-text');text.value='The lid';text.dispatchEvent(new Event('input',{bubbles:true}));
+  const send=()=>{inbox.querySelector('#chat-send').requestSubmit();flushSync();},sent=()=>calls.filter(call=>call[0]==='send');
+  send();assert.equal(inbox.querySelector('#chat-send-button').textContent,'Sending…');await wait(()=>/still here/.test(inbox.querySelector('#chat-error').textContent));
+  assert.equal(sent().length,0);assert.equal(drafts(),1);assert.equal(text.value,'The lid');
+  refuse=false;send();await wait(()=>sent().length===1);const message=sent()[0][2];assert.match(message,/^The lid\nnhash1[a-z0-9]+\/photo\.jpg$/);await wait(()=>drafts()===0);assert.equal(text.value,'');
+  const link=message.split('\n')[1];
+  emit({...ready,conversations:talk({text:'Is it whole?',mine:false},{text:message,mine:true},{text:link,mine:false})});flushSync();await wait(()=>inbox.querySelectorAll('.chat-photo img').length===2);
+  assert.ok(!inbox.querySelector('#chat-messages').textContent.includes('nhash1'));assert.match(row(peer).textContent,/Photo/);assert.ok(!row(peer).textContent.includes('nhash1'));
+  assert.match(await api.sendPhoto(photo(),{number:2}),/^nhash1[a-z0-9]+\/photo-2\.jpg$/,'a dispute sends its photos the same way');assert.match(await api.openPhoto(link.split('/')[0]),/^blob:/);
+  jpeg[10]=1;const strange=await createPrivatePhotos().send(photo());
+  emit({...ready,conversations:talk({text:strange+'\n'+strange.replace('photo.jpg','bill.pdf'),mine:false})});flushSync();await settle();
+  assert.equal(inbox.querySelector('.chat-photo').textContent,'Show photo','a stranger’s picture waits');assert.equal(inbox.querySelector('.chat-file').textContent,'Save bill.pdf');
+  inbox.querySelector('button.chat-photo').click();await wait(()=>inbox.querySelector('.chat-photo img'));
 });

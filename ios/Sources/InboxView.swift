@@ -68,7 +68,7 @@ struct InboxView: View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return threads }
         return threads.filter { thread in
-            let name = store.snapshot.people[thread.conversation.id]?.name ?? thread.conversation.name
+            let name = store.snapshot.people[thread.conversation.id]?.displayName ?? thread.conversation.name
             return ([name, title(thread)] + thread.messages.map(\.text)).contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -118,9 +118,9 @@ struct InboxView: View {
                                 HStack(alignment: .top, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     if isPrivateMatch(thread.conversation.id) {
-                                        PrivateMatchRow(title: thread.conversation.name, subtitle: thread.messages.last?.text ?? "No messages")
+                                        PrivateMatchRow(title: thread.conversation.name, subtitle: thread.messages.last?.line ?? "No messages")
                                     } else {
-                                    UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.text ?? "No messages", size: 48)
+                                    UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.line ?? "No messages", size: 48)
                                     }
                                     if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(title(thread)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
                                 }
@@ -226,6 +226,12 @@ struct ConversationView: View {
         })
     }
     @State private var orderID: String?
+    @State private var photos: [ChatPhotoDraft] = []
+    @State private var sendingPhotos = false
+    @State private var photoProblem: String?
+    /// Pictures from somebody you never answered wait for a tap.
+    private var answered: Bool { current.messages.contains(where: \.mine) }
+    private var nothingToSend: Bool { text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photos.isEmpty }
     private var current: MarketConversation { store.snapshot.conversations.first(where: { $0.id == conversation.id }) ?? MarketConversation(id:conversation.id, name:conversation.name, messages:[]) }
     private var person: MarketPerson { store.snapshot.people[current.id] ?? .unnamed(current.id) }
     /// Alias chats have no account behind them: no profile, timers, escrow or reactions.
@@ -279,10 +285,11 @@ struct ConversationView: View {
                                             PaymentMessageView(payment: payment, mine: message.mine)
                                             if message.text != "Cashu payment" && !message.text.isEmpty { Text(message.text).marketFont(size: 15).lineSpacing(3) }
                                         } else if message.mine || message.id.hasPrefix("notice-") {
-                                            Text(message.text).marketFont(size: 16).lineSpacing(3)
-                                        } else {
+                                            if !message.text.isEmpty { Text(message.text).marketFont(size: 16).lineSpacing(3) }
+                                        } else if !message.text.isEmpty {
                                             MarketTranslation(fields: [AttributedString(message.text)]) { Text($0[0]).marketFont(size: 16).lineSpacing(3) }
                                         }
+                                        ForEach(message.files ?? [], id: \.self) { ChatFileView(file: $0, open: message.mine || answered) }
                                         if let id = message.orderId, id != context?.orderId { Button("View order") { orderID = id }.marketFont(size: 13, weight: .semibold) }
                                         messageFooter(message)
                                         if !(message.reactions ?? []).isEmpty {
@@ -309,9 +316,12 @@ struct ConversationView: View {
                     }
                 }
                 MarketInlineError().padding(.horizontal, 18)
+                if let photoProblem { Text(photoProblem).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18) }
+                if !photos.isEmpty { ChatPhotoStrip(photos: $photos, sending: sendingPhotos) }
                 HStack(spacing: 10) {
+                    if !isMatch { ChatPhotoButton(photos: $photos, problem: $photoProblem).disabled(sendingPhotos || store.demo) }
                     TextField("Write a message…", text: text, prompt: Text("Write a message…").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...5).padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("messageInput")
-                    Button { send() } label: { Image(systemName: "arrow.up").marketFont(size: 18, weight: .semibold).foregroundStyle(MarketTheme.onAction).frame(width: 44, height: 44).background(MarketTheme.action, in: Circle()) }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo).accessibilityLabel("Send message")
+                    Button { send() } label: { Image(systemName: "arrow.up").marketFont(size: 18, weight: .semibold).foregroundStyle(MarketTheme.onAction).frame(width: 44, height: 44).background(MarketTheme.action, in: Circle()).opacity(nothingToSend ? 0.4 : 1) }.disabled(nothingToSend || sendingPhotos || store.busy || store.demo).accessibilityLabel("Send message")
                 }.padding(16)
             }.background(MarketTheme.paper).navigationTitle("").marketInlineTitle()
                 #if os(macOS)
@@ -391,7 +401,22 @@ struct ConversationView: View {
         guard !key.account.isEmpty, key.account == store.snapshot.publicKey else { return }
         var request: [String: Any] = ["type": "send_message", "peer_id": conversation.id, "text": pending]
         if let context, let value = try? MarketJSON.object(context) { request["context"] = value }
-        store.command(request) { store.messageDrafts.sent(pending, for: key, success: $0) }
+        guard !photos.isEmpty else { store.command(request) { store.messageDrafts.sent(pending, for: key, success: $0) }; return }
+        sendingPhotos = true; photoProblem = nil
+        Task {
+            do {
+                for index in photos.indices where photos[index].link == nil {
+                    photos[index].link = try await store.sendPrivatePhoto(photos[index].file, number: index + 1, expectedOwner: key.account)
+                }
+                guard key.account == store.snapshot.publicKey else { return }
+                request["text"] = ([pending.trimmingCharacters(in: .whitespacesAndNewlines)] + photos.compactMap(\.link)).filter { !$0.isEmpty }.joined(separator: "\n")
+                store.command(request) { sent in
+                    store.messageDrafts.sent(pending, for: key, success: sent)
+                    if sent { photos = [] }
+                    sendingPhotos = false
+                }
+            } catch { sendingPhotos = false; photoProblem = "Could not send the photo. It is still here, so try again." }
+        }
     }
 }
 

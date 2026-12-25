@@ -9,15 +9,27 @@ use std::{sync::LazyLock, time::Duration};
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Where files go, and where everybody then reads them. The first one only takes files from people it knows.
+/// One with `blocks` takes locked photos from everybody, and Market opens them at `media`.
 #[derive(Deserialize)]
-struct Server {
-    upload: String,
-    media: String,
+pub(crate) struct Server {
+    pub upload: String,
+    pub media: String,
+    blocks: Option<String>,
 }
 static SERVERS: LazyLock<Vec<Server>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../data/media-servers.json"))
-        .expect("bundled media servers are valid")
+    let mut servers: Vec<Server> = serde_json::from_str(include_str!("../data/media-servers.json"))
+        .expect("bundled media servers are valid");
+    if let Some(demo) = crate::private_files::demo_server() {
+        servers.retain(|server| server.blocks.is_some());
+        for server in &mut servers {
+            (server.upload, server.blocks) = (demo.clone(), Some(demo.clone()));
+        }
+    }
+    servers
 });
+pub(crate) fn own_server() -> &'static Server {
+    SERVERS.first().expect("one media server")
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaUpload {
@@ -71,28 +83,31 @@ pub fn describe(bytes: &[u8], name: &str, mime: &str) -> Result<MediaUpload> {
     } else {
         name.trim().to_owned()
     };
-    let mut file_link = url::Url::parse(&format!("htree://{nhash}/"))?;
-    file_link
-        .path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("Invalid file link"))?
-        .push(&name);
+    let file_link = file_link(&nhash, &name)?;
     Ok(MediaUpload {
         url: format!("{}/{hex}.{extension}", SERVERS[0].media),
         nhash,
-        file_link: file_link.to_string(),
+        file_link,
         name,
         mime: mime.into(),
         size: bytes.len(),
         is_image,
     })
 }
+fn file_link(nhash: &str, name: &str) -> Result<String> {
+    let mut link = url::Url::parse(&format!("htree://{nhash}/"))?;
+    link.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Invalid file link"))?
+        .push(name);
+    Ok(link.to_string())
+}
 /// Uploads to the first server that takes the file, and says where it can be read.
 async fn upload(
     servers: &[Server],
     event: &Event,
     bytes: &[u8],
-    media: &MediaUpload,
-) -> Result<String> {
+    media: &mut MediaUpload,
+) -> Result<()> {
     let authorization = format!(
         "Nostr {}",
         base64::engine::general_purpose::STANDARD.encode(event.as_json())
@@ -105,9 +120,40 @@ async fn upload(
     );
     let mut problem = anyhow::anyhow!("No server takes files");
     for server in servers {
-        match upload_to(&sender, server, &authorization, bytes, media).await {
-            Ok(url) => match read_back(&reader, &url, bytes).await {
-                Ok(()) => return Ok(url),
+        // Market opens locked photos only, no other files.
+        if server.blocks.is_some() && !media.is_image {
+            continue;
+        }
+        let sent = if server.blocks.is_some() {
+            let extension = media
+                .url
+                .rsplit_once('.')
+                .context("Invalid file address")?
+                .1;
+            crate::private_files::lock_public(&server.upload, bytes)
+                .await
+                .map(|nhash| (format!("{}/{nhash}.{extension}", server.media), Some(nhash)))
+        } else {
+            upload_to(&sender, server, &authorization, bytes, media)
+                .await
+                .map(|url| (url, None))
+        };
+        match sent {
+            Ok((url, nhash)) => match read_back(
+                &reader,
+                &crate::private_files::demo_photo(&url).unwrap_or(url.clone()),
+                bytes,
+            )
+            .await
+            {
+                Ok(()) => {
+                    media.url = url;
+                    if let Some(nhash) = nhash {
+                        media.file_link = file_link(&nhash, &media.name)?;
+                        media.nhash = nhash;
+                    }
+                    return Ok(());
+                }
                 Err(reason) => problem = reason,
             },
             Err(reason) => problem = reason,
@@ -211,7 +257,7 @@ impl crate::Market {
             .context("App is closed")?
             .handle()
             .clone();
-        media.url = runtime.block_on(upload(&SERVERS, &approval, &bytes, &media))?;
+        runtime.block_on(upload(&SERVERS, &approval, &bytes, &mut media))?;
         Ok(serde_json::to_string(&media)?)
     }
 }
@@ -279,12 +325,20 @@ mod tests {
         });
         let media = address.clone();
         let upload = address;
-        (Server { upload, media }, asked)
+        let blocks = None;
+        (
+            Server {
+                upload,
+                media,
+                blocks,
+            },
+            asked,
+        )
     }
     #[tokio::test]
     async fn a_photo_goes_to_the_first_server_that_takes_it() {
         let photo = [0xff, 0xd8, 0xff, 1, 2, 3];
-        let media = describe(&photo, "a.jpg", "image/jpeg").unwrap();
+        let mut media = describe(&photo, "a.jpg", "image/jpeg").unwrap();
         let event = EventBuilder::text_note("x")
             .sign_with_keys(&nostr::Keys::generate())
             .unwrap();
@@ -292,12 +346,45 @@ mod tests {
             (server(403), server(405), server(200));
         let expected = format!("{}/{}", old.media, media.url.rsplit_once('/').unwrap().1);
         let servers = [strangers, old, last];
-        let url = upload(&servers, &event, &photo, &media).await.unwrap();
-        assert_eq!(url, expected);
+        upload(&servers, &event, &photo, &mut media).await.unwrap();
+        assert_eq!(media.url, expected);
         // The one that takes files only from people it knows never got the photo.
         assert_eq!(*refused.lock().unwrap(), ["HEAD"]);
         assert_eq!(*sent.lock().unwrap(), ["HEAD", "PUT", "GET"]);
         assert!(unused.lock().unwrap().is_empty());
-        assert!(upload(&servers[..1], &event, &photo, &media).await.is_err());
+        let failed = upload(&servers[..1], &event, &photo, &mut media).await;
+        assert!(failed.is_err());
+    }
+    #[tokio::test]
+    async fn a_new_sellers_photo_is_locked_and_its_link_opens_it() {
+        let photo = [0xff, 0xd8, 0xff, 1, 2, 3];
+        let event = EventBuilder::text_note("x")
+            .sign_with_keys(&nostr::Keys::generate())
+            .unwrap();
+        let (mut locked, sent) = server(200);
+        locked.blocks = Some(locked.media.clone());
+        let mut media = describe(&photo, "my bike.jpg", "image/jpeg").unwrap();
+        // The test server hands back the locked file, so reading the photo there fails.
+        let servers = [locked];
+        assert!(upload(&servers, &event, &photo, &mut media).await.is_err());
+        assert_eq!(sent.lock().unwrap()[..2], ["PUT", "GET"]);
+        let nhash = crate::private_files::lock_public(&servers[0].upload, &photo)
+            .await
+            .unwrap();
+        let cid = hashtree_core::nhash_decode(&nhash).unwrap();
+        assert!(cid.decrypt_key.is_some());
+        assert_eq!(
+            file_link(&nhash, "my bike.jpg").unwrap(),
+            format!("htree://{nhash}/my%20bike.jpg")
+        );
+        // Market opens photos only, so another file never goes there.
+        let mut guide = describe(b"guide", "guide.pdf", "application/pdf").unwrap();
+        let before = sent.lock().unwrap().len();
+        assert!(
+            upload(&servers, &event, b"guide", &mut guide)
+                .await
+                .is_err()
+        );
+        assert_eq!(sent.lock().unwrap().len(), before);
     }
 }

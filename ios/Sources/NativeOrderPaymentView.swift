@@ -51,7 +51,7 @@ struct NativeOrderPaymentView: View {
                             else if wallet.error != nil { Button("Try again") { review(payment, paid) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
                             else { HStack { ProgressView().controlSize(.small); Text("Checking your wallet…").foregroundStyle(MarketTheme.muted) } }
                         }
-                        Text(returning ? "The money goes straight back to \(payee.name). They collect it on their order." : "The money goes straight to \(payee.name). Until they collect it, you can take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
+                        Text(returning ? "The money goes straight back to \(payee.displayName). They collect it on their order." : "The money goes straight to \(payee.displayName). Until they collect it, you can take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
                     } else { Text("There is nothing to pay on this order now.") }
                     if let error = wallet.error { Text(WalletWords.plain(error)).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)

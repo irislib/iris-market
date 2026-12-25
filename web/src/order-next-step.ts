@@ -57,7 +57,8 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
 function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const {fulfillment, payment} = order, buyer = role === 'buyer';
   // Money is locked only after the seller accepted, even when that news has not reached this device.
-  const status = order.status === 'requested' && order.escrowTradeId && order.locked ? 'accepted' : order.status;
+  // Somebody who asks for the money has taken the order too.
+  const status = order.status === 'requested' && (order.escrowTradeId ? order.locked : buyer && payment) ? 'accepted' : order.status;
   const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
   const escrow = !!order.escrowTradeId, received = payment?.status === 'received', sent = order.money === 'sent' || order.money === 'elsewhere';
   // Cancelling does not move money, so whoever has it is told what to do with it.
@@ -100,7 +101,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
     return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
   }
-  if (status === 'requested') return buyer ? 'wait-accept' : 'decide';
+  if (status === 'requested') return buyer ? 'wait-accept' : fulfillment === 'pickup' || fulfillment === 'buyer-courier' ? escrow ? 'decide-pickup-protected' : 'decide-pickup' : escrow ? 'decide-protected' : 'decide';
   if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
   if (buyer && fulfillment === 'pickup' && order.pickupReceipt) return 'wait-handover';
   if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && (unreleased || !escrow)) return escrow ? 'check-arrival' : 'confirm-arrival';

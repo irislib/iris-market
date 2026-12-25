@@ -77,6 +77,7 @@ private struct WalletPage: View {
     @State private var restoreEnvelope = ""
     @State private var stoppedOriginal = false
     @State private var chooseRestore = false
+    @State private var restoreFromBrowser = false
     @State private var exportBackup = false
 
     init(incomingToken: String?) {
@@ -164,19 +165,19 @@ private struct WalletPage: View {
     }
     private var prompts: some View {
         session
-            .confirmationDialog("Pay this invoice?", isPresented: $payConfirmation, titleVisibility: .visible) {
+            .alert("Pay this invoice?", isPresented: $payConfirmation) {
                 Button("Pay") { if let review = wallet.lightningReview { wallet.payLightning(review) } }
                 Button("Cancel", role: .cancel) {}
             } message: { if let review = wallet.lightningReview { Text("You pay \(text(review.amountSat, review.mintUrl)). The fee is at most \(text(review.feeSat, review.mintUrl)).") } }
-            .confirmationDialog("Create this payment code?", isPresented: $sendConfirmation, titleVisibility: .visible) {
+            .alert("Create this payment code?", isPresented: $sendConfirmation) {
                 Button("Create code") { if let review = wallet.sendReview { wallet.send(review) } }
                 Button("Cancel", role: .cancel) {}
             } message: { if let review = wallet.sendReview { Text("\(text(review.amountSat, review.mintUrl)) leaves your wallet, plus a fee of \(text(review.feeSat, review.mintUrl)). Keep the code until it has been used.") } }
-            .confirmationDialog("Take this money back?", isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } }), titleVisibility: .visible) {
+            .alert("Take this money back?", isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } })) {
                 Button("Take back") { if let item = takingBack { wallet.reclaim(item) }; takingBack = nil }
                 Button("Cancel", role: .cancel) { takingBack = nil }
             } message: { Text("This works only while nobody has used the code. The code then stops working. Money locked for an order can’t come back this way.") }
-            .fileExporter(isPresented: $exportBackup, document: WalletBackupDocument(text: wallet.encryptedBackup ?? ""), contentType: .json, defaultFilename: WalletWords.backupName(store.snapshot.people[store.snapshot.publicKey]?.name ?? "")) { result in
+            .fileExporter(isPresented: $exportBackup, document: WalletBackupDocument(text: wallet.encryptedBackup ?? ""), contentType: .json, defaultFilename: WalletWords.backupName(store.snapshot.people[store.snapshot.publicKey]?.displayName ?? "")) { result in
                 if case .failure = result { wallet.error = "The backup could not be saved." } else { wallet.notice = "Backup saved." }
                 wallet.encryptedBackup = nil
             }
@@ -184,7 +185,7 @@ private struct WalletPage: View {
                 do {
                     let url = try result.get(); let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
                     guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-                    restoreEnvelope = try String(contentsOf: url, encoding: .utf8); wallet.error = nil
+                    restoreEnvelope = try String(contentsOf: url, encoding: .utf8); restoreFromBrowser = isBrowserWalletBackup(backup: restoreEnvelope); wallet.error = nil
                 } catch { wallet.error = "Choose a wallet backup file under 64 MB." }
             }
             .sheet(item: $scanning) { kind in
@@ -535,16 +536,23 @@ private struct WalletPage: View {
                 .disabled(!ready || backupPassword.utf8.count < 12 || backupPassword != backupRepeat)
             if wallet.busy { small("Working…") }
             small("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
-            small("It opens only for this profile, so keep your profile’s backup key too.")
+            small("You can open it in the app or in a browser. The app opens it only for this profile, so keep your profile’s backup key too.")
         }
     }
     private var restoreBackup: some View {
         fold("Restore a backup", $restoring) {
-            if !untouched, let keeps = snapshot.keeps { small(WalletWords.keeps(keeps)) }
+            Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy)
+            if restoreEnvelope.isEmpty { small("A backup from the app or from a browser opens here.") }
+            else if restoreFromBrowser {
+                small("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
+                SecureField("Backup password", text: $restorePassword).marketField()
+                Button("Move the money here") { collect() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || restorePassword.utf8.count < 12)
+                if wallet.busy { small("Working…") }
+            }
+            else if let keeps = restoreBlocked { small(WalletWords.keeps(keeps)) }
             else {
                 small("The wallet from your backup opens for your current profile on this device." + (untouched ? "" : " It takes the place of the empty wallet here."))
                 if snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) { small("The code you made for adding money stops working then, so don’t pay it.") }
-                Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false))
                 SecureField("Backup password", text: $restorePassword).marketField()
                 Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).marketFont(size: 15)
                 Button("Restore wallet") { restore() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || !stoppedOriginal || restoreEnvelope.isEmpty || restorePassword.utf8.count < 12)
@@ -552,12 +560,24 @@ private struct WalletPage: View {
             }
         }
     }
+    private var finishedTrades: [String] { store.snapshot.escrowCards.filter(\.past).map(\.id) }
+    /// The key of a protected order is needed until its money has arrived where it belongs.
+    private var restoreBlocked: String? {
+        guard !untouched, let keeps = snapshot.keeps else { return nil }
+        return keeps == "protected" && !finishedTrades.isEmpty && !store.snapshot.escrowCards.contains { $0.joined && !$0.past } ? nil : keeps
+    }
+    private func collect() {
+        let password = restorePassword
+        restorePassword = ""
+        do { wallet.collectBackup(try store.walletCredentials(), backup: restoreEnvelope, password: password) }
+        catch { wallet.error = "Your wallet could not open. Nothing in it has changed." }
+    }
     private func restore() {
         let expectedOwner = store.snapshot.publicKey, password = restorePassword, backup = restoreEnvelope
         restorePassword = ""
         let here = wallet.opened ? try? store.walletCredentials() : nil
         guard !wallet.opened || here != nil else { wallet.error = "Your wallet could not open. Nothing in it has changed."; return }
-        wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner, replacing: here) { seed in
+        wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner, replacing: here, finished: finishedTrades) { seed in
             guard store.snapshot.publicKey == expectedOwner else { throw WalletCredentials.Failure.invalidIdentity }
             untouched = true
             return try store.walletCredentials(importedSeed: seed)

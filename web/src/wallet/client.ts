@@ -633,6 +633,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     importEncryptedBackup: (text, passphrase, { password: localPassword }:{password?:string} = {}) => serial(async () => {
       if ((await vault.status()).exists) fail('Restore a backup only in a browser with no existing wallet. Existing funds will never be overwritten.');
       let imported; try { imported = validate(await decryptBackup(text, passphrase)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true;
+      if (!imported.mints.length) imported.mints.push({ url: imported.selectedMint = developerMint || DEFAULT_MINT, proofs: [], counters: {} });
       // A stale snapshot must never reuse output counters advanced by the original wallet.
       // Existing proofs and pending outputs are complete recovery records, independent of this new seed.
       imported.escrowRoot ??= escrowRoot(imported.seed);

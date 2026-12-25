@@ -63,6 +63,7 @@ private class Receiving(state: MarketSnapshot) {
     var checkout by remember(listing.id) { mutableStateOf<EscrowCheckout?>(null) }
     var created by remember(listing.id) { mutableStateOf<String?>(null) }
     var error by remember(listing.id) { mutableStateOf<String?>(null) }
+    val asked = remember(listing.id) { listing.asks }
     val offersEscrow = !state.demo && listing.offersOrderEscrow
     val protected = offersEscrow && payment.protected
     val delivery = listing.deliveryCost.takeIf { listing.isGoodsOffer && receiving.fulfillment == OrderFulfillment.MERCHANT_DELIVERY }
@@ -102,6 +103,7 @@ private class Receiving(state: MarketSnapshot) {
         delivery?.takeUnless { it.free }?.let { TotalWithDelivery(listing.totalWith(it, quantity)) }
         if (offersEscrow) OrderPaymentChoiceView(payment, listing, quantity, delivery, state, openProfile)
         if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport)
+        if (listing.asks != asked) Text(if (listing.asks.take(2) != asked.take(2)) "The seller just changed the price. It’s now ${listing.displayPrice}." else "The seller just changed the delivery cost. Check it before you send.", Modifier.testTag("priceChanged"), style = MaterialTheme.typography.titleMedium)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)

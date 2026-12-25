@@ -1,0 +1,24 @@
+{
+ "about": "Test money only. Made once by each side and opened by the other in its tests.",
+ "password": "a shared testing password",
+ "owner": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+ "seed": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+ "trade": "1111111111111111111111111111111111111111111111111111111111111111",
+ "trade_key": "02a05e1132b8b37e5180004c9049759afeda234303fbc3d0506b703fed23dde216",
+ "browser": {
+  "format": "iris-market-cashu",
+  "version": 1,
+  "kdf": "PBKDF2-SHA256",
+  "iterations": 600000,
+  "salt": "TGZUfm5imhrXWAECKy9aEg==",
+  "iv": "AZ2PLmC8YUolE+rK",
+  "ciphertext": "0RoPj6NOoaGQnO4zDQCHvmCwF+FTNCE/i9f2ewZmNpkBfi4kQtHtqmeUWpbqjNqCwub73Trl1kEqfSHKUIRxUYhQvghcgExvjLGFT2Cee8u2G5V7+y/vign+GAm1rPAoFCJKBa5C+BrAXPd3DMYx1k2Z2SuabY7mLDrLKGWcQb8ZWQaBScpRpNfu043+dBjfcE8klr9hk+Cuq78Cb6v3d1e1bUKnZqAPJO5k0rRihgkm/mA9TI0jcaQfb8wSbjZT0QkshGmO3unbIPCMmaj1ak0+00lJbs5YiS6RkVpTdYuDmFn9zwf9KkkvlxObu6RZretieVtDZtzWsUJyXMWSp9ipePQ3DBZUkYhqHKnBXwrKo0bMVlxWl60Iq2cd8CoUwcWokvCxHnTJ71wOihiN1TZTlaOJL9EsrjxUzZkzgCQ+B5mBF6wfaZCy/qdsafwQ+yS/bnNhBDn5YA19ArniC10yPuGOKDBxkXKxnpq/sS/td4kz8zLVcWTVW2XEyAWDcc4zrQ3gUKMdqrZ1068wfw7sKkuzpjNOnTvGYMdVpVB7deKeDEOSwYmfD2lE7ZGndJH74a5/8Uj5GVevwMqA4CcNQ4X2m9KByroL++wnNv6oMgLZ7Cq4BXCuxViej2ef3YRJGFFELZpvbR4XMNu4DrvAghMD2PB9VBQjvPqcbmBlCefO9G40jzYVU8RLS+4ni/2zp76YZp3f/+qQJuCtu5OfbwbbdZLPQtFPQa4MlTAIPsn1Is99IoWheOCGUroLlKrum8USuwGuXYNOm0WCNJtmt7/mVIvMIXDRNh9fr30tVyvYfqu0O3PgCYZaZwrbsPiT5Uwt+G0PCZdV+d2DeyljM8C1c5CUHHZMMDxR4rEuakbHauyKQAXvxmD9f7h50xcBVondygxmzrYd9Q5TVm3/z1m5NpY6jb+ok/rp4sZmeCVC4flCuWLzHV/fRU78VQ4/P/jFrwFn0pu8vDh605OB8c4klfB5MJm7CnT2kuwGtxhq0kZs6y80V5s/1vn0AkrycANgsFQF7gd7du1dPrfMvUe3JSB/DX3V40Zd"
+ },
+ "app": {
+  "schema": "iris-market-native-cashu-v1",
+  "rounds": 600000,
+  "salt": "cZxpSuKEoRZ9Kls6tmawfg==",
+  "nonce": "DX0cdfN7n3A+fa5pp+oVdo6kGeelUm1O",
+  "ciphertext": "/mtZsVpJ2LrSMeLC+W1IrL26H/HYG9FkVbdkmu55RLRlBSeydDCGZex6vOe3LIIcwNcY3miHAIW/0MM/2Cu9G2BfFC4PiLEaQFR2LRBoh+IzpCHYIsm/Rr5zQ6Lh7vqADWvo2f45wEAkF2hxBXlJ6XHiTH+OTqVbemh5ZaWz3RQgJIskUHZllD1BT59zqHir73H5Y2Rimt2eRDrpTPXuzDmqxiqnJjvUWaw1Ums4vpHS7o5lyYZXjar6tCvqm9VtZBgnH1dXfgXyhBDeeREi3MQqAat5Ae8k7O+lhMoH7y78QI0pg2oRJn04ubSwRn0Do3dUTD2Wivh4MHQZr72Pl+14i4P3pKOYsSF6d+hzJ2cXV0GMs3jGVQ2VPDWiJBw5wNCjZNPg2TIk+VvtVRr5xlAdhZq1Vn5HoX8UWQKXsvql2OSYarOOmPCacG5rZ3Pg7XxMK98R1Rc0EWcPNaVyIko2WMd2XCIAoOcLbc1Vstb2UMDC1TMXTAoRczsOSqRmG8x/kG62n+aTgmaGQ34+S4y9m7YVXRnAg+tGBeHimfZkUlKVjOs+9+cPbJbqH0Xx3rgY8TweDRQN126h4+LZ7xdwoTlSpgm6FMeQEEs3ePAxFQ=="
+ }
+}

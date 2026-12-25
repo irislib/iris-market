@@ -1,0 +1,423 @@
+//! Backups that open on the other kind of device. A backup made in a browser has its money collected
+//! into this wallet, so nothing is left for the browser to spend. A backup made here also lists its
+//! money, because a browser cannot read this wallet's own database.
+use super::{BACKUP_ROUNDS, MAX_BACKUP_BYTES, Wallet, backup_key, normalize_mint, test_mint};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use cashu::{CurrencyUnit, MintUrl, Proof, Proofs, State, Token};
+use cdk::{cdk_database::WalletDatabase, wallet::Wallet as CdkWallet};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::str::FromStr;
+use zeroize::Zeroizing;
+
+const FORMAT: &str = "iris-market-cashu";
+const DOMAIN: &[u8] = b"iris-market-cashu-backup-v1";
+/// Mints limit how much one request may name.
+const AT_ONCE: usize = 100;
+
+#[derive(Deserialize)]
+struct Envelope {
+    format: String,
+    version: u8,
+    iterations: u32,
+    salt: String,
+    iv: String,
+    ciphertext: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contents {
+    seed: String,
+    escrow_root: Option<String>,
+    mints: Vec<Mint>,
+    #[serde(default)]
+    ops: Vec<Operation>,
+}
+#[derive(Deserialize)]
+struct Mint {
+    url: String,
+    proofs: Vec<Kept>,
+}
+#[derive(Deserialize)]
+struct Kept {
+    state: String,
+    proof: Value,
+}
+#[derive(Deserialize)]
+struct Operation {
+    state: String,
+}
+/// What opening a browser's backup brought here. Test money counts only where there is nothing else.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Collected {
+    pub amount: u64,
+    pub test_only: bool,
+    /// Could not be reached now. It is still in the backup.
+    pub left: u64,
+    /// The browser had not finished something, which only a browser can finish.
+    pub unfinished: bool,
+}
+/// The money of one mint, as a browser reads it.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Money {
+    url: String,
+    proofs: Proofs,
+}
+
+pub fn is_browser_backup(backup: &str) -> bool {
+    backup.len() <= MAX_BACKUP_BYTES
+        && serde_json::from_str::<Envelope>(backup).is_ok_and(|value| value.format == FORMAT)
+}
+fn open(backup: &str, password: &str) -> Result<Contents> {
+    use aes_gcm::{
+        Aes256Gcm, Nonce,
+        aead::{Aead, KeyInit, Payload},
+    };
+    ensure!(
+        backup.len() <= MAX_BACKUP_BYTES,
+        "Wallet backup is too large"
+    );
+    let value: Envelope = serde_json::from_str(backup).context("Unsupported wallet backup")?;
+    ensure!(
+        value.format == FORMAT && value.version == 1 && value.iterations == BACKUP_ROUNDS,
+        "Unsupported wallet backup"
+    );
+    let salt = B64.decode(value.salt)?;
+    let iv = <[u8; 12]>::try_from(B64.decode(value.iv)?)
+        .map_err(|_| anyhow::anyhow!("Unsupported wallet backup"))?;
+    ensure!(salt.len() == 16, "Unsupported wallet backup");
+    let key = backup_key(password, &salt)?;
+    let cipher = Aes256Gcm::new_from_slice(key.as_ref())
+        .map_err(|_| anyhow::anyhow!("Could not decrypt backup"))?;
+    let plain = cipher
+        .decrypt(
+            &Nonce::from(iv),
+            Payload {
+                msg: &B64.decode(value.ciphertext)?,
+                aad: DOMAIN,
+            },
+        )
+        .map_err(|_| anyhow::anyhow!("Backup password is incorrect or the backup was changed"))?;
+    serde_json::from_slice(&Zeroizing::new(plain)).context("Unsupported wallet backup")
+}
+/// Browsers write amounts as text.
+fn proof(mut value: Value) -> Result<Proof> {
+    if let Some(amount) = value["amount"].as_str() {
+        value["amount"] = amount.parse::<u64>()?.into();
+    }
+    Ok(serde_json::from_value(value)?)
+}
+fn worth(proofs: &[Proof]) -> u64 {
+    proofs.iter().map(|proof| proof.amount.to_u64()).sum()
+}
+
+impl Wallet {
+    /// Opening the same backup again brings only what was left behind.
+    pub async fn collect_browser_backup(&self, backup: &str, password: &str) -> Result<Collected> {
+        let contents = {
+            let (backup, password) = (backup.to_owned(), Zeroizing::new(password.to_owned()));
+            tokio::task::spawn_blocking(move || open(&backup, &password)).await??
+        };
+        // Protected orders that this browser agreed to go on here.
+        self.adopt_escrow_keys(&Zeroizing::new(contents.seed), contents.escrow_root)
+            .await?;
+        let unfinished = contents.ops.iter().any(|entry| entry.state == "pending");
+        let (mut real, mut test) = ((0, 0), (0, 0));
+        for mint in contents.mints {
+            let url = normalize_mint(&mint.url, self.developer_mint.as_deref())?;
+            let sum = if test_mint(&url) {
+                &mut test
+            } else {
+                &mut real
+            };
+            let proofs = mint
+                .proofs
+                .into_iter()
+                // Money sent to somebody stays theirs to collect.
+                .filter(|kept| matches!(kept.state.as_str(), "ready" | "reserved"))
+                .map(|kept| proof(kept.proof))
+                .collect::<Result<Vec<_>>>()?;
+            for some in proofs.chunks(AT_ONCE) {
+                match self.collect_proofs(&url, some).await {
+                    Ok(amount) => sum.0 += amount,
+                    Err(_) => sum.1 += worth(some),
+                }
+            }
+        }
+        let test_only = real == (0, 0) && test != (0, 0);
+        let (amount, left) = if test_only { test } else { real };
+        Ok(Collected {
+            amount,
+            test_only,
+            left,
+            unfinished,
+        })
+    }
+    /// Swaps the money that is still there, so nobody else who has the same backup can use it.
+    async fn collect_proofs(&self, mint: &str, proofs: &[Proof]) -> Result<u64> {
+        let unspent = {
+            let _guard = self.operation.lock().await;
+            let wallet = CdkWallet::new(
+                mint,
+                CurrencyUnit::Sat,
+                self.escrow_db().await?.clone(),
+                *self.seed,
+                None,
+            )?;
+            let states = wallet.check_proofs_spent(proofs.to_vec()).await?;
+            ensure!(
+                states.len() == proofs.len(),
+                "The mint did not say what is left"
+            );
+            let mut unspent = Vec::new();
+            for proof in proofs {
+                let y = proof.y()?;
+                if states
+                    .iter()
+                    .any(|found| found.y == y && found.state == State::Unspent)
+                {
+                    unspent.push(proof.clone());
+                }
+            }
+            // Less than the mint's own fee is worth nothing to anybody.
+            if unspent.is_empty()
+                || worth(&unspent) <= wallet.get_proofs_fee(&unspent).await?.total.to_u64()
+            {
+                return Ok(0);
+            }
+            unspent
+        };
+        let token = Token::new(MintUrl::from_str(mint)?, unspent, None, CurrencyUnit::Sat);
+        Ok(self.receive(&token.to_string(), mint).await?.amount)
+    }
+    /// The money in this wallet, for a browser that opens the backup.
+    pub(super) async fn money(&self) -> Result<Vec<Money>> {
+        let mut money: Vec<Money> = Vec::new();
+        for held in self
+            .escrow_db()
+            .await?
+            .get_proofs(
+                None,
+                Some(CurrencyUnit::Sat),
+                Some(vec![State::Unspent]),
+                None,
+            )
+            .await?
+        {
+            let url = held.mint_url.to_string().trim_end_matches('/').to_owned();
+            match money.iter_mut().find(|known| known.url == url) {
+                Some(known) => known.proofs.push(held.proof),
+                None => money.push(Money {
+                    url,
+                    proofs: vec![held.proof],
+                }),
+            }
+        }
+        Ok(money)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Made once by each side, and opened by the other in its own tests.
+    #[derive(Deserialize)]
+    struct Shared {
+        password: String,
+        owner: String,
+        seed: String,
+        trade: String,
+        trade_key: String,
+        browser: Value,
+        app: Value,
+    }
+    fn shared() -> Shared {
+        serde_json::from_str(include_str!("../../../../shared/wallet-backups.json")).unwrap()
+    }
+    #[test]
+    fn a_browsers_backup_opens_here() {
+        let shared = shared();
+        let backup = shared.browser.to_string();
+        assert!(is_browser_backup(&backup) && !is_browser_backup(&shared.app.to_string()));
+        assert!(!is_browser_backup("not a backup"));
+        assert!(open(&backup, "a wrong testing password").is_err());
+        let contents = open(&backup, &shared.password).unwrap();
+        assert_eq!(contents.seed, shared.seed);
+        let kept: Vec<_> = contents.mints[0]
+            .proofs
+            .iter()
+            .map(|kept| (kept.state.as_str(), proof(kept.proof.clone()).unwrap()))
+            .map(|(state, proof)| (state, proof.amount.to_u64()))
+            .collect();
+        assert_eq!(kept, [("ready", 8), ("reserved", 4), ("sent", 2)]);
+    }
+    #[test]
+    fn this_wallets_backup_is_the_one_browsers_test() {
+        let shared = shared();
+        let (seed, _) = super::super::decrypt_native_backup(
+            &shared.app.to_string(),
+            &shared.password,
+            &shared.owner,
+        )
+        .unwrap();
+        assert_eq!(*seed, *super::super::parse_seed(&shared.seed).unwrap());
+    }
+    #[tokio::test]
+    async fn protected_orders_of_a_browser_go_on_here() {
+        let shared = shared();
+        let directory = tempfile::TempDir::new().unwrap();
+        let wallet = Wallet::open(directory.path(), &super::super::generate_seed())
+            .await
+            .unwrap();
+        let keys: Vec<cashu::PublicKey> = [
+            shared.trade_key.as_str(),
+            "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+        ]
+        .iter()
+        .map(|key| key.parse().unwrap())
+        .collect();
+        let ask = |terms: bool| {
+            let mut ask = serde_json::json!({"op":"key","trade_id":shared.trade});
+            if terms {
+                ask["terms"] = serde_json::json!({"mint":"https://testnut.cashu.space","sats":10,
+                    "buyer_key":keys[0],"seller_key":keys[1],
+                    "provider":{"profile":shared.owner,"key":keys[2],"signature":"00".repeat(64)}});
+            }
+            ask.to_string()
+        };
+        let own = wallet.escrow(&ask(true)).await.unwrap();
+        assert!(!own.contains(&shared.trade_key));
+        for _ in 0..2 {
+            wallet.adopt_escrow_keys(&shared.seed, None).await.unwrap();
+        }
+        assert!(
+            wallet
+                .escrow(&ask(true))
+                .await
+                .unwrap()
+                .contains(&shared.trade_key)
+        );
+        assert_eq!(
+            wallet.escrow(&ask(false)).await.unwrap(),
+            own,
+            "new trades use this wallet's own keys"
+        );
+        assert!(
+            wallet
+                .adopt_escrow_keys("", Some("zz".into()))
+                .await
+                .is_err()
+        );
+    }
+    fn browser_backup(data: &Value, password: &str) -> String {
+        use aes_gcm::{
+            Aes256Gcm, Nonce,
+            aead::{Aead, KeyInit, Payload},
+        };
+        let key = backup_key(password, &[7; 16]).unwrap();
+        let sealed = Aes256Gcm::new_from_slice(key.as_ref())
+            .unwrap()
+            .encrypt(
+                &Nonce::from([9; 12]),
+                Payload {
+                    msg: data.to_string().as_bytes(),
+                    aad: DOMAIN,
+                },
+            )
+            .unwrap();
+        serde_json::json!({"format":FORMAT,"version":1,"kdf":"PBKDF2-SHA256","iterations":BACKUP_ROUNDS,
+            "salt":B64.encode([7; 16]),"iv":B64.encode([9; 12]),"ciphertext":B64.encode(sealed)})
+        .to_string()
+    }
+    #[tokio::test]
+    #[ignore = "needs the local test mint"]
+    async fn local_mint_native_wallet_collects_a_browsers_money_once() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").expect("the local test mint");
+        let open_wallet = async |directory: &tempfile::TempDir| {
+            let mut wallet = Wallet::open(directory.path(), &super::super::generate_seed())
+                .await
+                .unwrap();
+            wallet.developer_mint = Some(mint.clone());
+            wallet
+        };
+        let (from, to) = (
+            tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(),
+        );
+        let (browser, phone) = (open_wallet(&from).await, open_wallet(&to).await);
+        browser.top_up(&mint, 100).await.unwrap();
+        for attempt in 0..120 {
+            if browser.snapshot(true).await.unwrap().test_sats == 100 {
+                break;
+            }
+            assert!(attempt < 119, "local issuance did not complete");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let proofs: Vec<Value> = browser.money().await.unwrap()[0]
+            .proofs
+            .iter()
+            .map(|proof| {
+                let mut proof = serde_json::to_value(proof).unwrap();
+                proof["amount"] = proof["amount"].to_string().into();
+                serde_json::json!({"state":"ready","proof":proof})
+            })
+            .collect();
+        let password = "a private testing password";
+        let away = serde_json::json!({"url":"https://mint.invalid","proofs":proofs[..1]});
+        let data = |mints: Value| serde_json::json!({"schema":1,"seed":"2a".repeat(64),"mints":mints,"ops":[]});
+        let here = serde_json::json!({"url":mint,"proofs":proofs});
+        let first = browser_backup(&data(serde_json::json!([here])), password);
+        let found = phone
+            .collect_browser_backup(&first, password)
+            .await
+            .unwrap();
+        assert!((90..=100).contains(&found.amount) && found.test_only && found.left == 0);
+        assert_eq!(phone.snapshot(false).await.unwrap().test_sats, found.amount);
+        // Real money that cannot be reached is what people hear about, not the test money beside it.
+        let both = browser_backup(&data(serde_json::json!([away, here])), password);
+        let real = phone.collect_browser_backup(&both, password).await.unwrap();
+        assert!(real.amount == 0 && !real.test_only && real.left > 0);
+        // Again: nothing is left at the mint, and nothing is counted twice.
+        let again = browser_backup(&data(serde_json::json!([here])), password);
+        let again = phone
+            .collect_browser_backup(&again, password)
+            .await
+            .unwrap();
+        assert_eq!(again, Collected::default());
+        assert_eq!(phone.snapshot(false).await.unwrap().test_sats, found.amount);
+    }
+    #[test]
+    #[ignore = "prints a new shared example"]
+    fn print_app_backup() {
+        let shared = shared();
+        let money = open(&shared.browser.to_string(), &shared.password)
+            .unwrap()
+            .mints
+            .into_iter()
+            .map(|mint| Money {
+                url: mint.url,
+                proofs: mint
+                    .proofs
+                    .into_iter()
+                    .filter(|kept| kept.state == "ready")
+                    .map(|kept| proof(kept.proof).unwrap())
+                    .collect(),
+            })
+            .collect();
+        let seed = super::super::parse_seed(&shared.seed).unwrap();
+        let database = b"SQLite format 3\0example";
+        println!(
+            "{}",
+            super::super::encrypt_native_backup(
+                &shared.owner,
+                &seed,
+                database,
+                money,
+                &shared.password
+            )
+            .unwrap()
+        );
+    }
+}

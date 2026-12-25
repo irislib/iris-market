@@ -17,7 +17,7 @@ struct OrderPaymentRequestView: View {
     }
     private var value: UInt64? { guard let value = UInt64(amount), value > 0, value <= 1_000_000_000_000 else { return nil }; return value }
     private var changing: Bool { order.payment != nil }
-    private var payer: String { let name = store.snapshot.people[order.buyer]?.name ?? ""; return name.isEmpty ? (order.deliveryRequest == nil ? "The buyer" : "The customer") : name }
+    private var payer: String { let name = store.snapshot.people[order.buyer]?.displayName ?? ""; return name.isEmpty ? (order.deliveryRequest == nil ? "The buyer" : "The customer") : name }
     private var estimate: String? {
         guard let value, !NativeWalletUnits.isTest(mint), let rate = store.snapshot.satsDisplayPrice else { return nil }
         return NativeMoney.display(sats: value, currency: rate.currency, testOnly: false, rate: rate.amount, rateCurrency: rate.currency, stale: rate.stale)

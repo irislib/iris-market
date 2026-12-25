@@ -280,7 +280,7 @@ mod tests {
             coordinates: None,
         };
         let job = s
-            .book_delivery(&sale, &service, place.clone(), Some(place))
+            .book_delivery(&sale, &service, place.clone(), Some(place), String::new())
             .unwrap();
         relay(&mut [&mut b, &mut s, &mut c]);
         c.update_order(&job, json!({"status":"accepted"})).unwrap();

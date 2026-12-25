@@ -58,7 +58,7 @@ internal class ListingDraftFile(val file: PreparedListingFile) {
 }
 
 /** One photo for the camera app to fill in. It is gone again once the listing has it. */
-private class CameraPhoto(private val context: Context) {
+internal class CameraPhoto(private val context: Context) {
     private val file = File(File(context.cacheDir, "listing-photos").apply { mkdirs() }, "photo.jpg")
     val uri: Uri get() = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
     fun delete() { file.delete() }
@@ -140,7 +140,7 @@ private class CameraPhoto(private val context: Context) {
 
 /** The chosen photos on the review page. */
 @Composable internal fun ListingDraftPhotos(files: List<ListingDraftFile>) {
-    if (files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).semantics { contentDescription = "${files.size} photos or files" }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).semantics { contentDescription = "${files.size} ${if (files.size == 1) "photo or file" else "photos or files"}" }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         files.forEach { DraftTile(it, Modifier.size(150.dp)) }
     }
 }

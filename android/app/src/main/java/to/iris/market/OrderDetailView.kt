@@ -64,7 +64,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
     fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
-    fun received() = order.payment?.let { update(JSONObject().put("payment", JSONObject().put("mint", it.mint).put("amount", it.amount).put("unit", it.unit).put("status", "received"))) }
+    // What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
+    fun received(paid: CashuPayment?) = order.payment?.let { update(JSONObject().put("payment", JSONObject().put("mint", it.mint).put("amount", paid?.amount ?: it.amount).put("unit", it.unit).put("status", "received"))) }
     fun chat() { error = null; model.orderCommand(JSONObject().put("type", "contact").put("author", other), { page = OrderPage.Chat }) { error = it } }
     fun perform(action: OrderAction) {
         when (action.id) {
@@ -82,7 +83,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
                 error = null
                 if (money == null) page = OrderPage.Chat
                 // Only the seller says that an order is paid. A buyer collects what came back.
-                else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received() } } }
+                else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint) } }
             "send-back" -> page = OrderPage.Pay
@@ -110,7 +111,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     if (confirmingPayment) AlertDialog(onDismissRequest = { confirmingPayment = false }, title = { Text(if (money == null) "Do you have the money?" else "Is this money already in your wallet?") },
         text = { Text(if (money == null) "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone."
             else "It could not be collected here. Check your wallet first: until you collect it, ${if (order.deliveryRequest != null) "the customer" else "the buyer"} can take it back.") },
-        confirmButton = { TextButton(onClick = { confirmingPayment = false; received() }) { Text("Yes, I have it") } },
+        confirmButton = { TextButton(onClick = { confirmingPayment = false; received(money) }) { Text("Yes, I have it") } },
         dismissButton = { TextButton(onClick = { confirmingPayment = false }) { Text("Not yet") } })
     if (takingDown) AlertDialog(onDismissRequest = { takingDown = false }, title = { Text("Take the listing down?") },
         text = { Text("People can no longer order it. Orders you already have stay open.") },

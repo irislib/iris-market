@@ -70,9 +70,9 @@
     const also = (label: string, run: () => void, _primary?: boolean) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier')
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
-    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), ...(agreed ? {warning: `This order comes to ${agreed}. You are asked for more than that.`} : {})}) }, !agreed)
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
-    const move = (task: () => Promise<void>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
+    const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
     if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
@@ -83,9 +83,10 @@
     const collects = !!token && !!onCollect && role === 'seller' && paying && order.status !== 'cancelled'
     if (collects) add('Collect ' + due, () => { void s.perform(async () => {
       uncollected = order.id
-      await onCollect!(token!, source)
+      // What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
+      const amount = await onCollect!(token!, source)
       uncollected = ''
-      await account.messaging.updateOrder(order.id, {payment: {...order.payment!, status: 'received'}})
+      await account.messaging.updateOrder(order.id, {payment: {...order.payment!, amount, status: 'received'}})
       s.announce('Payment received')
     }) }, true)
     // Confirming never takes the place of collecting: money that still waits can be taken back.
@@ -226,7 +227,7 @@
       <p class="small muted">{d.collects ? `It could not be collected here. Check your wallet first: until you collect it, ${from} can take it back.` : `Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.`}</p>
       <div class="order-actions">
         {@render action('Not yet', () => { confirming = '' }, true)}
-        {@render action('Yes, I have it', () => { confirming = ''; s.update(order, {payment: {...order.payment, status: 'received'}}, 'Payment confirmed') })}
+        {@render action('Yes, I have it', () => { confirming = ''; s.update(order, {payment: {...order.payment, amount: s.amount(order), status: 'received'}}, 'Payment confirmed') })}
       </div>
     </section>
   {/if}

@@ -223,11 +223,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
     }
     selected?.let { original ->
-        val latest = state.listings.firstOrNull { it.id == original.id }
-            ?: state.savedListings?.firstOrNull { it.id == original.id }
-            ?: state.listingVariations?.listingFor(original.id)
-            ?: state.profileListings?.listings?.firstOrNull { it.id == original.id }
-            ?: state.profileListings?.collections?.asSequence()?.flatMap { it.members.asSequence() }?.firstOrNull { it.id == original.id && it.listing != null }?.listing
+        val latest = state.latest(original.id)
         val listing = latest ?: original
         if (original.externalOrder != null) LaunchedEffect(latest?.id, latest?.expiresAt) {
             if (latest != null && latest.expiresAt != null) {
@@ -249,7 +245,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     reviewListing?.let { listing ->
         // A whole page, so that a stray swipe never throws away what was typed.
         FullPage({ reviewListing = null }) {
-            OrderReview(listing, state, model, busy, openProfile = { profileAuthor = it }) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
+            OrderReview(state.latest(listing.id) ?: listing, state, model, busy, openProfile = { profileAuthor = it }) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
         }
     }
     orderId?.let { id ->

@@ -8,19 +8,23 @@ struct ListingEditView: View {
     @State private var listing: MarketListing
     @State private var title: String
     @State private var price: String
+    @State private var currency: String
     @State private var deliveryCost: String
     @State private var description: String
     init(listing: MarketListing) {
         _listing = State(initialValue: listing)
-        _title = State(initialValue: listing.title); _price = State(initialValue: listing.price)
+        _title = State(initialValue: listing.title); _price = State(initialValue: listing.price); _currency = State(initialValue: Self.known(listing.currency))
         _deliveryCost = State(initialValue: listing.deliveryCost?.price ?? ""); _description = State(initialValue: listing.description)
     }
-    private var unit: String { ["SAT", "SATS"].contains(listing.currency.uppercased()) ? "sats" : ["TESTSAT", "TESTSATS"].contains(listing.currency.uppercased()) ? "test sats" : listing.currency }
+    private static func known(_ currency: String) -> String { currency.uppercased() == "SAT" ? "SATS" : currency.uppercased() }
+    private static func name(_ currency: String) -> String { currency == "SATS" ? "sats" : ["TESTSAT", "TESTSATS"].contains(currency) ? "test sats" : currency }
+    private var currencies: [String] { let own = Self.known(listing.currency); return (NewListingView.currencies.contains(own) ? [] : [own]) + NewListingView.currencies }
     /// Only what this person changed is sent, so nothing else is rewritten.
     private var changes: [String: Any] {
         var changes: [String: Any] = [:]
         if title != listing.title { changes["title"] = title }
         if price != listing.price { changes["price"] = price }
+        if currency != Self.known(listing.currency), !price.isEmpty || !deliveryCost.isEmpty { changes["currency"] = currency }
         if deliveryCost != listing.deliveryCost?.price ?? "" { changes["delivery_cost"] = deliveryCost }
         if description != listing.description { changes["description"] = description }
         return changes
@@ -30,11 +34,11 @@ struct ListingEditView: View {
             Form {
                 Section("Title") { TextField("Title", text: $title).labelsHidden().accessibilityIdentifier("editListingTitle") }
                 Section(listing.side == "offer" ? "Price" : "Budget") {
-                    HStack { TextField("Price or budget", text: $price, prompt: Text("Optional")).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("editListingPrice"); Text(unit).foregroundStyle(MarketTheme.muted) }
+                    HStack { TextField("Price or budget", text: $price, prompt: Text("Optional")).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("editListingPrice"); Picker("Currency", selection: $currency) { ForEach(currencies, id: \.self) { Text(Self.name($0)).tag($0) } }.labelsHidden().fixedSize() }
                 }
                 if listing.hasGoodsFulfillment {
                     Section {
-                        HStack { TextField("Delivery cost", text: $deliveryCost, prompt: Text("Optional")).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("editListingDelivery"); Text(unit).foregroundStyle(MarketTheme.muted) }
+                        HStack { TextField("Delivery cost", text: $deliveryCost, prompt: Text("Optional")).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("editListingDelivery"); Text(Self.name(currency)).foregroundStyle(MarketTheme.muted) }
                     } header: { Text("Delivery cost") } footer: { Text("Leave it empty to agree on it with each buyer. 0 is free.") }
                 }
                 Section("Description") { TextField("Description", text: $description, axis: .vertical).labelsHidden().lineLimit(4...12).accessibilityIdentifier("editListingDescription") }
@@ -43,7 +47,10 @@ struct ListingEditView: View {
                     Button("Save changes") { save() }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(changes.isEmpty || store.busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("saveListing")
                 } footer: { Text("Orders you already have keep their price.") }
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-            }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
+            }
+            // Without any amount yet, it starts in the seller's own currency.
+            .onAppear { let own = Self.known(store.snapshot.settings.currency); if listing.price.isEmpty, listing.deliveryCost == nil, NewListingView.currencies.contains(own) { currency = own } }
+            .formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
                 .navigationTitle("Edit listing").marketInlineTitle().toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }

@@ -10,7 +10,7 @@ private struct OrderHistoryExport: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .commaSeparatedText) { (export: Self) in
-            let csv = MarketOrderHistory.csv(export.orders, owner: export.owner) { export.people[$0]?.name ?? "" }
+            let csv = MarketOrderHistory.csv(export.orders, owner: export.owner) { export.people[$0]?.displayName ?? "" }
             return Data(csv.utf8)
         }.suggestedFileName("iris-market-orders.csv")
     }
@@ -105,7 +105,7 @@ struct OrdersView: View {
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(orders) { order in
-                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order, person: store.snapshot.people[order.other(store.snapshot.publicKey)]?.name ?? "") }.buttonStyle(.plain)
+                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order, person: store.snapshot.people[order.other(store.snapshot.publicKey)]?.displayName ?? "") }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -363,6 +363,7 @@ struct OrderReviewView: View {
     @State private var checkout: EscrowCheckout?
     @State private var createdOrderID: String?
     @State private var fulfillment: MarketFulfillment? = .merchantDelivery
+    @State private var asked: [String?]?
     /// Part of the price when the seller brings the order.
     private var delivery: MarketDeliveryCost? { fulfillment == .merchantDelivery ? listing.deliveryCharge : nil }
     private var canUseEscrow: Bool { !store.demo && listing.offersOrderEscrow }
@@ -391,6 +392,7 @@ struct OrderReviewView: View {
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
                     if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity, delivery: delivery) }
                     if !canUseEscrow || !payment.undecided { OrderPaymentTiming(protected: protected, trip: listing.isTransportService) }
+                    if let asked, asked != listing.asks { Text(listing.asks.prefix(2) != asked.prefix(2) ? "The seller just changed the price. It’s now \(listing.formattedPrice)." : "The seller just changed the delivery cost. Check it before you send.").marketFont(size: 16, weight: .semibold).accessibilityIdentifier("priceChanged") }
                     MarketInlineError()
                     Button {
                         do {
@@ -415,6 +417,7 @@ struct OrderReviewView: View {
                     OrderPaymentSender(choice: payment) { store.activeOrderID = $0; dismiss(); requested = true }
                 }.padding(24)
             }.onChange(of: tries) { _ in withAnimation { page.scrollTo("receiving", anchor: .top) } } }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
+                .onAppear { if asked == nil { asked = listing.asks } }
                 .escrowProviderPage(payment)
                 .marketPage(item: $checkout, onDismiss: {
                     if let createdOrderID { store.activeOrderID = createdOrderID; dismiss(); requested = true }

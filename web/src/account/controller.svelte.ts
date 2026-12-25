@@ -12,8 +12,10 @@ import type {DeviceHistory} from '../messaging/device-sync.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
 import {createUnreadTracker, conversationNotifications, readingSurface} from '../notifications.ts'
 import {createChatDrafts} from '../chat-drafts.ts'
+import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
+import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
-import {containsCashu, parsePaymentNote} from '../cashu-content.ts'
+import {cashuParts, containsCashu, parsePaymentNote} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
@@ -47,6 +49,7 @@ export type AccountView = {
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean; history?: DeviceHistory
 }
+export type ChatPhotoDraft = {file: File; url: string; link?: string}
 export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string}
 export type InboxView = {
   revision: number; threadMode: boolean; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
@@ -56,7 +59,7 @@ export type InboxView = {
 /** The newest message in one line. Money in a message is named, never shown as a code. */
 function messagePreview(message?: {text?: string; mine?: boolean}) {
   if (!message) return ''
-  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : filesInWords(String(message.text ?? '')).replace(/\s+/g, ' ').trim().slice(0, 160)
   return text && message.mine ? 'You: ' + text : text
 }
 const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, guest: false, rows: [], escrow: null, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
@@ -90,6 +93,11 @@ export class AccountController {
   /** Your invitation for New chat: the link and a local QR image. */
   newChat = $state(false)
   invitePanel = $state<{url: string; qr: string} | null>(null)
+  /** Photos chosen for the open conversation. They leave this device only with Send. */
+  chatPhotos = $state.raw<ChatPhotoDraft[]>([])
+  sendingPhotos = $state(false)
+  /** The photo shown large. */
+  photoShown = $state<string | null>(null)
   sendDisabled = $state(false)
   sendHidden = $state(false)
   chatStatus = $state('')
@@ -114,6 +122,8 @@ export class AccountController {
   readFrame: number | undefined
   visibleProse = new Map<string, {original: string; node: HTMLElement}>()
   drafts = createChatDrafts()
+  photos = createPrivatePhotos()
+  photoUrls = new Map<string, string>()
   readonly pickerState = createChatPickerState()
   readonly unread: ReturnType<typeof createUnreadTracker>
   readonly readyListeners = new Set<() => void>()
@@ -155,7 +165,7 @@ export class AccountController {
     this.state = value
     if (previous && (previous !== value.ownerPubkey || ['locked', 'signed-out'].includes(value.status))) {
       this.inboxRevision++; this.drafts = createChatDrafts(); this.pendingDraft = ''; this.selected = null; this.selectedContext = undefined
-      this.chatText = ''; this.clearMessages()
+      this.chatText = ''; this.clearMessages(); this.forgetPhotos()
     }
     this.syncUnread()
     for (const listener of this.stateListeners) listener(value)
@@ -310,10 +320,14 @@ export class AccountController {
   }
   clearMessages() { this.inboxView = {...this.inboxView, messages: [], empty: false, revision: -1} }
   /** Rendered rows may act only while their render is current. */
-  /** The seller confirms in the order that a payment arrived; the message itself never says so. */
-  collected(message: {mine: boolean; context?: {order_id?: string}}): MoneyFound | undefined {
-    const order = message.mine && message.context?.order_id && this.state.orders?.find(order => order.id === message.context.order_id)
-    return order && order.buyer === this.state.ownerPubkey && order.payment?.status === 'received' ? 'gone' : undefined
+  /** The seller confirms in the order that a payment arrived; the message itself never says so. Another code in the same chat is not that payment. */
+  async collected(message: {id: string; mine: boolean; context?: {order_id?: string}}): Promise<MoneyFound | undefined> {
+    const id = message.mine && message.context?.order_id, order = id && this.state.orders?.find(order => order.id === id), paid = order && order.payment
+    if (!paid || paid.status !== 'received' || order.buyer !== this.state.ownerPubkey) return
+    const sent = this.state.conversations?.find(thread => thread.pubkey === order.seller)?.messages.filter(item => item.mine && item.context?.order_id === id && item.money !== 'kept' && containsCashu(item.text)) ?? []
+    for (const item of sent) {
+      if ((await cashuParts(item.text)).some(part => part.type === 'cashu' && part.amount === paid.amount && part.mint === paid.mint.replace(/\/+$/, ''))) return item.id === message.id ? 'gone' : undefined
+    }
   }
   active(revision: number) { return this.inbox.open && revision === this.inboxRevision && this.state.status === 'ready' }
 
@@ -351,6 +365,8 @@ export class AccountController {
   }
   selectChat(pubkey: string, proposal?: string, context?: MessageContext, threadKey = context ? messageThreadKey({context}) : this.threadMode ? 'general' : '*') {
     const nextKey = pubkey + '|' + threadKey
+    // A photo chosen for one person never follows into another conversation.
+    if (nextKey !== this.selectionKey()) this.clearPhotos()
     this.chatText = this.drafts.select(nextKey, this.chatText, proposal); this.selected = pubkey; this.selectedContext = context; this.selectedThreadKey = threadKey
     if (this.inbox.open) this.options.onMessagePage(pubkey)
     if (this.pendingDraft) {
@@ -577,11 +593,50 @@ export class AccountController {
     })().catch(error => { this.chatError = error.message })
   }
   send() {
-    const text = this.chatText.trim(), peer = this.selected, context = this.selectedContext, key = this.selectionKey()
-    if (!text || !peer) return
-    this.sendDisabled = true; this.chatError = ''
-    this.messaging.send(peer, text, context).then(() => { this.drafts.clear(key); if (this.selectionKey() === key && this.chatText.trim() === text) this.chatText = '' })
-      .catch(error => { this.chatError = error.message }).finally(() => { this.sendDisabled = !this.state.canSend })
+    const text = this.chatText.trim(), peer = this.selected, context = this.selectedContext, key = this.selectionKey(), chosen = this.chatPhotos, owner = this.state.ownerPubkey
+    if (!text && !chosen.length || !peer || this.sendingPhotos) return
+    this.sendDisabled = true; this.chatError = ''; this.sendingPhotos = !!chosen.length
+    void (async () => {
+      const links: string[] = []
+      for (const photo of chosen) links.push(photo.link ??= await this.photos.send(photo.file, {number: links.length + 1}))
+      if (this.state.ownerPubkey !== owner) return
+      await this.messaging.send(peer, [text, ...links].filter(Boolean).join('\n'), context)
+      this.drafts.clear(key); if (this.selectionKey() !== key) return
+      if (this.chatText.trim() === text) this.chatText = ''
+      this.clearPhotos(chosen)
+    })().catch(error => { this.chatError = this.selectionKey() === key || !chosen.length ? error.message : 'Your photo was not sent. Open that conversation and send it again.' })
+      .finally(() => { this.sendingPhotos = false; this.sendDisabled = !this.state.canSend })
+  }
+  addPhotos(files: Iterable<File>) {
+    const chosen = [...files], photos = chosen.filter(file => /^image\/(jpeg|png|webp)$/i.test(file.type)), room = MAX_CHAT_PHOTOS - this.chatPhotos.length
+    this.chatError = photos.length < chosen.length ? 'Choose JPEG, PNG or WebP photos.' : photos.length > room ? `Send up to ${MAX_CHAT_PHOTOS} photos at a time.` : ''
+    this.chatPhotos = [...this.chatPhotos, ...photos.slice(0, room).map(file => ({file, url: URL.createObjectURL(file)}))]
+  }
+  /** Removes these photos from the draft, or all of them. */
+  clearPhotos(gone = this.chatPhotos) {
+    for (const photo of gone) URL.revokeObjectURL(photo.url)
+    this.chatPhotos = this.chatPhotos.filter(photo => !gone.includes(photo))
+  }
+  forgetPhotos() {
+    this.clearPhotos(); this.photoShown = null; this.photos.forget()
+    for (const url of this.photoUrls.values()) URL.revokeObjectURL(url)
+    this.photoUrls.clear()
+  }
+  /** A photo of a message, ready to show. The bytes decide what it is, never its name. */
+  async openPhoto(nhash: string) {
+    const known = this.photoUrls.get(nhash); if (known) return known
+    const owner = this.state.ownerPubkey, bytes = await this.photos.open(nhash), type = photoType(bytes)
+    if (!type || this.state.ownerPubkey !== owner) throw new Error('Not a photo')
+    const already = this.photoUrls.get(nhash); if (already) return already
+    const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], {type})); this.photoUrls.set(nhash, url)
+    return url
+  }
+  async saveFile(nhash: string, name: string) {
+    this.chatError = ''
+    try {
+      const url = URL.createObjectURL(new Blob([await this.photos.open(nhash) as Uint8Array<ArrayBuffer>], {type: 'application/octet-stream'}))
+      const link = document.createElement('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch { this.chatError = 'This file can’t be opened. It may no longer be available.' }
   }
   react(revision: number, item: HTMLElement, messageId: string, emoji: string) {
     if (!this.selected || !this.active(revision)) return

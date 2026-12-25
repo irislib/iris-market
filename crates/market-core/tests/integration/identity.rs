@@ -72,9 +72,19 @@ fn owner_secret_cannot_override_revoked_device_or_restore_stale_approval() {
         contact.kind.as_u16() as u32,
         iris_chat_protocol::INVITE_EVENT_KIND
     );
-    chat.ingest_authorization(&roster(&owner, &[], time + 1))
+    assert_eq!(chat.registered_device_list(), Some(approval.clone()));
+    let newer = roster(
+        &owner,
+        &[device.public_key(), Keys::generate().public_key()],
+        time + 1,
+    );
+    chat.ingest_authorization(&newer).unwrap();
+    chat.ingest_authorization(&approval).unwrap();
+    assert_eq!(chat.registered_device_list(), Some(newer));
+    chat.ingest_authorization(&roster(&owner, &[], time + 2))
         .unwrap();
     assert!(!chat.can_send());
+    assert!(chat.registered_device_list().is_none());
     assert!(chat.registered_contact_event().unwrap().is_none());
     assert!(chat.invite().is_err());
     assert!(chat.public_contact_event().is_err());

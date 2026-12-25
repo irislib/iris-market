@@ -38,6 +38,8 @@ export interface WalletOptions {
   onShareMessage?: (text: string) => unknown
   /** What became of a payment code: in this wallet now, or already used by somebody. */
   onMoney?: (token: string, found: MoneyFound) => unknown
+  /** An order as it is now. */
+  order?: (id: string) => OrderView | undefined
   sharedWallet?: SharedWalletAppHelper | null
   hasLegacyLocalVault?: () => Promise<boolean>
 }
@@ -113,6 +115,8 @@ export class WalletView {
   version = $state(0)
   errorText = $state('')
   statusNote = $state('')
+  /** A backup was saved since this page opened. */
+  backedUp = $state(false)
   previewNotice = $state(false)
   showLegacyLocal = $state(false)
   legacyLocalExists = $state(false)
@@ -170,7 +174,8 @@ export class WalletView {
   private returning = false
   private paymentRound = 0
   /** More is asked for than the order comes to. */
-  private paymentWarning = ''
+  private paymentWarning: ((order: OrderView) => string) | undefined
+  private paymentChanged = ''
   private paymentQuote: any
   private paymentSend: ((token: string) => Promise<void>) | undefined
   private paymentDone: (() => void) | undefined
@@ -332,7 +337,8 @@ export class WalletView {
           ? (existingShared ? 'Retry sending payment' : (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint))
           : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint) : 'Review payment'),
         returning: this.returning,
-        warning: this.paymentWarning,
+        warning: this.paymentWarning?.(order) ?? '',
+        changed: this.paymentChanged,
       } : undefined,
       mints: (state.mints || []).map(mint => ({url: mint.url, label: mintName(mint.url) + (isTestMint(mint.url) ? ' · Test money' : '') + (mint.supported === false ? ' · Unavailable' : '')})),
       selectedMint: state.selectedMint || '',
@@ -404,7 +410,7 @@ export class WalletView {
     if (this.busy) return
     const revision = this.walletRevision
     this.busy = true; this.errorText = ''; this.render()
-    try { return await task() } catch (cause) { if (revision === this.walletRevision && this.dialog.open) this.error(cause) } finally { this.busy = false; this.render() }
+    try { return await task() } catch (cause) { if (revision === this.walletRevision && this.dialog.open) this.error(cause) } finally { this.busy = false; this.render(); this.followOrder() }
   }
 
   async load() {
@@ -679,9 +685,9 @@ export class WalletView {
   }
 
   /** Pays for an order, or sends the money for a cancelled one back. `round` tells a new payment from another try at the same one. */
-  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0, warning = ''} = {}) {
+  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0, warning = undefined as ((order: OrderView) => string) | undefined} = {}) {
     if (order.escrowTradeId || !order.payment || (returning ? order.status !== 'cancelled' : order.payment.status !== 'requested')) return
-    this.returning = returning; this.paymentRound = round; this.paymentWarning = warning
+    this.returning = returning; this.paymentRound = round; this.paymentWarning = warning; this.paymentChanged = ''
     this.walletRevision++; this.paymentOrder = order; this.paymentQuote = undefined; this.paymentSend = send; this.paymentDone = onDone; this.receivedDone = undefined
     this.receiveShown = false; this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false
     const revision = this.walletRevision
@@ -708,8 +714,23 @@ export class WalletView {
     await this.payCurrentOrder()
   }
 
-  /** Receives a payment for an order without leaving it. Trying again finishes the same payment. */
-  async collect(token: string, order: OrderView) {
+  /** The other person can change or close an order while somebody is about to pay for it. True when what is on screen no longer holds. */
+  followOrder(): boolean {
+    const shown = this.paymentOrder, now = shown && this.options.order?.(shown.id), payment = now?.payment
+    if (!shown?.payment || !now || this.returning || this.busy || !this.dialog.open) return false
+    // Money that already left the wallet still has to reach them.
+    const id = this.paymentId(shown)
+    if (this.useShared ? this.getPendingOrderToken(id) : this.wallet.history?.some(item => item.id === id)) return false
+    if (now.status === 'cancelled' || now.escrowTradeId || !payment || payment.status !== 'requested') { this.backToOrder(); return true }
+    if (payment.amount === shown.payment.amount && payment.mint === shown.payment.mint) return false
+    this.walletRevision++; this.paymentOrder = now; this.paymentQuote = undefined
+    this.paymentChanged = `The amount changed from ${this.preferred(shown.payment.amount, shown.payment.mint)} to ${this.preferred(payment.amount, payment.mint)}.`
+    this.render(); void this.quoteOrder()
+    return true
+  }
+
+  /** Receives a payment for an order without leaving it, and tells how much it was. Trying again finishes the same payment. */
+  async collect(token: string, order: OrderView): Promise<string> {
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     const payment = order.payment
     if (!payment || order.escrowTradeId) throw new Error('This order has no payment to collect.')
@@ -719,7 +740,7 @@ export class WalletView {
     await this.load()
     if (this.useShared) {
       await this.moving(token, () => this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()))
-      void this.refreshSharedSnapshot(); return
+      void this.refreshSharedSnapshot(); return info.amount.toString()
     }
     if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
     if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then collect the payment.')
@@ -728,6 +749,7 @@ export class WalletView {
     const code = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('')
     await this.moving(token, () => this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}))
     this.wallet = this.client.state()
+    return info.amount.toString()
   }
 
   /** Brings back money sent for an order, while nobody has collected it. */
@@ -745,6 +767,8 @@ export class WalletView {
   backToOrder() { const done = this.paymentDone; this.dialog.hide(); done?.() }
 
   payCurrentOrder() {
+    // Never pays an amount that no longer holds. The new one is on screen now.
+    if (this.followOrder()) return
     if (this.useShared) {
       return this.run(async () => {
         const shared = this.sharedHelper, order = this.paymentOrder, payment = order?.payment, send = this.paymentSend, done = this.paymentDone, revision = this.walletRevision
@@ -984,18 +1008,20 @@ export class WalletView {
   }
 
   backup(password: string, repeat: string) {
+    this.backedUp = false
     return this.run(async () => {
       if (password !== repeat) throw new Error('The passwords do not match.')
       const backup = await this.client.exportEncryptedBackup(password)
       const url = URL.createObjectURL(new Blob([typeof backup === 'string' ? backup : JSON.stringify(backup)], {type: 'application/json'}))
       const link = element('a'); link.href = url; link.download = 'iris-market-wallet-' + new Date().toISOString().slice(0, 10) + '.json'; link.click()
+      this.backedUp = true
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     })
   }
 
   importBackup(file: File | undefined, password: string, done: () => void) {
     return this.run(async () => {
-      if (!file || file.size > 12 * 1024 * 1024) throw new Error('Choose a wallet backup under 12 MB.')
+      if (!file || file.size > 64 * 1024 * 1024) throw new Error('Choose a wallet backup under 64 MB.')
       await this.client.importEncryptedBackup(await file.text(), password, {}); done()
     })
   }

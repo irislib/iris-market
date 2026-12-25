@@ -589,7 +589,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       const order=snapshot({...escrow,fulfillment,...(deliveryCost?{deliveryCost}:{}),...(deliverTo?{deliverTo}:{}),...(fulfillment?{recipientHandoff:createRecipientKey(handoffKeys)}:{}),id:`${owner}:${crypto.randomUUID()}`,buyer:owner,seller:listing.author,items:[item(listing,quantity),...(basket??[]).map(extra=>item(extra.listing,extra.quantity))],...(delivery?{deliveryRequest:delivery}:{}),note,status:'requested',createdAt:now(),updatedAt:now(),shipment:{stops:[]},routeId:''});
       return local(order.id,'request',order,true);
     },
-    requestDelivery(sourceOrderId:string,serviceListing:OrderListing,destination:DeliveryPlace,merchantPickup?:DeliveryPlace){return serial(async()=>{
+    requestDelivery(sourceOrderId:string,serviceListing:OrderListing,destination:DeliveryPlace,merchantPickup?:DeliveryPlace,note=''){return serial(async()=>{
       const next=copy(data),source=next.records.find(record=>record.order.id===sourceOrderId);
       if(!source||deliveryOrganizer(source.order)!==owner||!['accepted','in-transit'].includes(source.order.status))fail('Choose your accepted product order.');
       if(source.deliveryOrderId||source.order.pickupAuthorization)fail('Delivery has already been requested.');
@@ -600,7 +600,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(next.records.length>=MAX_ORDERS)evictUnsolicited(next.records);
       if(next.records.length>=MAX_ORDERS)fail('The local order limit has been reached.');
       const at=now(),reference=crypto.randomUUID(),id=`${owner}:${crypto.randomUUID()}`;
-      const order=snapshot({id,...(source.order.recipientHandoff?{recipientHandoff:source.order.recipientHandoff}:{}),buyer:owner,seller:listing.author,items:[{id:listing.id,title:listing.title,price:listing.price,currency:listing.currency,quantity:1,...(/^[a-f0-9]{64}$/.test(listing.eventId??'')?{eventId:listing.eventId}:{}),...(orderImage(listing.imageUrl)?{image:listing.imageUrl}:{})}],note:'',status:'requested',createdAt:at,updatedAt:at,shipment:{stops:[]},routeId:'',deliveryRequest:{pickup:deliveryPlace(pickup),destination:deliveryPlace(destination),collection:{merchant:source.order.seller,reference}}});
+      const order=snapshot({id,...(source.order.recipientHandoff?{recipientHandoff:source.order.recipientHandoff}:{}),buyer:owner,seller:listing.author,items:[{id:listing.id,title:listing.title,price:listing.price,currency:listing.currency,quantity:1,...(/^[a-f0-9]{64}$/.test(listing.eventId??'')?{eventId:listing.eventId}:{}),...(orderImage(listing.imageUrl)?{image:listing.imageUrl}:{})}],note,status:'requested',createdAt:at,updatedAt:at,shipment:{stops:[]},routeId:'',deliveryRequest:{pickup:deliveryPlace(pickup),destination:deliveryPlace(destination),collection:{merchant:source.order.seller,reference}}});
       const request:OrderEnvelope={v:1,id,opId:crypto.randomUUID(),seq:1,at,action:'request',payload:order};
       const delivery=applyOrderEnvelope(undefined,request,owner,owner,at,device,policy).record;
       const authorization:OrderEnvelope={v:1,id:sourceOrderId,opId:crypto.randomUUID(),seq:(source.clocks[`${owner}:${device}`]??0)+1,at,action:'pickup',payload:{courierPubkey:listing.author,reference}};

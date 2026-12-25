@@ -270,9 +270,10 @@ impl Order {
     }
     /// The seller has confirmed that this money arrived.
     pub(crate) fn has_received(&self, paid: &crate::messaging::CashuPayment) -> bool {
-        self.payment
-            .as_ref()
-            .is_some_and(|due| due.status == PaymentStatus::Received && due.is_met_by(paid))
+        self.payment.as_ref().is_some_and(|due| {
+            due.status == PaymentStatus::Received
+                && (&due.mint, &due.unit, &due.amount) == (&paid.mint, &paid.unit, &paid.amount)
+        })
     }
     fn delivery_organizer(&self) -> Option<&str> {
         match self.fulfillment {
@@ -1644,7 +1645,16 @@ impl OrderBook {
         device: &str,
         now: u64,
     ) -> Result<String> {
-        self.book_delivery(source_id, listing, destination, None, owner, device, now)
+        self.book_delivery(
+            source_id,
+            listing,
+            destination,
+            None,
+            String::new(),
+            owner,
+            device,
+            now,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn book_delivery(
@@ -1653,6 +1663,7 @@ impl OrderBook {
         listing: &crate::model::Listing,
         destination: DeliveryPlace,
         merchant_pickup: Option<DeliveryPlace>,
+        note: String,
         owner: &str,
         device: &str,
         now: u64,
@@ -1719,7 +1730,7 @@ impl OrderBook {
         let id = next.request_with_escrow(
             listing,
             1,
-            "",
+            &note,
             Some(delivery),
             OrderEscrow::default(),
             None,
@@ -2620,6 +2631,7 @@ mod tests {
                 &service,
                 place.clone(),
                 Some(place),
+                "What it is".into(),
                 &seller,
                 &seller,
                 1000,
@@ -2632,6 +2644,7 @@ mod tests {
                 && !request.as_json().contains("private item details")
         );
         assert!(receive(&mut driver, &request, &seller, &courier));
+        assert_eq!(driver.records[&job].order.note, "What it is");
         driver
             .update(&job, json!({"status":"accepted"}), &courier, &courier, 1000)
             .unwrap();
@@ -3066,6 +3079,7 @@ mod tests {
                     ..place("Home street 1")
                 },
                 shop,
+                String::new(),
                 &seller,
                 &seller,
                 1000,
@@ -3308,6 +3322,7 @@ mod tests {
                     service,
                     place("Destination"),
                     Some(place("Pickup")),
+                    String::new(),
                     actor,
                     actor,
                     1000,

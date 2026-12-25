@@ -12,7 +12,7 @@ import {deliveryDraft,validateDelivery} from './delivery.ts';
 import {deliveryCostTag} from './delivery-cost.ts';
 import {serviceAreaTags} from './service-area.ts';
 import {formatPrice,typedPrice} from './currency.ts';
-import mediaServers from '../../shared/media-servers.json' with {type:'json'};
+import {mediaServers} from './media-servers.ts';
 import Composer from './composer-view/Composer.svelte';
 import {ComposerState,type ComposerOptions} from './composer-view/state.svelte.ts';
 
@@ -34,7 +34,8 @@ const markdownLabel=value=>value.replace(/[\\[\]`*_]/g,'\\$&').replace(/[\r\n]/g
 function attachment(value) {
   if(!value||typeof value.name!=='string'||!value.name||value.name.length>160||/[\u0000-\u001f\u007f]/.test(value.name)||!Number.isSafeInteger(value.size)||value.size<1||value.size>MAX_FILE_BYTES||typeof value.isImage!=='boolean'||typeof value.mime!=='string'||!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(value.mime)||!/^[a-f0-9]{64}$/.test(value.sha256))throw new Error('An attachment is invalid. Select it again.');
   let url,cid;try{url=new URL(value.url);cid=nhashDecode(value.nhash)}catch{throw new Error('An attachment is invalid. Select it again.')}
-  if(!mediaServers.some(server=>server.media===url.origin)||url.username||url.password||url.search||url.hash||!new RegExp('^/'+value.sha256+'\\.[a-z0-9]+$').test(url.pathname)||cid.key||toHex(cid.hash)!==value.sha256||value.isImage&&!rasterTypes.has(value.mime))throw new Error('An attachment is invalid. Select it again.');
+  // A locked photo is named after its link, which holds the key. Every other file is named after its content.
+  if(!mediaServers().some(server=>new RegExp('^'+(server.blocks?value.nhash:value.sha256)+'\\.[a-z0-9]+$').test(url.href.startsWith(server.media+'/')?url.href.slice(server.media.length+1):'')&&(server.blocks?!!cid.key&&value.isImage:!cid.key&&toHex(cid.hash)===value.sha256))||value.isImage&&!rasterTypes.has(value.mime))throw new Error('An attachment is invalid. Select it again.');
   const fileLink=`htree://${value.nhash}/${encodeURIComponent(value.name)}`;
   return {...value,url:url.href,fileLink};
 }

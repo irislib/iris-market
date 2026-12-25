@@ -598,11 +598,16 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       try {
         const latest = await fetchSignerRoster(account.owner, getRelays(), controller.signal, transport);
         if (latest) { observeAuthorization(latest); await runtime.applyVerifiedAppKeysEvent(latest); }
-        else if (account.freshOwner && account.mode==='local') {
-          // Created on this device, yet no server has ever seen its approval: announce it again.
-          observeAuthorization(account.proof); await queuePublic(account.proof as VerifiedEvent);
+        else {
+          // No server has this person's device list, such as after they lost it or were replaced. Nobody can
+          // reach a device without it, so announce the newest one known here again.
+          const known = selectSignerRoster([...observedAuthorization.values()], account.owner);
+          if (known) observeAuthorization(known);
+          if (known && authorizationChecked) {
+            if (known.id !== account.proof.id) { account = {...account, proof: known}; await vault.put('market/account', account); check(attempt); }
+            await queuePublic(known as VerifiedEvent);
+          } else if (!authorizationChecked) chatStatus = 'pending';
         }
-        else if (!authorizationChecked) chatStatus = 'pending';
       } catch { if (!authorizationChecked) chatStatus = 'pending'; }
     }
     check(attempt); chatStatus = authorizationChecked ? 'ready' : chatStatus; notify();
@@ -1100,7 +1105,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async verifyPickupReceipt(id:string,receipt:string){requireReady();return orders.verifyPickupReceipt(id,receipt);},
     async showOrderHandoff(id:string,kind:HandoffKind){requireReady();return orders.showHandoff(id,kind);},
     async checkOrderHandoff(id:string,kind:HandoffKind,qr:string){requireReady();return orders.checkHandoff(id,kind,qr);},
-    async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace) { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup);scheduleBackground();return order; },
+    async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
     /** Remembers what became of a payment code, so that nobody is asked to collect it again. */
     async foundMoney(token:string,found:MoneyFound) {

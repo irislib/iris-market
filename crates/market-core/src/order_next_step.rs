@@ -134,7 +134,13 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let stops = !order.shipment.stops.is_empty();
     let courier = facts.courier_booked || order.pickup_authorization.is_some();
     // Money is locked only after the seller accepted, even when that news has not reached this device.
-    let status = if order.status == Requested && escrow && facts.locked {
+    // Somebody who asks for the money has taken the order too.
+    let taken = if escrow {
+        facts.locked
+    } else {
+        buyer && order.payment.is_some()
+    };
+    let status = if order.status == Requested && taken {
         &Accepted
     } else {
         &order.status
@@ -253,7 +259,15 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let pickup = how == Some(Fulfillment::Pickup);
     let own_courier = how == Some(Fulfillment::BuyerCourier);
     Some(if *status == Requested {
-        pick("wait-accept", "decide")
+        pick(
+            "wait-accept",
+            match (pickup || own_courier, escrow) {
+                (false, false) => "decide",
+                (false, true) => "decide-protected",
+                (true, false) => "decide-pickup",
+                (true, true) => "decide-pickup-protected",
+            },
+        )
     } else if !buyer && facts.acknowledged && !facts.confirmed {
         "confirm-handover"
     } else if buyer && pickup && (facts.acknowledged || facts.confirmed) {
@@ -408,7 +422,9 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     let waiting = |message: &&Message| {
         message.money.is_none() && message.cashu.is_some() && (buyer || whole(message))
     };
-    if let Some(message) = sent(buyer).find(waiting) {
+    // Once the seller has said that it arrived, another code is not this order's payment.
+    let received = due.status == crate::orders::PaymentStatus::Received;
+    if let Some(message) = sent(buyer).find(waiting).filter(|_| !received) {
         let amount = message.cashu.as_ref().map(|paid| &paid.amount);
         return Some(DirectMoney {
             message: Some(message.id.clone()),
@@ -850,6 +866,32 @@ mod tests {
         assert_eq!(offered("seller", "requested"), None);
         assert_eq!(offered("seller", "cancelled"), None);
         assert_eq!(offered("buyer", "delivered"), None);
+    }
+
+    #[test]
+    fn after_the_seller_has_the_money_another_code_changes_nothing() {
+        let order = |status: &str| -> Order {
+            serde_json::from_value(
+                json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,
+                "updatedAt":1,"shipment":{"stops":[]},"status":"delivered",
+                "payment":{"mint":"m","amount":"24","unit":"sat","status":status}}),
+            )
+            .unwrap()
+        };
+        let message = |id: &str, amount: &str, money: Option<&str>| -> Message {
+            serde_json::from_value(json!({"id":id,"text":"","mine":true,"created_at":1,"delivery":"sent",
+                "context":{"thread_id":"t","order_id":"o"},"money":money,
+                "cashu":{"token":id,"amount":amount,"mint":"m","unit":"sat","status":"unverified"}}))
+            .unwrap()
+        };
+        let sent = [
+            message("paid", "24", Some("gone")),
+            message("extra", "451", None),
+        ];
+        let found = |status| direct_money(&order(status), true, &sent).unwrap();
+        assert_eq!(found("received").money, Money::Taken);
+        assert_eq!(found("received").refunded, None);
+        assert_eq!(found("requested").message.as_deref(), Some("extra"));
     }
 
     #[test]

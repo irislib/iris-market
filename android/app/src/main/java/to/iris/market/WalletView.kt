@@ -59,6 +59,7 @@ import to.iris.market.core.MarketWallet
 import to.iris.market.core.previewCashuToken
 import to.iris.market.core.publicKeyForSecret
 import to.iris.market.core.lightningInvoiceQr
+import to.iris.market.core.isBrowserWalletBackup
 import to.iris.market.core.nativeWalletBackupSeed
 import to.iris.market.core.clearEmptyNativeWallet
 import to.iris.market.core.restoreNativeWalletBackup
@@ -160,13 +161,13 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun payLightning(review:JSONObject){val result=JSONObject(requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong()));refresh(false);state.value=state.value.copy(lightningReview=null,message=if(result.optString("state")=="paid")"Paid." else "Your payment is on its way. Refresh later to see it arrive.")}
     fun exportBackup(password:String){state.value=state.value.copy(backup=requireNotNull(wallet).exportBackup(password))}
     /** A wallet that is here already has to be empty, and makes room first. */
-    suspend fun restoreBackup(backup:String,password:String){
+    suspend fun restoreBackup(backup:String,password:String,finished:List<String>){
         hold()
         try {
             val seed=nativeWalletBackupSeed(backup,password,owner)
             if(state.value.ready){
                 val old=model.walletMaterial(owner);wallet?.close();wallet=null
-                try {clearEmptyNativeWallet(old.baseDirectory.absolutePath,old.owner,old.device,old.seed)} catch(e:Exception){open();throw e}
+                try {clearEmptyNativeWallet(old.baseDirectory.absolutePath,old.owner,old.device,old.seed,finished)} catch(e:Exception){open();throw e}
                 state.value=state.value.copy(ready=false,untouched=true,snapshot=JSONObject())
             }
             val material=model.walletMaterial(owner,seed)
@@ -175,6 +176,17 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         } catch(e:CancellationException){throw e}
         catch(e:Exception){if(wallet==null)release();throw WalletProblem(WalletWords.restoreProblem(marketErrorMessage(e)))}
         state.value=state.value.copy(message="Wallet restored. Don’t use the old one again.")
+    }
+    /** Money from a browser joins the wallet here, whatever that already holds. */
+    suspend fun collectBackup(backup:String,password:String){
+        val found=try {if(wallet==null)open();JSONObject(requireNotNull(wallet).collectBrowserBackup(backup,password))}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){throw WalletProblem(WalletWords.restoreProblem(marketErrorMessage(e)))}
+        refresh(false)
+        fun sats(key:String)=found.optLong(key).takeIf {it>0}?.let {MarketMoney.whole(it,found.optBoolean("test_only"))}
+        val text=WalletWords.collected(sats("amount"),sats("left"),found.optBoolean("unfinished"))
+        if(found.optLong("amount")==0L&&found.optLong("left")>0)throw WalletProblem(text)
+        state.value=state.value.copy(message=text)
     }
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
     suspend fun reclaim(mint:String,id:String){
@@ -317,8 +329,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 }
                 WalletActivity(activity, money, ready, checkFirst, { id -> session.run { pending(id); step = WalletStep.CODE } }) { mint, id -> takingBack = mint to id }
                 Fold("Backup and details", details, { details = !details }, Modifier.testTag("walletDetails"), MaterialTheme.typography.titleMedium) {
-                    if (!wallet.untouched) SaveBackup(session, wallet, ready, profile.people[profile.publicKey]?.name.orEmpty())
-                    RestoreBackup(session, wallet, restoring) { restoring = !restoring }
+                    if (!wallet.untouched) SaveBackup(session, wallet, ready, profile.people[profile.publicKey]?.displayName.orEmpty())
+                    RestoreBackup(session, wallet, profile.escrowInvites, restoring) { restoring = !restoring }
                     problem()
                     WalletPlaces(places, money, keeper) { chosenKeeper = it }
                     if (!wallet.untouched) QuietButton("Refresh", icon = Icons.Filled.Refresh, enabled = ready) { refresh() }
@@ -576,7 +588,7 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
         MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(WalletWords.backupName(person)) } } } }
         if (wallet.busy) SmallText("Working…")
         SmallText("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
-        SmallText("It opens only for this profile, so keep your profile’s backup key too.")
+        SmallText("You can open it in the app or in a browser. The app opens it only for this profile, so keep your profile’s backup key too.")
         if (wallet.backup.isNotBlank()) {
             Text("Your backup is ready.")
             MarketButton("Save to a file") { file.launch(WalletWords.backupName(person)) }
@@ -586,7 +598,7 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
     }
 }
 
-@Composable private fun RestoreBackup(session: NativeWalletSession, wallet: NativeWalletState, open: Boolean, toggle: () -> Unit) {
+@Composable private fun RestoreBackup(session: NativeWalletSession, wallet: NativeWalletState, orders: List<EscrowInboxCard>, open: Boolean, toggle: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backup by remember { mutableStateOf("") }
@@ -601,19 +613,31 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
         }
     }
     Fold("Restore a backup", open, { password = ""; toggle() }) {
-        val keeps = if (wallet.untouched) "" else wallet.snapshot.optString("keeps")
-        if (keeps.isNotEmpty()) { SmallText(WalletWords.keeps(keeps)); return@Fold }
-        SmallText("The wallet from your backup opens for your current profile on this device." + if (wallet.untouched) "" else " It takes the place of the empty wallet here.")
-        if (entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }) SmallText("The code you made for adding money stops working then, so don’t pay it.")
+        val chosen = backup.isNotBlank()
+        val fromBrowser = remember(backup) { chosen && isBrowserWalletBackup(backup) }
+        val finished = orders.filter { it.past }.map { it.id }
+        val keeps = if (wallet.untouched) "" else wallet.snapshot.optString("keeps").takeUnless { it == "protected" && finished.isNotEmpty() && orders.none { order -> order.joined && !order.past } }.orEmpty()
         MarketButton(if (backup.isBlank() || pasting) "Choose backup file" else "Backup file selected", primary = false, enabled = !wallet.busy) { file.launch(arrayOf("application/json", "application/octet-stream", "text/*")) }
         if (pasting) WalletField(backup, { backup = it }, "Copied backup", enabled = !wallet.busy, lines = 2) else QuietButton("Paste a copied backup instead", enabled = !wallet.busy) { backup = ""; pasting = true }
-        WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
-        Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        when {
+            !chosen -> SmallText("A backup from the app or from a browser opens here.")
+            fromBrowser -> SmallText("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
+            keeps.isNotEmpty() -> SmallText(WalletWords.keeps(keeps))
+            else -> {
+                SmallText("The wallet from your backup opens for your current profile on this device." + if (wallet.untouched) "" else " It takes the place of the empty wallet here.")
+                if (entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }) SmallText("The code you made for adding money stops working then, so don’t pay it.")
+            }
+        }
+        if (chosen && (fromBrowser || keeps.isEmpty())) WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
+        if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {
+            val data = backup; val secret = password; password = ""; problem = ""
+            session.run { collectBackup(data, secret); backup = "" }
+        } else if (chosen && keeps.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(stopped, onCheckedChange = null, enabled = !wallet.busy); Spacer(Modifier.width(10.dp)); Text("I stopped using the original wallet and want to restore on this device")
         }
-        MarketButton("Restore wallet", enabled = !wallet.busy && stopped && backup.isNotBlank() && password.toByteArray().size >= 12) {
+        if (chosen && !fromBrowser && keeps.isEmpty()) MarketButton("Restore wallet", enabled = !wallet.busy && stopped && password.toByteArray().size >= 12) {
             val data = backup; val secret = password; password = ""; problem = ""
-            session.run { restoreBackup(data, secret); backup = "" }
+            session.run { restoreBackup(data, secret, finished); backup = "" }
         }
         if (wallet.busy) SmallText("Working…")
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)

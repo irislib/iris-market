@@ -139,6 +139,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
 /// What this person does or waits for next, worded by the core.
 extension MarketOrder {
     /// This person's money is still locked or waits to be collected, so the order must not be put away.
+    /// What is in it, for somebody who carries it.
+    var contents: String { String(items.map { ($0.quantity > 1 ? "\($0.quantity) × " : "") + $0.title }.joined(separator: ", ").prefix(300)) }
     var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }

@@ -294,7 +294,7 @@ data class MarketOrder(
     }
 }
 internal fun JSONObject.textOrNull(name: String): String? = if (isNull(name)) null else optString(name).takeIf(String::isNotBlank)
-internal fun orderDate(seconds: Long): String = runCatching { DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(seconds)) }.getOrDefault("")
+internal fun orderDate(seconds: Long): String = runCatching { Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).let { DateTimeFormatter.ofPattern("d MMM").format(it) + ", " + DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).format(it) } }.getOrDefault("")
 
 
 /** The lists on the Orders tab. */

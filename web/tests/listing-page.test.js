@@ -70,6 +70,8 @@ test('a failed original falls back to artwork and resets the control',()=>{
 });
 
 test('missing images have no original control and draft raster blobs remain local',()=>{
+  for(const [name,moves] of [['photo.jpg',false],['photo.JPEG?w=9',false],['loop.gif',true],['loop.webp',true],['image',true],['jpg/loop.gif',true]])
+    assert.equal(!!render({...listing,imageUrl:'https://example.com/'+name}).querySelector('.image-original-toggle'),moves,name);
   assert.equal(render({...listing,imageUrl:'javascript:alert(1)'}).querySelector('.image-original-toggle'),null);
   const draft=render(listing,{draftPreview:true,localImage:'blob:local-photo'});assert.equal(draft.querySelector('img').getAttribute('src'),'blob:local-photo');assert.equal(draft.querySelector('button'),null);
 });

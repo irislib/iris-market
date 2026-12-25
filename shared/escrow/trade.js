@@ -74,10 +74,14 @@
       funder:bitcoin?seller:buyer,beneficiary:bitcoin?buyer:seller,title:l.title,sats,mint,...(refund_at===undefined?{}:{refund_at}),
       ...(bitcoin?{fiat:{price:l.price,currency:l.currency,method:l.escrow.method}}:{})});
   }
+  /** An order keeps what was agreed, also after its seller changed or took down the listing, so only a trade without one is held against the newest listing. */
   async function exactListing(api,deal,latest=true) {
+    if(deal.order_id){
+      insist(!deal.fiat && deal.maker===deal.seller && deal.beneficiary===deal.seller && deal.listing_id.startsWith(deal.seller+':'),'This invitation names somebody else’s listing.');
+      return;
+    }
     const listing=await api('listing',{id:deal.listing_id,latest});
     const expected=dealFromListing(listing,deal.taker,deal.provider,deal.mint,deal.sats,deal);
-    if(deal.order_id)Object.assign(expected,{order_id:deal.order_id,quantity:deal.quantity});
     if(!deal.fiat)delete expected.fiat; // Existing proposals already bind the full signed revision.
     insist(equal(deal,expected), 'The listing changed. Start a new trade from the current listing.');
   }
@@ -88,6 +92,8 @@
     insist(o && o.id===deal.order_id && o.trade_id===id && o.provider===deal.provider &&
       o.buyer===deal.buyer && o.seller===deal.seller && o.listing_id===deal.listing_id && o.quantity===deal.quantity,
       'The matching order has not arrived or names a different provider. Open Orders to check the request.');
+    insist(o.title===deal.title,'This order names something else. Decline it and ask the buyer to order again.');
+    insist(isTestCurrency(o.currency)?isTestMint(deal.mint):new URL(deal.mint).origin!=='https://testnut.cashu.space','Test money can’t pay for this order.');
     insist(o.status!=='cancelled','This order was cancelled. Start a new order to use escrow.');
     if(accepted)insist(['accepted','in-transit','delivered'].includes(o.status),'Waiting for the merchant’s acceptance to reach Orders.');
     return o;
@@ -235,7 +241,7 @@
   const refundDue=(t,owner,at=now())=>t.d.funder===owner && t.d.refund_at!==undefined && at>t.d.refund_at;
   const say=(api,owner,t,action,more={})=>send(api,owner,t.id,t.d,{action,deal_hash:t.dealHash,terms_hash:t.termsHash,...more});
   async function sameKey(api,owner,t){
-    const {key}=await wallet(api,t.id,'key');
+    const {key}=await wallet(api,t.id,'key',t.terms?{terms:t.terms}:{});
     insist(t.joins[owner]?.key===key,'Open the Iris wallet you used to join this trade.');
   }
   async function verify(api,t){
@@ -344,15 +350,17 @@
     return {inSats, delivery:delivery?.price, price:Number(l.price)>0?Number(l.price)*quantity+Number(delivery?.price||0):0,
       sats:unit>0 && Number.isSafeInteger(unit) && Number.isSafeInteger(extra) && Number.isSafeInteger(sats)?sats:null};
   }
-  /** What the listing asks for the whole order, to hold against the money offered. Null when it names no price. */
+  /** What the listing asks for the whole order now, to hold against the money offered. Null when it never named a price.
+   * `unknown` marks an order whose listing changed or is gone, and no longer says what it costs. */
   async function asked(api,d){
-    const l=await api('listing',{id:d.listing_id});
-    if(d.fiat || l?.event_id!==d.revision)return null;
+    const l=await api('listing',{id:d.listing_id}).catch(e=>{if(d.order_id)return null;throw e;}), changed=l?.event_id!==d.revision;
+    if(d.fiat || changed && !d.order_id)return null;
+    if(!l)return {unknown:true};
     const order=d.order_id?await api('order',{id:d.order_id}):undefined;
     const {price,sats,inSats}=orderCost(l,{quantity:d.quantity,fulfillment:order?.fulfillment});
-    if(!price)return null;
+    if(!price)return changed?{unknown:true}:null;
     // The rate moves between the order and its answer. A price in sats does not.
-    return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),worth:sats&&!inSats?d.sats/sats*price:null};
+    return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),worth:sats&&!inSats?d.sats/sats*price:null,...(changed?{changed}:{})};
   }
   /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
   async function request(api,context,{id,listing_id,provider,order,onOrder}){

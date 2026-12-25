@@ -523,6 +523,7 @@ fn result(mode: &Mode, before: &Value, state: &Value) -> Value {
         Mode::Notice { .. }
         | Mode::Reviews { .. }
         | Mode::WriteReview { .. }
+        | Mode::SaveFile { .. }
         | Mode::Listing { .. } => unreachable!("These operations return their own result"),
         Mode::PrivateMatches => return state["private_matching"].clone(),
         Mode::Settings { retention_only, .. } => {
@@ -778,6 +779,14 @@ fn run(invocation: Invocation) -> Result<()> {
         println!("{}", wait_for_listing(&app, id, deadline)?);
     } else if let (Mode::WriteReview { target, .. }, Some((rating, body))) = (&mode, review_input) {
         println!("{}", app.publish_review(target.clone(), rating, body)?);
+    } else if let Mode::SaveFile { nhash, path } = &mode {
+        use std::io::Write;
+        let bytes = app.open_private_file(nhash)?;
+        // Never writes over something that is already there.
+        std::fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .context("Could not save the file. Choose a new file name")?;
+        println!("{}", json!({"saved":path,"size":bytes.len()}));
     } else if let Mode::Reviews { target, product } = &mode {
         println!("{}", app.reviews(target.clone(), *product, wait > 0)?);
     } else if let Mode::Notice { id, send } = &mode {

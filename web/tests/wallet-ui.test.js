@@ -10,12 +10,12 @@ const {TEST_MINT}=await import('../src/wallet/mints.ts');
 const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const tab=document.createElement('button');tab.id='wallet-tab';document.body.append(tab);
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
-function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={}}={}){
+function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={},orders}={}){
  const page=document.createElement('main');document.body.append(page);
  let state={status,selectedMint:mint,balance,mints:status==='ready'?[{url:mint,supported:true,balance}]:[],history:[],invoices:[],pending:[]},onChange;
  const calls={send:[],add:[],receive:[],enable:[],estimates:[],preview:[]},tokens=new Map();
  const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},checkSent:async()=>state,getToken:async()=>'cashuBsaved',destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
- const ui=setupWallet({page,isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
+ const ui=setupWallet({page,order:id=>orders?.get(id),isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
  t.after(()=>{window.dispatchEvent(new window.Event('pagehide'));page.remove();});return{ui,calls,client,field:id=>page.querySelector('#'+id),state};
 }
 const order=(id='one',mint=TEST_MINT)=>({id,items:[{title:'Coffee'}],payment:{status:'requested',mint,amount:'16'}});
@@ -54,6 +54,20 @@ test('duplicate pay clicks serialize; closing during mint selection prevents bur
  const wait=defer();const {ui,field,calls}=fixture(t,{overrides:{selectMint:()=>wait.promise}});let sent=0;
  await ui.payOrder(order(),async()=>sent++,()=>{});field('wallet-order-pay').click();await click(field('wallet-order-pay'));ui.hide();wait.resolve();await settle();
  assert.equal(calls.send.length,0);assert.equal(calls.preview.length,0);assert.equal(sent,0);
+});
+test('the payment page follows an amount that the seller corrects, and never pays the old one',async t=>{
+ const orders=new Map(),asks=(amount,more={})=>({...order(),...more,payment:{...order().payment,amount}}),{ui,field,calls}=fixture(t,{orders});let done=0;
+ orders.set('one',asks('60'));await ui.payOrder(asks('60'),async()=>{},()=>done++,{warning:order=>Number(order.payment.amount)>24?'More than agreed.':''});await settle();
+ assert.match(field('wallet-order-pay').textContent,/Pay 60 test sats/);assert(field('wallet-order-warning'));
+ // The news arrives at the same moment as the tap.
+ orders.set('one',asks('24'));await click(field('wallet-order-pay'));
+ assert.equal(calls.send.length,0);assert.match(field('wallet-order-changed').textContent,/from 60 test sats to 24 test sats/);assert(!field('wallet-order-warning'),'the warning was about the old amount');
+ assert.match(field('wallet-order-pay').textContent,/Pay 24 test sats/);
+ orders.set('one',asks('20'));ui.followOrder();await settle();assert.match(field('wallet-order-pay').textContent,/Pay 20 test sats/);
+ await click(field('wallet-order-pay'));assert.deepEqual(calls.send.map(call=>call.amount),['20']);assert.equal(done,1);
+ // Nobody pays for an order that ended meanwhile.
+ orders.set('one',asks('21'));await ui.payOrder(asks('21'),async()=>{},()=>done++);await settle();orders.set('one',asks('21',{status:'cancelled'}));ui.followOrder();await settle();
+ assert.equal(done,2,'back on the order');assert.equal(calls.send.length,1);
 });
 test('sending back a little less than was paid says why',async t=>{
  const {ui,field}=fixture(t,{overrides:{previewRefund:async()=>({amount:'14',fee:'1',maxTotal:'15'})}});

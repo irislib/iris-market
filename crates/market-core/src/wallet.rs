@@ -1,9 +1,11 @@
 //! Optional native Cashu adapter. Account snapshots never contain wallet state.
 //! Platform callers own the independent 64-byte seed in secure storage, scoped
 //! by owner and device. This module never derives money keys from Nostr keys.
+mod browser;
 mod escrow;
 mod shortfall;
 use anyhow::{Context, Result, bail, ensure};
+pub use browser::{Collected, is_browser_backup};
 use cashu::{CurrencyUnit, Token};
 use cashu_service::{CashuWalletSeedStore, CashuWalletService};
 use nostr::PublicKey;
@@ -350,7 +352,7 @@ impl Wallet {
             })
             .collect();
         Ok(WalletSnapshot {
-            keeps: keeps(&balances, &activity, self.holds_escrow_keys().await?),
+            keeps: keeps(&balances, &activity, self.holds_escrow_keys(&[]).await?),
             total_sats: overview
                 .entries
                 .iter()
@@ -552,7 +554,8 @@ impl Wallet {
     pub async fn export_backup(&self, owner: &str, password: &str) -> Result<String> {
         let _guard = self.operation.lock().await;
         let database = copy_database(&self.database_path)?;
-        encrypt_native_backup(owner, &self.seed, &database, password)
+        let money = self.money().await?;
+        encrypt_native_backup(owner, &self.seed, &database, money, password)
     }
     /// Pending bearer tokens remain recoverable after closing the share screen.
     /// This explicit private action is separate from the redacted history view.
@@ -656,6 +659,9 @@ struct BackupPayload {
     owner: String,
     seed: String,
     database: String,
+    /// The same money again, for a browser.
+    #[serde(default)]
+    money: Vec<browser::Money>,
 }
 impl Drop for BackupPayload {
     fn drop(&mut self) {
@@ -719,6 +725,7 @@ fn encrypt_native_backup(
     owner: &str,
     seed: &[u8; 64],
     database: &[u8],
+    money: Vec<browser::Money>,
     password: &str,
 ) -> Result<String> {
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -739,6 +746,7 @@ fn encrypt_native_backup(
         owner,
         seed,
         database: B64.encode(database),
+        money,
     })?);
     ensure!(
         payload.len() <= MAX_BACKUP_BYTES,
@@ -829,7 +837,12 @@ pub fn native_backup_seed(backup: &str, password: &str, expected_owner: &str) ->
 }
 /// Makes room for a backup where the wallet of this device holds nothing. A code for adding money may have been
 /// paid meanwhile, so its mint is asked first. Every handle to this wallet must be closed.
-pub async fn clear_empty_wallet(directory: &Path, saved_seed: &str) -> Result<()> {
+/// `finished` names the protected orders whose money has arrived where it belongs.
+pub async fn clear_empty_wallet(
+    directory: &Path,
+    saved_seed: &str,
+    finished: &[String],
+) -> Result<()> {
     let wallet = Wallet::open(directory, saved_seed).await?;
     let seen = wallet.snapshot(false).await?;
     let asked = seen
@@ -846,7 +859,14 @@ pub async fn clear_empty_wallet(directory: &Path, saved_seed: &str) -> Result<()
     } else {
         seen
     };
-    ensure!(seen.keeps.is_none(), "This wallet is still in use");
+    ensure!(
+        match seen.keeps {
+            None => true,
+            Some(Keeps::Protected) => !wallet.holds_escrow_keys(finished).await?,
+            Some(_) => false,
+        },
+        "This wallet is still in use"
+    );
     drop(wallet);
     fs::remove_dir_all(directory.join("cashu")).context("The empty wallet could not be replaced")
 }
@@ -894,7 +914,7 @@ mod tests {
         let seed = [42; 64];
         let database = b"SQLite format 3\0test-database";
         let password = "a private testing password";
-        let backup = encrypt_native_backup(owner, &seed, database, password).unwrap();
+        let backup = encrypt_native_backup(owner, &seed, database, Vec::new(), password).unwrap();
         assert!(!backup.contains("test-database"));
         let (restored_seed, restored_database) =
             decrypt_native_backup(&backup, password, owner).unwrap();
@@ -984,11 +1004,11 @@ mod tests {
         let wallet = Wallet::open(looked.path(), &old).await.unwrap();
         assert_eq!(wallet.snapshot(false).await.unwrap().keeps, None);
         assert!(
-            clear_empty_wallet(looked.path(), &old).await.is_err(),
+            clear_empty_wallet(looked.path(), &old, &[]).await.is_err(),
             "another page still uses it"
         );
         drop(wallet);
-        clear_empty_wallet(looked.path(), &old).await.unwrap();
+        clear_empty_wallet(looked.path(), &old, &[]).await.unwrap();
         assert!(!has_wallet_data(looked.path()));
         restore_native_backup(looked.path(), owner, &backup, password, &seed).unwrap();
         // The keys of a protected order make it worth keeping, also before any money.
@@ -1000,8 +1020,26 @@ mod tests {
             Some(Keeps::Protected)
         );
         drop(wallet);
-        assert!(clear_empty_wallet(looked.path(), &seed).await.is_err());
+        assert!(
+            clear_empty_wallet(looked.path(), &seed, &["11".repeat(32)])
+                .await
+                .is_err(),
+            "another order is finished, not this one"
+        );
         assert!(has_wallet_data(looked.path()));
+        // Once every such order is finished, the keys open nothing anymore.
+        clear_empty_wallet(looked.path(), &seed, &["00".repeat(32)])
+            .await
+            .unwrap();
+        // Another wallet's keys may belong to any order.
+        let wallet = Wallet::open(looked.path(), &seed).await.unwrap();
+        wallet.adopt_escrow_keys(&seed, None).await.unwrap();
+        drop(wallet);
+        assert!(
+            clear_empty_wallet(looked.path(), &seed, &["00".repeat(32)])
+                .await
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn empty_wallet_seed_binding_and_writer_lock_fail_closed() {

@@ -53,8 +53,16 @@ internal object WalletWords {
     fun keeps(reason: String): String = when (reason) {
         "money" -> "A backup takes the place of the wallet on this device, so this one has to be empty first. Send its money out, then restore the backup here."
         "unfinished" -> "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
-        else -> "This wallet holds the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
+        else -> "This wallet may still hold the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
     }
+    const val EMPTY_BACKUP = "There is no money left in this backup."
+    const val UNREACHED_BACKUP = "The money in this backup could not be reached. Check your connection and try again."
+    /** What opening a browser's backup brought here. Amounts are already in words, or null for nothing. */
+    fun collected(amount: String?, left: String?, unfinished: Boolean): String = listOfNotNull(
+        when { amount != null -> "$amount moved here from your browser wallet."; left != null -> UNREACHED_BACKUP; else -> EMPTY_BACKUP },
+        left?.takeIf { amount != null }?.let { "$it could not be reached yet. Open the same backup again later." },
+        "The browser had not finished a payment. Open this backup in a browser to see it.".takeIf { unfinished },
+    ).joinToString(" ")
 
     data class Money(val mint: String, val sats: Long, val test: Boolean)
     data class Totals(val real: Long, val test: Long)

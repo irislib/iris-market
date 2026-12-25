@@ -547,6 +547,19 @@ impl Messaging {
         }
         self.public_contact_event().map(Some)
     }
+    /// The newest signed device list known here, while it names this device. Nobody can reach a
+    /// device without it, so it is announced along with the contact: servers may have lost it.
+    pub fn registered_device_list(&self) -> Option<Event> {
+        match self
+            .state
+            .authorization_heads
+            .get(&self.owner.to_hex())?
+            .as_slice()
+        {
+            [list] if self.is_registered() => Some(list.clone()),
+            _ => None,
+        }
+    }
     /// The owner uses more than this device. Orders stay on the device that made them.
     pub(crate) fn has_other_devices(&self) -> bool {
         let heads = self.state.authorization_heads.get(&self.owner.to_hex());
@@ -1274,6 +1287,8 @@ impl Messaging {
             conversation
                 .messages
                 .retain(|m| self.retention().visible(m.created_at, m.expires_at, at));
+            // One payment settles an order. Another code sent about it is not that payment.
+            let mut settled = std::collections::HashSet::new();
             for message in &mut conversation.messages {
                 if message.mine
                     && message.delivery == "pending"
@@ -1288,6 +1303,9 @@ impl Messaging {
                     message.cashu = payment;
                 }
                 if let (Some(payment), Some(found)) = (&mut message.cashu, message.money) {
+                    if message.mine && found == MoneyFound::Gone {
+                        settled.insert(message.order_id.clone());
+                    }
                     payment.status = match found {
                         MoneyFound::Kept => "kept",
                         MoneyFound::Gone => "gone",
@@ -1300,6 +1318,7 @@ impl Messaging {
                         .as_ref()
                         .and_then(|id| self.state.orders.get(id))
                         .is_some_and(|order| order.buyer == mine && order.has_received(payment))
+                    && settled.insert(message.order_id.clone())
                 {
                     payment.status = "gone".into();
                 }
@@ -1481,7 +1500,7 @@ impl Messaging {
         listing: &crate::model::Listing,
         destination: crate::orders::DeliveryPlace,
     ) -> MessagingResult<String> {
-        self.book_delivery(source_id, listing, destination, None)
+        self.book_delivery(source_id, listing, destination, None, String::new())
     }
     pub(crate) fn book_delivery(
         &mut self,
@@ -1489,6 +1508,7 @@ impl Messaging {
         listing: &crate::model::Listing,
         destination: crate::orders::DeliveryPlace,
         pickup: Option<crate::orders::DeliveryPlace>,
+        note: String,
     ) -> MessagingResult<String> {
         self.transaction(|this| {
             let id = this.state.orders.book_delivery(
@@ -1496,6 +1516,7 @@ impl Messaging {
                 listing,
                 destination,
                 pickup,
+                note,
                 &this.owner.to_hex(),
                 &this.keys.public_key().to_hex(),
                 now(),

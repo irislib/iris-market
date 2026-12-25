@@ -127,6 +127,9 @@ pub struct ListingChange {
     /// Empty means that the price is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<String>,
+    /// Of the price and of the delivery cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
     /// "0" is free; empty is agreed with the buyer.
     #[serde(
         default,
@@ -387,7 +390,10 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::conversation_context::MessageContext>,
     pub id: String,
+    /// What was written, without the addresses of `files`.
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::private_files::PrivateFile>,
     pub mine: bool,
     pub created_at: u64,
     #[serde(default)]
@@ -785,6 +791,9 @@ pub enum Command {
         source_order_id: String,
         listing_id: String,
         destination: crate::orders::DeliveryPlace,
+        /// What the courier carries. Only they see it.
+        #[serde(default)]
+        note: String,
     },
     SendOrderPaymentToken {
         order_id: String,

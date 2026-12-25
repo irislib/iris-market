@@ -35,7 +35,10 @@ internal fun prepareListingFile(context:Context,uri:Uri,photoName:String?=null):
     } ?: error("File unavailable")
     require(bytes.isNotEmpty())
     val name=photoName ?: resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {if(it.moveToFirst())it.getString(0) else null} ?: "file"
-    if(!mime.startsWith("image/"))return PreparedListingFile(bytes,name,mime)
+    return if(mime.startsWith("image/"))preparePhoto(bytes,name) else PreparedListingFile(bytes,name,mime)
+}
+/** Upright, no larger than needed, and without where or when it was taken. */
+internal fun preparePhoto(bytes:ByteArray,name:String):PreparedListingFile {
     val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth.toLong()*bounds.outHeight<=64_000_000)

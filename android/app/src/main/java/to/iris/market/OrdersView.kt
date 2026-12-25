@@ -98,7 +98,7 @@ import org.json.JSONObject
                     else -> "Finished orders can be kept here."
                 }, Icons.Filled.Inventory2)
             }
-            items(orders, key = { it.id }) { order -> OrderRow(order, state.people[order.other(state.publicKey)]?.name.orEmpty()) { openOrder(order.id) } }
+            items(orders, key = { it.id }) { order -> OrderRow(order, state.people[order.other(state.publicKey)]?.displayName.orEmpty()) { openOrder(order.id) } }
         }
     }
 }
@@ -113,7 +113,7 @@ import org.json.JSONObject
         }
         Spacer(Modifier.weight(1f))
         TextButton(enabled = orders.isNotEmpty(), onClick = {
-            val csv = OrderHistory.csv(orders, state.publicKey) { key -> state.people[key]?.name ?: "" }
+            val csv = OrderHistory.csv(orders, state.publicKey) { key -> state.people[key]?.displayName ?: "" }
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_SUBJECT, "${tab.label} — Iris Market").putExtra(Intent.EXTRA_TEXT, csv), "Export CSV"))
         }) { Text("Export CSV") }
     }

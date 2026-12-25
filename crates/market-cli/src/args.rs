@@ -25,6 +25,7 @@ pub const HELP: &str = "Iris Market
   iris-market settings <profile> [retention [follow|keep|expire <seconds>]]
   iris-market timer <profile> <peer-id> [off|<seconds>]
   iris-market inbox <profile> [peer-id] [--wait 0]
+  iris-market save-file <profile> <nhash> <new-file>   Save a photo or file from a private message
   iris-market devices <profile> [<device> send|skip] [--wait 5]   Earlier orders and messages for your other devices
   iris-market notify-seller <profile> <listing-id> [--wait 5]
   iris-market notice-status <profile> <listing-id> [--wait 0]
@@ -47,7 +48,7 @@ pub const HELP: &str = "Iris Market
 
 Output is JSON. --wait accepts 0 through 60 seconds; 0 skips background waiting.
 Use - to read a draft, invitation, private message, or action from stdin.
-Listing changes accept {\"title\":\"\",\"description\":\"\",\"price\":\"\",\"delivery_cost\":\"\"}; what is left out stays.
+Listing changes accept {\"title\":\"\",\"description\":\"\",\"price\":\"\",\"currency\":\"\",\"delivery_cost\":\"\"}; what is left out stays.
 Order requests accept {\"quantity\":1,\"note\":\"\",\"fulfillment\":\"merchant-delivery\",\"deliver_to\":\"address\"}; updates use the shared order patch.
 Keep private order notes and delivery addresses in stdin or private JSON files.
 Orders are saved locally first. Queued private updates resume when the profile opens.
@@ -79,6 +80,10 @@ pub enum Mode {
         send: bool,
     },
     Saved,
+    SaveFile {
+        nhash: String,
+        path: PathBuf,
+    },
     Reviews {
         target: String,
         product: bool,
@@ -231,6 +236,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "profile",
         "reviews",
         "review",
+        "save-file",
         "private-matches",
         "snapshot",
         "search",
@@ -318,7 +324,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "timer" => 2..=3,
         "notify-seller" | "notice-status" | "listing" | "profile" | "reviews" => 2..=2,
         "publish" | "save" | "close" | "contact" | "accept" | "command" => 2..=2,
-        "send" | "review" | "edit" => 3..=3,
+        "send" | "review" | "edit" | "save-file" => 3..=3,
         "order-request" => 2..=3,
         "order-update" => 3..=3,
         "order-archive" | "order-restore" => 2..=2,
@@ -503,6 +509,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "command" => Mode::Command {
             request: argument(),
         },
+        "save-file" => Mode::SaveFile {
+            nhash: argument(),
+            path: PathBuf::from(&positional[2]),
+        },
         "serve" => Mode::Serve,
         "mcp" => Mode::Mcp,
         _ => unreachable!(),
@@ -517,6 +527,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         | Mode::Timer { .. }
         | Mode::Inbox { .. }
         | Mode::Saved
+        | Mode::SaveFile { .. }
         | Mode::Notice { send: false, .. } => 0,
         Mode::Command { .. } => 2,
         Mode::Orders
@@ -670,5 +681,20 @@ mod tests {
         assert!(p(&["devices", "profile", &device]).is_err());
         assert!(p(&["devices", "profile", "phone", "send"]).is_err());
         assert!(p(&["devices", "profile", &device, "maybe"]).is_err());
+    }
+    #[test]
+    fn a_private_photo_is_saved_to_a_named_file() {
+        assert_eq!(
+            p(&["save-file", "me", "nhash1abc", "lid.jpg"]).unwrap(),
+            Invocation::Profile {
+                dir: "me".into(),
+                mode: Mode::SaveFile {
+                    nhash: "nhash1abc".into(),
+                    path: "lid.jpg".into()
+                },
+                wait: 0
+            }
+        );
+        assert!(p(&["save-file", "me", "nhash1abc"]).is_err());
     }
 }

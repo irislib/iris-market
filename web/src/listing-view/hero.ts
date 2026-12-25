@@ -11,7 +11,8 @@ export function heroImage(listing:{title:string;category?:string;imageUrl?:strin
   const local=draftPreview&&typeof localImage==='string'&&localImage.startsWith('blob:')?localImage:null;
   const stillImage=local?node('img',undefined,'detail-art'):createStaticImage(listing.imageUrl,{width:1200,className:'detail-art',alt:listing.title,fallback:art(listing),loading:'eager'});
   if(local){(stillImage as HTMLImageElement).src=local;(stillImage as HTMLImageElement).alt=listing.title;}
-  const original=!draftPreview&&/^(?:https?:)?\/\//i.test(listing.imageUrl||'')?imageUrl(listing.imageUrl,{width:1200}):null;
+  // A photo named JPEG has nothing to play, so it gets no button.
+  const original=!draftPreview&&/^(?:https?:)?\/\/(?!.*\.jpe?g(?:$|[?#]))/i.test(listing.imageUrl||'')?imageUrl(listing.imageUrl,{width:1200}):null;
   const canvasStill=stillImage.tagName==='CANVAS';
   const image=canvasStill?node('img',undefined,'detail-art'):stillImage as HTMLImageElement;
   image.alt=listing.title;image.referrerPolicy='no-referrer';image.decoding='async';

@@ -21,7 +21,7 @@ struct NewListingView: View {
     @State private var currency = ""
     /// Empty leaves it to messages with the buyer, 0 is free.
     @State private var deliveryCost = ""
-    private static let currencies = ["EUR", "USD", "GBP", "SATS", "BTC"]
+    static let currencies = ["EUR", "USD", "GBP", "SATS", "BTC"]
     @State private var location = ""
     /// A point chosen on the map as [longitude, latitude]; published as district-level cells.
     @State private var mapPoint: [Double]?

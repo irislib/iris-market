@@ -2,6 +2,7 @@
  * MIT License, Copyright (c) 2024 Martti Malmi. Full notice: web/licenses/IRIS-CLIENT-LICENSE.txt.
  * Proxy origin/path matching also follows IrisChatRS acaf6062e5c56da6aac28d8284d8c3fff9d0ff79.
  */
+import { photoSource } from './media-servers.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { concatBytes, hexToBytes } from '@noble/hashes/utils.js';
@@ -55,6 +56,7 @@ export function imageUrl(source: string, { width, height, square = false, static
   let remote, proxy;
   try {
     remote = new URL(original.startsWith('//') ? `https:${original}` : original);
+    const demo = photoSource(remote.href); if (demo !== remote.href) return demo;
     if (remote.protocol !== 'https:' || remote.username || remote.password) return null;
     if (!still && !width && !height && globalThis.location?.origin === remote.origin) return original;
     config = normalizeSettings(config);

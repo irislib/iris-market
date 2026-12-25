@@ -5,6 +5,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { createVault } from '../src/messaging/vault.ts';
 import { createCashuWallet, DEFAULT_MINT, normalizeMint } from '../src/wallet/client.ts';
 import { encryptBackup, decryptBackup } from '../src/wallet/backup.ts';
+import backups from '../../shared/wallet-backups.json' with { type: 'json' };
 import { packPreview, unpackPreview } from '../src/wallet/sdk.ts';
 
 const KEYSET = '009a1f293253e41e';
@@ -414,4 +415,13 @@ test('a mint that cannot be reached is named as the reason', async () => {
   const service = mintService(), offline = (...args) => ({ ...service.factory(...args), loadMint: async () => { throw new TypeError('Failed to fetch'); } });
   const wallet = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: offline });
   await assert.rejects(wallet.enable(), /Could not reach this money’s mint/);
+});
+test('a backup from the phone app opens in a browser, with the keys of its protected orders', async () => {
+  const text = JSON.stringify(backups.app), app = make();
+  await assert.rejects(app.wallet.importEncryptedBackup(text, 'a wrong testing password'), /Check the file and passphrase/);
+  await app.wallet.importEncryptedBackup(text, backups.password);
+  const state = app.wallet.state(); assert.equal(state.reviewRequired, true); assert.equal(state.balance, '8'); assert.equal(state.selectedMint, 'https://testnut.cashu.space');
+  assert.deepEqual(await app.wallet.escrow({ op: 'key', trade_id: backups.trade }), { key: backups.trade_key });
+  // Its own example stays readable, so the phones can rely on it.
+  assert.equal((await decryptBackup(JSON.stringify(backups.browser), backups.password)).seed, backups.seed);
 });

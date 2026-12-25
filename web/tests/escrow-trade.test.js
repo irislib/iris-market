@@ -73,13 +73,18 @@ test('provider search separates advertised services, mutual follows and ordinary
 
 test('traders check the exact private order before joining, approving or funding',async()=>{
   const order_id=buyer+':00000000-0000-4000-8000-000000000001',linked={...d,order_id,quantity:2};
-  const order={id:order_id,buyer,seller,listing_id:listing.id,provider,trade_id:id,quantity:2,status:'requested'};
+  const order={id:order_id,buyer,seller,listing_id:listing.id,title:listing.title,currency:'SATS',provider,trade_id:id,quantity:2,status:'requested'};
   E.validateDeal(linked);
   await E.exactListing(async()=>listing,linked);
   await E.exactOrder(async()=>order,buyer,id,linked);
-  for(const wrong of [{provider:seller},{seller:provider},{quantity:1},{trade_id:revision},{listing_id:'other'},{status:'cancelled'}])
+  for(const wrong of [{provider:seller},{seller:provider},{quantity:1},{trade_id:revision},{listing_id:'other'},{status:'cancelled'},{title:'Gold bar'},{currency:'TESTSAT'}])
     await assert.rejects(E.exactOrder(async()=>({...order,...wrong}),seller,id,linked));
   await E.exactOrder(()=>assert.fail('Provider must never fetch private order details'),provider,id,linked);
+  // Play money never pays for something real, whoever offers it.
+  await assert.rejects(E.exactOrder(async()=>order,seller,id,{...linked,mint:'https://testnut.cashu.space'}),/Test money/);
+  // The seller may have changed or closed the listing since, but it must be theirs.
+  await E.exactListing(()=>assert.fail('An order keeps what was agreed'),linked);
+  await assert.rejects(E.exactListing(async()=>listing,{...linked,listing_id:provider+':camera'}),/somebody else/);
   await E.exactOrder(()=>assert.fail('Legacy agreements do not require an order'),seller,id,d);
 });
 
@@ -103,7 +108,7 @@ test('the trade discussion deduplicates both local recipients and filters unrela
 
 test('merchant consents to both the named provider and order before announcing a join',async()=>{
   const order_id=buyer+':10000000-0000-4000-8000-000000000001',linked={...d,order_id,quantity:1};
-  const order={id:order_id,buyer,seller,listing_id:listing.id,provider,trade_id:id,quantity:1,status:'requested'};
+  const order={id:order_id,buyer,seller,listing_id:listing.id,title:listing.title,currency:'SATS',provider,trade_id:id,quantity:1,status:'requested'};
   const actions=[];
   const api=async(method,args)=>{
     actions.push(method);
@@ -162,7 +167,7 @@ test('post-funding conflicting steps and spoofed cosigns cannot brick a funded t
 function threePeople({refund_at}={}){
   const order_id=buyer+':20000000-0000-4000-8000-000000000001';
   const deal={...E.dealFromListing(listing,buyer,provider,mint,50,{refund_at}),order_id,quantity:1};
-  const order={id:order_id,buyer,seller,listing_id:listing.id,provider,trade_id:id,quantity:1,status:'requested'};
+  const order={id:order_id,buyer,seller,listing_id:listing.id,title:listing.title,currency:'SATS',provider,trade_id:id,quantity:1,status:'requested'};
   const keys={[buyer]:key(4),[seller]:key(5),[provider]:key(6)}, log=[], spent=[], clock={at:1000};
   const signed={}, calls=[];
   const api=who=>async(method,args)=>{
@@ -435,6 +440,32 @@ test('asking for help or the money back always says what is wrong',async()=>{
   }
 });
 
+test('photos go into the shared chat once each, together with the request for help',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const link=n=>'nhash1'+'q'.repeat(60)+n+'/photo-'+n+'.jpg', uploads=[], opened=[];let offline=true;
+  const answers=me=>({sendPhoto:({file,number,trade_id})=>{assert.equal(trade_id,id);if(offline&&number===2)throw Error('refused');uploads.push(file.name);return link(number);},
+    openPhoto:({nhash})=>{opened.push([me,nhash]);return 'blob:'+nhash;}});
+  const seen=await screenOf(p,buyer,{answers:answers('buyer')});await seen.until(/Something wrong/);
+  const host=seen.host, find=(text,all=host)=>[...all.querySelectorAll('button')].find(b=>text.test(b.textContent));
+  const what=[...host.querySelectorAll('label')].find(l=>/What’s wrong/.test(l.textContent)).querySelector('textarea');
+  what.value='One leg is broken.';what.oninput();
+  const input=host.querySelector('.esc-photos input[type=file]');
+  Object.defineProperty(input,'files',{value:['a.jpg','b.jpg'].map(name=>new File(['x'],name,{type:'image/jpeg'}))});input.onchange();
+  assert.equal(host.querySelectorAll('.esc-photo img').length,2);
+  find(/^Ask .* for help/).click();await seen.until(/Could not send photo 2/);
+  assert.equal(p.log.some(r=>r.step.action==='dispute'),false,'nobody is called before the photos are there');
+  offline=false;find(/^Ask .* for help/).click();
+  for(let i=0;i<40&&!p.log.some(r=>r.step.action==='comment');i++)await settle();
+  assert.deepEqual(uploads,['a.jpg','b.jpg'],'no photo is uploaded twice');
+  assert.equal(p.log.filter(r=>r.step.action==='comment').at(-1).step.text,'One leg is broken.\n'+link(1)+'\n'+link(2));
+  const helper=await screenOf(p,provider,{answers:answers('provider')});await helper.until(/One leg is broken\./);
+  assert.doesNotMatch(helper.host.textContent,/nhash1/);
+  assert.deepEqual(opened.filter(([me])=>me==='provider'),[],'a picture waits for somebody who has not joined the chat');
+  find(/Show photo/,helper.host).click();for(let i=0;i<5;i++)await settle();
+  assert.equal(helper.host.querySelector('.esc-log .esc-photo img').src,'blob:'+link(1).split('/')[0]);
+});
+
 test('a provider’s own price is shown before choosing them, and they are told that it is paid separately',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const host=document.createElement('div'),page=E.mount(host,async method=>{
@@ -569,6 +600,15 @@ test('a seller sees what the money is worth against their price before accepting
   assert.match(v.host.textContent,/Accept 50 sats, about €0\.05, for something you priced at €20\.00\?/);
   await v.press(/^Accept anyway$/);assert.equal(v.p.order.status,'accepted');v.page.close();
   v=await offered(priced('20','EUR'));assert.match(v.host.textContent,/Today’s exchange rate isn’t available/);await v.press(/^Accept order$/);assert.equal(v.p.order.status,'requested');v.page.close();
+  // The listing changed after the order, so the seller holds the money against today's price.
+  const later=extra=>({listing:()=>({...listing,event_id:'e'.repeat(64),...extra})});
+  v=await offered(later({price:'60',currency:'SATS',status:'sold'}));assert.match(v.host.textContent,/That’s less than your price now: 50 sats instead of 60 sats/);
+  await v.press(/^Accept order$/);await v.press(/^Accept anyway$/);assert.equal(v.p.order.status,'accepted');v.page.close();
+  v=await offered(later({price:'40',currency:'SATS'}));assert.doesNotMatch(v.host.textContent,/your price/);await v.press(/^Accept order$/);assert.equal(v.p.order.status,'accepted');v.page.close();
+  for(const answers of [later({}),{listing:()=>{throw Error('Open the listing while connected.');}}]){
+    v=await offered(answers);assert.match(v.host.textContent,/Accept only if 50 sats is what you agreed/);
+    await v.press(/^Accept order$/);assert.equal(v.p.order.status,'requested','one tap is not enough');await v.press(/^Accept anyway$/);assert.equal(v.p.order.status,'accepted');v.page.close();
+  }
   v=await offered(priced('60','SATS'));assert.match(v.host.textContent,/That’s less than your price: 50 sats instead of 60 sats/);v.page.close();
   // A fair amount, also after the rate moved a little, is accepted with one tap.
   v=await offered(priced('20','EUR',53));assert.doesNotMatch(v.host.textContent,/less than/);await v.press(/^Accept order$/);assert.equal(v.p.order.status,'accepted');v.page.close();

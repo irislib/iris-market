@@ -107,7 +107,7 @@ private fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<List
     if (jobs.isEmpty()) EmptyView("No jobs yet", "When someone books you, the job appears here. Offer your service, or look under Find work.", Icons.Filled.DirectionsCar)
     // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
     jobs.forEach { job ->
-        if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.name.orEmpty()) { open(job.id) }
+        if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.displayName.orEmpty()) { open(job.id) }
         else Surface(color = White, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().clickable { open(job.id) }) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

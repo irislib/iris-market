@@ -1,8 +1,12 @@
 package to.iris.market
 
 import android.annotation.SuppressLint
+import android.net.Uri
 import android.view.ContextThemeWrapper
 import android.webkit.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -72,8 +76,11 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
     var view: WebView? = null
     var revision: Int? = null
     var events = EscrowEvents()
+    /** The page waits here while somebody chooses photos. */
+    var photos: ValueCallback<Array<Uri>>? = null
     @JavascriptInterface fun request(id: Int, raw: String) {
-        if (id < 1 || raw.length > 350_000) return
+        // Only a photo is this long: 32 MB as text.
+        if (id < 1 || raw.length > if (raw.startsWith("{\"method\":\"sendPhoto\"")) 45_000_000 else 350_000) return
         // Android invokes JavaScript interfaces on a bridge thread; WebView belongs to the UI thread.
         scope.launch(Dispatchers.Main.immediate) {
             val web = view ?: return@launch
@@ -139,8 +146,19 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
             "order" -> {
                 val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
-                JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
+                JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id).put("title", order.items.first().title).put("currency", order.items.first().currency)
                     .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("declined", order.declined).put("quantity", order.items.first().quantity).putOpt("fulfillment", order.fulfillment)
+            }
+            "sendPhoto" -> {
+                check(covers(id) && mode != EscrowMode.Background)
+                val photo = withContext(Dispatchers.Default) { preparePhoto(android.util.Base64.decode(args.getString("data"), android.util.Base64.DEFAULT), "Photo") }
+                model.sendPrivatePhoto(photo, args.getInt("number").coerceIn(1, 20), owner)
+            }
+            "openPhoto" -> {
+                check(covers(id) && mode != EscrowMode.Background)
+                val bytes = model.openPrivateFile(args.getString("nhash"))
+                check(isPhoto(bytes)) { "Not a photo" }
+                "data:image/*;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
             }
             "contact" -> {
                 val peer = args.getString("peer")
@@ -238,6 +256,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
     key(dark, pages.current) {
         val bridge = remember { TradeBridge(model, model.state.value.publicKey, listing, trade, checkout, mode, scope) }
         SideEffect { bridge.events = events }
+        val choosePhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { bridge.photos?.onReceiveValue(it.toTypedArray()); bridge.photos = null }
         DisposableEffect(bridge) { onDispose { bridge.view?.let { it.removeJavascriptInterface("IrisNativeEscrow"); it.stopLoading(); it.destroy() }; bridge.view = null } }
         AndroidView(factory = { base ->
             // The page follows the app's own light or dark choice.
@@ -255,11 +274,19 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                         return super.onRenderProcessGone(view, detail)
                     }
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-                    override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse {
+                    override fun shouldInterceptRequest(view: WebView?, req: WebResourceRequest?): WebResourceResponse? {
+                        // An opened photo, handed over by this app.
+                        if (req?.url?.scheme == "data") return null
                         val name = req?.url?.toString()?.removePrefix(escrowOrigin)
                         val mime = assets[name]
                         return if (mime != null && req?.url?.toString() == escrowOrigin + name) WebResourceResponse(mime, "UTF-8", ctx.assets.open(name!!))
                         else WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), null)
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onShowFileChooser(view: WebView?, answer: ValueCallback<Array<Uri>>, wanted: FileChooserParams?): Boolean {
+                        bridge.photos?.onReceiveValue(null); bridge.photos = answer
+                        return runCatching { choosePhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }.onFailure { bridge.photos = null }.isSuccess
                     }
                 }
                 addJavascriptInterface(bridge, "IrisNativeEscrow"); bridge.view = this; loadUrl(escrowOrigin + "index.html")

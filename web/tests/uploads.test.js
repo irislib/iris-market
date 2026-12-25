@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finalizeEvent, generateSecretKey, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools';
 import { MemoryStore, HashTree, nhashDecode, toHex, sha256 } from '@hashtree/core';
-import { createMediaUploader, MAX_UPLOAD_BYTES, MEDIA_SERVERS } from '../src/uploads.ts';
+import { createMediaUploader, MAX_UPLOAD_BYTES } from '../src/uploads.ts';
+import { mediaServers } from '../src/media-servers.ts';
+import { photoAddress, servePhoto } from '../worker/photo.mjs';
+
+const MEDIA_SERVERS=mediaServers(), LOCKED=MEDIA_SERVERS.find(server=>server.blocks);
 import { validateUploadAuthorization } from '../src/upload-auth.ts';
 
 function memoryStore() {
@@ -12,23 +16,26 @@ function memoryStore() {
     evict: async max=>{let removed=0;for(const[key,hash]of hashes){if(memory.totalBytes<=max)break;await memory.delete(hash);hashes.delete(key);removed++;}return removed;},close:()=>{},
   };
 }
-function fixture(t, { corruptRead=false, uploadError=false, delayReads=0, mutateSignature=false, refuses=[], noPreflight=false }={}) {
+function fixture(t, { corruptRead=false, uploadError=false, delayReads=0, mutateSignature=false, refuses=[], refusesLocked=false, noPreflight=false }={}) {
   const blobs=new Map(), approvals=[], requests=[], progress=[], store=memoryStore(), secret=generateSecretKey(); let remainingMisses=delayReads;
   const fetchImpl=async(url,options={})=>{
     requests.push({url,method:options.method||'GET'});
     const server=MEDIA_SERVERS.find(server=>url===server.upload+'/upload');
     if(server){
-      assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error','the approval goes nowhere else');const event=JSON.parse(atob(options.headers.Authorization.slice(6)));assert.ok(verifyEvent(event));validateUploadAuthorization(event);if(!approvals.some(one=>one.id===event.id))approvals.push(event);
+      assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error','the approval goes nowhere else');const event=JSON.parse(atob(options.headers.Authorization.slice(6)));assert.ok(verifyEvent(event));validateUploadAuthorization(event);const locked=event.pubkey!==getPublicKey(secret);if(!locked&&!approvals.some(one=>one.id===event.id))approvals.push(event);
       if(options.method==='HEAD')return new Response(null,{status:noPreflight?404:refuses.includes(server.upload)?403:200});
-      assert.equal(options.method,'PUT');assert.ok(!refuses.includes(server.upload),'a refusing server never gets the file');
+      assert.equal(options.method,'PUT');if(locked){assert.equal(server.upload,LOCKED.upload);assert.equal(options.headers['Content-Type'],'application/octet-stream');if(refusesLocked)return new Response(null,{status:507});}
+      else assert.ok(!refuses.includes(server.upload),'a refusing server never gets the file');
       const bytes=new Uint8Array(await options.body.arrayBuffer()), hash=toHex(await sha256(bytes));assert.equal(event.tags.find(tag=>tag[0]==='x')[1],hash);if(uploadError)return new Response('unavailable',{status:503});blobs.set(hash,bytes);return Response.json({sha256:hash},{status:201});
     }
+    const locked=url.startsWith(LOCKED.media+'/')&&photoAddress(new URL(url).pathname);
+    if(locked)return servePhoto(locked,{media:LOCKED.blocks,fetchImpl:async url=>{const value=blobs.get(new URL(url).pathname.slice(1).split('.')[0]);return new Response(value,{status:value?200:404});}});
     assert.ok(MEDIA_SERVERS.some(server=>url.startsWith(server.media+'/')));assert.equal(options.credentials,'omit');assert.equal(options.referrerPolicy,'no-referrer');assert.notEqual(options.redirect,'error','a server may point to its storage');
     if(remainingMisses-->0)return new Response('not available',{status:404});
     const hash=new URL(url).pathname.slice(1).split('.')[0], value=blobs.get(hash);return new Response(corruptRead?new Uint8Array([1,2,3]):value,{status:value?200:404});
   };
   t.after(()=>secret.fill(0));
-  const uploader=createMediaUploader({store,fetchImpl,verifyRetryDelayMs:()=>0,onProgress:event=>progress.push(event),signEvent:async draft=>finalizeEvent(mutateSignature?{...draft,content:'changed'}:draft,secret),prepareImage:async file=>({blob:new Blob([new Uint8Array([137,80,78,71,1,2,3])],{type:'image/png'}),width:32,height:16})});
+  const uploader=createMediaUploader({store,fetchImpl,verifyRetryDelayMs:()=>0,onProgress:event=>progress.push(event),signEvent:async draft=>finalizeEvent(mutateSignature?{...draft,content:'changed'}:draft,secret),prepareImage:async file=>({blob:new Blob([new Uint8Array([137,80,78,71,13,10,26,10,1,2])],{type:'image/png'}),width:32,height:16})});
   t.after(()=>uploader.close());return{uploader,store,blobs,approvals,requests,progress};
 }
 
@@ -39,11 +46,16 @@ test('generic public attachment uploads a real Hashtree leaf and verifies its fr
   const tree=new HashTree({store:f.store});assert.equal(new TextDecoder().decode(await tree.readFile(nhashDecode(result.nhash))),'A public test document');assert.deepEqual(f.progress.map(event=>event.phase),['preparing','uploading','verifying','complete']);assert.equal(f.requests.at(-1).method,'GET');
 });
 
-test('a new seller’s photo goes to the next server when the first one only takes people it knows', async t=>{
-  const [first,second]=MEDIA_SERVERS,f=fixture(t,{refuses:[first.upload]}),result=await f.uploader.upload(new File(['photo'],'photo.png',{type:'image/png'}));
-  assert.equal(result.url,`${second.media}/${result.sha256}.png`);assert.ok(result.imeta.includes(`url ${result.url}`));assert.equal(f.approvals.length,1,'one approval covers both');
-  assert.deepEqual(f.requests.map(item=>item.method+' '+new URL(item.url).origin),['HEAD '+first.upload,'HEAD '+second.upload,'PUT '+second.upload,'GET '+second.media]);
-  const none=fixture(t,{refuses:MEDIA_SERVERS.map(server=>server.upload)});await assert.rejects(none.uploader.upload(new File(['photo'],'photo.png',{type:'image/png'})),/Could not upload/);
+test('a new seller’s photo stays on our server, locked, and everybody sees it at an ordinary address', async t=>{
+  const [first,,last]=MEDIA_SERVERS,photo=()=>new File(['photo'],'photo.png',{type:'image/png'}),f=fixture(t,{refuses:[first.upload]}),result=await f.uploader.upload(photo());
+  assert.equal(result.url,`${LOCKED.media}/${result.nhash}.png`);assert.ok(nhashDecode(result.nhash).key,'the link opens it');assert.ok(result.imeta.includes(`url ${result.url}`));assert.equal(result.referenceTag[1],result.fileLink);
+  assert.ok(result.imeta.includes(`x ${result.sha256}`));assert.equal([...f.blobs.values()].some(blob=>blob[0]===137&&blob[1]===80),false,'the server only has a locked file');
+  assert.equal(f.approvals.length,1,'the person approves once');assert.deepEqual(f.requests.map(item=>item.method+' '+new URL(item.url).origin),['HEAD '+first.upload,'PUT '+first.upload,'GET https://market.iris.to']);
+  const elsewhere=fixture(t,{refuses:[first.upload],refusesLocked:true}),other=await elsewhere.uploader.upload(photo());
+  assert.equal(other.url,`${last.media}/${other.sha256}.png`);assert.equal(nhashDecode(other.nhash).key,undefined);assert.equal(elsewhere.approvals.length,1);
+  const guide=fixture(t,{refuses:[first.upload]}),file=await guide.uploader.upload(new File(['guide'],'guide.pdf',{type:'application/pdf'}));
+  assert.equal(file.url,`${last.media}/${file.sha256}.pdf`,'Market opens photos only');
+  const none=fixture(t,{refuses:MEDIA_SERVERS.map(server=>server.upload)});await assert.rejects(none.uploader.upload(new File(['guide'],'guide.txt',{type:'text/plain'})),/Could not upload/);
 });
 
 test('a server without the question in advance still gets the file', async t=>{
@@ -52,7 +64,7 @@ test('a server without the question in advance still gets the file', async t=>{
 
 test('raster preparation changes uploaded bytes and reports safe dimensions without touching selected file', async t=>{
   const f=fixture(t), original=new File(['test photo with metadata'], 'photo.png',{type:'image/png'}), result=await f.uploader.upload(original);
-  assert.equal(result.isImage,true);assert.equal(result.size,7);assert.ok(result.imeta.includes('dim 32x16'));assert.equal(await original.text(),'test photo with metadata');assert.equal(f.blobs.get(result.sha256).length,7);
+  assert.equal(result.isImage,true);assert.equal(result.size,10);assert.ok(result.imeta.includes('dim 32x16'));assert.equal(await original.text(),'test photo with metadata');assert.equal(f.blobs.get(result.sha256).length,10);
 });
 
 test('other files remain downloadable attachments and active formats are served as generic binary', async t=>{
@@ -64,7 +76,7 @@ test('failed upload preserves verified local bytes and never returns a publishab
 });
 
 test('a wrong CDN response cannot pass the publication gate even after a successful upload', async t=>{
-  const f=fixture(t,{corruptRead:true});await assert.rejects(f.uploader.upload(new File(['expected'],'file.txt',{type:'text/plain'})),/could not be verified/);assert.equal(f.requests.filter(item=>item.method==='GET').length,3*MEDIA_SERVERS.length);assert.equal(f.progress.some(item=>item.phase==='complete'),false);
+  const f=fixture(t,{corruptRead:true});await assert.rejects(f.uploader.upload(new File(['expected'],'file.txt',{type:'text/plain'})),/could not be verified/);assert.equal(f.requests.filter(item=>item.method==='GET').length,3*MEDIA_SERVERS.filter(server=>!server.blocks).length);assert.equal(f.progress.some(item=>item.phase==='complete'),false);
 });
 
 test('bounded CDN propagation retries eventually verify and retain the original content address', async t=>{

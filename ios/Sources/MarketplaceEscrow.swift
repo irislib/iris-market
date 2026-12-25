@@ -311,7 +311,7 @@ private struct EscrowWeb {
     var events = EscrowEvents()
     let revision: UInt64
     @MainActor func makeCoordinator() -> Controller { Controller(store:store,owner:owner,listing:listingID,trade:tradeID,checkout:checkout,mode:mode,events:events) }
-    @MainActor final class Controller: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+    @MainActor final class Controller: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
         let store: MarketStore, owner: String, listing: String?
         let checkout: EscrowCheckout?
         let mode: EscrowMode
@@ -321,6 +321,9 @@ private struct EscrowWeb {
         var revision: UInt64?
         let wallet = EscrowWalletSession()
         private var restarted = Date.distantPast
+        #if !os(macOS)
+        private var still: NSKeyValueObservation?
+        #endif
         let index = Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"escrow")
         init(store: MarketStore, owner: String, listing: String?, trade: String?, checkout: EscrowCheckout?, mode: EscrowMode, events: EscrowEvents) {
             self.store = store; self.owner = owner; self.listing = listing; self.trade = trade
@@ -350,13 +353,17 @@ private struct EscrowWeb {
                 view.setValue(false, forKey: "drawsBackground")
                 #else
                 view.isOpaque = false; view.backgroundColor = .clear; view.scrollView.backgroundColor = .clear; view.scrollView.isScrollEnabled = false
+                // The keyboard moves a page inside its own frame, and the field somebody writes in would leave the screen. The page around it scrolls instead.
+                still = view.scrollView.observe(\.contentOffset, options: .new) { scroll, _ in
+                    MainActor.assumeIsolated { if scroll.contentOffset != .zero { scroll.contentOffset = .zero } }
+                }
                 #endif
             }
             #if !os(macOS)
             // Pages that only work in the background are nothing to read.
             switch mode { case .background, .request: view.accessibilityElementsHidden = true; default: break }
             #endif
-            view.navigationDelegate=self;web=view
+            view.navigationDelegate=self;view.uiDelegate=self;web=view
             if let index { view.loadFileURL(index,allowingReadAccessTo:index.deletingLastPathComponent()) }
             return view
         }
@@ -375,12 +382,21 @@ private struct EscrowWeb {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
             decisionHandler(navigationAction.targetFrame?.isMainFrame==true && navigationAction.request.url?.standardizedFileURL==index?.standardizedFileURL ? .allow : .cancel)
         }
+        #if os(macOS)
+        /// An iPhone lets people choose photos by itself.
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.image]; panel.allowsMultipleSelection = parameters.allowsMultipleSelection; panel.canChooseDirectories = false
+            guard let window = webView.window else { completionHandler(nil); return }
+            panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+        }
+        #endif
         func update(_ next:UInt64, _ events: EscrowEvents) { self.events=events; if revision != next { revision=next; web?.evaluateJavaScript("window.escrowRefresh?.()") } }
         func stop() { web?.configuration.userContentController.removeScriptMessageHandler(forName:"escrow",contentWorld:.page);web?.navigationDelegate=nil;web=nil }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?,String?)->Void) {
             guard web != nil, message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL==index?.standardizedFileURL,
                   store.snapshot.publicKey==owner, permitted, !store.demo,
-                  let raw=message.body as? String, raw.utf8.count<350_000,
+                  let raw=message.body as? String, raw.utf8.count<(raw.hasPrefix(#"{"method":"sendPhoto""#) ? 45_000_000 : 350_000),
                   let obj=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],let method=obj["method"] as? String else { replyHandler(nil,"Close this trade and reopen it.");return }
             let args=obj["args"] as? [String:Any] ?? [:]
             Task { @MainActor in
@@ -489,8 +505,17 @@ private struct EscrowWeb {
                       let provider = order.escrowProvider, let trade = order.escrowTradeId else {
                     throw MarketRouteError.message("The linked order has not reached this device yet.")
                 }
-                return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id,
+                return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id, "title":item.title, "currency":item.currency,
                     "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "declined":order.declined == true, "quantity":item.quantity, "fulfillment":order.fulfillment ?? ""] as [String: Any]
+            case "sendPhoto":
+                guard covers(id), mode != .background, let text = args["data"] as? String, let data = Data(base64Encoded: text), let number = args["number"] as? Int else { throw CancellationError() }
+                let photo = try await Task.detached(priority: .userInitiated) { try PreparedListingFile.image(data, name: "Photo") }.value
+                return try await store.sendPrivatePhoto(photo, number: min(max(number, 1), 20), expectedOwner: owner)
+            case "openPhoto":
+                guard covers(id), mode != .background, let nhash = args["nhash"] as? String else { throw CancellationError() }
+                let data = try await store.openPrivateFile(nhash)
+                guard let type = PreparedListingFile.photoType(data) else { throw MarketRouteError.message("Not a photo") }
+                return "data:\(type);base64," + data.base64EncodedString()
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
@@ -502,7 +527,7 @@ private struct EscrowWeb {
             case "context":
                 if trade == nil { await PaymentMints.shared.check() }
                 let held = trade == nil ? (try? await wallet.held(material:store.walletCredentials())) ?? [:] : [:]
-                var names = store.snapshot.people.mapValues(\.name)
+                var names = store.snapshot.people.mapValues(\.displayName)
                 // Someone whose profile is not here yet keeps the name the rest of the app gives them.
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
                 let others = store.snapshot.escrowCards.filter { covers($0.id) }.flatMap { [$0.deal.buyer, $0.deal.seller, $0.deal.provider] } + [seller]

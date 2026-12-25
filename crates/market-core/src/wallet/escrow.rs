@@ -87,6 +87,22 @@ struct Choice {
     output_secrets: Option<Vec<(Secret, String)>>,
 }
 
+/// Browsers make their keys the same way, so either kind of wallet can go on with the other's trades.
+const KEYS: &[u8] = b"iris-market/escrow/wallet-key/v1";
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn root_bytes(root: &str) -> Result<Zeroizing<Vec<u8>>> {
+    ensure!(
+        root.len() == 64 && root.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid escrow wallet recovery key"
+    );
+    (0..64)
+        .step_by(2)
+        .map(|at| Ok(u8::from_str_radix(&root[at..at + 2], 16)?))
+        .collect::<Result<Vec<_>>>()
+        .map(Zeroizing::new)
+}
 fn derive(seed: &[u8], domain: &[u8], id: &str) -> Result<Zeroizing<[u8; 32]>> {
     let mut value = Zeroizing::new([0; 32]);
     Hkdf::<Sha256>::new(Some(domain), seed)
@@ -136,11 +152,71 @@ impl Wallet {
         }
         Ok(activity)
     }
-    /// Keys of protected orders come from this wallet's seed, also before any money is locked.
-    pub(super) async fn holds_escrow_keys(&self) -> Result<bool> {
+    /// Keys of protected orders come from this wallet's seed, also before any money is locked. Nobody needs those
+    /// of a `finished` one. Which orders another wallet's keys belong to is unknown, so those always count.
+    pub(super) async fn holds_escrow_keys(&self, finished: &[String]) -> Result<bool> {
         let db = self.escrow_db().await?;
-        Ok(db.kv_read("iris_market", "used", "escrow").await?.is_some()
-            || !db.kv_list("iris_market", "escrow").await?.is_empty())
+        if db.kv_read("iris_market", "used", "escrow").await?.is_some() {
+            return Ok(true);
+        }
+        let mut trades = db.kv_list("iris_market", "keys").await?;
+        trades.extend(db.kv_list("iris_market", "escrow").await?);
+        Ok(trades.iter().any(|trade| !finished.contains(trade)))
+    }
+    /// The key for one trade. A wallet that opened a browser's backup has that browser's keys too.
+    async fn trade_key(&self, id: &str, terms: Option<&Terms>) -> Result<SecretKey> {
+        let own = SecretKey::from_slice(derive(self.seed.as_ref(), KEYS, id)?.as_ref())?;
+        let Some(terms) = terms else {
+            return Ok(own);
+        };
+        let agreed = [terms.buyer_key, terms.seller_key, terms.provider.key];
+        if !agreed.contains(&own.public_key()) {
+            for root in self.escrow_roots().await? {
+                let mut key = Zeroizing::new([0; 32]);
+                Hkdf::<Sha256>::from_prk(&root)
+                    .ok()
+                    .and_then(|root| root.expand(id.as_bytes(), key.as_mut()).ok())
+                    .context("Wallet key derivation failed")?;
+                let key = SecretKey::from_slice(key.as_ref())?;
+                if agreed.contains(&key.public_key()) {
+                    return Ok(key);
+                }
+            }
+        }
+        Ok(own)
+    }
+    async fn escrow_roots(&self) -> Result<Vec<Zeroizing<Vec<u8>>>> {
+        let bytes = self
+            .escrow_db()
+            .await?
+            .kv_read("iris_market", "used", "roots")
+            .await?;
+        let Some(bytes) = bytes else {
+            return Ok(Vec::new());
+        };
+        let saved: Vec<String> = serde_json::from_slice(&self.unseal("roots", &bytes)?)?;
+        saved.iter().map(|root| root_bytes(root)).collect()
+    }
+    /// Keeps the keys of another wallet's protected orders. `root` is there when that wallet was itself restored.
+    pub(super) async fn adopt_escrow_keys(&self, seed: &str, root: Option<String>) -> Result<()> {
+        let root = match root {
+            Some(root) => root,
+            None => {
+                let seed = super::parse_seed(seed)?;
+                let (root, _) = Hkdf::<Sha256>::extract(Some(KEYS), seed.as_ref());
+                hex(&root)
+            }
+        };
+        root_bytes(&root)?;
+        let mut saved: Vec<String> = self.escrow_roots().await?.iter().map(|r| hex(r)).collect();
+        if !saved.contains(&root) {
+            saved.push(root);
+            let bytes = self.seal("roots", &serde_json::to_vec(&saved)?)?;
+            let db = self.escrow_db().await?;
+            db.kv_write("iris_market", "used", "roots", &bytes).await?;
+            db.kv_write("iris_market", "used", "escrow", b"1").await?;
+        }
+        Ok(())
     }
     async fn escrow_load(&self, id: &str) -> Result<Journal> {
         let Some(bytes) = self
@@ -151,6 +227,9 @@ impl Wallet {
         else {
             return Ok(Journal::default());
         };
+        Ok(serde_json::from_slice(&self.unseal(id, &bytes)?)?)
+    }
+    fn unseal(&self, id: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(
             bytes.len() > 24 && bytes.len() < 1_000_000,
             "Invalid private escrow record"
@@ -164,23 +243,26 @@ impl Wallet {
                 },
             )
             .map_err(|_| anyhow::anyhow!("Private escrow record could not be opened"))?;
-        Ok(serde_json::from_slice(&Zeroizing::new(data))?)
+        Ok(Zeroizing::new(data))
     }
-    async fn escrow_save(&self, id: &str, row: &Journal) -> Result<()> {
+    fn seal(&self, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
         let mut nonce = [0u8; 24];
         OsRng.fill_bytes(&mut nonce);
-        let plain = Zeroizing::new(serde_json::to_vec(row)?);
         let body = seal_key(self, id)?
             .encrypt(
                 XNonce::from_slice(&nonce),
                 Payload {
-                    msg: &plain,
+                    msg: plain,
                     aad: id.as_bytes(),
                 },
             )
             .map_err(|_| anyhow::anyhow!("Private escrow record could not be saved"))?;
         let mut bytes = nonce.to_vec();
         bytes.extend(body);
+        Ok(bytes)
+    }
+    async fn escrow_save(&self, id: &str, row: &Journal) -> Result<()> {
+        let bytes = self.seal(id, &Zeroizing::new(serde_json::to_vec(row)?))?;
         self.escrow_db()
             .await?
             .kv_write("iris_market", "escrow", id, &bytes)
@@ -193,15 +275,11 @@ impl Wallet {
         let a: Action = serde_json::from_str(request).context("Invalid escrow wallet action")?;
         let id = &a.trade_id;
         let trade_id = crate::escrow::parse_trade_id(id)?;
-        let secret = SecretKey::from_slice(
-            derive(self.seed.as_ref(), b"iris-market/escrow/wallet-key/v1", id)?.as_ref(),
-        )?;
+        let secret = self.trade_key(id, a.terms.as_ref()).await?;
         let key = secret.public_key();
-        if !self.holds_escrow_keys().await? {
-            self.escrow_db()
-                .await?
-                .kv_write("iris_market", "used", "escrow", b"1")
-                .await?;
+        let db = self.escrow_db().await?;
+        if db.kv_read("iris_market", "keys", id).await?.is_none() {
+            db.kv_write("iris_market", "keys", id, b"1").await?;
         }
         if a.op == "key" {
             return Ok(json!({"key":key}).to_string());

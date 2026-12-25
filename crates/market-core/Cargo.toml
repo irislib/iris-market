@@ -13,7 +13,7 @@ categories = ["network-programming"]
 
 [features]
 default = []
-cashu-wallet = ["dep:cdk", "dep:cdk-sqlite", "dep:cashu-service", "dep:zeroize", "dep:qrcode"]
+cashu-wallet = ["dep:aes-gcm", "dep:cdk", "dep:cdk-sqlite", "dep:cashu-service", "dep:zeroize", "dep:qrcode"]
 
 [dependencies]
 async-trait = "=0.1.92"
@@ -42,6 +42,7 @@ nostr-double-ratchet-sync = "=0.1.0"
 nostr-social-graph = "=0.2.9"
 nostr-identity = "=0.6.0"
 base64 = "=0.22.1"
+aes-gcm = { version = "=0.11.1", optional = true }
 chacha20poly1305 = "=0.10.1"
 hkdf = "=0.12.4"
 hmac = "=0.12.1"

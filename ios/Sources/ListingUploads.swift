@@ -32,6 +32,12 @@ struct PreparedListingFile {
         guard CGImageDestinationFinalize(destination), output.length <= 8 * 1024 * 1024 else { throw CocoaError(.fileWriteUnknown) }
         return Self(data: output as Data, name: name + ".jpg", mime: "image/jpeg")
     }
+    /// What the bytes are, whatever the sender calls them.
+    static func photoType(_ data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let type = (CGImageSourceGetType(source) as String?).flatMap({ UTType($0) }),
+              [UTType.jpeg, .png, .webP, .gif].contains(type) else { return nil }
+        return type.preferredMIMEType
+    }
     /// A small picture for the screen.
     var thumbnail: Image? {
         guard mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(data as CFData, nil),

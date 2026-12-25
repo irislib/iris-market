@@ -87,6 +87,9 @@ impl ProxySigner {
             return None;
         }
         let source = source.trim();
+        if let Some(demo) = crate::private_files::demo_photo(source) {
+            return Some(demo);
+        }
         let original = Url::parse(source).ok()?;
         if original.scheme() != "https"
             || original.host_str().is_none()

@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -121,7 +122,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     }.sortedWith(compareByDescending<InboxThread> {it.latestActivity}.thenBy {it.id})
     // Search by person name or message text.
     var search by remember { mutableStateOf("") }
-    val shownThreads = search.trim().let { query -> if (query.isEmpty()) threads else threads.filter { thread -> (listOf(state.people[thread.conversation.id]?.name ?: thread.conversation.name) + thread.messages.map { it.text }).any { it.contains(query, ignoreCase = true) } } }
+    val shownThreads = search.trim().let { query -> if (query.isEmpty()) threads else threads.filter { thread -> (listOf(state.people[thread.conversation.id]?.displayName ?: thread.conversation.name) + thread.messages.map { it.text }).any { it.contains(query, ignoreCase = true) } } }
     var pasted by remember { mutableStateOf("") };var showConnect by remember { mutableStateOf(false) }
     val clipboard=LocalClipboardManager.current
     val route by model.pushRoute.collectAsStateWithLifecycle()
@@ -207,8 +208,8 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                 Surface(color=White,shape=RoundedCornerShape(20.dp),modifier=Modifier.fillMaxWidth().clickable{selected=c.id;selectedThread=thread.key;selectedContext=thread.context}) {
                     Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        if(isPrivateMatch(c.id)) PrivateMatchRow(c.name,thread.messages.lastOrNull()?.text ?: "No messages")
-                        else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.text ?: "No messages",47.dp)
+                        if(isPrivateMatch(c.id)) PrivateMatchRow(c.name,thread.messages.lastOrNull()?.line ?: "No messages")
+                        else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.line ?: "No messages",47.dp)
                         if(groupByThreads&&!isPrivateMatch(c.id))Text(inboxContextTitle(thread.context,state),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=59.dp))
                     }
                     Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(top=3.dp)) {
@@ -265,6 +266,8 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         else if (chatMessages.isNotEmpty() && chatMessages.all { it.id.startsWith("notice-") }) {
             Text("New chat messages use your Market profile.",color=Muted,style=MaterialTheme.typography.bodySmall)
         } else { ChatTimerControl(escrowState,model,c.id) }
+        // Pictures from somebody you never answered wait for a tap.
+        val answered = chatMessages.any { it.mine }
         // Counted from the newest message, so it stays in view when the keyboard opens.
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,reverseLayout=true,contentPadding=PaddingValues(vertical=18.dp),verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.Top)) {
             items(c.messages.asReversed(),key={it.id}) { m ->
@@ -273,9 +276,11 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                         shape=RoundedCornerShape(19.dp),modifier=Modifier.widthIn(max=290.dp)) {
                         Column(Modifier.padding(horizontal=15.dp,vertical=12.dp)) {
                             if (m.cashu != null) PaymentMessage(m.cashu, m.mine)
+                            else if (m.text.isEmpty() && m.files.isNotEmpty()) Unit
                             else if (!m.mine && !m.id.startsWith("notice-") && !m.escrow)
                                 TranslatedText(m.text) { Text(it, style = MaterialTheme.typography.bodyLarge) }
                             else Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                            m.files.forEach { file -> Spacer(Modifier.height(6.dp)); ChatFileView(file, m.mine || answered, model) }
                             m.orderId?.takeIf { it != context?.orderId }?.let { id -> TextButton(onClick={openOrder(id)},colors=ButtonDefaults.textButtonColors(contentColor=if(m.mine) OnInk else Ink)) { Text("View order") } }
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                 if(m.createdAt>0)Text(messageMoment(m.createdAt),style=MaterialTheme.typography.labelSmall)
@@ -300,13 +305,30 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             // Somebody reading further up is left alone.
             if(newest?.mine==true||listState.firstVisibleItemIndex<=1)listState.animateScrollToItem(0)
         }
+        val photos=remember(draftKey){mutableStateListOf<ChatPhotoDraft>()}
+        var sendingPhotos by remember(draftKey){mutableStateOf(false)}
+        var photoProblem by remember(draftKey){mutableStateOf<String?>(null)}
+        val sender=rememberCoroutineScope()
+        photoProblem?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
+        if(photos.isNotEmpty())ChatPhotoStrip(photos,sendingPhotos)
         Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            if(!isMatch)ChatPhotoButton(photos,!sendingPhotos&&!escrowState.demo){photoProblem=it}
             OutlinedTextField(value=message,onValueChange={model.setMessageDraft(draftKey,it)},placeholder={Text("Write a message")},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(23.dp),maxLines=4,colors=OutlinedTextFieldDefaults.colors(unfocusedBorderColor=Line))
-            FilledIconButton(enabled=message.isNotBlank()&&!busy&&draftKey.account==model.state.value.publicKey,onClick=send@{
+            FilledIconButton(enabled=(message.isNotBlank()||photos.isNotEmpty())&&!sendingPhotos&&!busy&&draftKey.account==model.state.value.publicKey,onClick=send@{
                 if(draftKey.account!=model.state.value.publicKey)return@send
                 val pending=model.messageDrafts.value[draftKey].orEmpty()
-                model.command(JSONObject().put("type","send_message").put("peer_id",c.id).put("text",pending.trim()).apply { context?.let { put("context",it.json()) } }){model.finishMessageDraft(draftKey,pending,true)}
+                fun deliver(text:String,sent:()->Unit)=model.command(JSONObject().put("type","send_message").put("peer_id",c.id).put("text",text).apply { context?.let { put("context",it.json()) } }){model.finishMessageDraft(draftKey,pending,true);sent()}
+                if(photos.isEmpty()){deliver(pending.trim()){};return@send}
+                sendingPhotos=true;photoProblem=null
+                sender.launch {
+                    try {
+                        photos.forEachIndexed {index,photo->if(photo.link==null)photo.link=model.sendPrivatePhoto(photo.file,index+1,draftKey.account)}
+                        deliver((listOf(pending.trim())+photos.mapNotNull {it.link}).filter {it.isNotEmpty()}.joinToString("\n")){photos.clear()}
+                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){photoProblem="Could not send the photo. It is still here, so try again."}
+                    finally{sendingPhotos=false}
+                }
             }) { Icon(Icons.Filled.ArrowUpward,"Send message") }
         }
     }

@@ -93,6 +93,8 @@ data class Listing(
     val deliveryCost: DeliveryCost? = null
 ) {
     val allPhotos: List<String> get() = (listOfNotNull(imageUrl) + photos).distinct()
+    /** What the seller asks for, to notice when that changes under somebody who is about to order. */
+    val asks: List<String?> get() = listOf(price, currency, deliveryCost?.price, deliveryCost?.currency)
     val variationGroupId: String? get() = variationOf ?: if (isVariable) id else null
     val isBitcoinOffer: Boolean get() = externalOrder != null || escrow?.trade == "bitcoin_fiat"
     val isTransport: Boolean get() = category.trim().equals("transport", ignoreCase = true) || NativeTransportType.classify(tags) != null
@@ -193,7 +195,15 @@ data class MessageContext(val threadId:String,val orderId:String?=null,val listi
         fun parse(value:JSONObject)=MessageContext(value.getString("thread_id"),value.optional("order_id"),value.optional("listing")) }
 }
 data class MessageReaction(val emoji:String,val count:Int,val reactedByMe:Boolean)
-data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false) {
+/** A locked photo or file in a private message. */
+data class MessageFile(val nhash:String,val name:String,val image:Boolean)
+data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
+    /** One line for a list of chats. */
+    val line:String get() {
+        if(text.isNotEmpty()||files.isEmpty())return text
+        val photos=files.all {it.image}
+        return if(files.size==1) (if(photos)"Photo" else "File") else "${files.size} ${if(photos)"photos" else "files"}"
+    }
     val threadKey:String get()=orderId?.let { "order:$it" }?:context?.key?:"general"
 }
 /** The newest message from the other person has not been opened. */
@@ -261,6 +271,12 @@ data class MarketSnapshot(
     val escrowUi: Boolean get() = runCatching { JSONObject(settings).optBoolean("escrow_ui") }.getOrDefault(false)
     val currency: String get() = runCatching { JSONObject(settings).optString("currency", "USD") }.getOrDefault("USD")
     fun person(author: String): PublicPerson = people[author] ?: PublicPerson.unnamed(author)
+    /** The newest version of a listing that is open on its own. */
+    fun latest(id: String): Listing? = listings.firstOrNull { it.id == id }
+        ?: savedListings?.firstOrNull { it.id == id }
+        ?: listingVariations?.listingFor(id)
+        ?: profileListings?.listings?.firstOrNull { it.id == id }
+        ?: profileListings?.collections?.asSequence()?.flatMap { it.members.asSequence() }?.firstOrNull { it.id == id && it.listing != null }?.listing
     /** An order total in whole sats, when the listing's price or today's rate gives one. */
     fun sats(listing: Listing, quantity: Int, delivery: DeliveryCost? = null): Long? {
         fun whole(price: String, currency: String, shown: PriceDisplay?): Long? {
@@ -301,7 +317,7 @@ data class MarketSnapshot(
                     val c = cs.getJSONObject(i); val ms = c.optJSONArray("messages") ?: JSONArray()
                     Conversation(c.getString("id"), c.optString("name", "Conversation"),
                         (0 until ms.length()).map { j -> val m = ms.getJSONObject(j)
-                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),unread=m.optBoolean("unread"),update=m.optBoolean("update"),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
+                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),unread=m.optBoolean("unread"),update=m.optBoolean("update"),files=m.optJSONArray("files")?.let { values -> List(values.length()) { i -> values.getJSONObject(i).let { MessageFile(it.getString("nhash"),it.optString("name"),it.optBoolean("image")) } } }.orEmpty(),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
                 }, invite = o.optional("invite"), inviteQr = o.optJSONArray("invite_qr")?.let { rows -> (0 until rows.length()).map { y -> rows.getJSONArray(y).let { row -> (0 until row.length()).map { row.optBoolean(it) } } } }, aiSearch = o.optBoolean("ai_search"), sort = o.optString("sort", "suggested"),
                 liveLocationSupported = o.optBoolean("live_location_supported", false),
                 orders = o.optJSONArray("orders")?.let { a -> (0 until a.length()).map { MarketOrder.parse(a.getJSONObject(it)) } } ?: emptyList(),
@@ -461,7 +477,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         else if(homeFilterActive())cancelLocalAI()
     }
     fun saveHomeFilter(enabled: Boolean,prompt: String) {
-        val settings=JSONObject(state.value.settings);val ai=settings.getJSONObject("ai")
+        // Somebody can be done with the filters before the app has read its settings.
+        val settings=JSONObject(state.value.settings);val ai=settings.optJSONObject("ai") ?: return
         val text=prompt.trim().take(1000)
         if(ai.optBoolean("curate_feed")==enabled&&ai.optString("interests")==text)return
         ai.put("curate_feed",enabled).put("interests",text)
@@ -547,7 +564,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             })return
         }
         mutablePushRoute.value=null;activePushPeerID=null;activePushThreadID=null
-        accountGeneration += 1
+        accountGeneration += 1; privatePhotos.evictAll()
         lastSnapshot = null
         aiIntentGate.advance()
         core?.shutdown();core?.close();core=null
@@ -792,6 +809,32 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val raw=withContext(Dispatchers.IO){app.uploadMedia(file.data,file.name,file.mime)}
         check(generation==accountGeneration)
         return ListingMediaUpload.parse(raw)
+    }
+    /** Opened photos of private messages, for this account only. */
+    private val privatePhotos=object:android.util.LruCache<String,android.graphics.Bitmap>(64*1024) { override fun sizeOf(key:String,value:android.graphics.Bitmap)=maxOf(1,value.byteCount/1024) }
+    internal fun privatePhoto(file:MessageFile):android.graphics.Bitmap?=privatePhotos.get(file.nhash)
+    /** Locks and uploads one photo. Returns the line that goes into the message. */
+    internal suspend fun sendPrivatePhoto(file:PreparedListingFile,number:Int,expectedOwner:String):String {
+        val generation=accountGeneration;val app=core ?: error("App is opening")
+        check(!preview&&state.value.publicKey==expectedOwner)
+        val link=withContext(Dispatchers.IO){app.sendPrivatePhoto(file.data,number.toUInt())}
+        check(generation==accountGeneration)
+        return link
+    }
+    internal suspend fun openPrivateFile(nhash:String):ByteArray {
+        val generation=accountGeneration;val app=core ?: error("App is opening")
+        check(!preview)
+        val bytes=withContext(Dispatchers.IO){app.openPrivateFile(nhash)}
+        check(generation==accountGeneration)
+        return bytes
+    }
+    internal suspend fun openPrivatePhoto(file:MessageFile):android.graphics.Bitmap {
+        privatePhoto(file)?.let {return it}
+        val generation=accountGeneration;val bytes=openPrivateFile(file.nhash)
+        val photo=withContext(Dispatchers.Default){decodePhoto(bytes)}
+        check(generation==accountGeneration)
+        privatePhotos.put(file.nhash,photo)
+        return photo
     }
     internal suspend fun privateMatchCandidates(entry:String): List<JSONObject> {
         val generation = accountGeneration

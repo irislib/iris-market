@@ -155,7 +155,8 @@ private val DarkColors = darkColorScheme(
 private const val PHOTO_BYTES = 8 * 1024 * 1024
 internal fun loadPhoto(source: String, edge: Int = 900): Bitmap? = runCatching {
     val url = URI(source).toURL()
-    if (url.protocol != "https") return null
+    // The demo on this computer has its own photos.
+    if (url.protocol != "https" && !(BuildConfig.DEBUG && url.host == "127.0.0.1")) return null
     val c = url.openConnection() as HttpURLConnection
     c.connectTimeout = 6_000; c.readTimeout = 6_000; c.instanceFollowRedirects = false
     try {

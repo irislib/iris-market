@@ -37,7 +37,7 @@ test('the order page sees when the seller has checked the money and when the buy
   await send(step('join',{deal_hash:hash,key:'02'+id(6)}));await send(step('approve',terms));
   const state=()=>({ownerPubkey:seller,status:'ready',canSign:true,mode:'local',conversations:[],orders:[],tradeSteps:book.rows(false)});
   const escrow=setupEscrowTrade({account:()=>({state,messaging:{},onChange:()=>()=>{}}),wallet:()=>undefined,lookup:async()=>undefined,isPreview:()=>false,relays:()=>[],inventory:()=>[],onOffer:()=>{}});
-  const order={id:deal.order_id,escrowTradeId:trade,escrowProvider:provider,seller,buyer,items:[{id:deal.listing_id,quantity:1}],status:'accepted'};
+  const order={id:deal.order_id,escrowTradeId:trade,escrowProvider:provider,seller,buyer,items:[{id:deal.listing_id,title:deal.title,currency:'SATS',quantity:1}],status:'accepted'};
   const facts=()=>[escrow.locked(order),escrow.checking(order),escrow.released(order)];
   assert.deepEqual(facts(),[false,false,false]);
   await receive(book,step('funded',{...terms,token:'locked'}));

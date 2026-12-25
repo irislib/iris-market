@@ -29,6 +29,7 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
     var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.pickup.takeIf { merchant })) }
     var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(order.deliverTo.takeIf { merchant })) }
     var selected by remember(order.id) { mutableStateOf<String?>(null) }
+    var carried by remember(order.id) { mutableStateOf(order.items.joinToString { (if (it.quantity > 1) "${it.quantity} × " else "") + it.title }.take(300)) }
     var confirming by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val services = couriersFor(order, state)
@@ -41,11 +42,11 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
     if (confirming && service != null) AlertDialog(
         onDismissRequest = { confirming = false },
         title = { Text("Send a private delivery request?") },
-        text = { Text("${service.title} · ${service.displayPrice}\nPickup: ${if (merchant) pickup.address else merchantStop?.address.orEmpty()}\nDestination: ${destination.address}\nSending this request shares both addresses privately with the selected delivery service.") },
+        text = { Text("${service.title} · ${service.displayPrice}\nPickup: ${if (merchant) pickup.address else merchantStop?.address.orEmpty()}\nDestination: ${destination.address}${if (carried.isBlank()) "" else "\nThey carry: ${carried.trim()}"}\nOnly this courier sees the addresses.") },
         confirmButton = { TextButton(enabled = !busy && allowed, onClick = {
             confirming = false
             error = null
-            val request = JSONObject().put("type", "request_delivery").put("source_order_id", order.id).put("listing_id", service.id).put("destination", destination.json())
+            val request = JSONObject().put("type", "request_delivery").put("source_order_id", order.id).put("listing_id", service.id).put("destination", destination.json()).put("note", carried.trim().take(500))
             if (merchant) request.put("pickup", pickup.json())
             model.orderCommand(request, onSuccess = { model.state.value.orders.firstOrNull { it.id == order.id }?.deliveryOrderId?.let(booked) ?: close() }, onError = { error = it })
         }) { Text("Send request") } },
@@ -61,6 +62,10 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
             if (stop.coordinates != null) ShipmentMapView(JSONObject().put("stops", JSONArray().put(JSONObject().put("id", "pickup").put("label", "Pickup").put("coordinates", JSONArray(stop.coordinates)))).toString(), Modifier.fillMaxWidth().height(180.dp))
         }
         PrivateDeliveryPlaceField(destination) { destination = it }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(carried, { carried = it }, Modifier.fillMaxWidth().testTag("courierCarries"), label = { Text("What they carry") }, maxLines = 4, shape = RoundedCornerShape(14.dp))
+            Text("Only the courier you choose sees this. Add how big or heavy it is.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
         Text("Choose a delivery service", style = MaterialTheme.typography.titleLarge)
         if (services.isEmpty()) {
             Text(if (merchant) "No couriers found yet. You can also deliver it yourself and mark the order as on the way." else "No couriers found yet. Ask the seller to deliver it, or try again later.", color = Muted)

@@ -21,6 +21,7 @@ pub mod network;
 pub mod order_next_step;
 pub mod orders;
 pub mod places;
+pub mod private_files;
 pub mod profile_listings;
 mod profile_names;
 pub mod profiles;
@@ -601,26 +602,34 @@ impl State {
                     messages: c
                         .messages
                         .into_iter()
-                        .map(|m| Message {
-                            // Reading is not recorded for match chats.
-                            unread: !m.mine
-                                && !private_match
-                                && !m.read
-                                && read
-                                    .as_ref()
-                                    .is_some_and(|read| !read.contains(m.id.as_str())),
-                            update: m.update,
-                            context: m.context,
-                            id: m.id,
-                            text: m.text,
-                            mine: m.mine,
-                            created_at: m.created_at,
-                            created_at_ms: m.created_at_ms,
-                            delivery: m.delivery,
-                            reactions: m.reactions,
-                            order_id: m.order_id,
-                            escrow: m.escrow,
-                            cashu: m.cashu,
+                        .map(|m| {
+                            let (text, files) = if m.cashu.is_some() || m.escrow.is_some() {
+                                (m.text, Vec::new())
+                            } else {
+                                private_files::split(&m.text)
+                            };
+                            Message {
+                                // Reading is not recorded for match chats.
+                                unread: !m.mine
+                                    && !private_match
+                                    && !m.read
+                                    && read
+                                        .as_ref()
+                                        .is_some_and(|read| !read.contains(m.id.as_str())),
+                                update: m.update,
+                                context: m.context,
+                                id: m.id,
+                                text,
+                                files,
+                                mine: m.mine,
+                                created_at: m.created_at,
+                                created_at_ms: m.created_at_ms,
+                                delivery: m.delivery,
+                                reactions: m.reactions,
+                                order_id: m.order_id,
+                                escrow: m.escrow,
+                                cashu: m.cashu,
+                            }
                         })
                         .collect(),
                 }
@@ -813,6 +822,8 @@ pub struct Market {
     runtime: Mutex<Option<Runtime>>,
     notify: Arc<Notify>,
     stopped: Arc<AtomicBool>,
+    /// Locked copies of the photos in this profile's messages.
+    private_files: std::path::PathBuf,
 }
 impl Market {
     pub fn push_snapshot(&self) -> Result<String> {
@@ -1023,6 +1034,7 @@ impl Market {
             runtime: Mutex::new(Some(runtime)),
             notify,
             stopped,
+            private_files: private_data_dir.join("private-files"),
         })
     }
 
@@ -1123,6 +1135,9 @@ impl Market {
                 .map_err(anyhow::Error::msg)?
         {
             store.queue_event(&contact)?;
+            if let Some(list) = messaging.registered_device_list() {
+                store.queue_event(&list)?;
+            }
         }
         let public_cache = if demo {
             None
@@ -2239,13 +2254,14 @@ impl Market {
                 pickup,
                 listing_id,
                 destination,
+                note,
             } => {
                 let event = s.store.event(&listing_id)?;
                 let listing = listing::parse(&event, listing::now())?;
                 s.messaging
                     .as_mut()
                     .context("Private orders unavailable")?
-                    .book_delivery(&source_order_id, &listing, destination, pickup)
+                    .book_delivery(&source_order_id, &listing, destination, pickup, note)
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }

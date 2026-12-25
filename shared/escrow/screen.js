@@ -21,6 +21,9 @@
   const supportedLocale=tag=>{try{return Intl.getCanonicalLocales(tag||[])[0];}catch{return undefined;}};
   function field(label,control){const l=node('label',label,'esc-field');l.append(control);return l;}
   const row=(label,value)=>{const el=node('div',null,'esc-row');el.append(node('span',label),node('strong',value));return el;};
+  /** Photos travel as links that hold their own key, as in private messages. */
+  const PHOTO=/(?:htree:\/\/|nhash:\/\/)?(nhash1[a-z0-9]{50,400})\/[^\s]{1,600}?\.(?:jpe?g|png|webp|gif)(?=\s|$)/gi, MAX_PHOTOS=4;
+  function withPhotos(message){const photos=[];const text=message.replace(PHOTO,(_,id)=>{photos.push(id);return '';});return {photos,text:photos.length?text.trim():message};}
   /** `inline` leaves out what the order page around it already shows. */
   function mount(host,api,selection,{inline=false,reveal=el=>el.scrollIntoView?.({block:'nearest',behavior:globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})}={}){
     const order=selection.order;
@@ -29,6 +32,8 @@
     const open={talk:false,trouble:false,details:false};
     let savedOrderId, comment='', pendingComment, reason='', wrong='', directory, directoryChecked=false, looked=false, looking=false;
     let id=selection.trade_id, listingId=selection.listing_id, context, fee, pending=false, disposed=false, epoch=0, prompt='', lastState='', error='', shown='';
+    /** Photos chosen here but not sent, and the ones already opened. */
+    const chosen={talk:[],trouble:[]}, opened=new Map(), large=new Set();
     // What this screen has already checked, so automatic steps do not repeat themselves.
     const seen={}; let auto={busy:false,error:'',at:0};
     /** A device asks for its share only after it has checked the money, so an earlier check counts too. */
@@ -51,7 +56,10 @@
     }
     function panel(title,copy,cls=''){const section=node('section',null,'esc-panel '+cls);section.append(node('h3',title));if(copy)section.append(caption(copy));return section;}
     function heading(title){const h=node('header');h.append(node('p','Protected payment','esc-eyebrow'),node('h2',title));return h;}
-    function fold(name,title){const box=node('details',null,'esc-panel');box.open=open[name];box.ontoggle=()=>{open[name]=box.open;};box.append(node('summary',title));return box;}
+    function fold(name,title){const box=node('details',null,'esc-panel');box.open=open[name];box.ontoggle=()=>{open[name]=box.open;newest(box);};box.append(node('summary',title));return box;}
+    /** The shared chat shows its newest message, unless the reader has scrolled up to an earlier one. */
+    let readAt=null;
+    function newest(view){const log=view.querySelector('.esc-log');if(!log)return;log.scrollTop=readAt??log.scrollHeight;log.onscroll=()=>{readAt=log.scrollTop+log.clientHeight<log.scrollHeight-40?log.scrollTop:null;};}
     /** Money and refusals always take two taps, with the consequence spelled out in between. */
     function ask(parent,key,{label,question,confirm,action,secondary=false}){
       if(prompt!==key){parent.append(button(label,async()=>{prompt=key;},secondary));return;}
@@ -216,7 +224,7 @@
       const again='Choose someone else, and '+seller+' gets the order again to accept.', another=secondary=>button('Choose another provider',()=>call('chooseProvider',{trade_id:t.id}),secondary);
       const done=t.settled.release?'release':t.settled.refund?'refund':'';
       /** The locked money never includes the provider's own price. */
-      const unpaid=box=>{const price=asks(seen.price);if(price && price!=='Free')box.append(caption('Your price, '+price+', isn’t part of this money. Ask '+buyer+' and '+seller+' for it in the shared chat.'));};
+      const unpaid=box=>{const price=asks(seen.price);if(price!=='Free')box.append(caption((price?'Your price, '+price+', isn’t part of this money.':'This money doesn’t include pay for you.')+' Ask '+buyer+' and '+seller+' for it in the shared chat.'));};
       /** Both sides read who the provider decided for and why, before anything else. */
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
@@ -263,17 +271,18 @@
           :selling?panel(order_?buyer+of(' wants to buy this',' wants to book you'):buyer+' wants to trade','They lock '+total+about+of(' before you hand anything over',' before you start')+(d.fiat?', and release it when '+fiatPayment(d.fiat)+' arrives.':'. You get it when they confirm.'),'esc-now')
           :panel(seller+' wants to trade','You lock '+total+(d.fiat?' and release it when '+fiatPayment(d.fiat)+' arrives.':'.'),'esc-now');
         if(!provider)box.append(row('Escrow provider',helper),notice(d.provider)||caption('Accept only if you trust them too. A provider and '+(selling?'buyer':'seller')+' working together could take the money.'));
-        else unpaid(box);
-        const price=a&&(a.inSats?amount(a.price,d.mint):money(a.price,a.currency)), unsure=a&&!a.sats;
-        if(a?.low||unsure){
-          const note=node('p',a.low?'That’s less than your price: '+(a.worth?money(a.worth,a.currency):total)+' instead of '+price+'.'
+        else{box.append(row('Amount',total));unpaid(box);}
+        const price=a?.price&&(a.inSats?amount(a.price,d.mint):money(a.price,a.currency)), unsure=a&&!a.sats;
+        if(a?.unknown)box.append(caption('Your listing doesn’t name a price now. Accept only if '+total+' is what you agreed.'));
+        else if(a?.low||unsure){
+          const note=node('p',a.low?'That’s less than your price'+(a.changed?' now':'')+': '+(a.worth?money(a.worth,a.currency):total)+' instead of '+price+'.'
             :'Your price is '+price+'. Today’s exchange rate isn’t available, so check what '+total+' is worth before you accept.',a.low?'esc-error':'esc-caption');
           if(a.low)note.setAttribute('role','alert');box.append(note);
         }
         const accept=async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);};
         if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
         else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
-        else if(a?.low||unsure)ask(box,'accept',{label:order_?of('Accept order','Accept job'):'Accept trade',question:'Accept '+total+(a.worth?', about '+money(a.worth,a.currency)+',':'')+' for something you priced at '+price+'?',confirm:'Accept anyway',secondary:a.low,action:accept});
+        else if(a?.low||unsure)ask(box,'accept',{label:order_?of('Accept order','Accept job'):'Accept trade',question:a.unknown?'Accept '+total+' for this?':'Accept '+total+(a.worth?', about '+money(a.worth,a.currency)+',':'')+' for something you priced at '+price+'?',confirm:'Accept anyway',secondary:a.low,action:accept});
         else box.append(button(provider?'Accept':order_?of('Accept order','Accept job'):'Accept trade',accept));
         if(!inline || provider)ask(box,'decline',{label:'Decline',question:'Decline this trade?',confirm:'Decline',action:decline,secondary:true});
         return box;
@@ -366,6 +375,48 @@
       ready();
       return box;
     }
+    /** Removes chosen photos once they are sent, or when somebody changes their mind. */
+    function forget(gone=[...chosen.talk,...chosen.trouble]){for(const photo of gone)URL.revokeObjectURL(photo.url);for(const place in chosen)chosen[place]=chosen[place].filter(photo=>!gone.includes(photo));}
+    /** Adds photos to what somebody is writing. `changed` runs when one comes or goes. */
+    function addPhotos(place,changed=()=>{}){
+      const box=node('div',null,'esc-photos'), input=node('input');
+      input.type='file';input.accept='image/*';input.multiple=true;input.hidden=true;
+      const draw=()=>{
+        const add=node('button',chosen[place].length?'Add another photo':'Add photos','esc-link');add.type='button';add.disabled=pending||chosen[place].length>=MAX_PHOTOS;add.onclick=()=>input.click();
+        box.replaceChildren(...chosen[place].map((photo,i)=>{
+          const tile=node('div',null,'esc-photo'), picture=node('img'), remove=node('button','×');
+          picture.src=photo.url;picture.alt='Photo '+(i+1);
+          remove.type='button';remove.disabled=pending;remove.setAttribute('aria-label','Remove photo '+(i+1));remove.onclick=()=>{forget([photo]);draw();changed();};
+          tile.append(picture,remove);return tile;
+        }),input,add);
+      };
+      input.onchange=()=>{
+        for(const file of [...input.files].slice(0,MAX_PHOTOS-chosen[place].length))chosen[place].push({file,url:URL.createObjectURL(file)});
+        input.value='';
+        // News may have redrawn the screen while somebody was choosing.
+        if(host.contains(box)){draw();changed();}else void render(true);
+      };
+      draw();return box;
+    }
+    /** Sends each chosen photo once and returns the message with their links. */
+    async function written(t,place,text){
+      readAt=null;const sending=[...chosen[place]];
+      for(const [i,photo] of sending.entries())if(!photo.link)try{photo.link=await call('sendPhoto',{trade_id:t.id,file:photo.file,number:i+1});}
+        catch{checked();throw Error('Could not send photo '+(i+1)+'. Try again, or remove it.');}
+      const whole=[text,...sending.map(photo=>photo.link)].filter(Boolean).join('\n');
+      if(!whole || new TextEncoder().encode(whole).length>2000)throw Error('Write a shorter message.');
+      return {whole,sent:()=>forget(sending)};
+    }
+    /** One photo in the shared chat. It opens by itself for somebody who takes part in the chat. */
+    function shared(t,photo,open){
+      const show=node('button',null,'esc-photo');show.type='button';
+      const draw=url=>{const picture=node('img');picture.src=url;picture.alt='';show.classList.toggle('esc-large',large.has(photo));show.setAttribute('aria-label',large.has(photo)?'Make photo smaller':'Make photo larger');
+        show.replaceChildren(picture);show.onclick=()=>{large.has(photo)?large.delete(photo):large.add(photo);draw(url);};};
+      const load=async()=>{show.disabled=true;show.textContent='Opening…';
+        try{const url=await call('openPhoto',{trade_id:t.id,nhash:photo});opened.set(photo,url);draw(url);}catch{show.textContent='Not available. Try again';show.onclick=()=>void load();}finally{show.disabled=false;}};
+      if(opened.has(photo))draw(opened.get(photo));else if(open)void load();else{show.textContent='Show photo';show.onclick=()=>void load();}
+      return show;
+    }
     function trouble(t){
       const {d}=t, me=context.owner;
       if(me===d.provider || !t.token || t.settled.release || t.settled.refund || Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
@@ -373,15 +424,17 @@
       // Say what is wrong together with the request, so nobody has to ask first.
       const explain=action=>async()=>{
         const text=wrong.trim();if(!text)throw Error('Write what’s wrong first.');
-        await say(action);open.talk=true;comment=text;pendingComment={message_id:E.uid(),text};wrong='';
-        await say('comment',pendingComment);comment='';pendingComment=null;
+        // Photos go first, so a request never arrives without them.
+        const {whole,sent}=await written(t,'trouble',text);
+        await say(action);open.talk=true;chosen.talk.push(...chosen.trouble);chosen.trouble=[];comment=text;pendingComment={message_id:E.uid(),text:whole};wrong='';
+        await say('comment',pendingComment);comment='';pendingComment=null;sent();
       };
       const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
       const canReturn=me===d.funder && !t.returnAsked, canHelp=!t.disputed && !soon;
       if(canReturn || canHelp){
         const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder='Write it here first';
         what.oninput=()=>{wrong=what.value;for(const b of asks)b.disabled=pending||!wrong.trim();};
-        box.append(field('What’s wrong?',what));
+        box.append(field('What’s wrong?',what),addPhotos('trouble'));
       }
       const asks=[], needsText=b=>{b.disabled=pending||!wrong.trim();asks.push(b);return b;};
       if(canReturn)box.append(needsText(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true)));
@@ -397,16 +450,17 @@
       if(t.terms && !t.declined && !t.cancelled){
         room.append(caption(E.parties(d).filter(p=>p!==me).map(person).join(' and ')+' can read these.'));
         const log=node('div',null,'esc-log');log.setAttribute('aria-label','Trade messages');
-        for(const msg of t.messages){const line=node('div');line.append(node('strong',msg.author===me?'You':person(msg.author)),node('p',msg.text));log.append(line);}
+        const told=t.messages.some(m=>m.author===me);
+        for(const msg of t.messages){const line=node('div');const {text,photos}=withPhotos(msg.text);line.append(node('strong',msg.author===me?'You':person(msg.author)));if(text)line.append(node('p',text));if(photos.length){const set=node('div',null,'esc-photos');set.append(...photos.map(photo=>shared(t,photo,msg.author===me||told)));line.append(set);}log.append(line);}
         const input=node('textarea');input.rows=2;input.maxLength=2000;input.value=comment;
         const send=button('Send',async()=>{
-          const text=input.value.trim();if(!text || new TextEncoder().encode(text).length>2000)throw Error('Write a shorter message.');
-          if(pendingComment?.text!==text)pendingComment={message_id:E.uid(),text};
-          await E.say(call,me,t,'comment',pendingComment);comment='';pendingComment=null;
+          const {whole,sent}=await written(t,'talk',input.value.trim());
+          if(pendingComment?.text!==whole)pendingComment={message_id:E.uid(),text:whole};
+          await E.say(call,me,t,'comment',pendingComment);comment='';pendingComment=null;sent();
         });
-        send.disabled=pending||!input.value.trim();
-        input.oninput=()=>{comment=input.value;send.disabled=pending||!input.value.trim();};
-        room.append(log,field('Message',input),send);
+        const ready=()=>{send.disabled=pending||!input.value.trim()&&!chosen.talk.length;};
+        ready();input.oninput=()=>{comment=input.value;ready();};
+        room.append(log,field('Message',input),addPhotos('talk',ready),send);
       }
       for(const peer of E.parties(d).filter(p=>p!==me && (!inline || p===d.provider)))room.append(button('Message only '+person(peer),()=>call('contact',{peer,trade_id:t.id}),true));
       return room;
@@ -450,7 +504,7 @@
           const view=node('div',null,'esc-trade');if(!inline)view.append(heading(t.d.title));
           const now=t.settled.release||t.settled.refund?3:t.token&&(context.owner!==t.d.beneficiary||confirmed(t))?2:t.approved.size===3?1:0;
           const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
-          [now?'Accepted':'Accepting','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.min(now,2))li.setAttribute('aria-current','step');rail.append(li);});
+          [now?'Accepted':'Accepting','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.max(0,now-1))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
           const topUp=!t.token&&short(auto.error);
           problem(card,plain(error,t)||(!t.settled.release&&!t.settled.refund&&!topUp?plain(auto.error,t):''));if(auto.error&&!error&&!topUp)card.append(retry());
@@ -458,7 +512,7 @@
           const folds=node('div',null,'esc-folds');for(const part of [trouble(t),talk(t),details(t)])if(part)folds.append(part);
           view.append(folds);
           const typing=host.contains(document.activeElement)&&document.activeElement.tagName==='TEXTAREA'?[...host.querySelectorAll('textarea')].indexOf(document.activeElement):-1;
-          host.replaceChildren(view);
+          host.replaceChildren(view);newest(view);
           if(typing>=0){const input=view.querySelectorAll('textarea')[typing];input?.focus();input?.setSelectionRange(input.value.length,input.value.length);}
           // The question someone just opened, or what went wrong, must not stay below the edge of the screen.
           const news=error||prompt, spot=news&&news!==shown&&view.querySelector(error?'.esc-error':'.esc-confirm');shown=news;if(spot)reveal(spot);
@@ -472,7 +526,7 @@
     const back=()=>{auto.at=0;auto.tries=0;if(!pending&&!disposed&&id)void render(true);};
     globalThis.window?.addEventListener('online',back);
     // reload also redraws checkout, while the reader is not typing in it, so names that arrive later replace placeholders.
-    return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);globalThis.window?.removeEventListener('online',back);host.replaceChildren();}};
+    return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;forget();clearInterval(timer);globalThis.window?.removeEventListener('online',back);host.replaceChildren();}};
   }
   globalThis.IrisEscrow.mount=mount;
 })();

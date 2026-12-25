@@ -29,7 +29,7 @@ data class NewListing(val transport: NativeTransportType? = null, val provider: 
     val knownService: Boolean get() = provider || transport != null
 }
 
-private val listingCurrencies = listOf("EUR", "USD", "GBP", "SATS", "BTC")
+internal val listingCurrencies = listOf("EUR", "USD", "GBP", "SATS", "BTC")
 /** The same set as web and iPhone; the core stores each as its lowercase tag. */
 private val listingCategories = listOf("Food", "Home", "Clothing", "Electronics", "Services", "Transport", "Work", "Other")
 
@@ -189,7 +189,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
 }
 
 /** A value and its short list of alternatives. */
-@Composable private fun <T> Choice(value: T, choices: List<T>, name: (T) -> String, modifier: Modifier, label: String? = null, choose: (T) -> Unit) {
+@Composable internal fun <T> Choice(value: T, choices: List<T>, name: (T) -> String, modifier: Modifier, label: String? = null, choose: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         OutlinedButton({ open = true }, Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 14.dp)) {

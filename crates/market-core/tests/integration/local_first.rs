@@ -163,9 +163,19 @@ fn local_actions_and_restoration_finish_without_relay_replies() {
     settings["currency"] = json!("USD");
     command(&app, json!({"type":"set_settings","settings":settings}));
     local("close profile", || app.shutdown());
+    let device_list = || {
+        let queued = store.pending().unwrap();
+        queued
+            .into_iter()
+            .find(|event| event.kind.as_u16() == 37368)
+    };
+    let sent = device_list().expect("a new profile announces its device list");
+    store.acknowledge(&sent.id.to_hex()).unwrap();
     let restored = local("restore profile", || {
         Market::open(dir.path(), &secret, false).unwrap()
     });
+    // Servers may have lost it since, and without it nobody can reach this device.
+    assert_eq!(device_list(), Some(sent));
     let state: Value = serde_json::from_str(&restored.snapshot().unwrap()).unwrap();
     assert_eq!(state["settings"]["currency"], "USD");
     assert_eq!(state["saved_listings"][0]["id"], id);

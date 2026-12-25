@@ -183,6 +183,8 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     var deliveryCost: MarketDeliveryCost? = nil
     var displayDelivery: MarketOrderDisplayPrice? = nil
     var deliveryCharge: MarketDeliveryCost? { hasGoodsFulfillment ? deliveryCost?.shown(displayDelivery) : nil }
+    /// What the seller asks for, to notice when that changes under somebody who is about to order.
+    var asks: [String?] { [price, currency, deliveryCost?.price, deliveryCost?.currency] }
     let relevance: Relevance?
     var directMatch: Bool? = nil
     var isVariable: Bool? = nil
@@ -349,9 +351,15 @@ extension Array where Element == MarketMessage {
     var hasUnread: Bool { last { !$0.mine }?.unread == true }
 }
 
+/// A locked photo or file in a private message.
+struct MarketFile: Decodable, Hashable {
+    let nhash: String, name: String, image: Bool
+}
 struct MarketMessage: Decodable, Identifiable, Hashable {
     let id: String
+    /// What was written, without its files.
     let text: String
+    var files: [MarketFile]? = nil
     let mine: Bool
     let createdAt: Int64
     let delivery: String?
@@ -363,6 +371,12 @@ struct MarketMessage: Decodable, Identifiable, Hashable {
     var context: MarketMessageContext? = nil
     var threadKey: String { orderId.map { "order:" + $0 } ?? context?.key ?? "general" }
     let cashu: CashuPayment?
+    /// One line for a list of chats.
+    var line: String {
+        guard text.isEmpty, let files, !files.isEmpty else { return text }
+        let photos = files.allSatisfy(\.image)
+        return files.count == 1 ? (photos ? "Photo" : "File") : "\(files.count) \(photos ? "photos" : "files")"
+    }
 }
 
 enum MarketJSON {

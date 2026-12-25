@@ -19,3 +19,9 @@ test('only what the seller sends back is allowed to be smaller',()=>{
   directMoney(order,true,[about(true),about(false)],(text,refund)=>{seen.push(refund);return false;});
   assert.deepEqual(seen,[true,false]);
 });
+test('after the seller has the money, another code sent about the order changes nothing',()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',about=(id,money)=>({id,text:code,mine:true,money,context:{order_id:'o'}});
+  const at=(status,messages)=>directMoney({id:'o',status:'delivered',payment:{status}},true,messages,()=>true);
+  assert.deepEqual(at('received',[about('paid','gone'),about('extra')]),{money:'taken'});
+  assert.equal(at('requested',[about('paid','gone'),about('extra')]).message.id,'extra','before that it waits to be collected');
+});

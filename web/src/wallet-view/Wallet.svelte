@@ -46,6 +46,7 @@
   <section id="wallet-order-payment" class="wallet-flow">
     <p id="wallet-order-title">{order.title}</p>
     <p id="wallet-order-amount">{order.amount}</p>
+    {#if order.changed}<p id="wallet-order-changed" role="status">{order.changed}</p>{/if}
     {#if order.warning}<p id="wallet-order-warning" class="error" role="alert">{order.warning}</p>{/if}
     {#if order.less}<p id="wallet-order-less" class="small muted">{order.less}</p>{/if}
     <p id="wallet-order-mint" class="small muted">{order.mint}</p>
@@ -195,8 +196,8 @@
     <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
-    <summary>Wallet settings</summary><p class="small muted">Back up before adding funds. Messages and your Nostr profile do not back up this wallet.</p>
-    <form id="wallet-backup" onsubmit={backup}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label><button class="button secondary" disabled={view.disabled}>Download encrypted backup</button></form>
+    <summary>Wallet settings</summary><p class="small muted">Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.</p>
+    <form id="wallet-backup" onsubmit={backup}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label><button class="button secondary" disabled={view.disabled}>Save backup</button>{#if w.backedUp}<p id="wallet-backed-up" class="small" role="status">Your backup is in your downloads. Keep it and its password in different safe places.</p>{/if}</form>
     <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Add a mint<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add mint</button></form>
     <button id="wallet-lock" class="text-button" onclick={() => void w.lock()}>Lock wallet</button>
   </details>

@@ -30,13 +30,14 @@ struct OrderDetailView: View {
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
                 .modifier(pages)
-                .confirmationDialog(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment, titleVisibility: .visible) { Button("Yes, I have it") { if let order { received(order) } }; Button("Not yet", role: .cancel) {} } message: {
+                .alert(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment) { Button("Yes, I have it") { if let order { received(order, money(order)) } }; Button("Not yet", role: .cancel) {} } message: {
                     Text(waiting ? "It could not be collected here. Check your wallet first: until you collect it, \(order?.deliveryRequest == nil ? "the buyer" : "the customer") can take it back." : "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.")
                 }
-                .confirmationDialog("Take the listing down?", isPresented: $takingDown, titleVisibility: .visible) {
+                .alert("Take the listing down?", isPresented: $takingDown) {
                     Button("Take it down", role: .destructive) { if let item = order?.items.first { store.command(["type": "close", "id": item.id]) } }
+                    Button("Cancel", role: .cancel) {}
                 } message: { Text("People can no longer order it. Orders you already have stay open.") }
-                .confirmationDialog(paidQuestion?.title ?? (order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?"), isPresented: $cancelling, titleVisibility: .visible) {
+                .alert(paidQuestion?.title ?? (order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?"), isPresented: $cancelling) {
                     Button(paidQuestion != nil ? "Cancel anyway" : order?.status == "requested" && order?.seller == owner ? "Decline request" : "Cancel order", role: .destructive) { store.updateOrder(orderID, patch: ["status": "cancelled"]) }
                     Button("Keep order", role: .cancel) { }
                 } message: {
@@ -58,15 +59,16 @@ struct OrderDetailView: View {
     private var waiting: Bool { order.flatMap(money) != nil }
     /// An order that was paid asks what happens to the money.
     private var paidQuestion: MarketNextStep? { order?.cancelQuestion }
-    private func received(_ order: MarketOrder) {
+    /// What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
+    private func received(_ order: MarketOrder, _ paid: CashuPayment?) {
         guard let payment = order.payment else { return }
-        store.updateOrder(order.id, patch: ["payment": ["mint": payment.mint, "amount": payment.amount, "unit": payment.unit, "status": "received"]])
+        store.updateOrder(order.id, patch: ["payment": ["mint": payment.mint, "amount": paid?.amount ?? payment.amount, "unit": payment.unit, "status": "received"]])
     }
     private func collect(_ order: MarketOrder) {
         guard let payment = money(order) else { showingChat = true; return }
         uncollected = true
         // Only the seller says that an order is paid. A buyer collects what came back.
-        withWallet { wallet.collect(material: $0, token: payment.token, mint: payment.mint) { uncollected = false; if order.seller == owner { received(order) } } }
+        withWallet { wallet.collect(material: $0, token: payment.token, mint: payment.mint) { uncollected = false; if order.seller == owner { received(order, payment) } } }
     }
     private func takeBack(_ order: MarketOrder) {
         guard let payment = money(order) else { return }

@@ -155,6 +155,14 @@ impl MarketApp {
     ) -> Result<String, MarketError> {
         self.inner.upload_media(bytes, name, mime).map_err(error)
     }
+    /// Locks and uploads a photo for a private message. Returns the line that goes into the message.
+    pub fn send_private_photo(&self, bytes: Vec<u8>, number: u32) -> Result<String, MarketError> {
+        self.inner.send_private_photo(bytes, number).map_err(error)
+    }
+    /// The opened bytes of a file in a private message.
+    pub fn open_private_file(&self, nhash: String) -> Result<Vec<u8>, MarketError> {
+        self.inner.open_private_file(&nhash).map_err(error)
+    }
     pub fn reviews(
         &self,
         target: String,

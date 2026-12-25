@@ -28,9 +28,9 @@ function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
-  const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup)=>{deliveries.push({id,service,destination,pickup});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
+  const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup,note)=>{deliveries.push({id,service,destination,pickup,note});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onSale,onTakeDown,onReceiveToken(){},onPay:(order,options)=>payments.push({id:order.id,...options}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onSale,onTakeDown,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -172,8 +172,9 @@ test('ordinary buyer order books a separate courier after reviewing private dest
     f.ui.refreshCourier();assert.equal(address.value,'A private meeting point');assert(address.isConnected);
     const choose=all(f.page).find(el=>el.tagName==='BUTTON'&&el.className.includes('order-service-option'));choose.click();
     assert(find(f.page,'Only this courier receives your destination. The merchant receives their identity and a pickup reference.'));
-    const form=all(f.page).find(el=>el.className==='order-delivery-form');submit(form);await settle();
-    assert.equal(f.deliveries.length,1);assert.equal(f.deliveries[0].id,'job');assert.equal(f.deliveries[0].service.author,courier);assert.equal(f.deliveries[0].destination.address,'A private meeting point');assert.equal(geo.calls.length,0);
+    const form=all(f.page).find(el=>el.className==='order-delivery-form'),carried=all(f.page).find(el=>el.getAttribute?.('name')==='carried');
+    assert(carried.value,'the courier has to know what to carry');carried.value='A heavy lamp';carried.dispatchEvent(new Event('input',{bubbles:true}));submit(form);await settle();
+    assert.equal(f.deliveries.length,1);assert.equal(f.deliveries[0].note,'A heavy lamp');assert.equal(f.deliveries[0].id,'job');assert.equal(f.deliveries[0].service.author,courier);assert.equal(f.deliveries[0].destination.address,'A private meeting point');assert.equal(geo.calls.length,0);
   }finally{f.cleanup();}
 });
 test('payment uses the normal order action and keeps test funds visibly distinct',()=>{
@@ -280,8 +281,16 @@ test('a delivered order stays in the list until its protected money is released 
 
 const token=(sats,mint='https://testnut.cashu.space')=>getEncodedToken({mint,unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:sats,secret:'s'+sats+mint,C:'02'+'11'.repeat(32)}]});
 
+test('the order records what arrived, also when the seller lowered the amount meanwhile',async()=>{
+  const text=token(60),f=fixture({buyerView:true,payment:{amount:'24',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>'60'});
+  try{
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{mine:false,text,context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
+    find(f.page,'Collect 60 test sats').click();await settle();
+    assert.deepEqual(f.updates.at(-1).patch.payment,{amount:'60',mint:'https://testnut.cashu.space',status:'received'},'so all of it goes back after a cancellation');
+  }finally{f.cleanup();}
+});
 test('a direct payment shows as paid to the buyer and is collected and confirmed in one tap by the seller',async()=>{
-  const collected=[],text=token(10),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');}});
+  const collected=[],text=token(10),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');return '10';}});
   const thread=mine=>[{pubkey:mine?seller:buyer,messages:[{mine,text,context:{order_id:'job'}},{mine,text:token(99),context:{order_id:'another'}}]}];
   const hand=()=>['Confirm payment received','I already have this money'].filter(label=>find(f.page,label));
   try{

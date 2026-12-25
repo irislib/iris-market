@@ -45,7 +45,7 @@ struct CourierWorkspaceView: View {
                         if jobs.isEmpty { MarketEmptyState(symbol: "car.fill", title: "No jobs yet", description: "When someone books you, the job appears here. Offer your service, or look under Find work.") }
                         ForEach(jobs) { job in
                             // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
-                            if job.seller == store.snapshot.publicKey { Button { order = TransportOrderSelection(id: job.id) } label: { OrderRow(order: job, person: store.snapshot.people[job.other(store.snapshot.publicKey)]?.name ?? "") }.buttonStyle(.plain) } else { jobCard(job) }
+                            if job.seller == store.snapshot.publicKey { Button { order = TransportOrderSelection(id: job.id) } label: { OrderRow(order: job, person: store.snapshot.people[job.other(store.snapshot.publicKey)]?.displayName ?? "") }.buttonStyle(.plain) } else { jobCard(job) }
                         }
                     } else {
                         if section == "service" {

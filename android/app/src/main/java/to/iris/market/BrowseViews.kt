@@ -19,6 +19,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -232,7 +233,9 @@ private fun BrowseViewModeControl(
                                 enabled=true, selected=state.side==value, borderColor=Line, selectedBorderColor=Action))
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick={ dismissKeyboard(); filtersSheet=true },modifier=Modifier.testTag("listingFilters")) {
+                    // On a phone held sideways the add button floats over the end of this row.
+                    val sideways=LocalConfiguration.current.screenHeightDp<480
+                    TextButton(onClick={ dismissKeyboard(); filtersSheet=true },modifier=Modifier.padding(end=if(sideways) 72.dp else 0.dp).testTag("listingFilters")) {
                         val active=listOf(wantsPhotos,canCurate && !showAll,!state.demo && state.networkOnly).count {it}
                         Text(if(active==0) "Filters" else "Filters ($active)")
                     }

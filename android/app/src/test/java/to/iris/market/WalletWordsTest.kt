@@ -20,6 +20,13 @@ class WalletWordsTest {
         assertTrue(WalletWords.restoreProblem(reasons[0]).contains("Sign in with that profile"))
         assertEquals(3, listOf("money", "unfinished", "protected").map(WalletWords::keeps).toSet().size)
     }
+    @Test fun moneyFromABrowserSaysWhatArrivedAndWhatDidNot() {
+        assertEquals("90 sats moved here from your browser wallet.", WalletWords.collected("90 sats", null, false))
+        assertEquals(WalletWords.EMPTY_BACKUP, WalletWords.collected(null, null, false))
+        assertEquals(WalletWords.UNREACHED_BACKUP, WalletWords.collected(null, "8 sats", false))
+        val some = WalletWords.collected("90 sats", "8 sats", true)
+        assertTrue(some.contains("8 sats could not be reached yet") && some.contains("in a browser to see it"))
+    }
     private val coinos = Money("https://mint.coinos.io", 200, false)
     private val other = Money("https://other.example", 900, false)
     private val test = Money("https://testnut.cashu.space", 5000, true)

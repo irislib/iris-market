@@ -125,7 +125,7 @@ private struct PrivateMatchesView: View {
     @ViewBuilder private func entryTitle(_ entry: PrivateMatchInbox.Entry) -> some View {
         Text(entry.summary).font(.headline)
         let date = Date(timeIntervalSince1970: Double(entry.expiresAt)).formatted(date: .abbreviated, time: .omitted)
-        let name = store.snapshot.people[entry.peer]?.name ?? String(entry.peer.prefix(8))
+        let name = store.snapshot.people[entry.peer]?.displayName ?? String(entry.peer.prefix(8))
         Text(helping ? "\(entry.side == "offer" ? "Offer" : "Request") from \(name) · Until \(date)"
              : "Your \(entry.side == "offer" ? "offer" : "request") · Helper: \(name) · Until \(date)").font(.caption).foregroundStyle(.secondary)
     }
@@ -182,7 +182,7 @@ struct PrivateMatchChatBanner: View {
                   systemImage: "theatermasks.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
             if let key = interest?.revealed {
                 HStack(spacing: 8) {
-                    Label("They shared their profile: \(store.snapshot.people[key]?.name ?? String(key.prefix(8)))", systemImage: "person.crop.circle.fill").marketFont(size: 13)
+                    Label("They shared their profile: \(store.snapshot.people[key]?.displayName ?? String(key.prefix(8)))", systemImage: "person.crop.circle.fill").marketFont(size: 13)
                     Button("View profile") { profile = key }.marketFont(size: 13, weight: .semibold)
                 }
             }
@@ -193,7 +193,7 @@ struct PrivateMatchChatBanner: View {
             if interest?.connected != true { Text("Connecting privately. You can write as soon as you’re connected.").font(.caption).foregroundStyle(MarketTheme.muted) }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .confirmationDialog("Share your profile?", isPresented: $confirming, titleVisibility: .visible) {
+        .alert("Share your profile?", isPresented: $confirming) {
             Button("Share profile") { store.command(["type": "private_match", "action": ["op": "reveal", "proposal": proposal]]) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("They’ll see your name, profile and public listings, and can find you outside this chat. This can’t be undone.") }

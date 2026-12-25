@@ -18,6 +18,9 @@ import {closedMints,configuredLocalTestMint,DEFAULT_SUPPORTED_MINTS,mintUnitLabe
 import {createSurface} from './surface.ts';
 
 type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean;without?:string};
+/** What the page needs from the signed-in person's account. */
+type Account=Pick<ReturnType<typeof import('./account-ui.ts').setupAccount>,'messaging'|'state'|'onState'|'restored'|'showAccount'|'openChat'|'sendPhoto'|'openPhoto'>;
+type People={buyer?:string;seller?:string;provider?:string};
 type Selection={trade_id?:string;listing_id?:string;order?:Checkout};
 type ProviderDraft={title:string;side:'offer';category:'services';tags:string[]};
 type OpenOptions={onAnother?:()=>void;onOrder?:(order:OrderView)=>void;maker?:string;inline?:boolean;linked?:boolean;onClose?:()=>void};
@@ -29,7 +32,7 @@ const knownMints=()=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filt
 /** On a developer's own mint there is nothing to ask. */
 const newlyClosed=()=>configuredLocalTestMint()?Promise.resolve([] as string[]):closedMints(knownMints());
 
-export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>any;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
+export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>Account;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
   /** Which payment services take money now, and where this person already has some. */
   const forPaying=async()=>{const [closed,held]=await Promise.all([newlyClosed(),Promise.resolve(wallet()?.held?.()).catch(()=>undefined)]);return {closed,held:held??{}};};
   /** A listing as the shared escrow screens read it. */
@@ -55,7 +58,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       const s=a.state();if(!allowed()||s.ownerPubkey!==owner||s.status!=='ready')throw Error('Sign back in to this profile to continue.');
       switch(method){
         case 'context':{
-          const names=Object.fromEntries([{seller:maker},...(s.tradeSteps??[]).map(row=>row.step.deal)].flatMap(d=>d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k??'')).map(k=>[k,nameFor(k)]):[]));warmProfiles(Object.keys(names));
+          const names=Object.fromEntries([{seller:maker} as People,...(s.tradeSteps??[]).map(row=>row.step.deal as People|undefined)].flatMap(d=>d?[d.buyer,d.seller,d.provider].filter(k=>/^[0-9a-f]{64}$/.test(k??'')).map(k=>[k,nameFor(k)]):[]));warmProfiles(Object.keys(names));
           return {owner,names,enabled:true,canProvide:canProvide(),allowFunding:enabled()||linked,contacts:selection.listing_id&&(!activeTrade||selection.order?.resume)?escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),relays(),advertisedProviders(inventory(),directory)):s.conversations.map(p=>({id:p.pubkey,name:nameFor(p.pubkey),contact:true})),mints:knownMints(),...(activeTrade?{}:await forPaying())};}
         case 'discoverProviders':{
           if(!allowed() || activeTrade || args.listing_id!==selection.listing_id)throw Error('Open checkout and enable escrow to find providers.');
@@ -79,7 +82,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'order':{
           const order=s.orders?.find(o=>o.id===args.id);
           if(!order||![order.buyer,order.seller].includes(owner))throw Error('The private order has not reached this device yet.');
-          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,cancelled_by:order.cancelledBy,declined:!!order.declined,trip:!!order.deliveryRequest,quantity:order.items[0].quantity,fulfillment:order.fulfillment};
+          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,title:order.items[0].title,currency:order.items[0].currency,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,cancelled_by:order.cancelledBy,declined:!!order.declined,trip:!!order.deliveryRequest,quantity:order.items[0].quantity,fulfillment:order.fulfillment};
         }
         case 'acceptOrder':{
           const order=s.orders?.find(o=>o.id===args.id);
@@ -110,6 +113,11 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           await a.messaging.sendTradeStep(args.peers,step,args.operation_id);activeTrade=step.trade_id;return true;
         }
         case 'listing':{const l=await lookup(args.id,args.latest===true);if(!l)throw Error('Open the listing while connected, then return to the trade.');return described(l);}
+        case 'sendPhoto':{
+          if(!activeTrade||args.trade_id!==activeTrade)throw Error('Reopen the selected trade.');
+          return a.sendPhoto(args.file,{number:args.number});
+        }
+        case 'openPhoto':return a.openPhoto(String(args.nhash));
         case 'contact':{
           const trade=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade);
           if(!trade||args.peer===owner||![trade.deal.buyer,trade.deal.seller,trade.deal.provider].includes(args.peer))throw Error('Choose a participant in this trade.');
@@ -140,7 +148,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const changed=()=>{if(!link.valid()){stop();onEnd();}else mounted.refresh();};
     showing.set(mounted,link.trade);
     // Providers and traders are known by key; load their chosen names in the background, then redraw.
-    const deals=(a.state().tradeSteps??[]).flatMap(row=>row.step.deal?[row.step.deal.buyer,row.step.deal.seller,row.step.deal.provider]:[]);
+    const deals=(a.state().tradeSteps??[]).flatMap(row=>{const d=row.step.deal as People|undefined;return d?[d.buyer,d.seller,d.provider]:[];});
     const keys=[...new Set([...(selection.listing_id?advertisedProviders(inventory(),link.directory).keys():[]),...deals])].filter(k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k)).slice(0,64);
     if(keys.length)void loadProfileMetadata(keys,{relays:relays(),runtime:getPublicRuntime(relays()),timeoutMs:3000}).then(()=>{if(!ended)(mounted.reload??mounted.refresh)();}).catch(()=>{});
     window.addEventListener('market-tools-change',changed);

@@ -94,6 +94,7 @@ enum NativeOrderPaymentIdentity {
         (returning ? "order-return:" : "order-payment:") + SHA256.hash(data: Data((orderID + "\n" + mint + "\n" + amount + (round > 0 ? "\n\(round)" : "")).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
+struct NativeWalletCollected: Decodable { let amount: UInt64; let testOnly: Bool; let left: UInt64; let unfinished: Bool }
 enum NativeWalletUnits {
     static func isTest(_ mint: String) -> Bool { ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host) || mint == local }
     /// A developer's own test service, only in development builds.
@@ -132,11 +133,12 @@ private actor NativeWalletSession {
     func previewLightning(mint: String, invoice: String) throws -> NativeWalletLightningReview { try decode(opened().previewLightning(mint: mint, invoice: invoice)) }
     func payLightning(_ review: NativeWalletLightningReview) throws -> NativeWalletLightningResult { try decode(opened().payLightning(mint: review.mintUrl, quoteId: review.quoteId, maxFee: review.feeSat)) }
     func backup(password: String) throws -> String { try opened().exportBackup(password: password) }
+    func collect(backup: String, password: String) throws -> NativeWalletCollected { try decode(opened().collectBrowserBackup(backup: backup, password: password)) }
     func backupSeed(backup: String, password: String, owner: String) throws -> String { try nativeWalletBackupSeed(backup: backup, password: password, expectedOwner: owner) }
     /// Makes room for a backup. A wallet that turns out to hold something opens again as it was.
-    func clearEmpty(_ old: WalletCredentials.Material) throws {
+    func clearEmpty(_ old: WalletCredentials.Material, finished: [String]) throws {
         wallet = nil
-        do { try clearEmptyNativeWallet(baseDir: old.baseDirectory.path, ownerPublicKey: old.owner, devicePublicKey: old.device, seed: old.seed) }
+        do { try clearEmptyNativeWallet(baseDir: old.baseDirectory.path, ownerPublicKey: old.owner, devicePublicKey: old.device, seed: old.seed, finishedTrades: finished) }
         catch { _ = try open(old); throw error }
     }
     func restore(material: WalletCredentials.Material, backup: String, password: String) throws -> NativeWalletSnapshot {
@@ -234,14 +236,32 @@ private actor NativeWalletSession {
     func reviewLightning(mint: String, invoice: String) { run { let current = self.epoch; let review = try await self.session.previewLightning(mint: mint, invoice: invoice); guard current == self.epoch else { return }; self.lightningReview = review } }
     func payLightning(_ review: NativeWalletLightningReview) { run { let current = self.epoch; let result = try await self.session.payLightning(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.lightningReview = nil; self.notice = result.state == "paid" ? "Lightning payment confirmed by the mint." : "Lightning payment is pending." } }
     func exportBackup(password: String) { run { let current = self.epoch; let backup = try await self.session.backup(password: password); guard current == self.epoch else { return }; self.encryptedBackup = backup } }
+    /// Money from a browser joins the wallet here, whatever that already holds.
+    func collectBackup(_ material: WalletCredentials.Material, backup: String, password: String) {
+        run {
+            let current = self.epoch
+            do {
+                let opened = try await self.session.open(material)
+                guard current == self.epoch else { return }
+                self.snapshot = opened; self.opened = true
+                let found = try await self.session.collect(backup: backup, password: password), snapshot = try await self.session.snapshot(refresh: false)
+                guard current == self.epoch else { return }
+                self.snapshot = snapshot
+                func sats(_ value: UInt64) -> String? { value == 0 ? nil : value.formatted() + (found.testOnly ? " test sats" : " sats") }
+                let text = WalletWords.collected(sats(found.amount), left: sats(found.left), unfinished: found.unfinished)
+                if found.amount == 0, found.left > 0 { throw NativeWalletProblem(message: text) }
+                self.notice = text
+            } catch let problem as NativeWalletProblem { throw problem } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }
+        }
+    }
     /// `replacing` is the wallet of this device, which has to be empty.
-    func restoreBackup(backup: String, password: String, owner: String, replacing: WalletCredentials.Material?, material: @escaping (String) throws -> WalletCredentials.Material) {
+    func restoreBackup(backup: String, password: String, owner: String, replacing: WalletCredentials.Material?, finished: [String], material: @escaping (String) throws -> WalletCredentials.Material) {
         run {
             let current = self.epoch
             do {
                 let seed = try await self.session.backupSeed(backup: backup, password: password, owner: owner)
                 guard current == self.epoch else { return }
-                if let replacing { try await self.session.clearEmpty(replacing); guard current == self.epoch else { return }; self.opened = false; self.snapshot = NativeWalletSnapshot() }
+                if let replacing { try await self.session.clearEmpty(replacing, finished: finished); guard current == self.epoch else { return }; self.opened = false; self.snapshot = NativeWalletSnapshot() }
                 let snapshot = try await self.session.restore(material: try material(seed), backup: backup, password: password)
                 guard current == self.epoch else { return }
                 self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending."

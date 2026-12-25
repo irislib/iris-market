@@ -137,17 +137,17 @@
           {/if}
           {#if showBuy && onMessage && !bitcoin && listing.side !== 'request'}<button class="button secondary" onclick={() => onMessage(listing)}>{service ? 'Message' : 'Message seller'}</button>{/if}
           {#if showEdit}<button class="button primary" onclick={() => onEdit(listing)}>Edit listing</button>{/if}
-          {#if showClose}
-            <details class="account-option">
-              <summary>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</summary>
-              <p class="small muted">{bitcoin ? 'People will no longer be able to take this quote.' : 'People can no longer order it. Orders you already have stay open.'}</p>
-              <button class="button secondary" type="button" disabled={closing} onclick={closeOffer}>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</button>
-              <p class="error small" role="alert">{problem}</p>
-            </details>
-          {/if}
           <button class="button secondary" aria-pressed={saved} onclick={() => onSave(listing)}>{saved ? '♥ Saved' : '♡ Save'}</button>
           {#if validListingId(listing.id)}<Share url={listingURL(listing.id)} {onToast} />{/if}
         </div>
+        {#if showClose}
+          <details class="account-option">
+            <summary>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</summary>
+            <p class="small muted">{bitcoin ? 'People will no longer be able to take this quote.' : 'People can no longer order it. Orders you already have stay open.'}</p>
+            <button class="button secondary" type="button" disabled={closing} onclick={closeOffer}>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</button>
+            <p class="error small" role="alert">{problem}</p>
+          </details>
+        {/if}
         {#if showBuy && !draftPreview && offersOrderEscrow(listing)}<p class="small detail-protection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Zm-1.2 14.2-3.5-3.5 1.5-1.5 2 2 4.4-4.4 1.5 1.5-5.9 5.9Z"/></svg><span><strong>Protected payment available.</strong> Your money stays locked until {service ? 'the job is done' : 'you have your order'}.</span></p>{/if}
         {#if undiscovered}<p class="small muted detail-discovery-hint">People see listings from accounts followed in their network. Until someone follows you, share this listing’s link with the people you want to reach.</p>{/if}
       {/snippet}

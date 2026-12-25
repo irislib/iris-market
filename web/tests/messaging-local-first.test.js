@@ -223,11 +223,14 @@ test('a new device is reachable even when the page closed right after sign-up', 
   const first=make(watched,silent);t.after(()=>first.destroy());
   await first.createAccount();await waitFor(()=>first.state().canSend);
   assert.ok(writes.some(keys=>keys.includes('market/account')&&keys.some(key=>key.startsWith('market/public/'))));
-  // A profile that already lost its approval announces it again.
+});
+
+for(const [name,extra] of [['made here',{mode:'local',freshOwner:true}],['restored with its key',{mode:'local'}],['signed in elsewhere',{mode:'shared'}]])
+test(`servers that lost a device list get it again: profile ${name}`, {timeout:3000}, async t=>{
   const key=generateSecretKey(),owner=getPublicKey(key),device=generateSecretKey(),published=[];
   const proof=finalizeEvent(prepareSignerAuthorization(owner,getPublicKey(device),null),key);
   const vault=createVault({backend:memoryBackend()});
-  await vault.create({'market/account':{owner,mode:'local',installed:true,freshOwner:true,proof,ownerSecret:Array.from(key),deviceSecret:Array.from(device)}});vault.lock();
+  await vault.create({'market/account':{owner,installed:true,proof,...(extra.mode==='local'?{ownerSecret:Array.from(key)}:{}),deviceSecret:Array.from(device),...extra}});vault.lock();
   const network={factory:()=>({query:async()=>({events:[],complete:true,sources:[{complete:true}]}),subscribe:()=>({close(){}}),publish:async event=>{published.push(event.id);return {remoteAccepted:true};},close(){}})};
   const app=make(vault,network);t.after(()=>app.destroy());
   await app.restore();

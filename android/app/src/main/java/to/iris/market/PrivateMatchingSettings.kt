@@ -117,7 +117,7 @@ private fun PrivateMatchesDialog(book: JSONObject, state: MarketSnapshot, model:
                             Text(row.getString("summary"), style = MaterialTheme.typography.titleSmall)
                             val side = if (row.getString("side") == "offer") "Offer" else "Request"
                             val peer = row.getString("peer")
-                            val name = state.people[peer]?.name ?: peer.take(8)
+                            val name = state.people[peer]?.displayName ?: peer.take(8)
                             val expiry = DateFormat.getDateInstance().format(Date(row.getLong("expires_at") * 1000))
                             Text(if (helping) "$side from $name · Until $expiry" else "Your ${side.lowercase()} · Helper: $name · Until $expiry")
                             if (group == "sent") {
@@ -221,7 +221,7 @@ internal fun PrivateMatchChatBanner(state: MarketSnapshot, model: MarketModel, b
             }
             if (revealed != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.AccountCircle, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                Text("They shared their profile: ${state.people[revealed]?.name ?: revealed.take(8)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text("They shared their profile: ${state.people[revealed]?.displayName ?: revealed.take(8)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 TextButton({ openProfile(revealed) }) { Text("View profile") }
             }
             if (!connected) Text("Connecting privately. You can write as soon as you’re connected.", style = MaterialTheme.typography.bodySmall)

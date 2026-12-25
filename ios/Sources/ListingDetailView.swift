@@ -168,8 +168,9 @@ struct ListingDetailView: View {
                             Button("Edit listing") { editing = true }.buttonStyle(PrimaryButton(dark: false)).disabled(!store.snapshot.canSign).accessibilityIdentifier("editListing")
                         }
                         Button("Mark as unavailable") { closing = true }.marketFont(size: 15, weight: .semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
-                            .confirmationDialog("Mark this listing as unavailable?", isPresented: $closing, titleVisibility: .visible) {
+                            .alert("Mark this listing as unavailable?", isPresented: $closing) {
                                 Button("Mark as unavailable", role: .destructive) { store.command(["type": "close", "id": current.id]) { if $0 { closeListing() } } }
+                                Button("Cancel", role: .cancel) {}
                             } message: { Text("People can no longer order it. Orders you already have stay open.") }
                     } else if current.side == "offer" && !current.isBitcoinOffer {
                         // Buy is pinned at the bottom with the price (below), as on Android and shop apps.

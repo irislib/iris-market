@@ -239,8 +239,8 @@ test('worker skips api.iris.to for interactive browsers, caches crawler response
   assert.equal(cachedRes.status, 200);
   assert.equal(apiCalls, 1);
 
-  // Verify wrangler.jsonc scopes run_worker_first exclusively to public Nostr paths
+  // Verify wrangler.jsonc scopes run_worker_first exclusively to public Nostr paths and locked listing photos
   const wrangler = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   assert.equal(wrangler.main, './worker/preview.mjs');
-  assert.deepEqual(wrangler.assets.run_worker_first, ['/npub1*', '/nprofile1*', '/naddr1*']);
+  assert.deepEqual(wrangler.assets.run_worker_first, ['/npub1*', '/nprofile1*', '/naddr1*', '/photo/*']);
 });

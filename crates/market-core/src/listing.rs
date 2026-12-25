@@ -235,8 +235,21 @@ pub(crate) fn revise(previous: &Event, change: ListingChange, at: u64) -> Result
     if let Some(price) = change.price {
         draft.price = typed_price(&price)?;
     }
+    // The delivery cost is always in the currency of the price.
+    let other = change
+        .currency
+        .map(|currency| currency.trim().to_uppercase())
+        .filter(|currency| *currency != draft.currency.to_uppercase());
+    let kept = other
+        .is_some()
+        .then(|| draft.delivery_cost.clone())
+        .filter(|cost| !cost.is_empty());
+    if let Some(currency) = other {
+        draft.currency = currency;
+    }
     let delivery = change
         .delivery_cost
+        .or(kept)
         .map(|cost| typed_price(&cost))
         .transpose()?;
     if let Some(cost) = &delivery {
@@ -640,7 +653,7 @@ mod link_tests {
             title: Some(" Green lamp ".into()),
             description: Some("A green lamp.".into()),
             price: Some("18,50".into()),
-            delivery_cost: None,
+            ..Default::default()
         })
         .unwrap();
         let (old, new) = (
@@ -661,6 +674,22 @@ mod link_tests {
         assert!(has(&["price", "18.50", "EUR", "month"]) && has(&["something", "new"]));
         assert!(has(&["published_at", "50"]) && has(&["g", "ud9w"]) && has(&["status", "active"]));
 
+        // Another currency is the currency of both amounts.
+        let sats = edit(ListingChange {
+            currency: Some("sats".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let sats = super::parse(&sats, 200).unwrap();
+        let delivery = sats.delivery_cost.unwrap();
+        assert_eq!(
+            (sats.price.as_str(), sats.currency.as_str()),
+            ("20", "SATS")
+        );
+        assert_eq!(
+            (delivery.price.as_str(), delivery.currency.as_str()),
+            ("4.90", "SATS")
+        );
         let free = ListingChange {
             delivery_cost: Some("0".into()),
             price: Some(String::new()),

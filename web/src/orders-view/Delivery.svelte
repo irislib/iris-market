@@ -15,6 +15,7 @@
   let selectedId = $state('')
   let failedAt = $state(-1)
   let loadingMore = $state(false)
+  let carried = $state(order?.items.map(item => (item.quantity > 1 ? item.quantity + ' × ' : '') + item.title).join(', ').slice(0, 300) ?? '')
   const pagination = $derived.by(() => { void s.providers; return courier.pagination?.() })
 
   // Re-read when the public feed changes; the destination editor stays as typed.
@@ -44,7 +45,7 @@
     event.preventDefault()
     if (!service) return
     void s.perform(async () => {
-      const result = await s.account.messaging.requestDelivery(order.id, service, places.at(-1).read(), merchant ? places[0].read() : undefined)
+      const result = await s.account.messaging.requestDelivery(order.id, service, places.at(-1).read(), merchant ? places[0].read() : undefined, carried.trim())
       s.data = s.account.state(); s.showDetail(result); s.announce('Delivery requested')
     })
   }
@@ -54,6 +55,7 @@
   <form class="order-delivery-form" onsubmit={submit}>
     {#if !merchant}<h3>Pickup</h3><p>{pickup.address}</p>{/if}
     {#each places as input}<span hidden use:editor={input}></span>{/each}
+    <label class="order-field"><span>What they carry</span><input name="carried" type="text" maxlength="500" autocomplete="off" bind:value={carried}><span class="small muted">Only the courier you choose sees this. Add how big or heavy it is.</span></label>
     <h3>Choose a courier</h3>
     <div class="order-service-options">
       {#each offers as value (value.id)}

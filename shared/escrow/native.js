@@ -1,7 +1,13 @@
 (() => {
   const pending=new Map();
   let serial=0, screen;
+  /** Files travel to the app as text. */
+  const packed=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read this photo.'));reader.onload=()=>resolve(String(reader.result).split(',')[1]||'');reader.readAsDataURL(file);});
   async function call(method,args={}){
+    if(args.file instanceof Blob){
+      if(args.file.size>32*1024*1024)throw Error('Choose a smaller photo.');
+      args={...args,file:undefined,data:await packed(args.file)};
+    }
     const request=JSON.stringify({method,args});
     if(window.webkit?.messageHandlers?.escrow){
       const response=JSON.parse(await window.webkit.messageHandlers.escrow.postMessage(request));
@@ -55,6 +61,11 @@
     }
     // The page around an embedded one scrolls, so the app is told what to bring into view.
     const reveal=el=>requestAnimationFrame(()=>{const {top,bottom}=el.getBoundingClientRect();void call('show',{top,bottom}).catch(()=>{});});
+    if(selection.inline){
+      // The keyboard covers the lower half of the page while it opens, and text grows its field.
+      const writing=()=>{const field=document.activeElement;if(field?.matches?.('textarea,input'))reveal(field);};
+      host.addEventListener('focusin',()=>setTimeout(writing,400));host.addEventListener('input',writing);
+    }
     screen=window.IrisEscrow.mount(host,call,selection,selection.inline?{inline:true,reveal}:{});
   }).catch(()=>{host.textContent='Reopen this trade to continue.';});
   window.escrowRefresh=()=>{textSize();screen?.refresh();};

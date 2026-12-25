@@ -3,6 +3,7 @@ import { verifyEvent } from 'nostr-tools/pure';
 import mints from '../../shared/mints.json' with {type: 'json'};
 import mediaServers from '../../shared/media-servers.json' with {type: 'json'};
 import {mediaHosts} from './media-hosts.mjs';
+import {photoAddress, servePhoto} from './photo.mjs';
 
 export const MARKET_ORIGIN = 'https://market.iris.to';
 export const NOSTR_API_ORIGIN = 'https://api.iris.to';
@@ -661,11 +662,25 @@ function cacheKeyFor(url, route) {
   return canonicalListingUrl(route).replace(MARKET_ORIGIN, url.origin);
 }
 
+/** One locked listing photo, opened once and then kept by the cache. */
+async function photoResponse(nhash, request, env, ctx) {
+  if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, {status: 405, headers: {Allow: 'GET, HEAD'}});
+  const cache = env?.PREVIEW_CACHE ?? globalThis.caches?.default, key = new Request(new URL(new URL(request.url).pathname, MARKET_ORIGIN));
+  let response = await cache?.match(key).catch(() => undefined);
+  if (!response) {
+    response = await servePhoto(nhash, {media: mediaServers.find(server => server.blocks).blocks, ...(env?.PREVIEW_FETCH ? {fetchImpl: env.PREVIEW_FETCH} : {})});
+    if (cache && response.ok) ctx?.waitUntil?.(cache.put(key, response.clone()).catch(() => {}));
+  }
+  return request.method === 'HEAD' ? new Response(null, response) : response;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const method = request.method || 'GET';
     const isRead = method === 'GET' || method === 'HEAD';
+    const photo = photoAddress(url.pathname);
+    if (photo) return photoResponse(photo, request, env, ctx);
     const htmlRewriter = env?.PREVIEW_HTML_REWRITER ?? globalThis.HTMLRewriter;
     const route = isRead && typeof htmlRewriter === 'function'
       ? parseMarketPreviewRoute(url.pathname)

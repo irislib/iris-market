@@ -26,6 +26,11 @@ pub fn wallet_has_data(
 pub fn preview_cashu_token(token: String) -> Result<String, MarketError> {
     serde_json::to_string(&wallet::preview_token(&token).map_err(error)?).map_err(error)
 }
+/// Whether a backup was made in a browser. Its money is collected into the wallet here instead of replacing it.
+#[uniffi::export]
+pub fn is_browser_wallet_backup(backup: String) -> bool {
+    wallet::is_browser_backup(&backup)
+}
 /// These explicit private backup operations never participate in Market snapshots.
 #[uniffi::export]
 pub fn native_wallet_backup_seed(
@@ -63,6 +68,7 @@ pub fn clear_empty_native_wallet(
     owner_public_key: String,
     device_public_key: String,
     seed: String,
+    finished_trades: Vec<String>,
 ) -> Result<(), MarketError> {
     let path =
         wallet::wallet_directory(Path::new(&base_dir), &owner_public_key, &device_public_key)
@@ -88,9 +94,9 @@ pub fn clear_empty_native_wallet(
     };
     let runtime = wallet_runtime()?;
     once_released(|| {
-        let (path, seed) = (path.clone(), seed.clone());
+        let (path, seed, finished) = (path.clone(), seed.clone(), finished_trades.clone());
         on_worker(&runtime, async move {
-            wallet::clear_empty_wallet(&path, &seed).await
+            wallet::clear_empty_wallet(&path, &seed, &finished).await
         })
     })
 }
@@ -206,6 +212,15 @@ impl MarketWallet {
         let owner = self.owner_public_key.clone();
         self.run(move |wallet| async move { wallet.export_backup(&owner, &password).await })
     }
+    pub fn collect_browser_backup(
+        &self,
+        backup: String,
+        password: String,
+    ) -> Result<String, MarketError> {
+        self.json(
+            move |wallet| async move { wallet.collect_browser_backup(&backup, &password).await },
+        )
+    }
     pub fn pending_token(&self, operation_id: String) -> Result<String, MarketError> {
         self.json(move |wallet| async move { wallet.pending_token(&operation_id).await })
     }
@@ -311,8 +326,15 @@ mod tests {
             regular.snapshot(true).unwrap();
             assert!(key.join().unwrap().is_ok());
         });
-        let clear =
-            || clear_empty_native_wallet(base.into(), owner.clone(), owner.clone(), seed.clone());
+        let clear = || {
+            clear_empty_native_wallet(
+                base.into(),
+                owner.clone(),
+                owner.clone(),
+                seed.clone(),
+                Vec::new(),
+            )
+        };
         let held = open(&seed).unwrap();
         assert!(clear().is_err(), "it holds the key of a protected order");
         drop(held);

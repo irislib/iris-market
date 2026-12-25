@@ -1,9 +1,10 @@
 import { HashTree, nhashEncode, sha256, toHex } from '@hashtree/core';
+import { createLockedFiles } from './locked-files.ts';
 import { getEventHash, verifyEvent, type Event as NostrEvent, type EventTemplate } from 'nostr-tools';
 import { MapBlockCache, readBounded, type MapCacheStore } from './map/cache.ts';
 import { DEFAULT_CACHE_MIB } from './map/config.ts';
 import { validateUploadAuthorization } from './upload-auth.ts';
-import servers from '../../shared/media-servers.json' with {type: 'json'};
+import { mediaServers, photoSource, type MediaServer } from './media-servers.ts';
 
 export interface UploadOptions { signal?: AbortSignal }
 export interface PreparedPhoto { blob: Blob; width?: number; height?: number }
@@ -16,8 +17,6 @@ export interface MediaUploaderOptions {
 }
 
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
-/** Where files go, and where everybody then reads them. The first one only takes files from people it knows. */
-export const MEDIA_SERVERS: {upload: string; media: string}[] = servers;
 const rasterTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const extensionFor = mime => ({ 'image/jpeg':'jpg','image/png':'png','image/webp':'webp','application/pdf':'pdf','text/plain':'txt','application/zip':'zip' })[mime] || 'bin';
 const checkAbort = signal => { if (signal?.aborted) throw new DOMException('File upload cancelled', 'AbortError'); };
@@ -45,7 +44,7 @@ export async function preparePhoto(file: File, { signal }: UploadOptions = {}): 
   } finally { bitmap.close(); }
 }
 
-/** Public leaf blobs have ordinary HTTPS URLs and complete unencrypted Hashtree CIDs. */
+/** Public files have ordinary web addresses and complete Hashtree links. A locked photo's link and address hold its key. */
 export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CACHE_MIB, onProgress = () => {}, store, fetchImpl = globalThis.fetch, prepareImage = preparePhoto, verifyRetryDelayMs = attempt => 250 * (attempt + 1) }: MediaUploaderOptions = {}) {
   let cache: MapBlockCache, closed = false, queue: Promise<unknown> = Promise.resolve();
   const progress = (phase: UploadProgress['phase'], loaded: number, total: number) => { try { onProgress({phase,loaded,total}); } catch {} };
@@ -59,12 +58,16 @@ export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CAC
     if (!verifyEvent(signed) || getEventHash({...draft,pubkey:signed.pubkey}) !== signed.id) throw new Error('The signer changed this file upload approval.');
     return `Nostr ${btoa(JSON.stringify(signed))}`;
   };
-  const send = async (server: typeof MEDIA_SERVERS[number], approval: string, bytes: Uint8Array<ArrayBuffer>, hash: string, mime: string, extension: string, signal?: AbortSignal) => {
+  const send = async (server: MediaServer, approval: string, bytes: Uint8Array<ArrayBuffer>, hash: string, mime: string, extension: string, signal?: AbortSignal) => {
     const request = (method: string, milliseconds: number, headers: Record<string, string>, body?: Blob) => fetchImpl(`${server.upload}/upload`,
       {method, credentials:'omit', redirect:'error', signal:timed(milliseconds,signal), headers:{Authorization:approval,'Content-Type':mime,'X-SHA-256':hash,...headers}, ...(body ? {body} : {})});
     const failed = () => new Error('Could not upload the file. Your selected file and draft are still here.');
     progress('uploading',0,bytes.length);
-    try {
+    let nhash = '';
+    if (server.blocks) {
+      try { nhash = await createLockedFiles({upload:server.upload,media:server.blocks},fetchImpl).put(bytes,signal); }
+      catch { checkAbort(signal); throw failed(); }
+    } else try {
       // Ask before sending a whole photo. Not every server can answer that.
       const {status} = await request('HEAD',8000,{'X-Content-Type':mime,'X-Content-Length':String(bytes.length)});
       if (status >= 400 && status < 500 && status !== 404 && status !== 405) throw failed();
@@ -72,13 +75,13 @@ export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CAC
     } catch { checkAbort(signal); throw failed(); }
     progress('verifying',bytes.length,bytes.length);
     // An answer alone does not establish that the public file is readable or correct. A server may point to its storage.
-    const url = `${server.media}/${hash}.${extension}`;
+    const url = `${server.media}/${nhash || hash}.${extension}`;
     for (let attempt=0; ; attempt++) {
       checkAbort(signal);
       try {
-        const response = await fetchImpl(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:timed(20_000,signal)});
+        const response = await fetchImpl(photoSource(url),{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:timed(20_000,signal)});
         const returned = await readBounded(response,MAX_UPLOAD_BYTES);
-        if (returned.length === bytes.length && toHex(await sha256(returned)) === hash) return url;
+        if (returned.length === bytes.length && toHex(await sha256(returned)) === hash) return {url,nhash};
         throw new Error('Uploaded file failed its integrity check.');
       } catch {
         checkAbort(signal);
@@ -119,14 +122,16 @@ export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CAC
     const hash = await tree.putBlob(bytes), hashHex = toHex(hash); checkAbort(signal);
     const extension = extensionFor(mime), name = safeFilename(file.name,extension);
     const approval = await approve(hashHex, signal);
-    let url = '', problem: Error | undefined;
-    for (const server of MEDIA_SERVERS) {
-      try { url = await send(server, approval, bytes, hashHex, mime, extension, signal); break; }
+    let sent: {url: string; nhash: string} | undefined, problem: Error | undefined;
+    for (const server of mediaServers()) {
+      // Market opens locked photos only, no other files.
+      if (server.blocks && !isImage) continue;
+      try { sent = await send(server, approval, bytes, hashHex, mime, extension, signal); break; }
       catch (error) { checkAbort(signal); problem = error as Error; }
     }
-    if (!url) throw problem;
+    if (!sent) throw problem ?? new Error('Files cannot be added here. Choose a photo.');
     checkAbort(signal);
-    const nhash = nhashEncode({hash}), fileLink=`htree://${nhash}/${encodeURIComponent(name)}`;
+    const url = sent.url, nhash = sent.nhash || nhashEncode({hash}), fileLink=`htree://${nhash}/${encodeURIComponent(name)}`;
     const imeta=['imeta',`url ${url}`,`x ${hashHex}`,`m ${mime}`,`size ${bytes.length}`,`alt ${name}`];
     if(isImage&&prepared.width&&prepared.height)imeta.push(`dim ${prepared.width}x${prepared.height}`);
     progress('complete',bytes.length,bytes.length);

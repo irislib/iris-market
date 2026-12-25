@@ -74,8 +74,17 @@ enum WalletWords {
         switch reason {
         case "money": return "A backup takes the place of the wallet on this device, so this one has to be empty first. Send its money out, then restore the backup here."
         case "unfinished": return "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
-        default: return "This wallet holds the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
+        default: return "This wallet may still hold the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
         }
+    }
+    static let emptyBackup = "There is no money left in this backup."
+    static let unreachedBackup = "The money in this backup could not be reached. Check your connection and try again."
+    /// What opening a browser's backup brought here. Amounts are already in words, or nil for nothing.
+    static func collected(_ amount: String?, left: String?, unfinished: Bool) -> String {
+        var parts = [amount.map { $0 + " moved here from your browser wallet." } ?? (left == nil ? emptyBackup : unreachedBackup)]
+        if amount != nil, let left { parts.append(left + " could not be reached yet. Open the same backup again later.") }
+        if unfinished { parts.append("The browser had not finished a payment. Open this backup in a browser to see it.") }
+        return parts.joined(separator: " ")
     }
     static let received = "Token received."
     /// The wallet session's messages in the words of this page.

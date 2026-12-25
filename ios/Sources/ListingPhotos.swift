@@ -115,7 +115,7 @@ struct ListingDraftPhotos: View {
         if !files.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) { ForEach(files) { ListingDraftTile(item: $0).frame(width: 150, height: 150) } }
-            }.accessibilityLabel("\(files.count) photos or files")
+            }.accessibilityLabel("\(files.count) \(files.count == 1 ? "photo or file" : "photos or files")")
         }
     }
 }
@@ -162,7 +162,7 @@ struct ListingPhotosView: View {
 }
 
 #if os(iOS)
-private struct ListingCamera: UIViewControllerRepresentable {
+struct ListingCamera: UIViewControllerRepresentable {
     let done: (Data?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
     func makeUIViewController(context: Context) -> UIImagePickerController {

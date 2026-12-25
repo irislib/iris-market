@@ -217,6 +217,46 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     messageWrites = operation.catch(() => {});
     return operation;
   };
+  /** Applies pending chat controls across one or many messages in a single vault transaction and notify. */
+  const settleMessages = (targetsByPeer: ReadonlyMap<string, ReadonlySet<string>>) => {
+    const attempt = generation;
+    const operation = messageWrites.then(async () => {
+      check(attempt);
+      const changed = new Map<string, ChatMessage[]>();
+      const settledControls: ReturnType<NonNullable<typeof controls>['pendingFor']> = [];
+      for (const [peer, ids] of targetsByPeer) {
+        if (!ids.size) continue;
+        const previous = conversations.get(peer);
+        if (!previous?.length) continue;
+        let next: ChatMessage[] | undefined;
+        for (let i = 0; i < previous.length; i++) {
+          const message = previous[i];
+          if (!ids.has(message.id)) continue;
+          if ((deadline(retention, message) ?? Infinity) <= now()) continue;
+          const pending = controls?.pendingFor(peer, message.id) ?? [];
+          if (!pending.length) continue;
+          let combined = message;
+          for (const control of pending) combined = applyChatControl(combined, control, account.owner, peer);
+          if (!next) next = [...previous];
+          next[i] = combined;
+          settledControls.push(...pending);
+        }
+        if (next) {
+          next.sort((a, b) => messageMilliseconds(a) - messageMilliseconds(b));
+          changed.set(peer, next);
+        }
+      }
+      if (!changed.size) return;
+      await vault.putMany([...changed].map(([peer, rows]) => [`market/messages/${peer}`, rows] as const));
+      check(attempt);
+      for (const [peer, rows] of changed) conversations.set(peer, rows);
+      scheduleExpiry();
+      notify();
+      if (settledControls.length) await controls?.settled(settledControls);
+    });
+    messageWrites = operation.catch(() => {});
+    return operation;
+  };
   function scheduleExpiry() {
     clearTimeout(expiryTimer);
     let next=Infinity;
@@ -285,7 +325,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   async function forgetWaitingCopies() {
     // An envelope from an older version may still need its original text to go out again.
     if(waitingForgotten||(await vault.list('v1/runtime-outbox/')).length)return;
-    for(const key of await vault.list(WAITING))if(forNobody(key))await vault.del(key);
+    const obsolete=(await vault.list(WAITING)).filter(forNobody);
+    if(obsolete.length)await vault.delMany(obsolete);
     waitingForgotten=true;
   }
   /** Follows the signed device list. Somebody with one device never loads the rest. */
@@ -344,11 +385,13 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   async function pruneOrderQueues(){
     const attempt=generation,book=orders;if(!book)return;
     const retired=new Set(wireDeadlines.keys());
+    const toDelete:string[]=[];
     for(const prefix of ['v1/message-queue/','v1/discovery-queue/','v1/runtime-outbox/'])for(const key of await vault.list(prefix)){
       check(attempt);const value=await vault.get(key),id=learnDeadline(key,value);
-      if(id && (!book.canPublish(id)||(wireDeadlines.get(id)?.end??Infinity)<=now()))await vault.del(key);
+      if(id && (!book.canPublish(id)||(wireDeadlines.get(id)?.end??Infinity)<=now()))toDelete.push(key);
       else if(id)retired.delete(id);
     }
+    if(toDelete.length){check(attempt);await vault.delMany(toDelete);}
     // The SDK can be completing a handoff while we inspect its queues. Only
     // forget unreferenced deadlines after the current handoff window.
     for(const id of retired)if(wireDeadlines.get(id)?.observed<now()-60)wireDeadlines.delete(id);
@@ -541,7 +584,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
         const peer=senderOwner===account.owner?selfPeer:senderOwner;
         if(!peer||!conversations.has(peer))return;
         const accepted=await controls.receive(rumor,senderOwner,peer);
-        for(const target of new Set(accepted.map(c=>c.target))){const message=conversations.get(peer)?.find(m=>m.id===target);if(message)await saveMessage(peer,message);}
+        const targetsToSettle=new Set(accepted.map(c=>c.target));
+        if(targetsToSettle.size)await settleMessages(new Map([[peer,targetsToSettle]]));
         return;
       }
       if(isPrivateMatch(rumor)||rumor.tags.some(t=>t[0]===TRADE_TAG)){
@@ -629,7 +673,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     // Relay dispatch and other views' projections belong on the next turn.
     setTimeout(() => {
       if (attempt !== generation || status !== 'ready') return;
-      void syncPublic();
+      scheduleBackground();
       notify();
     }, 0);
     return stored.map(event=>({event:structuredClone(event),delivery:'queued',accepted:[]}));
@@ -728,17 +772,29 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     })().catch(()=>{if(attempt===generation&&status==='ready'){chatStatus='pending';notify();}}).finally(()=>{if(attempt===generation)activation=undefined;});
     return activation;
   }
+  function needsBackground() {
+    if (!runtime || !canSend()) return true;
+    if (publicQueue.size > 0 || !!profilePatch) return true;
+    if ((orders?.jobs().length ?? 0) > 0) return true;
+    if ((controls?.jobs().length ?? 0) > 0) return true;
+    if ((matches?.jobs().length ?? 0) > 0 || (matches?.aliasJobs().length ?? 0) > 0) return true;
+    if ((tradeBook?.jobs().length ?? 0) > 0) return true;
+    if ((otherDevices()?.others.length ?? 0) > 0) return true;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    return false;
+  }
   function scheduleBackground() {
     if(status!=='ready'||controller?.signal.aborted)return;
     void activateChat();void syncPublic();void syncProfile();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();void followDevices();
-    if(!retryTimer){retryTimer=setTimeout(()=>{retryTimer=undefined;scheduleBackground();},15000);retryTimer.unref?.();}
+    if(!retryTimer && needsBackground()){retryTimer=setTimeout(()=>{retryTimer=undefined;scheduleBackground();},15000);retryTimer.unref?.();}
   }
   async function sendReceipt(peer:string,ids:string[],type:'delivered'|'seen'){
     if(!controls?.preferences()[type])return;
     const eligible=ids.filter(id=>{const message=conversations.get(peer)?.find(m=>m.id===id);return message&&!message.mine&&(message._chat?.sentReceipt!=='seen'&&(type==='seen'||message._chat?.sentReceipt!=='delivered'));}).slice(0,128);
     if(!eligible.length)return;await controls.receipt(peer,eligible,type);
-    for(const id of eligible){const message=conversations.get(peer)?.find(m=>m.id===id);if(message)await saveMessage(peer,message);}
+    await settleMessages(new Map([[peer,new Set(eligible)]]));
     queueMicrotask(()=>void syncControls());
+    scheduleBackground();
   }
   async function syncTradeJobs(){
     if(syncingTrades || !tradeBook || !canSend())return;
@@ -830,6 +886,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       signer=enrollmentSigner=draft=>finalizeEvent(draft,ownerSecret);
     }
     controller??=new AbortController();transport??=transportFactory();
+    if(typeof window!=='undefined')window.addEventListener('online',()=>{if(attempt===generation)scheduleBackground();},{signal:controller.signal});
     tradeBook=createMarketTrades(vault,account.owner,getPublicKey(Uint8Array.from(account.deviceSecret)),()=>check(attempt));
     await tradeBook.load();check(attempt);
     controls=createChatControls({vault,owner:account.owner,device:getPublicKey(Uint8Array.from(account.deviceSecret)),check:()=>check(attempt)});await controls.load();check(attempt);
@@ -846,7 +903,16 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     await matches.load();check(attempt);
     orders=createOrderBook({vault,developerMint,handoffKeys:{deviceSecret:()=>Uint8Array.from(account.deviceSecret),accountSigner:()=>signer && signing},owner:account.owner,device:getPublicKey(Uint8Array.from(account.deviceSecret)),notify,check:()=>check(attempt)});
     await orders.load();check(attempt);
-    for(const [peer,messages] of conversations)for(const message of messages)if(controls.pendingFor(peer,message.id).length)await saveMessage(peer,message);
+    const pendingControls=new Map<string,Set<string>>();
+    for(const [peer,messages] of conversations){
+      for(const message of messages){
+        if(controls.pendingFor(peer,message.id).length){
+          let ids=pendingControls.get(peer);if(!ids){ids=new Set();pendingControls.set(peer,ids);}
+          ids.add(message.id);
+        }
+      }
+    }
+    if(pendingControls.size)await settleMessages(pendingControls);
     publicQueue=new Map();
     for(const key of await vault.list('market/public/')){const event=verifiedPrivateEvent(await vault.get(key));if(event&&event.pubkey===account.owner&&(publicAccountEvent(event)||(event.kind===37368&&event.id===account.proof?.id)))publicQueue.set(event.id,event);}
     profilePatch=await vault.get<{name:string;picture?:string}>('market/profile-patch');
@@ -929,7 +995,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async privateMatchSend(chat:string,text:string){
       requireReady();
       if(!canSend())throw Error('Authorize this device before sending a private match.');
-      await matches.aliasSend(chat,text);void syncMatches();
+      await matches.aliasSend(chat,text);scheduleBackground();
     },
     async privateMatch(action:MatchAction,listing?:Parameters<typeof matches.action>[1]){
       requireReady();
@@ -937,7 +1003,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if(action.op==='reveal'){
         // Explicit only: the profile key vouches for this chat's alias, nothing else.
         const proof=await signing(matches.revealDraft(action.proposal));
-        await matches.aliasReveal(action.proposal,proof);void syncMatches();return;
+        await matches.aliasReveal(action.proposal,proof);scheduleBackground();return;
       }
       await matches.action(action,listing);scheduleBackground();
     },
@@ -1099,8 +1165,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if((options?.escrowTradeId!=null || options?.escrowProvider!=null) && !marketplaceToolEnabled('escrow',account.owner))throw Error('Enable escrow in Settings to request an escrow order.');
       const order=await orders.request(listing,options);scheduleBackground();return order;
     },
-    async acknowledgeOrderPickup(id:string){requireReady();const code=await orders.acknowledgeOrderPickup(id);void syncOrders();return code;},
-    async confirmOrderPickup(id:string){requireReady();const order=await orders.confirmOrderPickup(id);void syncOrders();return order;},
+    async acknowledgeOrderPickup(id:string){requireReady();const code=await orders.acknowledgeOrderPickup(id);scheduleBackground();return code;},
+    async confirmOrderPickup(id:string){requireReady();const order=await orders.confirmOrderPickup(id);scheduleBackground();return order;},
     async showPickupReceipt(id:string,reference?:string){requireReady();return orders.showPickupReceipt(id,reference);},
     async verifyPickupReceipt(id:string,receipt:string){requireReady();return orders.verifyPickupReceipt(id,receipt);},
     async showOrderHandoff(id:string,kind:HandoffKind){requireReady();return orders.showHandoff(id,kind);},
@@ -1108,7 +1174,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async checkOrderHandoff(id:string,kind:HandoffKind,qr:string){
       requireReady();await orders.checkHandoff(id,kind,qr);
       if(qr.startsWith('iris-handoff:2:'))await orders.confirmOrderPickup(id);
-      await orders.followDeliveries();void syncOrders();
+      await orders.followDeliveries();scheduleBackground();
     },
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },

@@ -1,5 +1,5 @@
 import {element} from './dom.ts';
-import {safeDescriptionUrl} from './description.ts';
+import {safeDescriptionUrl} from './safe-url.ts';
 import {translationFields} from './translation.ts';
 
 export function translateListingTitle(listing:{title:string;description?:string}, title:HTMLElement, changed?:(value:string)=>void):HTMLElement {

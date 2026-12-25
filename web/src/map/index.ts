@@ -36,6 +36,16 @@ const protocol = new Protocol()
 let registered = false
 const decoder = new TextDecoder()
 
+/** Load MapLibre styles lazily when a map is actually mounted, respecting CSP style-src 'self'. */
+export function ensureMapStyles(doc: Document | null | undefined = globalThis.document) {
+  if (!doc?.head || doc.querySelector('link[data-maplibre-style]')) return
+  const link = doc.createElement('link')
+  link.rel = 'stylesheet'
+  link.href = browserAssetUrl('maplibre-gl.css')
+  link.dataset.maplibreStyle = 'true'
+  doc.head.append(link)
+}
+
 /** Keep MapLibre's accessible toggle and attribution links, initially collapsed. */
 class CollapsedAttributionControl extends maplibre.AttributionControl {
   onAdd(map: maplibre.Map): HTMLElement {
@@ -316,6 +326,7 @@ const OPEN_MS = 35_000, SETTLE_MS = 8_000
 
 /** Construct only after the user explicitly opens the map. */
 export async function createMarketMap(container, { listings = [], dark = false, onSelect = () => {}, onError = () => {}, onViewport = () => {}, cacheMiB = DEFAULT_CACHE_MIB, createOverlay, getPriceLabel, translateTitle, thumbnailSettings }: MarketMapOptions = {}) {
+  ensureMapStyles(container?.ownerDocument)
   if (!registered) { maplibre.addProtocol('pmtiles', protocol.tile); registered = true }
   maplibre.setWorkerUrl(browserAssetUrl('maplibre-gl-worker.mjs'))
   maplibre.setWorkerCount(1)

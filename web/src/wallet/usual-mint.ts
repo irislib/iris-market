@@ -1,4 +1,4 @@
-import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, isTestMint} from './mints.ts'
+import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, firstOpenMint, isTestMint} from './mints.ts'
 import {isSharedWalletEnabled, sharedWallet} from '../shared-wallet.ts'
 
 /** The services a payment can be asked at, before this person's own wallet adds its own. */
@@ -27,7 +27,9 @@ const soon = <T>(work: Promise<T>, instead: T, ms = 3000) => new Promise<T>(reso
 /** The usual service for this order, or nothing when that takes no new money now and the seller has to choose. */
 export async function openMint(order: {items: readonly {currency: string}[]}): Promise<string | undefined> {
   if (testPriced(order)) return usualMint(baseMints(), true)
-  const [urls, closed] = await Promise.all([soon(walletMints(), baseMints()), soon<string[]>(closedNow(), [])])
-  const mint = usualMint(urls, false, closed)
-  return closed.includes(mint) ? undefined : mint
+  if (configuredLocalTestMint()) return configuredLocalTestMint()
+  const urls = await soon(walletMints(), baseMints())
+  const candidates = urls.filter(url => !isTestMint(url))
+  const found = await soon(firstOpenMint(candidates), {mint: candidates[0], closed: {}})
+  return found.mint
 }

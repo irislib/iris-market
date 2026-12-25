@@ -237,7 +237,11 @@ export function marketAssets(downloads: boolean): Plugin {
       const moduleIds = this.getModuleIds();
       await writeNotices(dir, moduleIds, !downloads);
       const headers = Object.entries(assetHeaders(downloads, routeScript)).map(([key, value]) => `  ${key}: ${value}`);
-      const blocks = ['/*', ...headers, ''];
+      const blocks = [
+        '/*', ...headers, '',
+        '/chunks/*', '  Cache-Control: public, max-age=31536000, immutable', '',
+        '/assets/*', '  Cache-Control: public, max-age=31536000, immutable', '',
+      ];
       if (!downloads) {
         const mapLines = Object.entries(nativeMapHeaders()).map(([key, value]) => `  ${key}: ${value}`);
         for (const path of ['/native-map', '/native-map.html']) {
@@ -254,11 +258,22 @@ export function marketAssets(downloads: boolean): Plugin {
           if (relative(dir, image).startsWith('..') || !(await stat(image)).isFile()) throw new Error(`Download page image is missing: ${src}`);
         }
       } else {
-        // The native map is a separate online page. The AI runtimes load on demand.
-        const onDemand = new Set<string>(['native-map.html', CPU_RUNTIME.mjs, CPU_RUNTIME.wasm, RUNTIME.mjs, RUNTIME.wasm]);
-        const paths = [...Object.keys(bundle), ...assets.keys()].filter(name => !onDemand.has(name));
-        const offline = await buildPwa({ root, dest: dir, paths });
-        console.log(`offline: ${offline.assets} verified assets, ${offline.bytes} bytes`);
+        // The native map is a separate online page. The AI runtimes load on demand, and empty maplibre-gl-shared.mjs is unused.
+        const excluded = new Set<string>(['native-map.html', 'native-map.js', 'maplibre-gl-shared.mjs', CPU_RUNTIME.mjs, CPU_RUNTIME.wasm, RUNTIME.mjs, RUNTIME.wasm]);
+        // Heavy optional assets are still SHA-256 verified against the release manifest and cached on first use.
+        const isOptional = (name: string) =>
+          name === 'maplibre-gl.css'
+          || name === 'maplibre-gl-worker.mjs'
+          || name === 'topic-vectors.bin'
+          || name === 'location-country-data.bin'
+          || name === 'feed-filter.worker.js'
+          || name === 'pwa-icon-1024.png'
+          || /^chunks\/(?:maplibre-gl|browserProvider|place-labels|cashu-ts(?:\.es)?|handoff-image|shipment|location-country|runtime|sdk|preview|map-cells|map-ui|discovery|search|area-name)-/.test(name);
+        const all = [...Object.keys(bundle), ...assets.keys()].filter(name => !excluded.has(name));
+        const paths = all.filter(name => !isOptional(name));
+        const onDemandPaths = all.filter(isOptional);
+        const offline = await buildPwa({ root, dest: dir, paths, onDemandPaths });
+        console.log(`offline: ${offline.assets} precached (${offline.bytes} bytes), ${offline.onDemandAssets} verified on-demand (${offline.onDemandBytes} bytes)`);
       }
       const largest = await checkAssetSizes(dir);
       console.log(`${downloads ? 'site' : 'web'}: largest asset ${largest.name}, ${largest.bytes} bytes (limit ${maxAssetBytes})`);

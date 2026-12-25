@@ -785,7 +785,7 @@ test('a press that failed says to try again, and the message goes away once the 
   let down=true;const v=await screenOf(p,buyer,{answers:{preview_fund:()=>({fee:0,max_total:50}),fund:()=>{if(down)throw Error('Failed to fetch');return {token:'locked'};}}});
   await v.until(/The money is locked, not sent/);
   const problem=()=>v.host.querySelector('.esc-error')?.textContent??'';
-  await v.until(/Pay 50/);await v.press(/^Pay 50/);
+  await v.until(/You release this money/);await v.press(/^Pay 50/);
   assert.match(problem(),/isn’t answering you right now\. Try again in a moment\. You only pay once\./);assert.doesNotMatch(problem(),/by itself|fetch/);
   down=false;window.dispatchEvent(new window.Event('online'));for(let i=0;i<20 && problem();i++)await v.settle();
   assert.equal(problem(),'');v.page.close();

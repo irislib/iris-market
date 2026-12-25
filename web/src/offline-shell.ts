@@ -1,24 +1,45 @@
 export interface ShellAsset {path:string;sha256:string;bytes:number}
 interface ShellOptions {
-  scope:string;revision:string;assets:readonly ShellAsset[];caches:CacheStorage;
+  scope:string;revision:string;assets:readonly ShellAsset[];onDemand?:readonly ShellAsset[];caches:CacheStorage;
   fetch:(request:Request)=>Promise<Response>;
 }
 const MAX_SHELL_BYTES=24*1024*1024
+const INSTALL_CONCURRENCY=6
 const sha=async(bytes:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),value=>value.toString(16).padStart(2,'0')).join('')
+const isImmutablePath=(path:string)=>/^(?:chunks|assets)\//.test(path)
 
-export function createOfflineShell({scope,revision,assets,caches,fetch}:ShellOptions) {
+export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fetch}:ShellOptions) {
   const base=new URL(scope),prefix=`iris-market-shell:${base.href}:`,name=prefix+revision
-  if(!/^[a-f0-9]{64}$/.test(revision)||!base.pathname.endsWith('/')||assets.length>256||!assets.length)throw new Error('Invalid offline shell')
-  const files=new Map<string,ShellAsset>();let total=0
-  for(const asset of assets){
-    if(!/^[a-zA-Z0-9_./-]+$/.test(asset.path)||asset.path.startsWith('/')||asset.path.split('/').some(part=>!part||part==='.'||part==='..')||!/^[a-f0-9]{64}$/.test(asset.sha256)||!Number.isSafeInteger(asset.bytes)||asset.bytes<0)throw new Error('Invalid offline asset')
-    total+=asset.bytes;if(total>MAX_SHELL_BYTES)throw new Error('Offline shell exceeds its storage bound')
-    files.set(new URL(asset.path,base).href,asset)
+  if(!/^[a-f0-9]{64}$/.test(revision)||!base.pathname.endsWith('/')||assets.length+onDemand.length>256||!assets.length)throw new Error('Invalid offline shell')
+  const files=new Map<string,ShellAsset>(),optionalFiles=new Map<string,ShellAsset>();let total=0
+  const register=(list:readonly ShellAsset[],target:Map<string,ShellAsset>)=>{
+    for(const asset of list){
+      if(!/^[a-zA-Z0-9_./-]+$/.test(asset.path)||asset.path.startsWith('/')||asset.path.split('/').some(part=>!part||part==='.'||part==='..')||!/^[a-f0-9]{64}$/.test(asset.sha256)||!Number.isSafeInteger(asset.bytes)||asset.bytes<0)throw new Error('Invalid offline asset')
+      total+=asset.bytes;if(total>MAX_SHELL_BYTES)throw new Error('Offline shell exceeds its storage bound')
+      target.set(new URL(asset.path,base).href,asset)
+    }
   }
+  register(assets,files)
+  register(onDemand,optionalFiles)
   const index=new URL('index.html',base).href
   // Static hosts serve index.html at the directory URL. Keep redirect rejection for every fetch.
   const networkURL=(url:string)=>url===index?base.href:url
   if(!files.has(index))throw new Error('Offline shell requires its entry page')
+  async function fetchVerified(url:string,asset:ShellAsset):Promise<Response> {
+    // Content-hashed chunks/assets may reuse the HTTP cache; every byte is still SHA-256 verified below.
+    const cacheMode:RequestCache=isImmutablePath(asset.path)?'default':'no-store'
+    const response=await fetch(new Request(networkURL(url),{cache:cacheMode,credentials:'omit',redirect:'error'}))
+    if(!response.ok||response.type==='opaque'||response.redirected)throw new Error('Offline asset is unavailable')
+    const declared=Number(response.headers.get('content-length'))
+    if(declared>asset.bytes)throw new Error('Offline asset is larger than its release')
+    const reader=response.body?.getReader();if(!reader)throw new Error('Offline asset has no body')
+    const chunks:Uint8Array[]=[];let length=0
+    try{for(;;){const next=await reader.read();if(next.done)break;length+=next.value.byteLength;if(length>asset.bytes)throw new Error('Offline asset exceeded its bound');chunks.push(next.value)}}finally{await reader.cancel()}
+    const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}
+    if(length!==asset.bytes||await sha(bytes.buffer)!==asset.sha256)throw new Error('Offline asset failed release verification')
+    const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('content-length')
+    return new Response(bytes,{status:response.status,statusText:response.statusText,headers})
+  }
   function navigation(url:URL) {
     if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname))return false
     const path=url.pathname.slice(base.pathname.length)
@@ -29,27 +50,24 @@ export function createOfflineShell({scope,revision,assets,caches,fetch}:ShellOpt
   function handles(request:Request) {
     if(request.method!=='GET')return false
     const url=new URL(request.url)
-    return request.mode==='navigate'?navigation(url):!url.search&&files.has(url.href)
+    return request.mode==='navigate'?navigation(url):!url.search&&(files.has(url.href)||optionalFiles.has(url.href))
   }
   return {
     name,handles,
     async install(){
-      // Verify the entire release before creating a usable cache. Arbitrary
+      // Verify the entire core shell release before creating a usable cache. Arbitrary
       // responses, redirects and partially deployed bundles cannot become shell.
-      const loaded:Array<[string,Response]>=[]
-      for(const [url,asset] of files){
-        const response=await fetch(new Request(networkURL(url),{cache:'no-store',credentials:'omit',redirect:'error'}))
-        if(!response.ok||response.type==='opaque'||response.redirected)throw new Error('Offline asset is unavailable')
-        const declared=Number(response.headers.get('content-length'))
-        if(declared>asset.bytes)throw new Error('Offline asset is larger than its release')
-        const reader=response.body?.getReader();if(!reader)throw new Error('Offline asset has no body')
-        const chunks:Uint8Array[]=[];let length=0
-        try{for(;;){const next=await reader.read();if(next.done)break;length+=next.value.byteLength;if(length>asset.bytes)throw new Error('Offline asset exceeded its bound');chunks.push(next.value)}}finally{await reader.cancel()}
-        const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}
-        if(length!==asset.bytes||await sha(bytes.buffer)!==asset.sha256)throw new Error('Offline asset failed release verification')
-        const headers=new Headers(response.headers);headers.delete('content-encoding');headers.delete('content-length')
-        loaded.push([url,new Response(bytes,{status:response.status,statusText:response.statusText,headers})])
+      const entries=[...files.entries()]
+      const loaded:Array<[string,Response]>=new Array(entries.length)
+      let cursor=0
+      const worker=async()=>{
+        while(cursor<entries.length){
+          const slot=cursor++
+          const [url,asset]=entries[slot]
+          loaded[slot]=[url,await fetchVerified(url,asset)]
+        }
       }
+      await Promise.all(Array.from({length:Math.min(INSTALL_CONCURRENCY,entries.length)},worker))
       const cache=await caches.open(name)
       try{for(const [url,response] of loaded)await cache.put(url,response)}catch(error){await caches.delete(name);throw error}
     },
@@ -57,8 +75,15 @@ export function createOfflineShell({scope,revision,assets,caches,fetch}:ShellOpt
     async respond(request:Request){
       if(!handles(request))throw new Error('Request is outside the offline shell')
       const url=request.mode==='navigate'?index:request.url
-      const cached=await(await caches.open(name)).match(url)
+      const cache=await caches.open(name)
+      const cached=await cache.match(url)
       if(cached)return cached
+      const optional=optionalFiles.get(url)
+      if(optional){
+        const verified=await fetchVerified(url,optional)
+        try{await cache.put(url,verified.clone())}catch{/* Storage pressure never blocks serving a verified response. */}
+        return verified
+      }
       // Cache eviction may occur under storage pressure. Do not save an
       // unverified network replacement into this immutable release cache.
       return fetch(new Request(networkURL(url),{credentials:'omit',redirect:'error'}))

@@ -1,6 +1,5 @@
 <script lang="ts">
   import {onMount,tick} from 'svelte'
-  import qrcode from 'qrcode-generator'
   import type {OrdersState} from './state.svelte.ts'
 
   let {orders,label,imageLabel=label,description='',expires=false,showCode,readCode}: {
@@ -35,7 +34,7 @@
     stop();const attempt=generation
     opened=true;busy=true;error='';expired=false
     try {
-      const value=await showCode()
+      const [value,{default:qrcode}]=await Promise.all([showCode(),import('qrcode-generator')])
       if(attempt!==generation)return
       const qr=qrcode(0,'M');qr.addData(value,'Byte');qr.make()
       image='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(qr.createSvgTag({cellSize:4,margin:16,scalable:true}))

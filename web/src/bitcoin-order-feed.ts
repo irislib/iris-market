@@ -7,6 +7,11 @@ import {BITCOIN_ORDER_RELAY,mergeBitcoinOrders,orderFilters,orderListing,readBit
 
 type Order=NonNullable<ReturnType<typeof readBitcoinOrder>>;
 type LoadState='waiting'|'delayed'|'ready'|'unavailable';
+const BITCOIN_SEARCH_RE=/\b(?:bitcoin|btc|sat|sats|satoshi|satoshis|lightning|ln|onchain|on-chain|p2p|fiat|mostro|robosats|lnp2pbot|bisq|hodlhodl|peach|sepa|revolut|wise|zelle|bizum|pix|venmo|cashapp|paypal|interac|swish|mobilepay|mbway|usd|eur|gbp|chf|cad|aud|sek|nok|dkk|jpy|cny|inr|brl|mxn|ars|cop|ves|clp|pen|pln|czk|huf|ron|try|zar|ngn|kes|php|thb|vnd|idr|myr|sgd|hkd|krw|twd|nzd|ils|aed|sar)\b/i;
+/** Avoid spawning a dedicated NIP-69 order worker for unrelated product searches. */
+export function wantsBitcoinOrderSearch(query:string):boolean {
+  return BITCOIN_SEARCH_RE.test(query.trim());
+}
 export function orderHistoryState(status:RuntimeCompletion,received:boolean):LoadState {
   if(received||status.complete||status.sources.some(source=>source.complete))return 'ready';
   return status.reason==='unavailable'?'unavailable':'delayed';
@@ -31,7 +36,7 @@ export function createBitcoinOrderFeed(onChange:()=>void,openRuntime=createPubli
     const key=JSON.stringify([...urls].sort());
     if(key!==relayKey){stop();book.clear();relayKey=key}
     if(interest===wanted)return;
-    if(!runtime)runtime=openRuntime({relays:urls,storeName:'iris-market-p2p-orders-v1-'+bytesToHex(sha256(new TextEncoder().encode(key)))});
+    if(!runtime)runtime=openRuntime({relays:urls,graphBootstrap:false,storeName:'iris-market-p2p-orders-v1-'+bytesToHex(sha256(new TextEncoder().encode(key)))});
     const active=++generation;
     subscription?.close();interest=wanted;received=false;state='waiting';
     // Exact shared addresses get their latest revision independently of order-book limits.

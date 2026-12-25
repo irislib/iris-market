@@ -17,7 +17,7 @@ export class FeedFilterClient {
   serial: number
   generation: number
   pending: Map<number, { resolve: (value: FilterResult) => void; reject: (reason?: unknown) => void; progress?: ProgressHandler; timer: ReturnType<typeof setTimeout>; unlisten: () => void }>
-  cache: DecisionCache
+  private _cache: DecisionCache | undefined
   queue: Promise<unknown>
   queued: number
   idleTimer: ReturnType<typeof setTimeout> | null
@@ -25,10 +25,13 @@ export class FeedFilterClient {
   private leased = new Set<FeedFilterClient>()
   private auxPool: FeedFilterClient[] = []
   private auxIdleTimer: ReturnType<typeof setTimeout> | null = null
-  constructor({ WorkerImpl = globalThis.Worker, workerUrl = assetUrl('feed-filter.worker.js'), decisionCache=new DecisionCache() } = {}) {
+  constructor({ WorkerImpl = globalThis.Worker, workerUrl = assetUrl('feed-filter.worker.js'), decisionCache }: { WorkerImpl?: typeof Worker; workerUrl?: string; decisionCache?: DecisionCache } = {}) {
     this.Worker = WorkerImpl; this.workerUrl = workerUrl
     this.worker = null; this.info = null; this.serial = 0; this.generation = 0
-    this.pending = new Map(); this.cache = decisionCache; this.queue = Promise.resolve(); this.queued = 0; this.idleTimer = null
+    this.pending = new Map(); this._cache = decisionCache; this.queue = Promise.resolve(); this.queued = 0; this.idleTimer = null
+  }
+  get cache(): DecisionCache {
+    return this._cache ??= new DecisionCache()
   }
   /** A submitted search owns its model across cache hits and relay-page waits. */
   pin(): () => void {
@@ -162,6 +165,8 @@ export class FeedFilterClient {
   }
   load(modelId: string, device = 'auto', onProgress?: ProgressHandler, cacheOnly=false) {
     try { validateModel(modelId, device) } catch (error) { return Promise.reject(error) }
+    // Begin hydrating the local decision cache only when a local model is actually loaded.
+    void this.cache.ready
     return this.exclusive(async () => {
       const backend = device === 'auto' ? (FEED_MODELS[modelId].requiresWebGPU ? 'webgpu' : 'wasm') : device
       if (this.info && this.info.device !== backend) {
@@ -215,11 +220,10 @@ export class FeedFilterClient {
       this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
       this.worker.terminate(); this.worker = null
     }
-    this.info = null; void this.cache.flush()
+    this.info = null; void this._cache?.flush()
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer); pending.unlisten(); pending.reject(new Error(message))
     }
     this.pending.clear()
   }
 }
-export const feedFilterClient = new FeedFilterClient()

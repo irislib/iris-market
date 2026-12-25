@@ -23,7 +23,6 @@ import {npubEncode} from 'nostr-tools/nip19'
 import {createMessaging} from '../messaging/client.ts'
 import {createTabTurn, type TabTurn} from '../messaging/tabs.ts'
 import {personFor, warmProfiles, resetPeople} from '../people.ts'
-import qrcode from 'qrcode-generator'
 import {normalizePublicKey} from '../social.ts'
 import {cacheProfileMetadata, profileLabel} from '../profiles.ts'
 import {getSharedLoginBackupUrl, getSharedLoginClient, getSharedLoginOrigin, isSharedLoginEnabled, sharedLogin, type SharedLoginAccount} from '../shared-login.ts'
@@ -31,7 +30,7 @@ import {getSharedLoginBackupUrl, getSharedLoginClient, getSharedLoginOrigin, isS
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
 export interface AccountOptions {
   guestNotices?: ReturnType<typeof merchantNotices>; getMatchListings?: () => Parameters<typeof import('../private-matches.ts').matchCandidates>[2]
-  renderEscrowTrades?: (host: HTMLElement, peer?: string, listing?: string) => void; listingTitle?: (coordinate: string) => string | undefined
+  renderEscrowTrades?: (host: HTMLElement, peer?: string, listing?: string) => void | Promise<void>; listingTitle?: (coordinate: string) => string | undefined
   getRelays: () => string[]; getPublicRelays?: () => string[]; isPreview: () => boolean
   onIdentity?: (key: string, status: string, previous: string, pending: any[]) => void; onProfile?: (key: string) => void; onOrder?: (id: string) => void
   onToken?: (token: string) => unknown; onUnread?: (count: number) => void
@@ -52,9 +51,9 @@ export type AccountView = {
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean; history?: DeviceHistory
 }
 export type ChatPhotoDraft = {file: File; url: string; link?: string}
-export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string}
+export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string; searchText: string}
 export type InboxView = {
-  revision: number; threadMode: boolean; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
+  revision: number; threadMode: boolean; threadKey: string; escrowKey: string; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
   messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
 }
@@ -64,7 +63,8 @@ function messagePreview(message?: {text?: string; mine?: boolean}) {
   const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : filesInWords(String(message.text ?? '')).replace(/\s+/g, ' ').trim().slice(0, 160)
   return text && message.mine ? 'You: ' + text : text
 }
-const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, guest: false, rows: [], escrow: null, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
+const MAX_PHOTO_URLS = 32
+const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: '', escrowKey: '', guest: false, rows: [], escrow: null, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
 
 // Matches the markup before the first render point.
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
@@ -170,7 +170,7 @@ export class AccountController {
     this.state = value
     if (previous && (previous !== value.ownerPubkey || ['locked', 'signed-out'].includes(value.status))) {
       this.inboxRevision++; this.drafts = createChatDrafts(); this.pendingDraft = ''; this.selected = null; this.selectedContext = undefined
-      this.chatText = ''; this.clearMessages(); this.forgetPhotos()
+      this.chatText = ''; this.clearMessages(); this.forgetPhotos(); this.orderUpdatesRead.clear()
     }
     this.syncUnread()
     for (const listener of this.stateListeners) listener(value)
@@ -218,7 +218,10 @@ export class AccountController {
     for (const c of this.state.conversations) {
       const ids = c.messages.filter(m => m.system && !m.mine && m.orderId === orderId && !this.orderUpdatesRead.has(m.id)).map(m => m.id).slice(-128)
       if (!ids.length) continue
-      for (const id of ids) this.orderUpdatesRead.add(id)
+      for (const id of ids) {
+        if (this.orderUpdatesRead.size >= 2048) this.orderUpdatesRead.delete(this.orderUpdatesRead.values().next().value)
+        this.orderUpdatesRead.add(id)
+      }
       this.syncUnread()
       if (!this.unread.unread(c.pubkey, ids)) continue
       this.unread.read(c.pubkey, ids)
@@ -277,11 +280,14 @@ export class AccountController {
     const rows: ChatRowView[] = display.flatMap(c => {
       const groups = threadMode ? groupMessageThreads(c.messages) : [{key: '*', context: undefined, messages: c.messages}]
       if (!groups.length) groups.push({key: 'general', context: undefined, messages: []})
-      const query = this.chatSearch.trim().toLowerCase()
-      return groups.filter(group => !query || [personFor(c.pubkey).name, threadMode ? this.contextTitle(group.context) : '', ...group.messages.map(m => m.text ?? '')].some(value => String(value ?? '').toLowerCase().includes(query)))
-        .map(group => ({pubkey: c.pubkey, key: group.key, context: group.context, pressed: selected === c.pubkey && this.selectedThreadKey === group.key,
-        title: threadMode ? this.contextTitle(group.context) : undefined, unread: !!this.unread.unread(c.pubkey, group.messages.map(m => m.id)),
-        at: group.messages.at(-1)?.createdAt, preview: messagePreview(group.messages.at(-1))}))
+      const personName = personFor(c.pubkey).name
+      return groups.map(group => {
+        const title = threadMode ? this.contextTitle(group.context) : undefined
+        const searchText = [personName, title ?? '', ...group.messages.map(m => m.text ?? '')].join('\n').toLowerCase()
+        return {pubkey: c.pubkey, key: group.key, context: group.context, pressed: selected === c.pubkey && this.selectedThreadKey === group.key,
+          title, unread: !!this.unread.unread(c.pubkey, group.messages.map(m => m.id)),
+          at: group.messages.at(-1)?.createdAt, preview: messagePreview(group.messages.at(-1)), searchText}
+      })
     }).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
     // A narrow screen shows either the list or one conversation.
     this.inbox.classList.toggle('chat-open', !!selected)
@@ -304,9 +310,10 @@ export class AccountController {
     const previousProse = this.visibleProse
     this.visibleProse = new Map()
     this.previousProse = previousProse
-    this.inboxView = {revision, threadMode, guest, rows, person, messages, nearBottom,
-      escrow: guest || context?.order_id ? null : selected ? 'person' : 'inbox',
-      empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
+    const escrow = guest || context?.order_id ? null : selected ? 'person' : 'inbox'
+    const escrowKey = escrow ? [escrow, selected ?? '', context?.listing ?? '', state.ownerPubkey ?? '', state.tradeSteps?.length ?? 0, state.orders?.length ?? 0].join('|') : ''
+    this.inboxView = {revision, threadMode, threadKey: this.selectionKey(), escrowKey, guest, rows, person, messages, nearBottom,
+      escrow, empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
     this.sendHidden = !selected || guest; this.sendDisabled = !state.canSend
     flushNow()
     this.previousProse = new Map()
@@ -366,7 +373,8 @@ export class AccountController {
   async showInbox() {
     if (this.state.status === 'signed-out' && this.options.guestNotices && !this.preview) await this.loadGuest()
     if (this.state.status !== 'ready' && !(this.state.status === 'signed-out' && this.guestRows.length)) { this.pendingInbox = true; this.showAccount(); return }
-    this.renderInbox(); if (!this.inbox.open) this.inbox.showModal(); this.renderInbox()
+    if (!this.inbox.open) this.inbox.showModal()
+    this.renderInbox()
   }
   private wordsName(key = this.selectionKey()) { return this.state.ownerPubkey + '/chat/' + key }
   /** Called while somebody types a message. */
@@ -556,7 +564,7 @@ export class AccountController {
     this.newChat = !this.newChat
     if (!this.newChat) { this.invitePanel = null; return }
     void this.withBusy(async () => {
-      const url = await this.messaging.inviteUrl()
+      const [url, {default: qrcode}] = await Promise.all([this.messaging.inviteUrl(), import('qrcode-generator')])
       const qr = qrcode(0, 'M'); qr.addData(url); qr.make()
       if (this.newChat) this.invitePanel = {url, qr: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qr.createSvgTag({cellSize: 4, margin: 16, scalable: true}))}
     }).catch(() => {})
@@ -640,11 +648,30 @@ export class AccountController {
   }
   /** A photo of a message, ready to show. The bytes decide what it is, never its name. */
   async openPhoto(nhash: string) {
-    const known = this.photoUrls.get(nhash); if (known) return known
+    const known = this.photoUrls.get(nhash)
+    if (known) {
+      this.photoUrls.delete(nhash); this.photoUrls.set(nhash, known)
+      return known
+    }
     const owner = this.state.ownerPubkey, bytes = await this.photos.open(nhash), type = photoType(bytes)
     if (!type || this.state.ownerPubkey !== owner) throw new Error('Not a photo')
-    const already = this.photoUrls.get(nhash); if (already) return already
-    const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], {type})); this.photoUrls.set(nhash, url)
+    const already = this.photoUrls.get(nhash)
+    if (already) {
+      this.photoUrls.delete(nhash); this.photoUrls.set(nhash, already)
+      return already
+    }
+    while (this.photoUrls.size >= MAX_PHOTO_URLS) {
+      let evictKey: string | undefined
+      for (const [key, value] of this.photoUrls) {
+        if (value !== this.photoShown) { evictKey = key; break }
+      }
+      if (!evictKey) break
+      const evicted = this.photoUrls.get(evictKey)!
+      this.photoUrls.delete(evictKey)
+      URL.revokeObjectURL(evicted)
+    }
+    const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], {type}))
+    this.photoUrls.set(nhash, url)
     return url
   }
   async saveFile(nhash: string, name: string) {
@@ -665,4 +692,5 @@ export class AccountController {
   showOrder(id: string) { this.inbox.hide(); this.options.onOrder(id) }
   inboxClosed() { this.pickerState.reset(); this.inboxRevision++; this.visibleProse.clear(); this.clearMessages(); this.syncUnread() }
   refreshUnread = () => { if (!document.hidden) void this.messaging.refreshHistory().catch(() => {}); this.syncUnread(); if (this.inbox.open) this.renderInbox() }
+  uncovered = () => { this.syncUnread(); if (this.inbox.open) this.scheduleSeen() }
 }

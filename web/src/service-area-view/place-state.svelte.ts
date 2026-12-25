@@ -1,4 +1,4 @@
-import {createPlaceSearch, type PlaceSearchHint} from '../places/search.ts'
+import type {createPlaceSearch, PlaceSearchHint} from '../places/search.ts'
 import {createServiceAreaOverlay} from '../service-area-ui.ts'
 import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
@@ -52,7 +52,8 @@ export class DeliveryPlaceState {
   overlay: ReturnType<typeof createServiceAreaOverlay> | null = null
 
   private readonly options: DeliveryPlaceInputOptions
-  private readonly source: ReturnType<typeof createPlaceSearch> | null
+  private source: ReturnType<typeof createPlaceSearch> | null = null
+  private sourcePromise: Promise<ReturnType<typeof createPlaceSearch>> | null = null
   private readonly systemDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')
   private placeLabel: string
   /** What the field said when the map point was chosen. */
@@ -81,7 +82,6 @@ export class DeliveryPlaceState {
     this.placeLabel = options.value?.label ?? options.label
     this.named = options.value?.address ?? ''
     this.written = !!this.named
-    this.source = options.searchPlaces ? null : createPlaceSearch()
     globalThis.window?.addEventListener('market-themechange', this.themeChanged)
     this.systemDark?.addEventListener('change', this.themeChanged)
   }
@@ -126,6 +126,19 @@ export class DeliveryPlaceState {
     if (!this.plain) this.search(250)
   }
   searchAddress = () => this.search(0)
+  private async loadSource() {
+    if (this.source) return this.source
+    if (!this.sourcePromise) {
+      this.sourcePromise = import('../places/search.ts').then(({createPlaceSearch}) => {
+        const instance = createPlaceSearch()
+        if (this.destroyed) { void instance.close(); throw new Error('Destroyed') }
+        this.source = instance
+        return instance
+      })
+    }
+    return this.sourcePromise
+  }
+
   private search(delay: number) {
     if (this.destroyed) return
     this.cancelSearch()
@@ -135,7 +148,10 @@ export class DeliveryPlaceState {
     const ticket = this.searchTicket, active = () => !this.destroyed && ticket === this.searchTicket
     this.timer = setTimeout(async () => {
       try {
-        const found = await (this.options.searchPlaces ?? this.source.search)(input.value, {near: this.options.near?.(), active})
+        const hint = {near: this.options.near?.(), active}
+        const found = this.options.searchPlaces
+          ? await this.options.searchPlaces(input.value, hint)
+          : await (await this.loadSource()).search(input.value, hint)
         if (!active()) return
         // Without a map there is no way to move a pin, so only a house will do.
         const results = this.plain ? found.filter(place => place.type === 'house') : found

@@ -272,7 +272,7 @@ export class MarketRelayClient {
   running: boolean
   connections: Map<string, RelayConnection>
   changeTimer: ReturnType<typeof setTimeout> | null
-  expiryTimer: ReturnType<typeof setInterval> | null
+  expiryTimer: ReturnType<typeof setTimeout> | null
   lastVisible: string | null
   lastStatus: string
   private nextExpiration: number | null = null
@@ -389,7 +389,6 @@ export class MarketRelayClient {
     this.emitStatus()
     this.emitChange()
     this.emitPagination()
-    if (this.hasQueries) this.expiryTimer = setInterval(() => this.checkExpiry(), 1000)
     return this
   }
 
@@ -752,7 +751,7 @@ export class MarketRelayClient {
     clearTimeout(this.tagSelectionTimer);this.tagSelectionTimer=null
     for(const controller of this.indexReads)controller.abort();this.indexReads.clear()
     for (const finish of [...this.historyReaders]) finish({ error: 'Loading stopped.' })
-    clearInterval(this.expiryTimer); clearTimeout(this.restTimer); this.restTimer = null
+    clearTimeout(this.expiryTimer); clearTimeout(this.restTimer); this.restTimer = null
     clearTimeout(this.changeTimer)
     this.expiryTimer = this.changeTimer = null
     this.verifiedById.clear()
@@ -1094,8 +1093,18 @@ export class MarketRelayClient {
     this.changeTimer = setTimeout(() => { this.changeTimer = null; if (this.running) this.emitChange() }, 24)
   }
 
+  private scheduleExpiry() {
+    clearTimeout(this.expiryTimer)
+    this.expiryTimer = null
+    if (!this.running || !this.hasQueries || this.nextExpiration === null) return
+    const delay = Math.max(0, Math.min(2147483647, (this.nextExpiration - this.now()) * 1000)) + 1
+    this.expiryTimer = setTimeout(() => { this.expiryTimer = null; if (this.running) this.checkExpiry() }, delay)
+    this.expiryTimer.unref?.()
+  }
+
   checkExpiry() {
     if (this.nextExpiration !== null && this.now() >= this.nextExpiration) this.emitChange()
+    else this.scheduleExpiry()
   }
 
   emitChange() {
@@ -1105,6 +1114,7 @@ export class MarketRelayClient {
       if (item.expiration !== null && (nextExpiration === null || item.expiration < nextExpiration)) nextExpiration = item.expiration
     }
     this.nextExpiration = nextExpiration
+    this.scheduleExpiry()
     const fingerprint = listings.map(item => item.eventId).join(',')
     if (fingerprint === this.lastVisible) return
     this.lastVisible = fingerprint

@@ -59,3 +59,14 @@ export async function closedMints(urls: string[]): Promise<string[]> {
   const states = await Promise.all(urls.map(url => mintStatus(url)));
   return urls.filter((_, index) => !states[index].open);
 }
+/** Resolves as soon as the highest-priority open mint responds, without waiting on slow fallback mints. */
+export async function firstOpenMint(urls: readonly string[], load: typeof fetch = globalThis.fetch): Promise<{mint?: string; closed: Record<string, string>}> {
+  const checks = urls.map(url => mintStatus(url, load));
+  const closed: Record<string, string> = {};
+  for (let index = 0; index < urls.length; index++) {
+    const status = await checks[index];
+    if (status.open) return {mint: urls[index], closed};
+    closed[urls[index]] = status.notice;
+  }
+  return {closed};
+}

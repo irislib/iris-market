@@ -90,38 +90,51 @@ export class DecisionCache {
   private writing:Promise<void>|undefined
   private failed=false
   private maintenance=false
-  readonly ready:Promise<void>
+  private _ready:Promise<void>|undefined
   readonly limit:number
   readonly ttl:number
-  private store:DecisionCacheStore|null
+  private store:DecisionCacheStore|null|undefined
+  private storeInitialized=false
   private now:()=>number
   private delay:number
-  constructor({store=indexedDecisionStore(),limit=DECISION_CACHE_LIMIT,ttl=DECISION_CACHE_TTL,now=Date.now,delay=750}:{store?:DecisionCacheStore|null;limit?:number;ttl?:number;now?:()=>number;delay?:number}={}){
-    this.store=store;this.now=now;this.limit=Math.max(1,Math.min(DECISION_CACHE_LIMIT,Math.floor(limit)||DECISION_CACHE_LIMIT));this.ttl=Math.max(1,Math.min(DECISION_CACHE_TTL,ttl));this.delay=delay
-    this.ready=store?Promise.resolve().then(()=>store.load(this.limit)).then(rows=>{
+  constructor({store,limit=DECISION_CACHE_LIMIT,ttl=DECISION_CACHE_TTL,now=Date.now,delay=750,lazy=false}:{store?:DecisionCacheStore|null;limit?:number;ttl?:number;now?:()=>number;delay?:number;lazy?:boolean}={}){
+    this.store=store;this.storeInitialized=store!==undefined;this.now=now;this.limit=Math.max(1,Math.min(DECISION_CACHE_LIMIT,Math.floor(limit)||DECISION_CACHE_LIMIT));this.ttl=Math.max(1,Math.min(DECISION_CACHE_TTL,ttl));this.delay=delay
+    if(!lazy)void this.ready
+  }
+  private resolveStore():DecisionCacheStore|null {
+    if(!this.storeInitialized){this.storeInitialized=true;this.store=indexedDecisionStore();}
+    return this.store??null
+  }
+  get ready():Promise<void> {
+    if(this._ready)return this._ready
+    const store=this.resolveStore()
+    this._ready=store?Promise.resolve().then(()=>store.load(this.limit)).then(rows=>{
       const current=[...this.entries.values()],time=this.now(),loaded=rows.slice(0,this.limit).map(value=>record(value,time,this.ttl)).filter((value):value is DecisionCacheRecord=>!!value).sort((a,b)=>a.accessedAt-b.accessedAt||a.key.localeCompare(b.key))
       this.entries.clear()
       for(const value of [...loaded,...current]){if(this.removed.has(value.key))continue;this.entries.delete(value.key);this.entries.set(value.key,value)}
       this.trim();this.maintenance=true;this.schedule()
     }).catch(()=>{this.failed=true;this.updates.clear();this.removed.clear()}):Promise.resolve()
+    return this._ready
   }
   get size(){return this.entries.size}
   get(key:string):Readonly<FeedDecision>|undefined {
+    void this.ready
     const value=this.entries.get(key)
     if(!value)return undefined
     const time=this.now()
     if(!record(value,time,this.ttl)){this.remove(key);return undefined}
     const touched={...value,accessedAt:time};this.entries.delete(key);this.entries.set(key,touched)
-    if(value.accessedAt!==time&&this.store&&!this.failed){this.updates.set(key,touched);this.schedule()}
+    if(value.accessedAt!==time&&this.resolveStore()&&!this.failed){this.updates.set(key,touched);this.schedule()}
     return touched.decision
   }
   set(key:string,value:unknown):boolean {
+    void this.ready
     const result=decision(value)
     if(!/^[a-f0-9]{64}$/.test(key)||!result)return false
     const time=this.now(),next={key,decision:result,createdAt:time,accessedAt:time}
-    this.entries.delete(key);this.entries.set(key,next);this.removed.delete(key);if(this.store&&!this.failed)this.updates.set(key,next);this.trim();this.schedule();return true
+    this.entries.delete(key);this.entries.set(key,next);this.removed.delete(key);if(this.resolveStore()&&!this.failed)this.updates.set(key,next);this.trim();this.schedule();return true
   }
-  private remove(key:string){this.entries.delete(key);this.updates.delete(key);if(this.store&&!this.failed){this.removed.add(key);while(this.removed.size>this.limit)this.removed.delete(this.removed.values().next().value);this.schedule()}}
+  private remove(key:string){this.entries.delete(key);this.updates.delete(key);if(this.resolveStore()&&!this.failed){this.removed.add(key);while(this.removed.size>this.limit)this.removed.delete(this.removed.values().next().value);this.schedule()}}
   private trim(){while(this.entries.size>this.limit)this.remove(this.entries.keys().next().value)}
   private schedule(){if(!this.store||this.failed||this.timer||this.writing||(!this.updates.size&&!this.removed.size&&!this.maintenance))return;this.timer=setTimeout(()=>{this.timer=undefined;void this.flush()},this.delay);(this.timer as unknown as {unref?:()=>void}).unref?.()}
   flush():Promise<void>{
@@ -130,7 +143,7 @@ export class DecisionCache {
     if(!this.store||this.failed)return Promise.resolve()
     const updates=[...this.updates.values()],removed=[...this.removed],maintenance=this.maintenance;this.updates.clear();this.removed.clear();this.maintenance=false
     if(!updates.length&&!removed.length&&!maintenance)return Promise.resolve()
-    this.writing=Promise.resolve().then(()=>this.store.write(updates,removed,{now:this.now(),limit:this.limit,ttl:this.ttl})).catch(()=>{this.failed=true;this.updates.clear();this.removed.clear()}).finally(()=>{this.writing=undefined;this.schedule()})
+    this.writing=Promise.resolve().then(()=>this.store!.write(updates,removed,{now:this.now(),limit:this.limit,ttl:this.ttl})).catch(()=>{this.failed=true;this.updates.clear();this.removed.clear()}).finally(()=>{this.writing=undefined;this.schedule()})
     return this.writing
   }
 }

@@ -227,10 +227,34 @@ export function setupRates({ getRelays = () => [], onChange = () => {}, fetchImp
     })().finally(() => { inflight = null; active = null })
     return inflight
   }
-  const timer = setInterval(() => { void refresh() }, RATE_POLICY.refreshMs)
-  timer.unref?.()
-  const ready = refresh()
-  return { ready, refresh, snapshot, close() { closed = true; clearInterval(timer); active?.abort(); ownedTransport?.close() } }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function scheduleNext(delayMs: number) {
+    clearTimeout(timer)
+    if (closed) return
+    timer = setTimeout(() => {
+      timer = undefined
+      if (closed) return
+      void refresh().finally(() => scheduleNext(RATE_POLICY.refreshMs))
+    }, delayMs)
+    timer.unref?.()
+  }
+  const initialAt = now()
+  const refreshSeconds = RATE_POLICY.refreshMs / 1000
+  const cachedFresh = requested.length > 0 && requested.every(code => {
+    const rate = values.get(code)
+    return !!rate && initialAt - rate.updatedAt < refreshSeconds && rate.updatedAt <= initialAt + 60
+  })
+  let ready: Promise<RateSnapshot>
+  if (cachedFresh) {
+    const oldest = Math.min(...requested.map(code => values.get(code)!.updatedAt))
+    const remainingMs = Math.max(1000, RATE_POLICY.refreshMs - Math.max(0, (initialAt - oldest) * 1000))
+    ready = Promise.resolve(snapshot())
+    scheduleNext(remainingMs)
+  } else {
+    ready = refresh()
+    scheduleNext(RATE_POLICY.refreshMs)
+  }
+  return { ready, refresh, snapshot, close() { closed = true; clearTimeout(timer); active?.abort(); ownedTransport?.close() } }
 }
 
 function shiftDecimal(value, places) {
@@ -255,6 +279,30 @@ export function convert(amount: string | number, from: string, to: string, snaps
   return { amount: converted, currency, approximate: true, source: [...new Set(records.map(record => record.source))].join(' + '), updatedAt: Math.min(...records.map(record => record.updatedAt)), stale: records.some(record => !fresh(record, now)) }
 }
 
+const numberFormatCache = new Map<string, Intl.NumberFormat>()
+const currencyDigitsCache = new Map<string, number>()
+function cachedNumberFormat(locale: string | string[] | undefined, options: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const localeKey = Array.isArray(locale) ? locale.join(',') : (locale ?? '')
+  const key = `${localeKey}|${options.style ?? ''}|${options.currency ?? ''}|${options.maximumFractionDigits ?? ''}`
+  let formatter = numberFormatCache.get(key)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, options)
+    if (numberFormatCache.size >= 64) numberFormatCache.delete(numberFormatCache.keys().next().value)
+    numberFormatCache.set(key, formatter)
+  }
+  return formatter
+}
+function currencyBaseDigits(locale: string | string[] | undefined, currency: string): number {
+  const localeKey = Array.isArray(locale) ? locale.join(',') : (locale ?? '')
+  const key = `${localeKey}|${currency}`
+  let digits = currencyDigitsCache.get(key)
+  if (digits === undefined) {
+    digits = cachedNumberFormat(locale, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2
+    if (currencyDigitsCache.size >= 64) currencyDigitsCache.delete(currencyDigitsCache.keys().next().value)
+    currencyDigitsCache.set(key, digits)
+  }
+  return digits
+}
 function fractionDigits(value) {
   const [coefficient, exponent = '0'] = String(value).toLowerCase().split('e')
   return Math.min(20, Math.max(0, (coefficient.split('.')[1]?.length || 0) - Number(exponent)))
@@ -266,12 +314,12 @@ function displayAmount(value, currency, locale, original = false) {
   if (original && String(value).replace(/[^0-9]/g, '').replace(/^0+/, '').length > 15) return `${value} ${currency}`
   if (currency === 'SATS' || currency === 'BTC' || currency.length !== 3) {
     const digits = original ? fractionDigits(value) : currency === 'BTC' ? 8 : 0
-    return `${new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(number)} ${currency === 'SATS' ? 'sats' : currency === 'TESTSAT' ? 'test sats' : currency}`
+    return `${cachedNumberFormat(locale, { maximumFractionDigits: digits }).format(number)} ${currency === 'SATS' ? 'sats' : currency === 'TESTSAT' ? 'test sats' : currency}`
   }
   try {
-    const baseDigits = new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits
+    const baseDigits = currencyBaseDigits(locale, currency)
     const smallDigits = number > 0 && number < 0.01 ? Math.min(8, Math.ceil(-Math.log10(number)) + 1) : baseDigits
-    return new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: original ? Math.max(baseDigits, fractionDigits(value)) : Math.max(baseDigits, smallDigits) }).format(number)
+    return cachedNumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: original ? Math.max(baseDigits, fractionDigits(value)) : Math.max(baseDigits, smallDigits) }).format(number)
   } catch { return `${value} ${currency}` }
 }
 

@@ -21,6 +21,16 @@ export const DEFAULT_IMAGE_SETTINGS = Object.freeze({
 const STORAGE_KEY = 'iris-market-image-settings';
 const encoder = new TextEncoder();
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+interface DecodedProxy { normalized: ImageSettings; origin: string; prefix: string; keyBytes: Uint8Array; saltBytes: Uint8Array }
+const decodedProxyCache = new Map<string, DecodedProxy>();
+let cachedDefaultRaw: string | null | undefined;
+let cachedDefaultConfig: ImageSettings | undefined;
+let storageListenerBound = false;
+function bindStorageInvalidation() {
+  if (storageListenerBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  storageListenerBound = true;
+  window.addEventListener('storage', event => { if (!event.key || event.key === STORAGE_KEY) { cachedDefaultRaw = undefined; cachedDefaultConfig = undefined; } });
+}
 function normalizeSettings(input: Partial<ImageSettings> = {}): ImageSettings {
   const config = { ...DEFAULT_IMAGE_SETTINGS, ...input };
   if (typeof config.useProxy !== 'boolean') throw new Error('Choose whether to load photos privately.');
@@ -29,14 +39,50 @@ function normalizeSettings(input: Partial<ImageSettings> = {}): ImageSettings {
   const normalizeHex = (value, fallback) => { const normalized = String(value || fallback).trim(); if (!/^(?:[0-9a-f]{2}){1,128}$/i.test(normalized)) throw new Error('Proxy key and salt must contain hexadecimal pairs.'); return normalized.toLowerCase(); };
   return { useProxy: config.useProxy, url: url.href.replace(/\/+$/, ''), key: normalizeHex(config.key, DEFAULT_IMAGE_SETTINGS.key), salt: normalizeHex(config.salt, DEFAULT_IMAGE_SETTINGS.salt) };
 }
+function proxyFor(input: Partial<ImageSettings>): DecodedProxy {
+  const rawKey = typeof input.useProxy === 'boolean' && typeof input.url === 'string' && typeof input.key === 'string' && typeof input.salt === 'string'
+    ? `${input.useProxy ? '1' : '0'}\0${input.url}\0${input.key}\0${input.salt}` : null;
+  if (rawKey) {
+    const cached = decodedProxyCache.get(rawKey);
+    if (cached) return cached;
+  }
+  const normalized = normalizeSettings(input);
+  const canonicalKey = `${normalized.useProxy ? '1' : '0'}\0${normalized.url}\0${normalized.key}\0${normalized.salt}`;
+  let entry = decodedProxyCache.get(canonicalKey);
+  if (!entry) {
+    const proxy = new URL(normalized.url);
+    entry = { normalized, origin: proxy.origin, prefix: proxy.pathname.replace(/\/+$/, ''), keyBytes: hexToBytes(normalized.key), saltBytes: hexToBytes(normalized.salt) };
+    if (decodedProxyCache.size >= 8) decodedProxyCache.delete(decodedProxyCache.keys().next().value);
+    decodedProxyCache.set(canonicalKey, entry);
+  }
+  if (rawKey && rawKey !== canonicalKey) {
+    if (decodedProxyCache.size >= 8) decodedProxyCache.delete(decodedProxyCache.keys().next().value);
+    decodedProxyCache.set(rawKey, entry);
+  }
+  return entry;
+}
 export function readImageSettings(storage?: ImageStorage): ImageSettings {
-  try { const value = (storage || (typeof window !== 'undefined' ? window.localStorage : undefined))?.getItem(STORAGE_KEY); return normalizeSettings(value ? JSON.parse(value) : {}); }
+  if (!storage) {
+    bindStorageInvalidation();
+    try {
+      const store = typeof window !== 'undefined' ? window.localStorage : undefined;
+      if (!store) return { ...DEFAULT_IMAGE_SETTINGS };
+      const raw = store.getItem(STORAGE_KEY);
+      if (cachedDefaultConfig && raw === cachedDefaultRaw) return cachedDefaultConfig;
+      const parsed = normalizeSettings(raw ? JSON.parse(raw) : {});
+      cachedDefaultRaw = raw; cachedDefaultConfig = parsed;
+      return parsed;
+    } catch { return { ...DEFAULT_IMAGE_SETTINGS }; }
+  }
+  try { const value = storage.getItem(STORAGE_KEY); return normalizeSettings(value ? JSON.parse(value) : {}); }
   catch { return { ...DEFAULT_IMAGE_SETTINGS }; }
 }
 export function saveImageSettings(input: Partial<ImageSettings>, storage?: ImageStorage) {
   const config = normalizeSettings(input);
-  try { (storage || (typeof window !== 'undefined' ? window.localStorage : undefined)).setItem(STORAGE_KEY, JSON.stringify(config)); }
+  const serialized = JSON.stringify(config);
+  try { (storage || (typeof window !== 'undefined' ? window.localStorage : undefined)).setItem(STORAGE_KEY, serialized); }
   catch { throw new Error('Could not save image settings in this browser.'); }
+  if (!storage) { cachedDefaultRaw = serialized; cachedDefaultConfig = config; }
   return config;
 }
 
@@ -53,25 +99,23 @@ export function imageUrl(source: string, { width, height, square = false, static
   if (original.length > 32_768) return null;
   if (original.includes('\\')) return null;
   if (!original.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(original)) return still ? null : original;
-  let remote, proxy;
+  let remote;
   try {
     remote = new URL(original.startsWith('//') ? `https:${original}` : original);
     const demo = photoSource(remote.href); if (demo !== remote.href) return demo;
     if (remote.protocol !== 'https:' || remote.username || remote.password) return null;
     if (!still && !width && !height && globalThis.location?.origin === remote.origin) return original;
-    config = normalizeSettings(config);
-    if (!config.useProxy) return still ? null : remote.href;
-    proxy = new URL(config.url);
-    const prefix = proxy.pathname.replace(/\/+$/, '');
+    const proxy = proxyFor(config);
+    if (!proxy.normalized.useProxy) return still ? null : remote.href;
     // A listing can supply an animated or oversized URL already hosted by this proxy.
     // Its path/options are untrusted, so static or sized requests always get our outer options.
-    if (!still && !width && !height && remote.origin === proxy.origin && (remote.pathname === prefix || remote.pathname.startsWith(prefix + '/'))) return original;
+    if (!still && !width && !height && remote.origin === proxy.origin && (remote.pathname === proxy.prefix || remote.pathname.startsWith(proxy.prefix + '/'))) return original;
     const dimensions = [width || height, height || width];
     if (dimensions.some(value => value !== undefined && (!Number.isInteger(value) || value < 1 || value > 8192))) return null;
     const resize = dimensions[0] ? `rs:${square ? 'fill' : 'fit'}:${dimensions[0]}:${dimensions[1]}/` : '';
     const path = `/${resize}dpr:2/${still ? 'f:png/' : ''}${base64url(encoder.encode(original.startsWith('//') ? remote.href : original))}`;
-    const signature = base64url(hmac(sha256, hexToBytes(config.key), concatBytes(hexToBytes(config.salt), encoder.encode(path))));
-    return `${config.url}/${signature}${path}`;
+    const signature = base64url(hmac(sha256, proxy.keyBytes, concatBytes(proxy.saltBytes, encoder.encode(path))));
+    return `${proxy.normalized.url}/${signature}${path}`;
   } catch { return null; }
 }
 
@@ -105,9 +149,15 @@ export function createStaticImage(source: string, {className, alt = '', fallback
   if (className) image.className = className;
   image.alt = alt;image.loading = loading;image.referrerPolicy = 'no-referrer';image.decoding = 'async';
   const primary = imageUrl(source,{...dimensions,static:true},config);
-  const retry = imageUrl(source,{...dimensions,width:(dimensions.width || dimensions.height || 480)+32,static:true},config);
   let retried = false;
-  image.onerror = () => {if (!retried && retry && retry !== primary) {retried = true;image.src = retry;} else {image.onerror = null;image.src = fallback;}};
+  image.onerror = () => {
+    if (!retried) {
+      retried = true;
+      const retry = imageUrl(source,{...dimensions,width:(dimensions.width || dimensions.height || 480)+32,static:true},config);
+      if (retry && retry !== primary) { image.src = retry; return; }
+    }
+    image.onerror = null;image.src = fallback;
+  };
   image.src = primary || fallback;
   return image;
 }

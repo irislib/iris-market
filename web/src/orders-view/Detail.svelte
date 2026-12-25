@@ -28,6 +28,7 @@
   /** A short code both the courier and the merchant can read aloud at collection. */
   const pickupCode = (reference: string) => reference.replace(/[^0-9a-z]/gi, '').slice(0, 8).toUpperCase()
   const {onPay, onReceiveToken, onCollect, onTakeBack} = s.options
+  const numberFormat = new Intl.NumberFormat()
 
   const copy = <T,>(value: T): T => { try { return structuredClone(value) } catch { return value } }
   interface Action {label: string; run: () => void; primary?: boolean; other?: boolean}
@@ -57,7 +58,7 @@
     const paying = !order.escrowTradeId && order.payment?.status === 'requested', {money, message} = s.money(order)
     /** The money this person can collect, or take back, now. */
     const token = cashuTokens(message?.text ?? '')[0]
-    const inMoney = (amount: string | number) => new Intl.NumberFormat().format(BigInt(amount)) + ' ' + mintUnitLabel(order.payment!.mint)
+    const inMoney = (amount: string | number) => numberFormat.format(BigInt(amount)) + ' ' + mintUnitLabel(order.payment!.mint)
     const due = order.payment ? inMoney(s.amount(order)) : ''
     /** What was paid, when fees took a part of what came back. */
     const before = ['returned', 'back', 'returning'].includes(money ?? '') && order.status === 'cancelled' && BigInt(s.amount(order)) < BigInt(order.payment!.amount) ? inMoney(order.payment!.amount) : ''
@@ -66,7 +67,7 @@
     /** What is asked for now, when the money was sent before the seller changed that. */
     const asks = money === 'sent' && order.status !== 'cancelled' && BigInt(s.amount(order)) !== BigInt(order.payment!.amount) ? inMoney(order.payment!.amount) : ''
     /** What the seller asks for with one press. */
-    const price = s.asking(order), asking = price ? new Intl.NumberFormat().format(price) + (testPriced(order) ? ' test sats' : ' sats') : ''
+    const price = s.asking(order), asking = price ? numberFormat.format(price) + (testPriced(order) ? ' test sats' : ' sats') : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
     // A protected payment shows its own step; collecting and delivering are this page's.
@@ -185,9 +186,36 @@
     const remove = escrow?.attach(host, id)
     return {destroy() { remove?.() }}
   }
-  function funds(credit: HTMLElement, {message, version, orderId}: {message: {text: string; money?: MoneyFound}; version: number; orderId: string}) {
-    void renderCashuContent(message.text, {found: message.money, isActive: () => version === s.renderVersion && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
-      .then(content => { if (version === s.renderVersion) credit.replaceChildren(content) })
+  function shipmentMap(anchor: HTMLElement, initialOrder: any) {
+    let mounted: HTMLElement | null = null
+    function sync(order: any) {
+      const next = s.shipmentMap(order)
+      if (next === mounted) return
+      mounted?.remove()
+      if (next) anchor.before(next)
+      mounted = next
+    }
+    sync(initialOrder)
+    return {
+      update(nextOrder: any) { sync(nextOrder) },
+      destroy() { mounted?.remove(); mounted = null },
+    }
+  }
+  function funds(credit: HTMLElement, initial: {message: {text: string; money?: MoneyFound}; version: number; orderId: string}) {
+    let lastKey = '', ticket = 0
+    function paint({message, version, orderId}: typeof initial) {
+      const key = `${orderId}\0${message.text}\0${String(message.money ?? '')}`
+      if (key === lastKey) return
+      lastKey = key
+      const current = ++ticket
+      void renderCashuContent(message.text, {found: message.money, isActive: () => current === ticket && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
+        .then(content => { if (current === ticket && s.view === 'detail' && s.selected === orderId) credit.replaceChildren(content) })
+    }
+    paint(initial)
+    return {
+      update(next: typeof initial) { paint(next) },
+      destroy() { ticket++ },
+    }
   }
 </script>
 
@@ -210,7 +238,7 @@
       </div>
     </section>
   {/if}
-  {#each order.items || [] as item (item)}
+  {#each order.items || [] as item, index ((item.id ?? '') + ':' + index)}
     <div class="order-item">
       {#if item.image ?? s.imageFor(item)}<div class="order-item-photo"><span hidden use:insert={() => createStaticImage((item.image ?? s.imageFor(item))!, {width: 240, height: 240, square: true, alt: item.title, fallback: 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E'})}></span></div>{/if}
       <h3>{item.title}</h3>
@@ -224,7 +252,7 @@
   {#if mapFirst}
     <section class="order-live" aria-label={order.status === 'requested' ? 'Requested trip' : 'Live delivery'}>
       {#if live.title}<h3>{live.title}</h3><p class="small muted">{[live.detail && `${live.detail} · Estimated from the distance`, d.arrival && !d.arrival.late && `Planned for ${dateTime(d.arrival.at)}`].filter(Boolean).join(' · ')}</p>{/if}
-      {#key s.renders}<span hidden use:insert={() => s.shipmentMap(order)}></span>{/key}
+      <span hidden use:shipmentMap={order}></span>
     </section>
   {/if}
   {#if d.step}
@@ -275,9 +303,7 @@
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}
-  {#key s.renders}
-    {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message}<div class="order-funds" use:funds={{message, version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
-  {/key}
+  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
   {#if d.arrival && !live?.title}
     <section class="order-arrival" aria-label="Estimated arrival">
       <span class="small muted">Estimated arrival</span>
@@ -285,7 +311,7 @@
       <time class="small muted" datetime={new Date(d.arrival.at * 1000).toISOString()}>{dateTime(d.arrival.at)}</time>
     </section>
   {/if}
-  {#if !mapFirst}{#key s.renders}<span hidden use:insert={() => s.shipmentMap(order)}></span>{/key}{/if}
+  {#if !mapFirst}<span hidden use:shipmentMap={order}></span>{/if}
   <div class="order-participants">
     <Person orders={s} pubkey={order.buyer} label={order.deliveryRequest ? 'Customer' : 'Buyer'} />
     <Person orders={s} pubkey={order.seller} label={!order.deliveryRequest ? 'Seller' : order.deliveryRequest.collection ? 'Courier' : 'Driver or courier'} />

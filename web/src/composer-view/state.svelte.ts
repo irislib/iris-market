@@ -1,9 +1,9 @@
 import {flushSync} from 'svelte'
 import {decodeGeohash,locationHash} from '../map/geohash.ts'
-import {createPlaceSearch} from '../places/search.ts'
+import type {createPlaceSearch} from '../places/search.ts'
 import {exactListingPoint, listingPin} from '../map/listing-pin.ts'
 import {createAreaMemory, stickyArea} from '../map/area-memory.ts'
-import {areaName} from '../places/area-name.ts'
+import type {areaName as AreaNameFn} from '../places/area-name.ts'
 import {currentPosition} from '../location-filter.ts'
 import {composerTradeTools} from '../marketplace-tools.ts'
 import {byId, formFields} from '../dom.ts'
@@ -195,16 +195,29 @@ export class ComposerState {
   /** Place suggestions for the typed location; the search runs on this device. */
   placeSuggestions = $state.raw<{label: string; value: string; lat: number; lng: number}[]>([])
   private placeSearch?: ReturnType<typeof createPlaceSearch>
+  private placeSearchPromise?: Promise<ReturnType<typeof createPlaceSearch>>
+  private areaNameFn?: typeof AreaNameFn
+  private areaNamePromise?: Promise<typeof AreaNameFn>
   private placeTicket = 0
   private placeTimer?: ReturnType<typeof setTimeout>
+  private preloadAreaName() {
+    if (this.areaNameFn) return Promise.resolve(this.areaNameFn)
+    return this.areaNamePromise ??= import('../places/area-name.ts').then(({areaName}) => {
+      this.areaNameFn = areaName
+      return areaName
+    })
+  }
   searchPlace() {
     clearTimeout(this.placeTimer)
     const ticket = ++this.placeTicket, query = this.fields.location.value.trim()
     if (query.length < 2) { this.placeSuggestions = []; return }
     this.placeTimer = setTimeout(async () => {
       try {
-        this.placeSearch ??= createPlaceSearch()
-        const results = await this.placeSearch.search(query)
+        const searcher = this.placeSearch ?? await (this.placeSearchPromise ??= import('../places/search.ts').then(({createPlaceSearch}) => {
+          this.placeSearch = createPlaceSearch()
+          return this.placeSearch
+        }))
+        const results = await searcher.search(query)
         if (ticket === this.placeTicket) this.placeSuggestions = results.slice(0, 5).map(place => ({label: [place.name, place.context || place.contextParts?.[0] || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '), value: [place.name, place.context || place.contextParts?.[0]].filter(Boolean).join(', ').slice(0, 160), lat: place.lat, lng: place.lng}))
       } catch { if (ticket === this.placeTicket) this.placeSuggestions = [] }
     }, 300)
@@ -225,7 +238,7 @@ export class ComposerState {
   paintPin() {
     this.pinHint = this.precision.value === 'exact' ? 'Everyone can see this exact place. Use it for a shop or pickup point, not your home.' : 'Only a wider area, about 20–40 km across, is public.'
   }
-  changePin() { this.pinTouched = true; this.pinRequest++; this.paintPin(); this.clearPending() }
+  changePin() { this.pinTouched = true; this.pinRequest++; this.paintPin(); this.clearPending(); if (this.fields.pinCoordinates.value.trim()) void this.preloadAreaName().catch(() => {}) }
   changePrecision() {
     const legacyHash = locationHash(this.fields.location.value), pinField = this.fields.pinCoordinates
     const legacy = !this.pinTouched && !pinField.value.trim() ? decodeGeohash(legacyHash) : null
@@ -335,7 +348,9 @@ export class ComposerState {
       if (pin && area !== pin.hash) values.pinCoordinates = '#' + area
       this.areaReused = !!pin && area !== pin.hash
       // An area without words gets the name of its largest town, from the place list on this device.
-      const cell = area ? decodeGeohash(area) : null, name = cell && !String(values.location ?? '').trim() ? areaName(cell.bounds) : null
+      const cell = area ? decodeGeohash(area) : null
+      const name = cell && !String(values.location ?? '').trim() && this.areaNameFn ? this.areaNameFn(cell.bounds) : null
+      if (cell && !String(values.location ?? '').trim() && !this.areaNameFn) void this.preloadAreaName().then(() => { if (this.reviewing && !this.busy && this.read()) this.drawPreview() }).catch(() => {})
       if (name) values.location = name + ' area'
       values.price = typedPrice(String(values.price ?? ''))
       Object.assign(values, this.tradeTools.choices())
@@ -358,7 +373,11 @@ export class ComposerState {
 
   /** The only path to signing and publication: the explicit Publish control, on the form or under its preview. */
   async publish() {
-    if (this.busy || !this.reviewing && !this.read()) return
+    if (this.busy) return
+    if (!this.reviewing && !this.areaNameFn && (this.pinTouched || this.fields.pinCoordinates.value.trim()) && !this.fields.location.value.trim()) {
+      await this.preloadAreaName().catch(() => {})
+    }
+    if (!this.reviewing && !this.read()) return
     const {account, isPreview, onPublished} = this.options
     if (!account.state().canSign) { if (!this.reviewing) this.reviewedValues = undefined; this.pendingOpen = true; account.showAccount({posting: true}); return }
     this.error = ''; this.progress = ''

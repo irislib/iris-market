@@ -6,7 +6,7 @@ const decoder = new TextDecoder();
 const clone = <T>(value: T): T => value === undefined ? undefined : structuredClone(value);
 export interface VaultRow {schema:number;mode:'password'|'device';version?:number;key?:CryptoKey;salt?:Uint8Array<ArrayBuffer>;iterations?:number;iv?:Uint8Array<ArrayBuffer>;ciphertext?:ArrayBuffer}
 export interface VaultBackend {read():Promise<VaultRow|undefined>;write(value:VaultRow,expectedVersion?:number):Promise<void>}
-export interface Vault {status():Promise<{exists:boolean;locked:boolean;password:boolean}>;create(initial?:Record<string,unknown>,options?:{password?:string}):Promise<void>;unlock(password?:string):Promise<boolean>;lock():void;get<T=unknown>(name:string):Promise<T|undefined>;put<T>(name:string,value:T):Promise<void>;putMany(entries:readonly (readonly [string,unknown])[]):Promise<void>;del(name:string):Promise<void>;list(prefix?:string):Promise<string[]>;flush():Promise<void>;
+export interface Vault {status():Promise<{exists:boolean;locked:boolean;password:boolean}>;create(initial?:Record<string,unknown>,options?:{password?:string}):Promise<void>;unlock(password?:string):Promise<boolean>;lock():void;get<T=unknown>(name:string):Promise<T|undefined>;put<T>(name:string,value:T):Promise<void>;putMany(entries:readonly (readonly [string,unknown])[]):Promise<void>;del(name:string):Promise<void>;delMany(keys:readonly string[]):Promise<void>;list(prefix?:string):Promise<string[]>;flush():Promise<void>;
   /** Finishes current writes and refuses new ones until `refresh`, while another tab uses the data. */
   pause():Promise<void>;
   /** Reads what another tab saved since this one last read or wrote. True when the data changed. */
@@ -66,12 +66,21 @@ async function passwordKey(password, salt, cryptoImpl, iterations = 600_000) {
 /** Browser-managed keys protect data at rest; they cannot protect an unlocked page from malicious code. */
 export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = globalThis.crypto }: {backend?:VaultBackend;cryptoImpl?:Crypto} = {}): Vault {
   let key:CryptoKey, row:VaultRow, values:Map<string,unknown>, revision = 0, paused = false;
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), pendingWrites = 0;
   const assertOpen = () => { if (!key || !values) throw new Error('Unlock private storage first.'); };
   const serial = <T>(operation:()=>T|Promise<T>):Promise<T> => {
+    pendingWrites++;
     const result = queue.then(operation);
-    queue = result.then(()=>{},() => {});
+    const done = () => { pendingWrites--; };
+    queue = result.then(done, done);
     return result;
+  };
+  const readSerial = <T>(operation:()=>T):Promise<T> => {
+    if (pendingWrites === 0) {
+      try { return Promise.resolve(operation()); }
+      catch (error) { return Promise.reject(error); }
+    }
+    return queue.then(operation);
   };
   const save = async (next:Map<string,unknown>) => {
     assertOpen();
@@ -133,11 +142,12 @@ export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = gl
       });
     },
     lock() { revision++; paused = false; key = row = values = undefined; },
-    get<T>(name:string) { return serial(() => { assertOpen(); return clone(values.get(name)) as T|undefined; }); },
+    get<T>(name:string) { return readSerial(() => { assertOpen(); return clone(values.get(name)) as T|undefined; }); },
     put(name, value) { return serial(async () => { assertOpen(); const next = new Map(values); next.set(name, clone(value)); await save(next); }); },
-    putMany(entries:readonly (readonly [string,unknown])[]) { return serial(async () => { assertOpen(); const next=new Map(values); for(const [name,value] of entries)next.set(name,clone(value)); await save(next); }); },
-    del(name) { return serial(async () => { assertOpen(); const next = new Map(values); next.delete(name); await save(next); }); },
-    list(prefix = '') { return serial(() => { assertOpen(); return [...values.keys()].filter(name => name.startsWith(prefix)); }); },
+    putMany(entries:readonly (readonly [string,unknown])[]) { return serial(async () => { assertOpen(); if (!entries.length) return; const next=new Map(values); for(const [name,value] of entries)next.set(name,clone(value)); await save(next); }); },
+    del(name) { return serial(async () => { assertOpen(); if (!values.has(name)) return; const next = new Map(values); next.delete(name); await save(next); }); },
+    delMany(keys:readonly string[]) { return serial(async () => { assertOpen(); let changed = false; const next = new Map(values); for (const name of keys) if (next.delete(name)) changed = true; if (changed) await save(next); }); },
+    list(prefix = '') { return readSerial(() => { assertOpen(); return [...values.keys()].filter(name => name.startsWith(prefix)); }); },
     flush() { return queue; },
     pause() { return serial(() => { paused = true; }); },
     refresh() {

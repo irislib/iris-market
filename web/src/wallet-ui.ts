@@ -15,8 +15,7 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
   // Callers read the wallet right after these resolve.
   const synced=async<T>(work:Promise<T>)=>{try{return await work}finally{flushSync()}};
   const open=(add?:AddMoney)=>synced(wallet.open(add));
-  const timer=setInterval(()=>wallet.poll(),5000);
-  window.addEventListener('pagehide',()=>{clearInterval(timer);wallet.client?.destroy();if(options.sharedWallet===undefined)destroySharedWalletClient();});
+  window.addEventListener('pagehide',()=>{wallet.destroy();if(options.sharedWallet===undefined)destroySharedWalletClient();});
   document.getElementById('wallet-tab').onclick=()=>void open();
   return {
     open,

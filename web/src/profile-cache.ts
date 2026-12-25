@@ -11,17 +11,41 @@ const bytes=utf8Bytes;
 /** Small signed-head mirror for first paint. The worker remains the durable
  * event store. No unsigned name/avatar projection is accepted from storage. */
 export function createProfileHeadCache({storage,validate}:{storage:StorageLike;validate:Validate}) {
-  const records=new Map<string,NostrEvent>(),verified=new WeakSet<NostrEvent>(),sizes=new Map<string,number>();let initialized=false,dirty=false,totalBytes=0;
-  function discard(key:string){totalBytes-=sizes.get(key)??0;sizes.delete(key);records.delete(key);}
+  const records=new Map<string,NostrEvent>(),verified=new WeakSet<NostrEvent>(),sizes=new Map<string,number>();let initialized=false,dirty=false,totalBytes=0,sizesExact=true;
+  function sizeOf(key:string,event:NostrEvent){
+    let size=sizes.get(key);
+    if(size===undefined){size=bytes(JSON.stringify(event));sizes.set(key,size);}
+    return size;
+  }
+  function reconcileSizes(){
+    if(sizesExact)return;
+    totalBytes=0;
+    for(const [key,event] of records)totalBytes+=sizeOf(key,event);
+    sizesExact=true;
+  }
+  function discard(key:string){
+    const prev=records.get(key);if(!prev)return;
+    const known=sizes.get(key);
+    if(known!==undefined){totalBytes=Math.max(0,totalBytes-known);sizes.delete(key);}
+    else if(sizesExact)totalBytes=Math.max(0,totalBytes-bytes(JSON.stringify(prev)));
+    records.delete(key);
+  }
   function retain(event:NostrEvent){discard(event.pubkey);const size=bytes(JSON.stringify(event));sizes.set(event.pubkey,size);totalBytes+=size;records.set(event.pubkey,event);}
-  function trim(){while(records.size>PROFILE_CACHE_LIMITS.records||totalBytes>PROFILE_CACHE_LIMITS.bytes-1024)discard(records.keys().next().value);}
+  function trim(){
+    if(records.size<=PROFILE_CACHE_LIMITS.records&&totalBytes<=PROFILE_CACHE_LIMITS.bytes-1024)return;
+    reconcileSizes();
+    while(records.size>PROFILE_CACHE_LIMITS.records||totalBytes>PROFILE_CACHE_LIMITS.bytes-1024)discard(records.keys().next().value);
+  }
   function initialize(){
     if(initialized)return;initialized=true;
     try{
-      const raw=storage.getItem(KEY);if(!raw||raw.length>PROFILE_CACHE_LIMITS.bytes||bytes(raw)>PROFILE_CACHE_LIMITS.bytes)return;
+      const raw=storage.getItem(KEY);if(!raw||raw.length>PROFILE_CACHE_LIMITS.bytes)return;
+      const rawBytes=bytes(raw);if(rawBytes>PROFILE_CACHE_LIMITS.bytes)return;
       const stored=JSON.parse(raw);if(stored?.version!==1||!Array.isArray(stored.events)||stored.events.length>PROFILE_CACHE_LIMITS.records)return;
-      for(const event of stored.events)if(event?.kind===0&&typeof event.pubkey==='string'&&/^[0-9a-f]{64}$/.test(event.pubkey))retain(event);
-      trim();
+      for(const event of stored.events)if(event?.kind===0&&typeof event.pubkey==='string'&&/^[0-9a-f]{64}$/.test(event.pubkey))records.set(event.pubkey,event);
+      // Stored payload was already verified within PROFILE_CACHE_LIMITS; defer per-entry byte sizing until needed.
+      totalBytes=rawBytes;sizesExact=false;
+      if(records.size>PROFILE_CACHE_LIMITS.records||totalBytes>PROFILE_CACHE_LIMITS.bytes-1024)trim();
     }catch{/* Inaccessible or malformed storage cannot prevent live metadata. */}
   }
   function checked(input:NostrEvent){

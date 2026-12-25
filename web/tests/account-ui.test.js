@@ -98,7 +98,7 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
     {id:'m1',text:'Hello there',mine:false,createdAt:now-60,delivery:'received',reactions:[]},
     {id:'m2',text:'Hi!',mine:true,createdAt:now-30,delivery:'queued',reactions:[{emoji:'👍',count:1,reacted_by_me:false}]},
   ]}];
-  const {api,calls}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:false,conversations});await api.restored;await settle();
+  const {api,calls,emit}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:false,conversations});await api.restored;await settle();
   await api.showInbox();
   const inbox=inboxSurface();
   assert.equal(inbox.hidden,false);
@@ -121,13 +121,22 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
   assert.equal(messages[1].querySelector('.chat-delivery').getAttribute('aria-label'),'Message queued');
   assert.equal(messages[1].querySelector('.chat-reaction-chip').getAttribute('aria-pressed'),'false');
   assert.equal(inbox.querySelector('.chat-empty'),null);
-  assert.equal(inbox.querySelector('#chat-status').textContent,'Messages will sync when connected.');
+  assert.equal(inbox.querySelector('#chat-status').textContent,'Connecting this device. You can send as soon as it’s ready.');
   assert.equal(inbox.querySelector('#chat-send').hidden,false);
   assert.equal(inbox.querySelector('#chat-send-button').disabled,true);
   const text=inbox.querySelector('#chat-text');text.value='Is it still available?';text.dispatchEvent(new Event('input',{bubbles:true}));
   inbox.querySelector('#chat-send').requestSubmit();await settle();
   assert.deepEqual(calls.at(-1),['send',peer,'Is it still available?']);
   assert.equal(text.value,'');
+  const sent=calls.length,enter=async(keyboard,init={})=>{
+    globalThis.matchMedia=()=>({matches:keyboard});text.value='Tomorrow then';text.dispatchEvent(new Event('input',{bubbles:true}));
+    const event=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...init});text.dispatchEvent(event);await settle();return event.defaultPrevented;
+  };
+  assert.equal(await enter(false),false);assert.equal(await enter(true,{shiftKey:true}),false);assert.equal(await enter(true,{isComposing:true}),false);
+  assert.equal(calls.length,sent);
+  assert.equal(await enter(true),true);assert.equal(calls.length,sent);
+  emit({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations});flushSync();
+  assert.equal(await enter(true),true);assert.deepEqual(calls.at(-1),['send',peer,'Tomorrow then']);
   inbox.querySelector('#chat-people').click();
   assert.equal(inbox.querySelector('#chat-people').getAttribute('aria-pressed'),'true');
   assert.equal(inbox.querySelector('.chat-thread-title'),null);

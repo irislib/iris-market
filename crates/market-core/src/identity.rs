@@ -79,8 +79,9 @@ pub fn prepare_registration(
     Ok(draft)
 }
 
-/// EOSE is required before an empty result can mean a new account. This follows
-/// Iris Chat's signer lookup: outages cannot erase an existing device list.
+/// Most servers must finish before an empty result can mean a new account: a missed
+/// list would be replaced without the devices on it, yet one server that is down must
+/// not keep a person out.
 pub async fn fetch_authorization_complete(
     relays: &[String],
     owner: PublicKey,
@@ -89,7 +90,7 @@ pub async fn fetch_authorization_complete(
         .author(owner)
         .kind(Kind::from(iris_chat_protocol::APP_KEYS_EVENT_KIND as u16))
         .limit(1024);
-    let (events, complete, incomplete) = fetch_owner_events(relays, filter).await?;
+    let (events, complete, _) = fetch_owner_events(relays, filter, false).await?;
     let mut index = VerifiedAppKeysIndex::default();
     for event in events
         .into_iter()
@@ -99,16 +100,26 @@ pub async fn fetch_authorization_complete(
     }
     let heads = index.events_for_owner(owner);
     ensure!(
-        complete > 0 && (!incomplete || !heads.is_empty()),
+        if heads.is_empty() {
+            most_answered(complete, relays.len())
+        } else {
+            complete > 0
+        },
         "Could not check device authorization; try again"
     );
     Ok(heads)
 }
 
+fn most_answered(complete: usize, asked: usize) -> bool {
+    complete * 2 > asked
+}
+
 /// Isolated, unsigned discovery. Return EOSE coverage separately from the records.
+/// Unless every answer matters, the last few servers get only a moment more than most.
 pub(crate) async fn fetch_owner_events(
     relays: &[String],
     filter: Filter,
+    wait_for_all: bool,
 ) -> Result<(Vec<Event>, usize, bool)> {
     use nostr::{ClientMessage, RelayMessage, SubscriptionId};
     ensure!(!relays.is_empty(), "No message servers available");
@@ -170,7 +181,19 @@ pub(crate) async fn fetch_owner_events(
     let mut complete = 0;
     let mut incomplete = false;
     let mut exceeded = false;
-    while let Some(result) = jobs.join_next().await {
+    let mut last_call = None;
+    loop {
+        let next = match last_call {
+            Some(at) => match tokio::time::timeout_at(at, jobs.join_next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    incomplete = true;
+                    break;
+                }
+            },
+            None => jobs.join_next().await,
+        };
+        let Some(result) = next else { break };
         match result {
             Ok((received, done, too_many)) => {
                 events.extend(received);
@@ -179,6 +202,9 @@ pub(crate) async fn fetch_owner_events(
                 exceeded |= too_many;
             }
             Err(_) => incomplete = true,
+        }
+        if !wait_for_all && last_call.is_none() && most_answered(complete, relays.len()) {
+            last_call = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
         }
     }
     ensure!(!exceeded, "Device list is too large");

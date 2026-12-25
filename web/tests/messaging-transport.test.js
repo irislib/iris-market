@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { DEFAULT_RELAYS } from '../src/public-relays.ts';
@@ -28,6 +29,16 @@ test('real WebSocket query retains signed responses within the first-EOSE grace'
   const result = await transport.query([{ kinds: [0], authors: [owner] }]);
   assert.equal(result.complete, true); assert.deepEqual(new Set(result.events.map(item => item.id)), new Set([early.id, late.id]));
   await waitFor(() => a.sockets.size + b.sockets.size === 0);
+});
+
+test('waiting for most servers hears a slow one and then does not wait for a silent one', async t => {
+  const slow = event('slow'), answer = (delay, item) => (socket, frame) => { if (frame[0] === 'REQ') setTimeout(() => { if (item) socket.send(JSON.stringify(['EVENT', frame[1], item])); socket.send(JSON.stringify(['EOSE', frame[1]])); }, delay); };
+  const servers = [await relay(t, answer(0)), await relay(t, answer(700, slow)), await relay(t, () => {})];
+  const transport = createPrivateTransport(() => servers.map(server => server.url)); t.after(() => transport.close());
+  const began = Date.now(), result = await transport.query([{ kinds: [0], authors: [owner] }], { waitForMost: true, deadline: Date.now() + 9000 });
+  assert.deepEqual(result.events.map(item => item.id), [slow.id]);
+  assert.deepEqual(result.sources.map(source => source.complete), [true, true, false]);
+  assert.ok(Date.now() - began < 6000);
 });
 
 test('publication uses a fresh send-only socket, requires exact ACK, and never answers AUTH', async t => {
@@ -141,4 +152,31 @@ test('default public reads and signed posting include Ditto without extending sa
       assert.deepEqual(routes.splice(0).sort(),expected);
     } finally {transport.close();}
   }
+});
+
+test('a server that wants less rests while the others carry on, unless it is the only one', async t => {
+  const answer = (...reply) => (socket, frame) => { if (frame[0] === 'EVENT') socket.send(JSON.stringify(['OK', frame[1].id, ...reply])); };
+  const good = await relay(t, answer(true, '')), strict = await relay(t, answer(false, 'rate-limited: slow down'));
+  const sent = server => server.frames.filter(({ frame }) => frame[0] === 'EVENT').length;
+  const transport = createPrivateTransport(() => [good.url, strict.url]); t.after(() => transport.close());
+  assert.equal((await transport.publish(event('one'))).remoteAccepted, true);
+  await waitFor(() => sent(strict) === 1); await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal((await transport.publish(event('two'))).remoteAccepted, true);
+  assert.deepEqual([sent(good), sent(strict)], [2, 1]);
+  assert.equal((await transport.publish(event('three'), { relays: [strict.url] })).remoteAccepted, false);
+  assert.equal(sent(strict), 2);
+});
+
+test('few connections open at once, and a server that never answers holds up no other', async t => {
+  const good = await relay(t, (socket, frame) => { if (frame[0] === 'EVENT') socket.send(JSON.stringify(['OK', frame[1].id, true, ''])); if (frame[0] === 'REQ') socket.send(JSON.stringify(['EOSE', frame[1]])); });
+  const silent = createServer(() => {}), open = new Set(); let calls = 0;
+  await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve));
+  silent.on('connection', socket => { calls++; open.add(socket); socket.on('close', () => open.delete(socket)); });
+  t.after(() => { for (const socket of open) socket.destroy(); silent.close(); });
+  const dead = `ws://127.0.0.1:${silent.address().port}`, transport = createPrivateTransport(() => [good.url, dead]); t.after(() => transport.close());
+  const began = Date.now();
+  const receipts = await Promise.all(Array.from({ length: 12 }, (_, index) => transport.publish(event(`burst ${index}`))));
+  assert.ok(receipts.every(receipt => receipt.remoteAccepted)); assert.ok(Date.now() - began < 3000);
+  assert.equal((await transport.query([{ kinds: [0], authors: [owner] }])).sources[0].complete, true);
+  assert.equal(calls, 3);
 });

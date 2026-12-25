@@ -43,10 +43,10 @@
 /* Conversation rows: who and when, what about, then the newest message. */
 .chat-row .user-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}.chat-row-time{flex:none;margin-left:8px;color:var(--muted);font-size:12px}.chat-row .chat-thread-title,.chat-row .chat-row-preview{display:block;width:100%;padding-left:46px;overflow:hidden;color:var(--muted);font-size:13px;text-align:left;text-overflow:ellipsis;white-space:nowrap}.chat-row .chat-thread-title{opacity:1;color:var(--ink)}.chat-row .unread-dot{margin:0 0 0 8px}.chat-row.unread .user-name{font-weight:650}.chat-row{row-gap:3px}.chat-none{padding:14px 10px;line-height:1.5}
 .chat-back{display:none}#chat-new label{width:100%;font-size:14px}#chat-new{flex-wrap:wrap}
-#chat-person .chat-context{display:block}
+#chat-person:has(>*){display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}#chat-person>.user-row{flex:1 1 0;min-width:140px}#chat-person>p{order:2;flex-basis:100%;margin:0}#chat-person .chat-context{order:1;flex-basis:100%;text-align:left}#chat-person .chat-timer{flex:none}
 @media(min-width:761px){.account-dialog.inbox-dialog.app-page{max-width:1080px}.inbox-dialog.app-page .chat-shell{height:calc(100dvh - 330px);min-height:420px;grid-template-columns:300px minmax(0,1fr)}}
 @media(max-width:760px){
 .chat-shell{height:auto;min-height:0}.inbox-dialog.app-page .chat-sidebar,.chat-sidebar{max-height:none;overflow:visible}#chat-list{display:block;overflow:visible}.chat-row{width:100%;max-width:none;font-size:15px}
 .inbox-dialog:not(.chat-open) .chat-main{order:-1;flex:none}.inbox-dialog:not(.chat-open) :is(#chat-person,#chat-messages,#chat-send,#chat-status:empty,#chat-error:empty){display:none}
-.inbox-dialog.chat-open>:not(.chat-shell,.dialog-close),.inbox-dialog.chat-open .chat-sidebar{display:none}.inbox-dialog.chat-open .chat-shell{height:calc(100dvh - 236px);min-height:340px}.chat-back{display:inline-grid;margin:0 6px 0 -8px;vertical-align:middle}#chat-person>.user-row{display:inline-flex;vertical-align:middle}
+.inbox-dialog.chat-open>:not(.chat-shell,.dialog-close),.inbox-dialog.chat-open .chat-sidebar{display:none}.inbox-dialog.chat-open .chat-shell{height:calc(100dvh - 236px);min-height:340px}.chat-back{display:inline-grid;margin:0 6px 0 -8px;vertical-align:middle}
 }

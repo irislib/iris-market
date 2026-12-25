@@ -1,10 +1,12 @@
 import { matchFilters, verifyEvent } from 'nostr-tools';
 import type { Event, Filter, VerifiedEvent } from 'nostr-tools';
-export interface TransportOptions {waitForAll?:boolean;signal?:AbortSignal;relays?:string[];deadline?:number;timeoutMs?:number;sources?:unknown[];cache?:string;localEcho?:boolean;requireAck?:boolean;queue?:boolean;onAccepted?:(receipt:PublishReceipt)=>void}
+export interface TransportOptions {waitForAll?:boolean;/** Waits until most servers answered, then briefly for the rest. */waitForMost?:boolean;signal?:AbortSignal;relays?:string[];deadline?:number;timeoutMs?:number;sources?:unknown[];cache?:string;localEcho?:boolean;requireAck?:boolean;queue?:boolean;onAccepted?:(receipt:PublishReceipt)=>void}
 export interface QueryResult {events:VerifiedEvent[];complete:boolean;sources?:{id:string;complete:boolean}[]}
 export interface PublishReceipt {remoteAccepted:boolean;pending?:boolean;sentWithoutAck?:boolean;sources?:{id:string;accepted:boolean}[]}
-interface RelayState {id:string;complete:boolean;socket:WebSocket|null;timer:ReturnType<typeof setTimeout>|null;tries:number}
+interface RelayState {id:string;complete:boolean;socket:WebSocket|null;timer:ReturnType<typeof setTimeout>|null;opened?:()=>void;tries:number}
 interface Subscription {close():void;states?:RelayState[]}
+/** One server that is down says nothing about what the others have. */
+export const mostAnswered=(sources:readonly {complete?:boolean}[])=>sources.filter(source=>source.complete).length*2>sources.length;
 export interface PrivateTransport {subscribe(filters:Filter[],handlers:{onEvent:(event:VerifiedEvent)=>void},options?:TransportOptions):Subscription;query(filters:Filter[],options?:TransportOptions):Promise<QueryResult>;publish(raw:Event,options?:TransportOptions):Promise<PublishReceipt>;dispatch?(raw:Event,options?:TransportOptions):Promise<PublishReceipt>;close():void}
 
 const MAX_FRAME = 256 * 1024;
@@ -52,6 +54,32 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
   const receiving = new Set<()=>void>();
   let closed = false;
   const assertOpen = () => { if (closed) throw new Error('Messages are closed.'); };
+  // Browsers delay every new connection by seconds while many others are still opening, so
+  // only a few open at once, and a server that does not answer keeps no other one waiting.
+  const opening = new Map<string,number>(), waiting:Array<{url:string;start:()=>WebSocket|undefined;done:()=>void}> = [];
+  const openWaiting = () => {
+    for (let index = 0; !closed && index < waiting.length;) {
+      if ([...opening.values()].reduce((sum, count) => sum + count, 0) >= 10) return;
+      const next = waiting[index], count = opening.get(next.url) ?? 0;
+      if (count >= 3) { index++; continue; }
+      waiting.splice(index, 1); opening.set(next.url, count + 1);
+      const socket = next.start();
+      if (!socket) { next.done(); return; }
+      for (const type of ['open', 'close', 'error']) socket.addEventListener(type, next.done);
+    }
+  };
+  /** Calls `start` when it is this connection's turn. The result ends the turn, or the wait for it. */
+  const whenFree = (url:string, start:()=>WebSocket|undefined) => {
+    let ended = false;
+    const turn = { url, start, done: () => {
+      if (ended) return; ended = true;
+      const index = waiting.indexOf(turn);
+      if (index >= 0) waiting.splice(index, 1); else opening.set(url, opening.get(url)! - 1);
+      openWaiting();
+    } };
+    waiting.push(turn); openWaiting();
+    return turn.done;
+  };
   const sockets = (filters:Filter[], options:TransportOptions, handlers:{onEvent:(event:VerifiedEvent)=>void;onEose?:(states:RelayState[])=>void;onClose?:(states:RelayState[])=>void}, reconnect:boolean) => {
     assertOpen();
     const urls = privateRelayUrls(options.relays ?? getRelays());
@@ -63,7 +91,7 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
       stopped = true;
       options.signal?.removeEventListener('abort', stop);
       for (const state of states) {
-        clearTimeout(state.timer);
+        clearTimeout(state.timer); state.opened?.();
         const socket = state.socket;
         if (socket?.readyState === 1) { try { socket.send(JSON.stringify(['CLOSE', id])); } catch {} }
         try { socket?.close(); } catch {}
@@ -74,10 +102,15 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
     options.signal?.addEventListener('abort', stop, { once: true });
     const connect = state => {
       if (stopped || options.signal?.aborted) return stop();
-      let socket;
+      state.opened = whenFree(state.id, () => open(state));
+    };
+    const open = (state:RelayState) => {
+      let socket:WebSocket;
       try { socket = new WebSocketImpl(state.id); state.socket = socket; }
-      catch { return lost(state); }
+      catch { lost(state); return; }
+      const silent = setTimeout(() => socket.close(), 15_000);
       socket.addEventListener('open', () => {
+        clearTimeout(silent);
         if (stopped) return socket.close();
         state.tries = 0;
         socket.send(JSON.stringify(['REQ', id, ...filters]));
@@ -94,8 +127,9 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
           // AUTH is deliberately never answered with the public account key.
         } catch {}
       });
-      socket.addEventListener('close', () => lost(state));
+      socket.addEventListener('close', () => { clearTimeout(silent); lost(state); });
       socket.addEventListener('error', () => { try { socket.close(); } catch {} });
+      return socket;
     };
     const lost = state => {
       if (stopped) return;
@@ -111,6 +145,9 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
     try { const parsed = new URL(value); return parsed.protocol === 'ws:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname); }
     catch { return false; }
   };
+  // A server that wants less from this device is left alone for a while. Never all of them.
+  const resting = new Map<string,number>();
+  const awake = (urls:string[]) => { const rested = urls.filter(url => !(resting.get(url)! > Date.now())); return rested.length ? rested : urls; };
   const dispatchQueue:Array<{start:()=>boolean;cancel:()=>void}>=[];
   let dispatchTimer:ReturnType<typeof setTimeout>|undefined;
   const pump = () => {
@@ -128,7 +165,7 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
     if(cached)return {receipt:cached,completion:Promise.resolve(cached)};
     const existing=publications.get(event.id);
     if(existing){if(options.onAccepted)existing.callbacks.add(options.onAccepted);return {receipt:{remoteAccepted:false,pending:true},completion:existing.completion};}
-    const urls=privateRelayUrls(options.relays??getRelays());
+    const urls=awake(privateRelayUrls(options.relays??getRelays()));
     // The durable caller retains overflow for its next fixed retry. Local
     // publication bookkeeping never consumes an inbox subscription slot.
     if(publications.size>=256)return {receipt:{remoteAccepted:false,pending:true},completion:Promise.resolve({remoteAccepted:false})};
@@ -160,28 +197,29 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
       let local=true;
       for(const [index,url] of urls.entries()){
         if(cancelled)break;
-        let socket:WebSocket,timer:ReturnType<typeof setTimeout>,done=false,sent=false;
+        let socket:WebSocket,timer:ReturnType<typeof setTimeout>,opened:()=>void,done=false,sent=false;
         const stop=(ack?:boolean)=>{
           if(done)return;
           done=true;
           if(sent && ack===undefined && !cancelled)sentWithoutAck=true;
-          clearTimeout(timer);try{socket?.close();}catch{}
+          clearTimeout(timer);opened?.();try{socket?.close();}catch{}
           finish(index,ack===true);
         };
         stops.push(()=>stop());timer=setTimeout(()=>stop(),options.timeoutMs??6000);
-        try{
+        if(!isLoopback(url))local=false;
+        opened=whenFree(url,()=>{try{
           socket=new WebSocketImpl(url);
-          if(!isLoopback(socket.url||url))local=false;
           socket.addEventListener('open',()=>{
             if(done)return;
             try{socket.send(JSON.stringify(['EVENT',event]));sent=true;}catch{stop();}
           });
           socket.addEventListener('message',incoming=>{
             if(typeof incoming.data!=='string'||incoming.data.length>4096)return;
-            try{const frame=JSON.parse(incoming.data);if(frame[0]==='OK'&&frame[1]===event.id&&typeof frame[2]==='boolean')stop(frame[2]);}catch{}
+            try{const frame=JSON.parse(incoming.data);if(frame[0]==='OK'&&frame[1]===event.id&&typeof frame[2]==='boolean'){if(!frame[2]&&/\brate-limit/i.test(frame[3]))resting.set(url,Date.now()+60_000);stop(frame[2]);}}catch{}
           });
           socket.addEventListener('close',()=>stop());socket.addEventListener('error',()=>stop());
-        }catch{local=false;stop();}
+          return socket;
+        }catch{stop();}});
       }
       return local;
     }});
@@ -222,6 +260,7 @@ export function createPrivateTransport(getRelays:()=>string[], { WebSocketImpl =
             },
             onEose: states => {
               if (states.every(state => state.complete)) finish();
+              else if (options.waitForMost) { if (mostAnswered(states)) grace ??= setTimeout(() => finish(), 1500); }
               else if (!options.waitForAll && !grace) grace = setTimeout(() => finish(), 500);
             },
           }, false);

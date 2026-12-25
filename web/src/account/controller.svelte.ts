@@ -293,7 +293,7 @@ export class AccountController {
     this.pickerState.restoreFocus(area)
     if (nearBottom) area.scrollTop = area.scrollHeight
     this.scheduleSeen()
-    this.chatStatus = !selected && this.pendingDraft ? 'Choose a conversation for your draft.' : guest ? 'Anonymous notice history on this device.' : selected && !state.canSend ? 'Messages will sync when connected.' : ''
+    this.chatStatus = !selected && this.pendingDraft ? 'Choose a conversation for your draft.' : guest ? 'Anonymous notice history on this device.' : selected && !state.canSend ? 'Connecting this device. You can send as soon as it’s ready.' : ''
   }
   previousProse = new Map<string, {original: string; node: HTMLElement}>()
   /** A receipt or reaction can redraw the inbox while someone reads a translation. */

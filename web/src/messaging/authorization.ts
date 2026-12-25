@@ -4,6 +4,7 @@ import { AppKeys } from "nostr-double-ratchet";
 import { generateSecretKey, getEventHash, getPublicKey, verifyEvent } from "nostr-tools";
 import type { Event, VerifiedEvent } from 'nostr-tools';
 import { signerRelayUrls } from "./remote-signer.ts";
+import { mostAnswered } from "./transport.ts";
 const LOOKUP_TIMEOUT = 10_000;
 const MAX_EVENTS = 1024;
 const HEX_KEY = /^[a-f0-9]{64}$/;
@@ -59,13 +60,15 @@ async function fetchSignerRosterHeads(owner, urls, signal, runtime) {
     // Concurrent signed roster heads must remain visible so conflict checks cannot
     // mistake the cache's deterministic replaceable winner for server consensus.
     includeSuperseded: true,
+    waitForMost: true,
     deadline: Date.now() + LOOKUP_TIMEOUT,
     signal
   });
   check(signal);
   if (result.events.length >= MAX_EVENTS) throw new Error("Device list is too large.");
   const heads = signerRosterHeads(result.events, owner);
-  if (!result.complete && (!result.sources.some((source) => source.complete) || !heads.length)) {
+  // A missed list would be replaced without the devices on it, so "none" takes most servers.
+  if (!result.complete && !(heads.length ? result.sources.some((source) => source.complete) : mostAnswered(result.sources))) {
     throw new Error("Could not check all message servers. Try again.");
   }
   return heads;

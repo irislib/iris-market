@@ -187,7 +187,7 @@ async fn discover(merchant: PublicKey, relays: &[String]) -> Result<Option<Vec<S
         ])
         .limit(1024);
     let (mut records, complete, partial) =
-        identity::fetch_owner_events(relays, filter.clone()).await?;
+        identity::fetch_owner_events(relays, filter.clone(), true).await?;
     let inbox = destinations(merchant, &records, relays)?;
     if !partial || inbox.is_none() {
         return Ok(inbox);
@@ -197,7 +197,7 @@ async fn discover(merchant: PublicKey, relays: &[String]) -> Result<Option<Vec<S
         complete > 0 && !urls.is_empty(),
         "Could not check seller messaging"
     );
-    let (confirmed, count, partial) = identity::fetch_owner_events(&urls, filter).await?;
+    let (confirmed, count, partial) = identity::fetch_owner_events(&urls, filter, true).await?;
     ensure!(count > 0 && !partial, "Could not check seller messaging");
     records.extend(confirmed);
     destinations(merchant, &records, relays)

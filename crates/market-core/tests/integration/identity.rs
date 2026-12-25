@@ -253,3 +253,61 @@ fn linked_devices_send_without_owner_secret_and_revoke_only_the_actual_destinati
     assert!(remaining.iter().all(|event| event.id != sibling_copy));
     assert!(remaining.iter().any(|event| event.id == peer_copy));
 }
+
+/// A server that says it has nothing after `delay`, or never says anything.
+async fn empty_server(delay: Option<std::time::Duration>) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(message)) = socket.next().await {
+                    let Message::Text(text) = message else {
+                        continue;
+                    };
+                    let Ok(frame) = serde_json::from_str::<serde_json::Value>(&text) else {
+                        continue;
+                    };
+                    if let (Some("REQ"), Some(delay)) = (frame[0].as_str(), delay) {
+                        tokio::time::sleep(delay).await;
+                        let done = serde_json::json!(["EOSE", frame[1]]).to_string();
+                        if socket.send(Message::text(done)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn one_silent_message_server_does_not_keep_a_new_profile_out() {
+    use std::time::{Duration, Instant};
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let owner = nostr::Keys::generate().public_key();
+        let mut servers = vec![
+            empty_server(Some(Duration::ZERO)).await,
+            empty_server(Some(Duration::from_millis(300))).await,
+            empty_server(None).await,
+        ];
+        let began = Instant::now();
+        let lists = iris_market_core::identity::fetch_authorization_complete(&servers, owner)
+            .await
+            .unwrap();
+        assert!(lists.is_empty());
+        assert!(began.elapsed() < Duration::from_secs(6));
+
+        // Half is not most: a list on the others could be missed and then replaced.
+        servers.push(empty_server(None).await);
+        assert!(
+            iris_market_core::identity::fetch_authorization_complete(&servers, owner)
+                .await
+                .is_err()
+        );
+    });
+}

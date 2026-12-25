@@ -218,6 +218,16 @@ test('roster lookup keeps competing heads, partial newer data, and fails closed 
   assert.equal(await lookup(), null)
 })
 
+test('one message server that is down does not keep a person without a device list out', async () => {
+  const runtime = rosterRuntime(), answers = (...done) => { runtime.complete = done.every(Boolean); runtime.sources = done.map((complete, id) => ({ id: `${id}`, complete })) }
+  const lookup = () => fetchSignerRoster(owner, relays, new AbortController().signal, runtime)
+  answers(true, true, true, false)
+  assert.equal(await lookup(), null)
+  assert.equal(runtime.queries[0].options.waitForMost, true)
+  answers(true, true, false, false)
+  await assert.rejects(lookup(), /Could not check/)
+})
+
 test('invalid or oversized device lists are rejected before authorizing another device', async t => {
   const timestamp = Date.now()
   t.mock.method(Date, 'now', () => timestamp)

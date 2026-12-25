@@ -26,6 +26,8 @@ struct ListingPhotosField: View {
     @EnvironmentObject private var store: MarketStore
     @Binding var files: [ListingDraftFile]
     @Binding var preparing: Bool
+    /// Something Home would show once it has a photo.
+    let onHome: Bool
     @State private var chosen: [PhotosPickerItem] = []
     @State private var choosePhotos = false
     @State private var chooseFile = false
@@ -51,7 +53,7 @@ struct ListingPhotosField: View {
                 }
                 if files.count < ListingDraftFile.limit { addTile }
             }
-            Text(failed ? "Could not use that file. Choose a photo, or a file under 8 MB." : "The first photo is the cover. Up to \(ListingDraftFile.limit).")
+            Text(failed ? "Could not use that file. Choose a photo, or a file under 8 MB." : onHome && files.isEmpty ? "Home shows listings with photos. People find others by searching." : "The first photo is the cover. Up to \(ListingDraftFile.limit).")
                 .font(.footnote).foregroundStyle(failed ? .red : MarketTheme.muted)
         }
         .padding(.vertical, 4)

@@ -70,6 +70,14 @@ struct ListingDetailView: View {
         }
         return parsed
     }
+    /// Its seller closed it, or its time ran out, while this page was open.
+    private var gone: Bool { !current.mine && store.snapshot.gone?.contains { $0.id == current.id } == true }
+    private var goneNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("No longer available").marketFont(size: 16, weight: .semibold)
+            Text("You can still message \((store.snapshot.people[current.author] ?? .unnamed(current.author)).displayName).").marketFont(size: 14).foregroundStyle(MarketTheme.muted)
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingGone")
+    }
     private var quoteAvailable: Bool { listing.externalOrder == nil || latest != nil }
     private func pauseReadTimer() {
         guard let started = readResumedAt else { return }
@@ -127,6 +135,7 @@ struct ListingDetailView: View {
                     HStack(spacing: 12) { MarketPageBackButton(action: onDesktopBack); desktopSearch }
                     #endif
                     if justPublished && current.mine { liveNotice }
+                    if gone { goneNotice }
                     if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
                     HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.category.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
                     MarketTranslation(fields: [AttributedString(current.title), formattedDescription]) { fields in
@@ -137,7 +146,7 @@ struct ListingDetailView: View {
                             if let variations = activeVariations {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }
-                            if !store.demo && current.offersOrderEscrow {
+                            if !store.demo && !gone && current.offersOrderEscrow {
                                 Label { Text("**Protected payment available.** Your money stays locked until \(current.isTransportService ? "the job is done" : "you have your order").") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
                                     .marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
@@ -156,7 +165,7 @@ struct ListingDetailView: View {
                     if current.externalOrder == nil { ReviewsView(target: current.reviewAddress, product: true) }
                     if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
-                    if store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
+                    if !gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
                         Button { showEscrow = true } label: { Label("Arrange escrow", systemImage:"lock.shield.fill") }
                             .disabled(!store.snapshot.messagingReady)
                     }
@@ -181,14 +190,14 @@ struct ListingDetailView: View {
                         Text(store.demo ? "Messages are unavailable in preview mode." : "Your conversation stays private.").marketFont(size: 12).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                         Button("Connect with an invitation instead") { invitation = true }.marketFont(size: 12).frame(maxWidth: .infinity)
                     }
-                    if !store.demo && !current.mine && current.externalOrder == nil && current.side == "offer" {
+                    if !store.demo && !gone && !current.mine && current.externalOrder == nil && current.side == "offer" {
                         MerchantNoticeButton(listingID: current.id)
                             .id([current.id, store.snapshot.publicKey])
                     }
                 }.padding(23)
             }.background(MarketTheme.paper)
                 .safeAreaInset(edge: .bottom) {
-                    if current.externalOrder == nil && !current.mine && current.side == "offer" && !current.isBitcoinOffer {
+                    if !gone && current.externalOrder == nil && !current.mine && current.side == "offer" && !current.isBitcoinOffer {
                         HStack(spacing: 16) {
                             // With a basket button the bar keeps both actions and the page shows the price.
                             if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton }

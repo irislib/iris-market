@@ -87,6 +87,10 @@ import Foundation
         check(!delivered.isPickup && delivered.statusLabel == "Delivered", "Legacy delivery completion stays delivered")
         let refunded = try product(.merchantDelivery, status: "delivered", extra: ["nextStep": ["key": "refunded", "yours": false, "title": "Refunded", "detail": ""]])
         check(refunded.statusLabel == "Refunded", "An order whose money came back is not called delivered")
+        for (key, label, back) in [("returning-seller", "Refunding", true), ("returning-left", "Refunding", true), ("decided-seller", "Decided", false)] {
+            let ended = try product(.merchantDelivery, status: "in-transit", extra: ["nextStep": ["key": key, "yours": false, "title": "", "detail": ""]])
+            check(ended.statusLabel == label && ended.isRefunded == back, "The list says how the money ended the order: \(key)")
+        }
         let asked = try product(.merchantDelivery, status: "requested"), dropped = try product(.merchantDelivery, status: "cancelled")
         check(MarketOrderHistory.summary([delivered, refunded, asked, dropped]) == MarketOrderHistory.summary([delivered]).replacingOccurrences(of: "1 order", with: "4 orders"), "Totals count only what was agreed and kept")
         check(MarketOrderHistory.csv([refunded], owner: "seller", name: { $0 }).contains(",refunded,"), "The export says which orders were refunded")

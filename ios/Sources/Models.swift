@@ -40,6 +40,9 @@ struct MarketSnapshot: Decodable {
     var savedListings: [MarketListing]?
     /// This device's basket, one group per seller.
     var basket: [MarketBasketGroup]?
+    /// Listings somebody has open or in the basket that nobody can order any more.
+    var gone: [MarketGoneListing]?
+    var goneFromBasket: [MarketGoneListing] { (gone ?? []).filter(\.inBasket) }
     var aiTestResult: NativeAITestResult?
     var aiMessage: String?
     var aiConfigured: Bool?
@@ -238,6 +241,10 @@ struct MarketDisplayPrice: Decodable, Hashable {
     var formatted: String {
         NativeMoney.amount(amount, currency) + (stale ? " · older rate" : "")
     }
+}
+
+struct MarketGoneListing: Decodable, Hashable, Identifiable {
+    let id: String; let title: String; let inBasket: Bool
 }
 
 /// One basket line: a listing, its count and the line total.

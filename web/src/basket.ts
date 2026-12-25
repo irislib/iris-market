@@ -9,6 +9,9 @@ const key = (owner: string) => `market-basket-v1/${owner || 'guest'}`;
 export const keep = ({id, eventId, author, title, price, currency, side, status, expiration, imageUrl, category, tags, escrow, deliveryCost}: OrderListing): OrderListing =>
   ({id, eventId, author, title, price, currency, side, status, expiration, imageUrl, category, tags, escrow, deliveryCost});
 
+/** Its seller closed it, or its time ran out. */
+export const unavailable = (listing: OrderListing) => listing.status === 'sold' || !!listing.expiration && listing.expiration <= Date.now() / 1000;
+
 /** What the seller asks for, to notice when that changes under somebody who is about to order. */
 export const asks = (listing: OrderListing) => [listing.price, listing.currency, listing.deliveryCost?.price, listing.deliveryCost?.currency].map(value => value ?? '').join(' ');
 

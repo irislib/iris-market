@@ -65,7 +65,7 @@ internal class CameraPhoto(private val context: Context) {
 }
 
 /** Adds photos from the library, the camera or files. The first photo is the cover. */
-@Composable internal fun ListingPhotosField(files: SnapshotStateList<ListingDraftFile>, preparing: Boolean, setPreparing: (Boolean) -> Unit) {
+@Composable internal fun ListingPhotosField(files: SnapshotStateList<ListingDraftFile>, preparing: Boolean, onHome: Boolean, setPreparing: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val camera = remember { CameraPhoto(context) }
@@ -109,7 +109,7 @@ internal class CameraPhoto(private val context: Context) {
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Text(if (failed) "Could not use that file. Choose a photo, or a file under 8 MB." else "The first photo is the cover. Up to ${ListingDraftFile.LIMIT}.",
+        Text(if (failed) "Could not use that file. Choose a photo, or a file under 8 MB." else if (onHome && files.isEmpty()) "Home shows listings with photos. People find others by searching." else "The first photo is the cover. Up to ${ListingDraftFile.LIMIT}.",
             color = if (failed) MaterialTheme.colorScheme.error else Muted, style = MaterialTheme.typography.bodySmall)
     }
 }

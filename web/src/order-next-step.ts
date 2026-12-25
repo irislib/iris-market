@@ -14,10 +14,11 @@ export interface NextStep {
   /** A protected payment's own card already says this. */
   protected?:boolean
 }
-interface OrderFacts {
+export interface OrderFacts {
   status:string; fulfillment?:string; escrowTradeId?:string;
-  /** Something is wrong with a protected payment: tell or wait for help, money back asked, money went back. */
-  trouble?:'tell'|'wait'|'return'|'refunded';
+  /** Something is wrong with a protected payment: tell or wait for help, money back asked, money on its way back or there,
+   * or the escrow provider decided that the seller gets it. */
+  trouble?:'tell'|'wait'|'return'|'returning'|'refunded'|'decided';
   /** The escrow provider of a protected payment has not accepted yet, or said no. */
   helper?:'awaited'|'declined';
   /** The buyer's money for a protected order is locked. */
@@ -52,7 +53,10 @@ interface OrderFacts {
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = usualKey(order, role);
   if (key === 'pay' && order.asksMore) return 'pay-more';
+  // Whoever booked a courier hears that nobody comes for nothing.
+  if ((key === 'cancelled' || key === 'cancelled-other') && order.deliveryOrderId && order.courierStatus === 'cancelled') return `${key}-courier`;
   // The seller hears who cancelled, and that the goods are still out there.
+  if (key === 'returning-seller' && (order.left || order.status === 'in-transit')) return 'returning-left';
   if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return order.left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
   return role === 'seller' && order.left && key === 'cancelled-other' ? 'cancelled-left' : key;
 }
@@ -73,10 +77,13 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
   }
   // Money that goes back closes a protected order too, and nobody cancelled that.
-  if (status === 'cancelled' && order.trouble === 'refunded' && (buyer || role === 'seller')) return buyer ? 'refunded-buyer' : 'refunded-seller';
+  if (order.trouble && status === 'cancelled' && (buyer || role === 'seller')) {
+    if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
+    if (order.trouble === 'returning') return buyer ? 'returning-buyer' : 'returning-seller';
+  }
   if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
-  if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
+  if (order.trouble === 'refunded' || order.trouble === 'returning' || order.trouble === 'decided') return `${order.trouble}-${buyer ? 'buyer' : 'seller'}`;
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
   if (order.trouble) return `trouble-${order.trouble}`;
   const job = !!order.deliveryRequest;
@@ -122,14 +129,14 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   if (!payment && !order.locked) return buyer ? 'wait-payment-request' : 'ask-payment';
   if (fulfillment === 'buyer-courier') return !buyer ? 'wait-courier-booking' : order.courierDeclined ? 'rebook-courier' : 'book-courier';
   if (fulfillment === 'pickup') return buyer ? 'pickup-go' : stops ? 'wait-pickup' : 'pickup-ready';
-  return buyer ? 'wait-send' : order.courierDeclined ? 'rebook-courier' : 'send';
+  return buyer ? 'wait-send' : fulfillment !== 'merchant-delivery' ? 'send-agreed' : order.courierDeclined ? 'rebook-courier' : 'send';
 }
 
 /** Nothing is left to do or wait for. */
-export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled'].includes(key ?? '');
+export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
+export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
 
 function words(key:keyof typeof steps, other:string) {
   const {yours, title, detail, protected:covered} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);

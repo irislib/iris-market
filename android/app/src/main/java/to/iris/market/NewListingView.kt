@@ -110,7 +110,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         if (!draft.kind.knownService) Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             listOf("offer" to "Selling", "request" to "Buying").forEach { (value, label) -> FilterChip(draft.side == value, { draft.side = value }, label = { Text(label) }, shape = CircleShape) }
         }
-        ListingPhotosField(draft.files, preparing) { preparing = it }
+        ListingPhotosField(draft.files, preparing, onHome = draft.offer && !draft.kind.knownService) { preparing = it }
         MarketField(draft.title, { draft.title = it }, "Title")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) { MarketField(draft.price, { draft.price = it }, if (draft.offer) "Price · optional" else "Budget · optional", keyboard = KeyboardType.Decimal) }

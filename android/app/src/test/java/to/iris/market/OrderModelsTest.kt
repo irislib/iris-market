@@ -130,6 +130,9 @@ class OrderModelsTest {
         val delivered = { key: String -> order("delivered").copy(nextStep = OrderNextStep(key, true, "", "")) }
         assertTrue(delivered("check-arrival").moneyWaits && delivered("trouble-wait").moneyWaits)
         assertTrue(delivered("cancelled-take-back").moneyWaits && delivered("cancelled-elsewhere").moneyWaits && delivered("cancelled-collect").moneyWaits)
+        assertTrue(delivered("returning-buyer").moneyWaits)
+        assertEquals(listOf("Refunding", "Refunding", "Refunded", "Decided", "Delivered"), listOf("returning-buyer", "returning-left", "refunded-seller", "decided-seller", "done-seller").map { delivered(it).statusLabel })
+        assertTrue(delivered("returning-seller").isRefunded && !delivered("decided-seller").isRefunded)
         assertTrue(!delivered("cancelled").moneyWaits && !delivered("refunded-buyer").moneyWaits && !delivered("done-buyer").moneyWaits)
     }
     @Test fun eachPersonReadsWhoArrangesTheDelivery() {

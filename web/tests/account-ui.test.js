@@ -188,6 +188,8 @@ test('Messages puts the newest conversation first, says what it is about and lea
   assert.deepEqual([...inbox.querySelectorAll('.chat-message')].map(node=>node.dataset.messageId),['o1']);
   await api.showMessages();
   assert.equal(inbox.classList.contains('chat-open'),false);
+  // Words brought along from another page go after what was typed here already.
+  await api.openChat(third);api.composeMessage('Is it heavy?');assert.equal(draft.value,'Half a thought\n\nIs it heavy?');
 });
 
 test('an opened order clears its own updates, never what someone wrote about it',async()=>{

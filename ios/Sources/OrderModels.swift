@@ -114,9 +114,15 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
     var title: String { items.map(\.title).filter { !$0.isEmpty }.joined(separator: ", ") }
-    var isRefunded: Bool { nextStep?.key.hasPrefix("refunded") == true }
+    /// The money went back, or is on its way.
+    var isRefunded: Bool { nextStep?.key.hasPrefix("refunded") == true || isRefunding }
+    private var isRefunding: Bool { nextStep?.key.hasPrefix("returning") == true }
+    /// The escrow provider decided who gets the money, and it was the seller.
+    var isDecided: Bool { nextStep?.key.hasPrefix("decided") == true }
     var statusLabel: String {
+        if isRefunding { return "Refunding" }
         if isRefunded { return "Refunded" }
+        if isDecided { return "Decided" }
         switch status {
         case "requested": return "Requested"
         case "accepted": return "Accepted"
@@ -141,7 +147,7 @@ extension MarketOrder {
     /// This person's money is still locked or waits to be collected, so the order must not be put away.
     /// What is in it, for somebody who carries it.
     var contents: String { String(items.map { ($0.quantity > 1 ? "\($0.quantity) × " : "") + $0.title }.joined(separator: ", ").prefix(300)) }
-    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
+    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.

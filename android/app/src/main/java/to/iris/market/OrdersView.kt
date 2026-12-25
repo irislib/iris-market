@@ -37,7 +37,7 @@ import org.json.JSONObject
     val showJobs = !state.demo && (state.escrowUi && state.escrowDefault == null || state.escrowJobs.isNotEmpty())
     // Open on what waits for this person, or else on the latest activity. A waiting basket keeps Purchases open.
     var tab by remember { mutableStateOf(when {
-        state.basket.isNotEmpty() -> OrderList.PURCHASES
+        state.basket.isNotEmpty() || state.goneFromBasket.isNotEmpty() -> OrderList.PURCHASES
         showJobs && state.escrowJobs.any { it.needsProvider } && state.orders.none { it.waitsForMe } -> OrderList.ESCROW
         else -> OrderList.first(state.orders, owner)
     }) }
@@ -50,7 +50,7 @@ import org.json.JSONObject
     val canBackUp = rememberCanBackUp(model, owner)
     var offerNotifications by remember(owner) { mutableStateOf(NotificationOffer.due(context, owner)) }
     val pushEnabled by model.pushEnabled.collectAsState()
-    val basketShown = tab == OrderList.PURCHASES && state.basket.isNotEmpty()
+    val basketShown = tab == OrderList.PURCHASES && (state.basket.isNotEmpty() || state.goneFromBasket.isNotEmpty())
     var checkoutSeller by remember { mutableStateOf<String?>(null) }
     checkoutSeller?.let { seller ->
         FullPage({ checkoutSeller = null }) {
@@ -154,6 +154,12 @@ import org.json.JSONObject
 @Composable private fun BasketSection(state: MarketSnapshot, model: MarketModel, busy: Boolean, checkout: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Basket", style = MaterialTheme.typography.titleLarge)
+        state.goneFromBasket.forEach { gone ->
+            Row(Modifier.fillMaxWidth().testTag("basketGone"), verticalAlignment = Alignment.CenterVertically) {
+                Text("${gone.title} is no longer available.", Modifier.weight(1f), color = Muted)
+                TextButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "set_basket_quantity").put("id", gone.id).put("quantity", 0)) }) { Text("Remove") }
+            }
+        }
         state.basket.forEach { group ->
             Surface(color = White, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

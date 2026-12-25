@@ -560,8 +560,50 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Wait)));
     t.receive(t.buyer, 10, &step(&t, "payout", "refund"));
     t.receive(t.provider, 11, &step(&t, "cosign", "refund"));
+    // Nobody hands anything over while the money is on its way back.
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Returning)));
     t.receive(t.buyer, 12, &step(&t, "settled", "refund"));
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Refunded)));
+
+    // The seller gives the money back, and the buyer is not there to collect it.
+    let mut t = trade();
+    let everyone: std::collections::BTreeSet<_> = [t.buyer, t.provider].into();
+    let approve = step(&t, "approve", "");
+    t.chat
+        .send_trade_step(everyone.clone(), id(3), approve)
+        .unwrap();
+    t.receive(t.buyer, 4, &step(&t, "funded", ""));
+    t.receive(t.provider, 5, &step(&t, "cosign", "refund"));
+    let giving = step(&t, "cosign", "refund");
+    t.chat
+        .send_trade_step(everyone.clone(), id(6), giving)
+        .unwrap();
+    assert_eq!(
+        state(&t),
+        (true, false, false, None),
+        "the buyer has not asked for it"
+    );
+    t.receive(t.buyer, 7, &step(&t, "payout", "refund"));
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Returning)));
+
+    // The provider decides that the seller gets the money, which only counts after a call for help.
+    let mut t = trade();
+    let approve = step(&t, "approve", "");
+    t.chat
+        .send_trade_step(everyone.clone(), id(3), approve)
+        .unwrap();
+    t.receive(t.buyer, 4, &step(&t, "funded", ""));
+    let payout = step(&t, "payout", "release");
+    t.chat
+        .send_trade_step(everyone.clone(), id(5), payout)
+        .unwrap();
+    t.receive(t.provider, 6, &step(&t, "cosign", "release"));
+    assert_eq!(state(&t), (true, false, false, None));
+    t.receive(t.buyer, 7, &step(&t, "dispute", ""));
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Decided)));
+    let settled = step(&t, "settled", "release");
+    t.chat.send_trade_step(everyone, id(8), settled).unwrap();
+    assert_eq!(state(&t), (true, true, true, Some(Trouble::Decided)));
 
     // Letting the money go ends an earlier request to get it back.
     let mut t = trade();

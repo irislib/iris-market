@@ -463,6 +463,20 @@ test('a courier’s taps carry the route and the goods order along, and a declin
  await pass(c,b,courier);await b.book.followDeliveries();assert.equal(await b.book.followDeliveries(),false,'repeating it changes nothing');await pass(b,a,seller);assert.equal(at(a,order.id).status,'delivered');
 });
 
+test('a cancelled order calls off its courier, unless they already have it',async()=>{
+ const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};
+ for(const [stage,after] of [['requested','cancelled'],['accepted','cancelled'],['in-transit','in-transit']]){
+  const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey)=>{for(const job of from.book.jobs().filter(job=>job.recipient===(to===a?buyer:to===b?seller:courier))){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
+  const at=(who,id)=>who.book.state().find(item=>item.id===id);
+  const order=await a.book.request(listing,{fulfillment:'merchant-delivery',deliverTo:home});await pass(a,b,buyer);await b.book.update(order.id,{status:'accepted'});await pass(b,a,seller);
+  const job=await b.book.requestDelivery(order.id,service,home,pickup);await pass(b,c,seller);
+  for(const status of ['accepted','in-transit'].slice(0,['requested','accepted','in-transit'].indexOf(stage)))await c.book.update(job.id,{status});
+  await pass(c,b,courier);await a.book.update(order.id,{status:'cancelled'});await pass(a,b,buyer);
+  assert.equal(await b.book.followDeliveries(),after==='cancelled');assert.equal(await b.book.followDeliveries(),false,'said once');
+  await pass(b,c,seller);assert.equal(at(c,job.id).status,after);assert.equal(at(b,order.id).deliveryOrderId,job.id);
+ }
+});
+
 test('a courier’s arrival reaches a protected order, whose money still waits; buyers who book the courier say it themselves',async()=>{
  const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey,key)=>{for(const job of from.book.jobs().filter(job=>job.recipient===key)){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
  const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};

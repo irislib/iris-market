@@ -11,6 +11,7 @@ import {escrowCandidates,loadProfileMetadata} from './profiles.ts';
 import {advertisedProviders,findEscrowServices} from './escrow-directory.ts';
 import {getPublicRuntime} from './nostr-runtime.ts';
 import type {MarketListing} from './market.ts';
+import type {OrderFacts} from './order-next-step.ts';
 import type {OrderView,DeliveryPlace,DeliveryRequest,Fulfillment} from './orders.ts';
 import {createUserName,nameFor,warmProfiles} from './people.ts';
 import {buildReviewDraft} from './reviews.ts';
@@ -20,7 +21,7 @@ import {pageWords,type UnsentWords} from './unsent-words.ts';
 
 type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean;without?:string};
 /** What the page needs from the signed-in person's account. */
-type Account=Pick<ReturnType<typeof import('./account-ui.ts').setupAccount>,'messaging'|'state'|'onState'|'restored'|'showAccount'|'openChat'|'sendPhoto'|'openPhoto'>;
+type Account=Pick<ReturnType<typeof import('./account-ui.ts').setupAccount>,'messaging'|'state'|'onState'|'restored'|'showAccount'|'openChat'|'composeMessage'|'sendPhoto'|'openPhoto'>;
 type People={buyer?:string;seller?:string;provider?:string};
 type Selection={trade_id?:string;listing_id?:string;order?:Checkout};
 type ProviderDraft={title:string;side:'offer';category:'services';tags:string[]};
@@ -97,12 +98,12 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         }
         case 'received':{
           const order=s.orders?.find(o=>o.id===args.id);
-          if(order?.buyer===owner&&order.escrowTradeId===activeTrade&&['accepted','in-transit'].includes(order.status))await a.messaging.updateOrder(order.id,{status:'delivered'});
+          if(order&&[order.buyer,order.seller].includes(owner)&&order.escrowTradeId===activeTrade&&['accepted','in-transit'].includes(order.status))await a.messaging.updateOrder(order.id,{status:'delivered'});
           return true;
         }
         case 'returned':{
           const order=s.orders?.find(o=>o.id===args.id);
-          if(order?.buyer===owner&&order.escrowTradeId===activeTrade&&!['delivered','cancelled'].includes(order.status))await a.messaging.updateOrder(order.id,{status:'cancelled'});
+          if(order&&[order.buyer,order.seller].includes(owner)&&order.escrowTradeId===activeTrade&&!['delivered','cancelled'].includes(order.status))await a.messaging.updateOrder(order.id,{status:'cancelled'});
           return true;
         }
         case 'records':return (await a.messaging.tradeSteps()).filter(r=>r.step.trade_id===args.trade_id);
@@ -124,7 +125,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'contact':{
           const trade=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade);
           if(!trade||args.peer===owner||![trade.deal.buyer,trade.deal.seller,trade.deal.provider].includes(args.peer))throw Error('Choose a participant in this trade.');
-          leave();await a.openChat(args.peer);return true;
+          // Added after anything already typed to them, so neither is lost.
+          leave();await a.openChat(args.peer);if(args.text)a.composeMessage(String(args.text));return true;
         }
         case 'wallet':{
           if(args.op==='fund'&&!enabled()&&!linked)throw Error('Enable escrow in Settings before funding a trade.');
@@ -239,14 +241,21 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   /** The buyer let the money go, even if the seller has not collected it yet. */
   function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
-  /** Someone asked for help, or the money went back: nothing should be handed over now. */
-  function stopped(order:OrderView){const s=account()?.state();return !!order.escrowTradeId&&s?.status==='ready'&&['Refund receipt','Help requested'].includes(matchingTrade(order,s)?.status);}
+  /** Someone asked for help, the money goes back or somebody decided who gets it: nothing should be handed over now. */
+  function stopped(order:OrderView){return ['tell','wait','returning','refunded','decided'].includes(trouble(order)??'');}
   /** What is wrong with a protected payment, as the order list and page say it. */
-  function trouble(order:OrderView):'tell'|'wait'|'return'|'refunded'|undefined {
+  function trouble(order:OrderView):OrderFacts['trouble'] {
     const s=account()?.state(), t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;
     if(!t)return;
     if(t.status==='Refund receipt')return 'refunded';
     const rows=(s.tradeSteps??[]).filter(r=>r.step?.trade_id===t.id), at=(action:string,mine?:boolean)=>rows.filter(r=>r.step.action===action&&(mine===undefined||r.mine===mine)).map(r=>r.created_at);
+    /** Who signed for the money to go one way, once the person who gets it had asked for it. */
+    const did=(who:string,action:string,direction?:string)=>rows.some(r=>r.step.action===action&&(!direction||r.step.direction===direction)&&(r.mine?s.ownerPubkey:r.peer)===who);
+    const {funder,beneficiary,provider}=t.deal, asked=did(funder,'dispute')||did(beneficiary,'dispute');
+    const signed=(direction:string,payee:string,other:string)=>!did(payee,'payout',direction)?'':did(other,'cosign',direction)?'other':asked&&did(provider,'cosign',direction)?'provider':'';
+    const paid=signed('release',beneficiary,funder);
+    if(!paid&&t.status!=='Release receipt'&&signed('refund',funder,beneficiary))return 'returning';
+    if(paid==='provider')return 'decided';
     if(t.status==='Help requested')return Math.max(-1,...at('comment',true))>=Math.min(...at('dispute'))?'wait':'tell';
     if(!released(order)&&rows.some(r=>r.step.action==='return'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder))return 'return';
   }
@@ -319,7 +328,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function unattended(){
     const s=account()?.state();if(isPreview()||s?.status!=='ready'||!s.canSend)return [];
     return engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>t.joined&&![...showing.values()].some(trade=>trade()===t.id)&&(!['Release receipt','Refund receipt','Declined'].includes(t.status)||
-      t.status==='Refund receipt'&&s.orders?.some(o=>o.id===t.deal.order_id&&o.buyer===s.ownerPubkey&&!['delivered','cancelled'].includes(o.status)))).map(t=>t.id);
+      // The money has settled it, and the order still has to say so.
+      s.orders?.some(o=>o.id===t.deal.order_id&&!['delivered','cancelled'].includes(o.status)&&['refunded','decided'].includes(trouble(o)??'')))).map(t=>t.id);
   }
   const links=new Map<string,Call>();
   const carry=protocol.tender((method,args)=>{

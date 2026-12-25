@@ -120,7 +120,7 @@ struct NewListingView: View {
                 }
                 Section {
                     if !knownService { Picker("Listing type", selection: $side) { Text("Selling").tag("offer"); Text("Buying").tag("request") }.pickerStyle(.segmented).accessibilityIdentifier("listingSide") }
-                    ListingPhotosField(files: $files, preparing: $filesPreparing)
+                    ListingPhotosField(files: $files, preparing: $filesPreparing, onHome: side == "offer" && !knownService)
                 }.listRowSeparator(.hidden)
                 Section {
                     TextField("Title", text: $title, prompt: Text("Title").foregroundColor(MarketTheme.muted)).labelsHidden().focused($entry, equals: .title).submitLabel(.next).onSubmit { entry = .price }.accessibilityIdentifier("listingTitle")

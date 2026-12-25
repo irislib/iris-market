@@ -48,6 +48,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
     // Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     var uncollected by remember(order.id) { mutableStateOf(false) }
+    var tookBack by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
     val wallet by session.state.collectAsState()
@@ -91,7 +92,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
                 // Only the seller says that an order is paid. A buyer collects what came back.
                 else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
-            "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint) } }
+            "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
             "send-back" -> page = OrderPage.Pay
             "message" -> chat()
             "pay" -> page = OrderPage.Pay
@@ -201,6 +202,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
         if (step == null) StepBody()
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (tookBack && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
         (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key != "payment-gone" })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,

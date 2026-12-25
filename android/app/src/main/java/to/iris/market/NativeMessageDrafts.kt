@@ -10,6 +10,8 @@ class NativeMessageDrafts {
         if(key.account.isBlank())return
         if(value.isEmpty())values.remove(key) else values[key]=value
     }
+    /** Adds words brought from another place below what is already being written. */
+    fun add(text:String,key:Key){set(key,listOf(get(key),text).filter(String::isNotEmpty).joinToString("\n\n"))}
     fun sent(text:String,key:Key,success:Boolean){if(success&&get(key)==text)values.remove(key)}
     fun snapshot():Map<Key,String> = values.toMap()
 }

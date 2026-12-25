@@ -59,8 +59,10 @@ internal val MarketSnapshot.waitingForMe: Int get() = orders.count { it.waitsFor
 /** Trades whose automatic steps may still be ahead. */
 internal val MarketSnapshot.unattendedTrades: List<String> get() = if (demo || !messagingReady) emptyList() else escrowCards.filter { card ->
     card.joined && when (card.outcome) {
-        "release", "declined" -> false
-        "refund" -> orders.any { it.id == card.orderId && it.buyer == publicKey && !it.terminal }
+        "declined" -> false
+        // The money has settled it, and the order still has to say so.
+        "refund" -> orders.any { it.id == card.orderId && !it.terminal }
+        "release" -> orders.any { it.id == card.orderId && !it.terminal && it.isDecided }
         else -> true
     }
 }.map { it.id }

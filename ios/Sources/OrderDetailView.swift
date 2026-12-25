@@ -19,6 +19,7 @@ struct OrderDetailView: View {
     @State private var confirmingPayment = false
     /// Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     @State private var uncollected = false
+    @State private var tookBack = false
     @State private var showingChat = false
     @State private var relatedOrder: OrderSelection?
     @State private var profile: OrderSelection?
@@ -87,7 +88,7 @@ struct OrderDetailView: View {
     }
     private func takeBack(_ order: MarketOrder) {
         guard let payment = money(order) else { return }
-        withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) }
+        withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
     }
     private func withWallet(_ move: (WalletCredentials.Material) -> Void) {
         wallet.found = { store.foundMoney($0, came: $1) }
@@ -159,6 +160,7 @@ struct OrderDetailView: View {
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
+            if tookBack && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
             // The next step says it already when the money is gone.
             if let error = wallet.error, order.nextStep?.key != "payment-gone" { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }

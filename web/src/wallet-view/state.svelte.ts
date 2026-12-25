@@ -359,7 +359,8 @@ export class WalletView {
         label: escrowLabels[item.escrow] || (takenBack(item) ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
         detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (takenBack(item) ? Number(item.back) < Number(item.amount) ? 'You sent ' + amountOf(item) + '. Fees took the rest.' : '' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
         amount: (item.type === 'receive' && item.state === 'cancelled' || takenBack(item) ? '' : ['send', 'lightning', 'melt'].includes(item.type) ? '−' : '+') + amountOf({mint: item.mint, amount: item.back ?? item.amount}),
-        fee: item.fee && item.fee !== '0' && item.state !== 'cancelled' ? 'Fee ' + this.reviewedAmount(item.fee, item.mint) : '',
+        // Whoever locked the money paid for moving it too, so nothing is missing here.
+        fee: item.fee && item.fee !== '0' && item.state !== 'cancelled' && !(item.escrow && item.type === 'receive') ? 'Fee ' + this.reviewedAmount(item.fee, item.mint) : '',
         showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !item.collected && !!client?.getToken,
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
         share: !!onShare && !isTestMint(item.mint || state.selectedMint || '') && ['lightning', 'melt'].includes(item.type) && item.state === 'complete',

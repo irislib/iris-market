@@ -185,15 +185,28 @@ impl Messaging {
             return none;
         };
         let outcome = receipts::Receipts::new(rows, self.owner).for_invite(invite, self.owner);
-        let payer_did = |action: &str, direction: Option<&str>| {
+        let did = |who: &str, action: &str, direction: Option<&str>| {
             rows.iter().any(|r| {
                 let actor = if r.mine { self.owner } else { r.peer };
                 r.step["action"] == action
                     && r.step["trade_id"] == trade
                     && direction.is_none_or(|way| r.step["direction"] == way)
-                    && invite.step["deal"]["funder"] == actor.to_hex()
+                    && invite.step["deal"][who] == actor.to_hex()
             })
         };
+        let payer_did = |action: &str, direction: Option<&str>| did("funder", action, direction);
+        // Who signed for the money to go one way, once the person who gets it had asked for it.
+        let asked = payer_did("dispute", None) || did("beneficiary", "dispute", None);
+        let signed = |way: &str, payee: &str, other: &'static str| {
+            let has = |who: &str| did(who, "cosign", Some(way));
+            match did(payee, "payout", Some(way)) {
+                true if has(other) => Some(other),
+                true if asked && has("provider") => Some("provider"),
+                _ => None,
+            }
+        };
+        let paid = signed("release", "beneficiary", "funder");
+        let given_back = signed("refund", "funder", "beneficiary").is_some();
         let released = outcome == Some("release") || payer_did("cosign", Some("release"));
         let when = |action: &'static str, mine: Option<bool>| {
             rows.iter()
@@ -206,6 +219,8 @@ impl Messaging {
         };
         let trouble = match outcome {
             Some("refund") => Some(Trouble::Refunded),
+            None | Some("disputed") if paid.is_none() && given_back => Some(Trouble::Returning),
+            _ if paid == Some("provider") => Some(Trouble::Decided),
             Some("disputed") => {
                 let asked = when("dispute", None).min();
                 let told = when("comment", Some(true)).max();
@@ -262,7 +277,7 @@ impl Messaging {
                 && !checked
                 && !matches!(outcome, Some("release" | "refund"))
                 && invite.step["deal"]["beneficiary"] == self.owner.to_hex(),
-            stopped: matches!(outcome, Some("refund" | "disputed")),
+            stopped: trouble.is_some_and(|trouble| trouble != Trouble::Return),
             released,
         }
     }

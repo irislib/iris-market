@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -157,7 +158,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         // What the keyboard covers starts below the tab bar, so only the rest is taken off.
         Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
             OfflineNote()
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 480) 0.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 IrisMark(Modifier.size(27.dp)); Spacer(Modifier.width(9.dp))
                 Text("iris market", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))

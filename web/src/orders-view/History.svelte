@@ -18,6 +18,7 @@
   const tab = $derived(s.tab)
   const history = $derived.by(() => { void s.renders; return s.data.deviceHistory })
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGroups() : [] })
+  const gone = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGone() : [] })
   // A handful of orders needs no filters or export.
   const filterable = $derived(['purchases', 'sales', 'archived'].includes(tab) && all.length > 5)
 
@@ -34,9 +35,12 @@
   {#if !history?.asking.length}<BackupReminder orders={s} />{/if}
 {/if}
 {#key s.renders + ':' + s.basketVersion}
-  {#if groups.length}
+  {#if groups.length || gone.length}
     <section class="order-basket" aria-label="Basket">
       <h3>Basket</h3>
+      {#each gone as listing (listing.id)}
+        <p class="order-basket-row"><span>{listing.title} is no longer available.</span><button type="button" class="text-button" onclick={() => { s.basket!.remove(listing.id); s.basketChanged() }}>Remove</button></p>
+      {/each}
       {#each groups as group (group.seller)}
         <div class="order-basket-group">
           <Person orders={s} pubkey={group.seller} label="Seller" />

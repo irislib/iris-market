@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import {keep, type Basket, type BasketItem} from '../basket.ts';
+import {keep, unavailable, type Basket, type BasketItem} from '../basket.ts';
 import {filterOrders, ordersCsv, type OrderPeriod, type OrderStatusFilter} from './summary.ts';
 import {nameFor} from '../people.ts';
 import { createSurface, type Surface } from '../surface.ts';
@@ -324,7 +324,10 @@ export class OrdersState {
   }
   /** Opens the order review for one seller's basket group. */
   /** A basket can be days old, so it shows what the sellers ask now. */
-  basketGroups() { return (this.basket?.groups() ?? []).map(group => ({...group, items: group.items.map(item => ({...item, listing: this.latest(item.listing)}))})) }
+  basketGroups() { return this.basketNow().map(group => ({...group, items: group.items.filter(item => !unavailable(item.listing))})).filter(group => group.items.length) }
+  /** What left the market while it was in the basket. */
+  basketGone() { return this.basketNow().flatMap(group => group.items.map(item => item.listing)).filter(unavailable) }
+  private basketNow() { return (this.basket?.groups() ?? []).map(group => ({...group, items: group.items.map(item => ({...item, listing: this.latest(item.listing)}))})) }
   latest<T extends OrderListing>(listing: T): T { const now = this.options.current?.(listing.id); return now && now.eventId !== listing.eventId ? {...listing, ...keep(now)} : listing }
   checkoutBasket(seller: string) {
     const group = this.basketGroups().find(value => value.seller === seller); if (!group?.items.length) return
@@ -334,9 +337,9 @@ export class OrdersState {
   /** True when an order on this tab has an update the reader has not opened. */
   tabUnread(tab:string) { return tab === 'escrow' ? (this.escrow?.attention?.() ?? 0) > 0 : ['purchases', 'sales', 'deliveries'].includes(tab) && this.filteredOrders(tab).some(order => !!this.unread.unread(order.id) || this.waitsForMe(order)) }
   /** The current tab after the history filters; unread dots and tab choice ignore these filters. */
-  /** Agreed and not refunded, so its price belongs in the totals. */
+  /** Agreed, and the money did not go back, so its price belongs in the totals. */
   counts(order:OrderView) { return !['requested', 'cancelled'].includes(order.status) && !this.refunded(order); }
-  private refunded(order:OrderView) { return !!this.nextStep(order)?.key.startsWith('refunded'); }
+  private refunded(order:OrderView) { return /^(?:refunded|returning)-/.test(this.nextStep(order)?.key ?? ''); }
   visibleOrders() { return ['purchases', 'sales', 'archived'].includes(this.tab) ? filterOrders(this.filteredOrders(), {period: this.period, status: this.statusFilter}) : this.filteredOrders() }
   exportCsv() {
     const csv = ordersCsv(this.visibleOrders().map(order => this.refunded(order) ? {...order, status:'refunded'} : order), this.owner() ?? '', nameFor)

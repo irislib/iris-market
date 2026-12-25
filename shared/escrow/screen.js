@@ -374,8 +374,9 @@
       else box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
       if(cancellable(t)){
         if(me===d.funder)ask(box,'cancel',{label:'Cancel',question:'Ask '+seller+' to cancel? If they agree, you get '+total+' back. If they don’t, '+helper+' can decide.',confirm:'Ask to cancel',secondary:'quiet',action:async()=>{
-          await say('return');await say('comment',{message_id:E.uid(),text:'I’d like to cancel this.'});}});
+          const why={message_id:E.uid(),text:'I’d like to cancel this.'};await say('return',why);await say('comment',why);}});
         else if(!t.elsewhere && t.payouts.refund)ask(box,'cancel',{label:'Cancel and return the money',question:'Cancel this and send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Cancel and return',secondary:'quiet',action:sign('refund')});
+        else if(!t.elsewhere)box.append(caption('To cancel and return the money, wait until '+buyer+' opens Market again.'));
       }
       return box;
     }
@@ -383,6 +384,8 @@
       const {d}=t;
       if(!t.disputed){const box=panel('Nothing to do right now','The money is locked. If '+buyer+' or '+seller+' asks for help, it shows up here.','esc-now');unpaid(box);return box;}
       const box=panel('Your help is needed','Read the messages, ask questions, then decide who gets '+amount(d.sats,d.mint)+'.','esc-now');
+      const silent=[d.buyer,d.seller].filter(p=>!t.messages.some(m=>m.author===p));
+      if(silent.length)box.append(caption(silent.map(person).join(' and ')+(silent.length>1?' haven’t':' hasn’t')+' said anything yet. Ask before you decide.'));
       const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.placeholder='Write it here first';
       const choices=[], ready=()=>{for(const b of choices)b.disabled=pending||!reason.trim();};why.oninput=()=>{reason=why.value;ready();};
       box.append(field('Your reason, shown to both',why));
@@ -445,18 +448,22 @@
     const cancellable=t=>!t.d.fiat && !t.disputed && !t.returnAsked && (t.sent==='accepted' || !t.d.order_id && !!t.token);
     function trouble(t){
       const {d}=t, me=context.owner;
-      if(me===d.provider || !t.token || t.settled.release || t.settled.refund || Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
+      // Money that is on its way but can’t be collected still needs somebody who helps.
+      const stuck=auto.error && !unanswered(auto.error) && t.cosigners[me===d.funder?'refund':'release']?.length;
+      if(me===d.provider || !t.token || t.settled.release || t.settled.refund || !stuck && Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
       const box=fold('trouble','Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
       // Say what is wrong together with the request, so nobody has to ask first.
       const explain=action=>async()=>{
         const text=wrong.trim();if(!text)throw Error('Write what’s wrong first.');
         // Photos go first, so a request never arrives without them.
         const {whole,sent}=await written(t,'trouble',text);
-        await say(action);open.talk=true;chosen.talk.push(...chosen.trouble);chosen.trouble=[];comment=text;pendingComment={message_id:E.uid(),text:whole};wrong='';
+        if(pendingComment?.text!==whole)pendingComment={message_id:E.uid(),text:whole};
+        await say(action,pendingComment);open.talk=true;chosen.talk.push(...chosen.trouble);chosen.trouble=[];comment=text;wrong='';
+        // Apps from before the reason travelled with the request read it here.
         await say('comment',pendingComment);comment='';pendingComment=null;sent();
       };
       const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
-      const canReturn=me===d.funder && !t.returnAsked, canHelp=!t.disputed && !soon;
+      const canReturn=me===d.funder && !t.returnAsked && !stuck, canHelp=!t.disputed && !soon;
       if(canReturn || canHelp){
         const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder='Write it here first';
         what.oninput=()=>{wrong=what.value;keepWords();for(const b of asks)b.disabled=pending||!wrong.trim();};
@@ -464,7 +471,7 @@
       }
       const asks=[], needsText=b=>{b.disabled=pending||!wrong.trim();asks.push(b);return b;};
       if(canReturn)box.append(needsText(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true)));
-      if(me===d.beneficiary && !t.elsewhere && !t.returnAsked && !cancellable(t) && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
+      if(me===d.beneficiary && !stuck && !t.elsewhere && !t.returnAsked && !cancellable(t) && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
         const swap=t.payouts.refund;await E.sameKey(call,me,t);const token=await E.verify(call,t);
         const out=await E.wallet(call,t.id,'cosign',{terms:t.terms,token,direction:'refund',recipient_key:t.joins[d.funder].key,swap});await say('cosign',{direction:'refund',swap:out.swap});}});
       if(canHelp)box.append(needsText(button('Ask '+helper+' for help',explain('dispute'),true)),caption(helper+' reads what you both write, then decides who gets the money.'));
@@ -488,7 +495,10 @@
         ready();input.oninput=()=>{comment=input.value;keepWords();ready();};
         room.append(log,field('Message',input),addPhotos('talk',ready),send);
       }
-      for(const peer of E.parties(d).filter(p=>p!==me && (!inline || p===d.provider)))room.append(button('Message only '+person(peer),()=>call('contact',{peer,trade_id:t.id}),true));
+      for(const peer of E.parties(d).filter(p=>p!==me && (!inline || p===d.provider)))room.append(button('Message only '+person(peer),async()=>{
+        // What was written here goes along, so nobody sends it to everyone by mistake.
+        const text=comment.trim();await call('contact',{peer,trade_id:t.id,...(text?{text}:{})});comment='';
+      },true));
       return room;
     }
     function details(t){
@@ -532,7 +542,7 @@
           const view=node('div',null,'esc-trade');if(!inline)view.append(heading(t.d.title));
           const now=t.settled.release||t.settled.refund?3:t.token&&(context.owner!==t.d.beneficiary||confirmed(t))?2:t.approved.size===3?1:0;
           const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
-          [now?'Accepted':'Accepting','Money locked',t.settled.refund?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.max(0,now-1))li.setAttribute('aria-current','step');rail.append(li);});
+          [now?'Accepted':'Accepting','Money locked',t.settled.refund||t.cosigners.refund?.length&&!t.cosigners.release?.length?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.max(0,now-1))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
           const topUp=!t.token&&short(auto.error);
           problem(card,plain(error,t)||(!t.settled.release&&!t.settled.refund&&!topUp?plain(auto.error,t):''));if(auto.error&&!error&&!topUp)card.append(retry());

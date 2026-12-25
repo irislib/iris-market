@@ -488,12 +488,17 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
    * The person who booked a courier has both the goods order and the courier's job.
    * Their app passes the courier's progress on to the goods order, and frees the
    * order for another courier when one turns the job down before collecting.
+   * A cancelled order also calls off its courier, unless they already have it.
    */
   async function followDeliveries():Promise<boolean> {
     let changed=false;
     for(const {order:{id},deliveryOrderId} of [...data.records]){
       const order=find(id)?.order,job=deliveryOrderId&&find(deliveryOrderId)?.order;
-      if(!job||!order||terminal(order)||deliveryOrganizer(order)!==owner)continue;
+      if(!job||!order||deliveryOrganizer(order)!==owner)continue;
+      if(order.status==='cancelled'&&['requested','accepted'].includes(job.status)&&!job.escrowTradeId&&find(job.id).pickup?.proof.confirmedAt==null){
+        await setStatus(job.id,'cancelled');changed=true;continue;
+      }
+      if(terminal(order))continue;
       if(job.status==='cancelled'&&find(job.id).pickup?.proof.confirmedAt==null){
         if(order.pickupAuthorization)await local(id,'pickup',null);
         await serial(async()=>{const next=copy(data);delete next.records.find(record=>record.order.id===id).deliveryOrderId;await persist(next);});

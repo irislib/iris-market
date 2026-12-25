@@ -86,11 +86,11 @@ class LocalRelayBasketTest {
             }
             for (title in listOf(first, second)) {
                 screen.value = listing(title)
-                compose.onNodeWithText("Add to basket").performScrollTo().performClick()
-                compose.waitUntil(10_000) { compose.onAllNodesWithText("In basket · View basket").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Add to basket").performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("View basket").fetchSemanticsNodes().isNotEmpty() }
             }
             capture("listing")
-            compose.onNodeWithText("In basket · View basket").performScrollTo().performClick()
+            compose.onNodeWithText("View basket").performClick()
             compose.onNodeWithText("Basket").assertExists()
             compose.onNodeWithContentDescription("One more $second").performClick()
             compose.waitUntil(10_000) { model.state.value.basket.singleOrNull()?.count == 3 }
@@ -123,8 +123,8 @@ class LocalRelayBasketTest {
             args.getString("basketEscrowListing")?.let { title ->
                 screen.value = listing(title)
                 compose.onNodeWithText("Protected payment available").performScrollTo().assertIsDisplayed()
-                compose.onNodeWithText("Add to basket").performScrollTo().performClick()
-                compose.onNodeWithText("In basket · View basket").performScrollTo().performClick()
+                compose.onNodeWithText("Add to basket").performClick()
+                compose.onNodeWithText("View basket").performClick()
                 compose.onNodeWithTag("basketRequestOrder").performScrollTo().performClick()
                 compose.onNodeWithText("1 item").assertExists()
                 compose.onNodeWithTag("directPayment").performScrollTo().performClick().assertIsSelected()

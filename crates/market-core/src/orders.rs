@@ -1951,7 +1951,8 @@ impl OrderBook {
     /// The person who booked a courier has both the goods order and the
     /// courier's job. Their app passes the courier's progress on to the goods
     /// order, and frees it for another courier when one turns the job down
-    /// before collecting.
+    /// before collecting. A cancelled order also calls off its courier, unless
+    /// they already have it.
     pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
         let booked: Vec<_> = self
             .records
@@ -1964,7 +1965,21 @@ impl OrderBook {
                 continue;
             };
             let order = &record.order;
-            if order.status.terminal() || order.delivery_organizer() != Some(owner) {
+            if order.delivery_organizer() != Some(owner) {
+                continue;
+            }
+            if order.status == OrderStatus::Cancelled
+                && matches!(
+                    job.order.status,
+                    OrderStatus::Requested | OrderStatus::Accepted
+                )
+                && job.order.escrow.escrow_trade_id.is_none()
+                && !job.pickup_confirmed()
+            {
+                self.move_job(&job_id, OrderStatus::Cancelled, owner, device, now)?;
+                continue;
+            }
+            if order.status.terminal() {
                 continue;
             }
             let (own, status) = (order.seller == owner, order.status.clone());
@@ -3193,6 +3208,48 @@ mod tests {
         assert_eq!(a.records[&id].order.status, OrderStatus::Delivered);
         b.follow_deliveries(&seller, &seller, 1000).unwrap();
         assert!(b.jobs.is_empty(), "repeating it sends nothing");
+
+        // A cancelled order calls off its courier, unless they already have it.
+        for (stages, ends) in [
+            (&[][..], OrderStatus::Cancelled),
+            (&["accepted"][..], OrderStatus::Cancelled),
+            (&["accepted", "in-transit"][..], OrderStatus::InTransit),
+        ] {
+            let id = ask(&mut a, Fulfillment::MerchantDelivery, home.clone()).unwrap();
+            pass(&mut a, &mut b, &buyer, &seller);
+            b.update(&id, status("accepted"), &seller, &seller, 1000)
+                .unwrap();
+            let to = place("Home street 1");
+            let shop = Some(place("Shop counter"));
+            let job = b
+                .book_delivery(
+                    &id,
+                    &service,
+                    to,
+                    shop,
+                    String::new(),
+                    &seller,
+                    &seller,
+                    1000,
+                )
+                .unwrap();
+            pass(&mut b, &mut c, &seller, &courier);
+            for stage in stages {
+                c.update(&job, status(stage), &courier, &courier, 1000)
+                    .unwrap();
+            }
+            pass(&mut c, &mut b, &courier, &seller);
+            pass(&mut b, &mut a, &seller, &buyer);
+            a.update(&id, status("cancelled"), &buyer, &buyer, 1000)
+                .unwrap();
+            pass(&mut a, &mut b, &buyer, &seller);
+            b.follow_deliveries(&seller, &seller, 1000).unwrap();
+            pass(&mut b, &mut c, &seller, &courier);
+            assert_eq!(c.records[&job].order.status, ends);
+            assert_eq!(b.records[&job].order.status, ends);
+            b.follow_deliveries(&seller, &seller, 1000).unwrap();
+            assert!(b.jobs.is_empty(), "the courier hears it once");
+        }
     }
     #[test]
     fn every_offered_mint_can_be_asked_for_a_payment() {

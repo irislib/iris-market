@@ -115,8 +115,11 @@ private fun BrowseViewModeControl(
         }
     }
     var query by remember { mutableStateOf(state.query) }
+    // Home, or a page above it, can end a search that wasn't changed here. The box then says so too.
+    var asked by remember { mutableStateOf(state.query) }
+    LaunchedEffect(state.query) { if (state.query != asked) { asked = state.query; query = state.query } }
     fun editQuery(value: String) {
-        if (query.isNotBlank() && value.isBlank()) model.filter("", state.side)
+        if (query.isNotBlank() && value.isBlank()) { asked = ""; model.filter("", state.side) }
         query = value
     }
     val showAll = state.showAllResults
@@ -160,7 +163,7 @@ private fun BrowseViewModeControl(
     val mapFitKey = "${state.query}|${state.side}|${state.networkOnly}|$onlyMatches|$wantsPhotos"
     SideEffect { shown.value = visibleListings }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) }) {
-    LazyVerticalGrid(columns = GridCells.Fixed(if(listLayout) 1 else 2), horizontalArrangement = Arrangement.spacedBy(14.dp),
+    LazyVerticalGrid(columns = listingColumns(listLayout), horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(start=22.dp,end=22.dp,bottom=90.dp),
         modifier = Modifier.fillMaxSize().nestedScroll(scrollDismissKeyboard)) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -200,8 +203,8 @@ private fun BrowseViewModeControl(
                         when(NativeAIReadiness.searchAction(!showAll&&ai?.optBoolean("enabled")==true,aiSearch,busy,localInference,query)) {
                             NativeAISearchAction.WAIT -> Unit
                             NativeAISearchAction.SETTINGS -> settings()
-                            NativeAISearchAction.AI -> model.searchAI(query,state.side)
-                            NativeAISearchAction.TEXT -> model.filter(query,state.side)
+                            NativeAISearchAction.AI -> { asked = query; model.searchAI(query,state.side) }
+                            NativeAISearchAction.TEXT -> { asked = query; model.filter(query,state.side) }
                         }
                     }),
                     singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
@@ -397,10 +400,16 @@ private fun BrowseViewModeControl(
 
 }
 
+/** A phone held sideways, or a tablet, fits more next to each other, so whole listings stay on the screen. */
+@Composable private fun listingColumns(list: Boolean): GridCells {
+    val width = LocalConfiguration.current.screenWidthDp
+    return GridCells.Fixed(if (list) maxOf(1, width / 440) else maxOf(2, width / 220))
+}
+
 @Composable fun SavedView(state: MarketSnapshot, model: MarketModel, selected: (Listing)->Unit) {
     var listLayout by rememberListLayout()
     val saved = state.savedListings ?: state.listings.filter { it.saved }
-    LazyVerticalGrid(columns=GridCells.Fixed(if(listLayout) 1 else 2),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(20.dp),
+    LazyVerticalGrid(columns=listingColumns(listLayout),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(20.dp),
         contentPadding=PaddingValues(start=22.dp,end=22.dp,bottom=90.dp)) {
         item(span={GridItemSpan(maxLineSpan)}) {
             Column(Modifier.padding(top=16.dp,bottom=10.dp)) {
@@ -465,8 +474,18 @@ private fun BrowseViewModeControl(
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
     var editing by remember(listing.id) { mutableStateOf(false) }
     if(editing) ListingEditView(listing,model,busy) { editing=false }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=30.dp)) {
-        if(justPublished&&listing.mine) ListingIsLive(model.state.collectAsState().value)
+    val snapshot by model.state.collectAsState()
+    val gone=!listing.mine&&snapshot.isGone(listing.id)
+    val buyable=!listing.mine&&!gone&&listing.side=="offer"&&!listing.isBitcoinOffer&&listing.externalOrder==null
+    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=if(buyable)16.dp else 30.dp)) {
+        if(justPublished&&listing.mine) ListingIsLive(snapshot)
+        if(gone) Surface(Modifier.fillMaxWidth().padding(bottom=16.dp).testTag("listingGone"),color=MaterialTheme.colorScheme.surfaceContainerHighest,shape=RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text("No longer available",fontWeight=FontWeight.SemiBold)
+                Text("You can still message ${snapshot.person(listing.author).displayName}.",color=Muted,style=MaterialTheme.typography.bodyMedium)
+            }
+        }
         if(listing.externalOrder==null) key(listing.id) { ListingPhotosView(listing,demo) }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -486,7 +505,7 @@ private fun BrowseViewModeControl(
         if(listing.placeLabel.isNotBlank()) Row(Modifier.padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(Icons.Filled.LocationOn,null,Modifier.size(17.dp),tint=Muted);Spacer(Modifier.width(5.dp));Text(listing.placeLabel,color=Muted)
         }
-        if(!demo&&listing.offersOrderEscrow) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
+        if(!demo&&!gone&&listing.offersOrderEscrow) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
             Icon(Icons.Filled.VerifiedUser,null,Modifier.size(18.dp),tint=Forest);Spacer(Modifier.width(7.dp))
             Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until ${if(listing.isTransport)"the job is done" else "you have your order"}.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
         }
@@ -511,28 +530,36 @@ private fun BrowseViewModeControl(
                 Text(if(listing.saved) "Saved" else "Save")
             }
             if(listing.externalOrder!=null) OutlinedButton(onClick={clipboard.setText(AnnotatedString(listing.externalOrder.link))},modifier=Modifier.weight(1f).height(51.dp)) { Text("Copy link") }
-            else Button(enabled=!busy&&!demo&&!listing.mine,onClick={
-                if(listing.side=="offer" && !listing.isBitcoinOffer) buy() else model.openConversation(listing.author,listing.id)
-            },modifier=Modifier.weight(1.35f).height(51.dp),shape=RoundedCornerShape(15.dp)) {
-                Text(if(listing.isBitcoinOffer) (if(listing.side=="offer") "Message seller" else "Message buyer") else if(listing.side=="offer") NativeTransportType.classify(listing.tags)?.requestLabel ?: "Buy" else "Respond")
+            else if(listing.isBitcoinOffer||listing.side!="offer") Button(enabled=!busy&&!demo&&!listing.mine,onClick={ model.openConversation(listing.author,listing.id) },modifier=Modifier.weight(1.35f).height(51.dp),shape=RoundedCornerShape(15.dp)) {
+                Text(if(!listing.isBitcoinOffer) "Respond" else if(listing.side=="offer") "Message seller" else "Message buyer")
             }
-        }
-        // A basket orders several listings from one seller together.
-        if(!listing.mine && !demo && listing.side=="offer" && !listing.isBitcoinOffer && listing.externalOrder==null && listing.price.isNotBlank() && NativeTransportType.classify(listing.tags)==null) {
-            val snapshot by model.state.collectAsState()
-            val inBasket = snapshot.basket.any { group -> group.items.any { it.listing.id == listing.id } }
-            Spacer(Modifier.height(10.dp))
-            if (inBasket && viewBasket != null) OutlinedButton(onClick = viewBasket, modifier = Modifier.fillMaxWidth().height(51.dp), shape = RoundedCornerShape(15.dp)) { Icon(Icons.Filled.ShoppingBasket, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("In basket · View basket") }
-            else if (inBasket) Text("In basket · find it in Orders", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth())
-            else OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "add_to_basket").put("id", listing.id)) }, modifier = Modifier.fillMaxWidth().height(51.dp), shape = RoundedCornerShape(15.dp)) { Icon(Icons.Filled.ShoppingBasket, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add to basket") }
         }
         if(!listing.mine && !demo && listing.side=="offer" && !listing.isBitcoinOffer) TextButton(enabled=!busy,onClick={
             model.openConversation(listing.author,listing.id)
         },modifier=Modifier.fillMaxWidth()) { Text(if (NativeTransportType.classify(listing.tags) == null) "Message seller" else "Message") }
-        if (!demo && !listing.mine && listing.externalOrder == null && listing.side == "offer")
+        if (!demo && !gone && !listing.mine && listing.externalOrder == null && listing.side == "offer")
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
-        if(!listing.mine && !demo && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))
+        if(!listing.mine && !demo && !gone && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))
             OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange escrow")}
+    }
+    // Buying stays in reach however long the page is, as on iPhone.
+    if(buyable) {
+        HorizontalDivider(color=Line)
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=24.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+            val transport=NativeTransportType.classify(listing.tags)
+            // A basket orders several listings from one seller together.
+            if(!demo&&transport==null&&listing.price.isNotBlank()) {
+                val inBasket=snapshot.basket.any { group -> group.items.any { it.listing.id==listing.id } }
+                OutlinedButton(enabled=if(inBasket) viewBasket!=null else !busy,onClick={
+                    if(inBasket) viewBasket?.invoke() else model.command(JSONObject().put("type","add_to_basket").put("id",listing.id))
+                },modifier=Modifier.weight(1.2f).height(51.dp),shape=RoundedCornerShape(15.dp),contentPadding=PaddingValues(horizontal=10.dp)) {
+                    Icon(Icons.Filled.ShoppingBasket,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp))
+                    Text(if(!inBasket) "Add to basket" else if(viewBasket!=null) "View basket" else "In basket",maxLines=1)
+                }
+            } else Text(listing.displayPrice,Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Button(enabled=!busy&&!demo,onClick=buy,modifier=Modifier.weight(1f).height(51.dp).testTag("buyListing"),shape=RoundedCornerShape(15.dp)) { Text(transport?.requestLabel ?: "Buy") }
+        }
+    }
     }
 }
 

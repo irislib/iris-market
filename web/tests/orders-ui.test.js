@@ -542,6 +542,26 @@ test('cancelling a paid order first says that the money does not come back by it
   }finally{f.cleanup();}
 });
 
+test('cancelling always asks first, and says who hears about it',async()=>{
+  const f=fixture({buyerView:true});try{
+    f.job.status='accepted';f.job.payment=undefined;f.setState({});f.ui.open('job');
+    const before=f.updates.length;find(f.page,'Cancel order').click();await settle();
+    assert.equal(f.updates.length,before,'one click never cancels');assert.match(f.page.textContent,/Cancel this order\?/);assert.match(f.page.textContent,/hears that you cancelled it\./);
+    find(f.page,'Keep order').click();await settle();assert.equal(f.updates.length,before);
+    find(f.page,'Cancel order').click();await settle();[...f.page.querySelectorAll('button')].filter(b=>/^Cancel (order|anyway)$/.test(b.textContent.trim())).at(-1).click();await settle();
+    assert.deepEqual(f.updates.at(-1).patch,{status:'cancelled'});
+  }finally{f.cleanup();}
+});
+test('a seller collects money that waits before handing the order over',async()=>{
+  const text=token(10),f=fixture({buyerView:false,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>'10'});
+  const handOver=()=>[...f.page.querySelectorAll('button')].map(b=>b.textContent.trim()).filter(label=>/^Mark (picked up|on the way|delivered)$/.test(label));
+  try{
+    f.job.status='accepted';f.job.fulfillment='pickup';f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    assert.notDeepEqual(handOver(),[],'paid in cash at the counter');
+    f.setState({conversations:[{pubkey:buyer,messages:[{mine:false,text,context:{order_id:'job'}}]}]});await settle();
+    assert(find(f.page,'Collect 10 test sats'));assert.deepEqual(handOver(),[],'the buyer could still take it back');
+  }finally{f.cleanup();}
+});
 test('money for a cancelled order stays with, or goes back to, the person who paid',async()=>{
   const text=token(10),refund=token(9),taken=[],collected=[];
   const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);},onTakeBack:async token=>{taken.push(token);}});
@@ -671,6 +691,20 @@ test('a basket shows what sellers ask now, and a price that changes on the open 
     assert.match(form.textContent,/The seller just changed the price of Jam\. It’s now .*9/);assert.equal(ordered.length,0);
     submit(form);await settle();assert.equal(ordered.length,1);
     assert.match(JSON.stringify(ordered[0]),/"price":"25"/);assert.match(JSON.stringify(ordered[0]),/"price":"9"/);
+  }finally{f.cleanup();}
+});
+test('a listing that closes while it is in the basket is named there, not ordered and not dropped in silence',async()=>{
+  const rows=new Map(),basket=createBasket({getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),removeItem:k=>rows.delete(k)},()=>buyer);
+  const item=(id,extra={})=>({id:`${seller}:${id}`,eventId:'1'.repeat(64),author:seller,title:id,price:'5',currency:'EUR',side:'offer',status:'active',category:'food',tags:[],...extra});
+  const known=new Map(['Pie','Jam'].map(id=>[`${seller}:${id}`,item(id)]));for(const value of known.values())basket.add(value);
+  const f=fixture({buyerView:true,basket,current:id=>known.get(id)});const box=()=>f.page.querySelector('.order-basket');
+  try{
+    f.setState({orders:[]});f.ui.open();await settle();assert.doesNotMatch(box().textContent,/no longer available/);
+    known.set(`${seller}:Pie`,item('Pie',{eventId:'2'.repeat(64),status:'sold'}));f.setState({});await settle();
+    assert.match(box().textContent,/Pie is no longer available\./);assert(!box().querySelector('[aria-label="One more Pie"]'));assert(box().querySelector('[aria-label="One more Jam"]'));
+    known.set(`${seller}:Jam`,item('Jam',{eventId:'3'.repeat(64),expiration:1}));f.setState({});await settle();
+    assert.match(box().textContent,/Jam is no longer available\./);assert(!find(box(),'Request order'));
+    find(box(),'Remove').click();await settle();find(box(),'Remove').click();await settle();assert.equal(box(),null);assert.equal(basket.count(),0);
   }finally{f.cleanup();}
 });
 test('a seller hears that the buyer took the money back as soon as the order is opened, once for each payment',async()=>{

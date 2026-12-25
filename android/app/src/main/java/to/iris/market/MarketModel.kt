@@ -188,6 +188,8 @@ data class BasketGroup(val seller: String, val items: List<BasketLine>, val tota
         }
     }
 }
+/** A listing somebody has open or in the basket that nobody can order any more. */
+data class GoneListing(val id: String, val title: String, val inBasket: Boolean)
 data class MessageContext(val threadId:String,val orderId:String?=null,val listing:String?=null) {
     val key:String get()=orderId?.let { "order:$it" }?:"thread:$threadId"
     fun json()=JSONObject().put("thread_id",threadId).apply { orderId?.let { put("order_id",it) };listing?.let { put("listing",it) } }
@@ -263,7 +265,7 @@ data class MarketSnapshot(
     val searchGeneration: Long = 0, val searchPlanPending: Boolean = false, val searchPlanTags: List<String> = emptyList(),
     val satsDisplayPrice: PriceDisplay? = null,
     val supportedCurrencies: List<String> = emptyList(),
-    val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false,
+    val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val gone: List<GoneListing> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false,
     val escrowDefault: EscrowDefault? = null, val used: UsedPlaces = UsedPlaces(),
     /** The listing that was just posted, only in the reply to posting it. */
     val published: Listing? = null
@@ -271,6 +273,8 @@ data class MarketSnapshot(
     val escrowUi: Boolean get() = runCatching { JSONObject(settings).optBoolean("escrow_ui") }.getOrDefault(false)
     val currency: String get() = runCatching { JSONObject(settings).optString("currency", "USD") }.getOrDefault("USD")
     fun person(author: String): PublicPerson = people[author] ?: PublicPerson.unnamed(author)
+    fun isGone(id: String): Boolean = gone.any { it.id == id }
+    val goneFromBasket: List<GoneListing> get() = gone.filter { it.inBasket }
     /** The newest version of a listing that is open on its own. */
     fun latest(id: String): Listing? = listings.firstOrNull { it.id == id }
         ?: savedListings?.firstOrNull { it.id == id }
@@ -312,6 +316,7 @@ data class MarketSnapshot(
                 satsDisplayPrice = o.optJSONObject("sats_display_price")?.let { d -> PriceDisplay(d.optDouble("amount"),d.optString("currency"),d.optBoolean("approximate"),d.optBoolean("stale")) },
                 savedListings = o.optJSONArray("saved_listings")?.let { a -> (0 until a.length()).map { Listing.parse(a.getJSONObject(it)) } },
                 basket = o.optJSONArray("basket")?.let { a -> (0 until a.length()).map { BasketGroup.parse(a.getJSONObject(it)) } } ?: emptyList(),
+                gone = o.optJSONArray("gone")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { GoneListing(it.getString("id"), it.optString("title"), it.optBoolean("in_basket")) } } ?: emptyList(),
                 aiConfigured = o.optBoolean("ai_configured",true), profileNameRequired = o.optBoolean("profile_name_required"),
                 conversations = (0 until cs.length()).map { i ->
                     val c = cs.getJSONObject(i); val ms = c.optJSONArray("messages") ?: JSONArray()
@@ -492,6 +497,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun setMessageDraft(key:NativeMessageDrafts.Key,text:String) {
         if(key.account!=state.value.publicKey)return
         drafts[key]=text;mutableMessageDrafts.value=drafts.snapshot()
+    }
+    fun addToMessageDraft(key:NativeMessageDrafts.Key,text:String) {
+        if(key.account!=state.value.publicKey)return
+        drafts.add(text,key);mutableMessageDrafts.value=drafts.snapshot()
     }
     fun finishMessageDraft(key:NativeMessageDrafts.Key,text:String,success:Boolean) {
         drafts.sent(text,key,success);mutableMessageDrafts.value=drafts.snapshot()

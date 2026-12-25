@@ -264,8 +264,10 @@ extension MarketStore {
         return snapshot.escrowCards.filter { card in
             guard card.joined else { return false }
             switch card.status {
-            case "Payment released", "Declined": return false
-            case "Payment refunded": return snapshot.orders.contains { $0.id == card.deal.orderId && $0.buyer == snapshot.publicKey && !$0.terminal }
+            case "Declined": return false
+            // The money has settled it, and the order still has to say so.
+            case "Payment refunded": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal }
+            case "Payment released": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal && $0.isDecided }
             default: return true
             }
         }.map(\.id)
@@ -454,7 +456,7 @@ private struct EscrowWeb {
                 else { events.wallet() }
                 return true
             case "received", "returned":
-                guard let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String }), order.buyer == owner, covers(order.escrowTradeId) else { return true }
+                guard let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String }), [order.buyer, order.seller].contains(owner), covers(order.escrowTradeId) else { return true }
                 if method == "received" ? ["accepted", "in-transit"].contains(order.status) : !order.terminal {
                     _ = await withCheckedContinuation { c in store.updateOrder(order.id, patch: ["status": method == "received" ? "delivered" : "cancelled"]) { c.resume(returning: $0) } }
                 }
@@ -522,6 +524,8 @@ private struct EscrowWeb {
                 else { throw MarketRouteError.message("Choose another participant in this trade.") }
                 let ok = await withCheckedContinuation { c in store.command(["type":"contact","author":peer]) { c.resume(returning: $0) } }
                 guard ok else { throw MarketRouteError.message(store.alert ?? "Could not open this conversation.") }
+                // What was written for everyone goes along, so it isn’t sent there by mistake.
+                if let text = args["text"] as? String, !text.isEmpty { store.messageDrafts.add(text, for: .init(account: owner, peer: peer, context: "general")) }
                 events.contact(peer)
                 return true
             case "context":

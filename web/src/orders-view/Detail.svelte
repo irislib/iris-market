@@ -48,8 +48,10 @@
     const place = ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && stops.length === 1 && !stops[0].courierPubkey && !order.shipment.trackingUrl ? stops[0] : undefined
     const stop = place ? undefined : s.ownStop(order)
     const actions: Action[] = []
+    const next = s.nextStep(order), pays = ['pay', 'pay-more'].includes(next?.key ?? '')
     // Nothing is handed over before a protected payment is locked, and releasing it says the order arrived.
-    const held = !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.checking?.(order) || !!escrow.stopped?.(order))
+    // Money sent directly can still be taken back, so it is collected first.
+    const held = next?.key === 'collect-payment' && order.status === 'accepted' || !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.checking?.(order) || !!escrow.stopped?.(order))
     const paying = !order.escrowTradeId && order.payment?.status === 'requested', {money, message} = s.money(order)
     /** The money this person can collect, or take back, now. */
     const token = cashuTokens(message?.text ?? '')[0]
@@ -60,7 +62,6 @@
     const agreedSats = s.agreedSats(order), agreed = agreedSats ? inMoney(agreedSats) : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
-    const next = s.nextStep(order), pays = ['pay', 'pay-more'].includes(next?.key ?? '')
     // A protected payment shows its own step; collecting and delivering are this page's.
     const step = order.escrowTradeId && (next?.protected || held && order.status !== 'in-transit') ? undefined : next
     /** The courier or driver on their own job, on the route the customer asked for. */
@@ -101,7 +102,7 @@
     if (wantsAddress) { if (['pickup-ready', 'add-pickup-address'].includes(next?.key ?? '')) add('Add pickup address', addAddress, true); else also('Add pickup address', addAddress) }
     if (!held && order.status === 'accepted' && role === 'seller' && order.fulfillment !== 'pickup') {
       const send = () => s.update(order, {status: 'in-transit'}, 'Delivery started')
-      if (!driving) { if (['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || next.key === 'send') }
+      if (!driving) { if (['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || ['send', 'send-agreed'].includes(next.key)) }
       else if (order.pickupReceiptRole !== 'collector') add('Start the trip', () => s.update(order, {status: 'in-transit'}, 'Trip started'), true)
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
@@ -116,7 +117,7 @@
       else also(label, finish)
     }
     if (['buyer', 'seller'].includes(role)) (next?.key === 'cancelled-owed' || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
-    if (!done && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (s.cancelQuestion(order) || order.status === 'requested' && role === 'seller') cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
+    if (!done && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
     if (listed && !done && closing !== order.id) also('Take the listing down', () => { closing = order.id })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
@@ -329,13 +330,14 @@
     </section>
   {/if}
   {#if cancelling === order.id && !d.done}
-    {@const declining = !d.question}
+    {@const declining = !d.question && order.status === 'requested' && d.role === 'seller'}
+    {@const other = nameFor(d.role === 'seller' ? order.buyer : order.seller)}
     <section class="order-next yours" role="alert">
-      <h3>{d.question?.title ?? 'Decline this request?'}</h3>
-      <p class="small muted">{d.question?.detail ?? `${nameFor(order.buyer)} hears that you can’t take it.`}</p>
+      <h3>{d.question?.title ?? (declining ? 'Decline this request?' : 'Cancel this order?')}</h3>
+      <p class="small muted">{d.question?.detail ?? (declining ? `${other} hears that you can’t take it.` : `${other} hears that you cancelled it.`)}</p>
       <div class="order-actions">
         {@render action(declining ? 'Keep request' : 'Keep order', () => { cancelling = '' }, true)}
-        {@render action(declining ? 'Decline request' : 'Cancel anyway', () => { cancelling = ''; s.update(order, {status: 'cancelled'}, declining ? 'Request declined' : 'Order cancelled') })}
+        {@render action(declining ? 'Decline request' : d.question ? 'Cancel anyway' : 'Cancel order', () => { cancelling = ''; s.update(order, {status: 'cancelled'}, declining ? 'Request declined' : 'Order cancelled') })}
       </div>
     </section>
   {/if}

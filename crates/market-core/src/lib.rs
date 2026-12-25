@@ -108,6 +108,8 @@ pub(crate) struct State {
     variations: Option<variations::Session>,
     fetched_variation_groups: VecDeque<String>,
     home_linear: home_linear::HomeLinearTracker,
+    /// The listings opened last, so an open page hears when one closes.
+    opened: VecDeque<String>,
 }
 impl State {
     /// Runs a messaging change. A device approved by it says at once how others can write to it:
@@ -253,10 +255,25 @@ impl State {
             self.store.listings_with_expiry(&owner_hex, now)?;
         let mut saved_listings: Vec<_> = listings.iter().filter(|l| l.saved).cloned().collect();
         let saved_count = saved_listings.len();
-        // Basket lines whose listing is no longer available stay hidden.
-        let mut basket_lines: Vec<(Listing, u16)> = self
-            .store
-            .basket()?
+        let in_basket = self.store.basket()?;
+        let mut gone: Vec<GoneListing> = Vec::new();
+        for id in in_basket.iter().map(|(id, _)| id).chain(self.opened.iter()) {
+            if listings.iter().any(|l| &l.id == id) || gone.iter().any(|gone| &gone.id == id) {
+                continue;
+            }
+            if let Ok(event) = self.store.event(id)
+                && let Ok(listing) = listing::parse(&event, now)
+                && !listing.visible_at(now)
+            {
+                gone.push(GoneListing {
+                    id: id.clone(),
+                    title: listing.title,
+                    in_basket: in_basket.iter().any(|(kept, _)| kept == id),
+                });
+            }
+        }
+        // Lines nobody can order any more are named separately.
+        let mut basket_lines: Vec<(Listing, u16)> = in_basket
             .into_iter()
             .filter_map(|(id, quantity)| {
                 listings
@@ -358,6 +375,10 @@ impl State {
             .chain(basket_lines.iter().map(|(l, _)| l))
         {
             add_person(&l.author);
+        }
+        // Whoever closed it keeps their name on the page somebody still has open.
+        for listing in &gone {
+            add_person(listing.id.split(':').next().unwrap_or_default());
         }
         for c in &raw_conversations {
             if !messaging::is_match_chat(&c.id) {
@@ -707,6 +728,7 @@ impl State {
                 saved_count,
                 saved_listings,
                 basket,
+                gone,
                 trade_steps: self
                     .messaging
                     .as_ref()
@@ -799,8 +821,9 @@ impl State {
             confirmed,
         };
         let name = self.profiles.called(peer);
-        let held = order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.next_step = order_next_step::next_step(&view.order, &role, facts.clone(), &name);
+        let held = order_next_step::uncollected(&view.order, view.next_step.as_ref())
+            || order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.held = held;
         (view.money_message, view.refunded) =
             direct.map_or((None, None), |direct| (direct.message, direct.refunded));
@@ -1218,6 +1241,7 @@ impl Market {
             variations: None,
             fetched_variation_groups: VecDeque::new(),
             home_linear,
+            opened: VecDeque::new(),
         };
         if demo {
             seed_preview(&mut state)?;
@@ -1642,6 +1666,9 @@ impl Market {
             Command::RecordListingView { id, dwell_ms } => {
                 let now = listing::now();
                 s.home_linear.set_defer_rerank(false);
+                s.opened.retain(|opened| opened != &id);
+                s.opened.push_front(id.clone());
+                s.opened.truncate(8);
                 if let Ok(event) = s.store.event(&id)
                     && let Ok(parsed) = listing::parse(&event, now)
                 {

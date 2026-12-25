@@ -18,6 +18,10 @@ struct NativeMessageDrafts {
             values[key] = newValue.isEmpty ? nil : newValue
         }
     }
+    /// Adds words brought from another place below what is already being written.
+    mutating func add(_ text: String, for key: Key) {
+        self[key] = [self[key], text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
     mutating func sent(_ text: String, for key: Key, success: Bool) {
         guard success, self[key] == text else { return }
         values.removeValue(forKey: key)

@@ -1602,6 +1602,23 @@ fn a_basket_groups_by_seller_totals_lines_and_survives_reopening() {
     assert!(state["people"].get(other.public_key().to_hex()).is_some());
     let state = call(json!({"type":"set_basket_quantity","id":camera,"quantity":0}));
     assert_eq!(state["basket"][0]["items"].as_array().unwrap().len(), 1);
+    // One that closes is named, with its seller, in the basket and for whoever has it open.
+    assert_eq!(state["gone"], json!([]));
+    let theirs = format!("{}:camera", other.public_key());
+    call(json!({"type":"record_listing_view","id":theirs,"dwell_ms":null}));
+    let closed = listing::build(&other, &draft(), "camera", listing::now() + 1, true).unwrap();
+    app.ingest_event(&closed).unwrap();
+    let state = call(json!({"type":"set_sort","sort":"suggested"}));
+    assert_eq!(state["basket"].as_array().unwrap().len(), 1);
+    let gone = |in_basket: bool| json!([{"id":theirs,"title":draft().title,"in_basket":in_basket}]);
+    assert_eq!(state["gone"], gone(true));
+    assert!(state["people"].get(other.public_key().to_hex()).is_some());
+    let state = call(json!({"type":"set_basket_quantity","id":theirs,"quantity":0}));
+    assert_eq!(
+        state["gone"],
+        gone(false),
+        "still open on somebody's screen"
+    );
     drop(app);
     let app = Market::open(dir.path(), &viewer.secret_key().to_secret_hex(), false).unwrap();
     let state: Value = serde_json::from_str(

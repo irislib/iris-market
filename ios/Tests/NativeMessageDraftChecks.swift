@@ -22,6 +22,10 @@
         drafts[otherAccount] = "Other account draft"
         drafts.sent("General inquiry", for: general, success: true)
         precondition(drafts[otherAccount] == "Other account draft", "An older account send cannot clear the active account")
+        drafts.add("Written for everyone", for: general)
+        precondition(drafts[general] == "Written for everyone")
+        drafts.add("And this", for: general)
+        precondition(drafts[general] == "Written for everyone\n\nAnd this", "Words from another place never replace what was being written")
         print("Native message drafts: context/account/peer isolation, reopen, failure, and delayed success checks passed")
     }
 }

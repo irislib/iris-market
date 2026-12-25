@@ -41,8 +41,12 @@ pub enum Trouble {
     Wait,
     /// The buyer asked the seller for the money back.
     Return,
+    /// The seller or the escrow provider gave the money back, and the buyer has not collected it yet.
+    Returning,
     /// The money went back to the buyer.
     Refunded,
+    /// The escrow provider decided that the seller gets the money.
+    Decided,
 }
 
 /// Where money sent straight to the seller is now, as far as this device knows.
@@ -118,8 +122,15 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
     let (by_other, left) = (facts.cancelled_by_other, facts.left && role == "seller");
+    let courier_told = facts.courier_booked && facts.courier == Some(OrderStatus::Cancelled);
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
+        // Whoever booked a courier hears that nobody comes for nothing.
+        Some("cancelled") if courier_told => Some("cancelled-courier"),
+        Some("cancelled-other") if courier_told => Some("cancelled-other-courier"),
+        Some("returning-seller") if left || order.status == OrderStatus::InTransit => {
+            Some("returning-left")
+        }
         // The seller hears who cancelled, and that the goods are still out there.
         Some("cancelled-other") if left => Some("cancelled-left"),
         Some("cancelled-return") if left => Some("cancelled-return-left"),
@@ -157,8 +168,16 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             return Some(key);
         }
         // Money that goes back closes a protected order too, and nobody cancelled that.
-        if facts.trouble == Some(Trouble::Refunded) && (buyer || role == "seller") {
-            return Some(pick("refunded-buyer", "refunded-seller"));
+        if buyer || role == "seller" {
+            match facts.trouble {
+                Some(Trouble::Refunded) => {
+                    return Some(pick("refunded-buyer", "refunded-seller"));
+                }
+                Some(Trouble::Returning) => {
+                    return Some(pick("returning-buyer", "returning-seller"));
+                }
+                _ => {}
+            }
         }
         return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
             if buyer && facts.declined {
@@ -182,7 +201,9 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             Trouble::Tell => "trouble-tell",
             Trouble::Wait => "trouble-wait",
             Trouble::Return => pick("return-wait", "return-decide"),
+            Trouble::Returning => pick("returning-buyer", "returning-seller"),
             Trouble::Refunded => pick("refunded-buyer", "refunded-seller"),
+            Trouble::Decided => pick("decided-buyer", "decided-seller"),
         });
     }
     // Whether it was paid is only known where it was ordered, so never say that no money has moved.
@@ -332,6 +353,8 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             (_, true) => "wait-pickup",
             _ => "pickup-ready",
         }
+    } else if !buyer && how != Some(Fulfillment::MerchantDelivery) {
+        "send-agreed"
     } else if !buyer && facts.courier_declined {
         "rebook-courier"
     } else {
@@ -562,6 +585,11 @@ fn words(key: &str, other: &str) -> Option<NextStep> {
     })
 }
 
+/// Money somebody can still take back is collected before anything is handed over.
+pub fn uncollected(order: &Order, step: Option<&NextStep>) -> bool {
+    order.status == OrderStatus::Accepted && step.is_some_and(|step| step.key == "collect-payment")
+}
+
 /// The same buttons, in the same order, as the web app's order page.
 pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     use OrderStatus::{Accepted, InTransit, Requested};
@@ -705,7 +733,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             add(
                 "send",
                 "Mark on the way",
-                !later && matches!(step, "" | "send"),
+                !later && matches!(step, "" | "send" | "send-agreed"),
                 later,
             );
         } else if view.pickup_receipt_role != Some(PickupReceiptRole::Collector) {
@@ -935,6 +963,7 @@ mod tests {
             }
             let mut view: OrderView = serde_json::from_value(full).unwrap();
             view.next_step = next_step(&view.order, role, facts.clone(), "Sam");
+            let held = held || uncollected(&view.order, view.next_step.as_ref());
             let list = actions(&view, facts, held);
             let now = |primary| {
                 list.iter()
@@ -960,6 +989,13 @@ mod tests {
             view("seller", json!({"payment":paid("requested")}), &sent, false).0,
             ["collect"]
         );
+        let counter = json!({"fulfillment":"pickup","pickup":{"label":"","address":"Shop"},"payment":paid("requested")});
+        let hands_over = |facts: &Facts| {
+            let (first, rest, _) = view("seller", counter.clone(), facts, false);
+            first.iter().chain(&rest).any(|id| id == "finish")
+        };
+        assert!(hands_over(&none), "paid in cash at the counter");
+        assert!(!hands_over(&sent), "the buyer could still take it back");
         // Waiting money is collected, never waved through, and comes before setting off.
         let ids = |role, change, facts: &Facts| {
             let mut full = json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,"updatedAt":1,

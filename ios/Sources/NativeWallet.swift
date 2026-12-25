@@ -221,8 +221,8 @@ private actor NativeWalletSession {
         once(material, token, done) { try await self.session.receive(token, mint: mint) }
     }
     /// Brings back money this person sent for an order, while nobody has collected it.
-    func takeBack(material: WalletCredentials.Material, token: String, mint: String) {
-        once(material, token, {}) { try await self.session.takeBack(token, mint: mint) }
+    func takeBack(material: WalletCredentials.Material, token: String, mint: String, done: @escaping () -> Void) {
+        once(material, token, done) { try await self.session.takeBack(token, mint: mint) }
     }
     private func once(_ material: WalletCredentials.Material, _ token: String, _ done: @escaping () -> Void, _ move: @escaping () async throws -> UInt64) {
         run {

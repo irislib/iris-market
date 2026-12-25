@@ -98,11 +98,12 @@
     if(accepted)insist(['accepted','in-transit','delivered'].includes(o.status),'Waiting for the merchant’s acceptance to reach Orders.');
     return o;
   }
+  /** People who offer escrow, or anybody whose name or address is typed. */
   function candidates(contacts,owner,maker,query) {
     const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const rank=p=>Number(!!p.advertised)*4+Number(!!p.mutual)*2+Number(!!p.contact);
     return contacts.filter(p=>hex.test(p.id) && p.id!==owner && p.id!==maker &&
-      (words.length>0 || p.advertised || p.mutual || p.contact) && words.every(w=>[p.name,p.id,p.address].some(x=>x?.toLowerCase().includes(w))))
+      (words.length>0 || p.advertised) && words.every(w=>[p.name,p.id,p.address].some(x=>x?.toLowerCase().includes(w))))
       .sort((a,b)=>rank(b)-rank(a)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
   }
   const actor=(r,owner)=>r.mine?owner:r.peer;
@@ -170,7 +171,8 @@
     const discussion=new Map();
     for(const r of relevant){
       const s=r.step, who=actor(r,owner);
-      if(s.action!=='comment' || !ready || !hex.test(s.message_id) || typeof s.text!=='string' ||
+      // A request for help or for the money back carries its reason, so nobody decides before it arrives.
+      if(!['comment','dispute','return'].includes(s.action) || !ready || !hex.test(s.message_id) || typeof s.text!=='string' ||
         !s.text.trim() || new TextEncoder().encode(s.text).length>2000)continue;
       const k=who+':'+s.message_id;
       if(!discussion.has(k))discussion.set(k,{id:k,author:who,text:s.text,at:r.created_at??0});
@@ -257,12 +259,22 @@
   }
   async function collect(api,owner,t,direction,token){
     let failure;
-    const signed=t.cosigns[direction]?.length ? t.cosigns[direction] : direction==='refund' && refundDue(t,owner) ? [t.payouts.refund] : [];
+    // Once the refund date has passed the payer signs alone, also after somebody else signed something the mint refuses.
+    const signed=[...t.cosigns[direction]||[], ...direction==='refund' && refundDue(t,owner) ? [t.payouts.refund] : []];
     for(const swap of signed.filter(Boolean)){
       try{await wallet(api,t.id,'complete',{terms:t.terms,token,direction,recipient_key:t.joins[owner].key,swap});await say(api,owner,t,'settled',{direction});return;}
       catch(e){failure=e;}
     }
     throw failure||Error('A second signature is still missing.');
+  }
+  /**
+   * How the money ended the order, for this person's own Orders. A seller stops as soon as the money is
+   * promised back, whether or not the buyer is there to collect it. Buyers wait until they have it.
+   */
+  function ending(t,owner){
+    const gaveBack=t.cosigners.refund?.length>0 && !t.cosigners.release?.length;
+    if(t.settled.refund || gaveBack && !t.settled.release && owner===t.d.beneficiary)return 'returned';
+    return t.decision?.direction==='release'?'received':'';
   }
   /**
    * Takes the steps that need no decision: confirming agreed terms, checking the locked
@@ -272,7 +284,12 @@
   async function advance(api,owner,t,seen={}){
     const {d}=t;
     if(t.elsewhere)return;
-    if(t.settled.refund && d.order_id && owner===d.buyer){await api('returned',{id:d.order_id}).catch(()=>{});return;}
+    if(d.order_id && owner!==d.provider){
+      const over=ending(t,owner);
+      if(over)await api(over,{id:d.order_id}).catch(()=>{});
+      // Nothing is left to do for somebody whose money went the other way.
+      if(over && (t.settled.refund || t.settled.release || owner!==recipient(d,over==='returned'?'refund':'release')))return;
+    }
     if(t.declined || t.settled.release || t.settled.refund)return;
     if(!t.joins[owner] && owner!==d.taker)return;
     if(owner!==d.provider && d.order_id && !t.token){

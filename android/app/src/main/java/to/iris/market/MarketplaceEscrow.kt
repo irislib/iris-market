@@ -130,7 +130,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 true
             }
             "received", "returned" -> {
-                val order = s.orders.firstOrNull { it.id == args.optString("id") && it.buyer == owner && covers(it.escrowTradeId) }
+                val order = s.orders.firstOrNull { it.id == args.optString("id") && owner in listOf(it.buyer, it.seller) && covers(it.escrowTradeId) }
                 if (order != null && if (method == "received") order.status in setOf("accepted", "in-transit") else !order.terminal)
                     try { status(order, if (method == "received") "delivered" else "cancelled") } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 true
@@ -164,6 +164,8 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 val peer = args.getString("peer")
                 check(peer != owner && trade != null && trade == id && s.escrowCards.any { it.id == trade && peer in it.participants }) { "Choose another participant in this trade." }
                 model.escrowSend(JSONObject().put("type", "contact").put("author", peer), owner)
+                // What was written for everyone goes along, so it isn't sent there by mistake.
+                args.textOrNull("text")?.let { model.addToMessageDraft(NativeMessageDrafts.key(owner, peer, "general"), it) }
                 events.contact(peer)
                 true
             }

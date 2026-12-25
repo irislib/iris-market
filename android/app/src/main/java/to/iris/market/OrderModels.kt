@@ -201,7 +201,7 @@ data class MarketOrder(
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
@@ -245,8 +245,12 @@ data class MarketOrder(
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
-    val isRefunded: Boolean get() = nextStep?.key?.startsWith("refunded") == true
-    val statusLabel: String get() = if (isRefunded) "Refunded" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    /** The money went back, or is on its way. */
+    val isRefunded: Boolean get() = nextStep?.key?.startsWith("refunded") == true || isRefunding
+    private val isRefunding: Boolean get() = nextStep?.key?.startsWith("returning") == true
+    /** The escrow provider decided who gets the money, and it was the seller. */
+    val isDecided: Boolean get() = nextStep?.key?.startsWith("decided") == true
+    val statusLabel: String get() = if (isRefunding) "Refunding" else if (isRefunded) "Refunded" else if (isDecided) "Decided" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
     /** A courier's job in one line: how far, from where and to where. */
     val trip: String? get() {
         val request = deliveryRequest ?: return null

@@ -170,5 +170,18 @@
   {"name": "cancelled on its way before the money was collected", "role": "seller", "order": {"status": "cancelled", "payment": {"status": "requested"}, "money": "sent", "cancelledByOther": true, "left": true}, "key": "cancelled-uncollected-left"},
   {"name": "the seller cancelled before collecting", "role": "seller", "order": {"status": "cancelled", "payment": {"status": "requested"}, "money": "sent"}, "key": "cancelled-uncollected"},
   {"name": "the buyer took the request back", "role": "seller", "order": {"status": "cancelled", "cancelledByOther": true}, "key": "cancelled-other"},
-  {"name": "sent back, but not to this device", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returned-elsewhere"}, "key": "cancelled-back-elsewhere", "paymentTitle": "Paid"}
+  {"name": "sent back, but not to this device", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returned-elsewhere"}, "key": "cancelled-back-elsewhere", "paymentTitle": "Paid"},
+  {"name": "the money is on its way back", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "returning"}, "key": "returning-buyer"},
+  {"name": "the money is on its way back, so nothing is sent", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "returning"}, "key": "returning-seller"},
+  {"name": "the money is on its way back for something already sent", "role": "seller", "order": {"status": "in-transit", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "returning"}, "key": "returning-left"},
+  {"name": "cancelled, and the buyer has not collected the money yet", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "locked": true, "cancelledByOther": true, "trouble": "returning"}, "key": "returning-buyer"},
+  {"name": "cancelled, and the buyer has not collected the money yet", "role": "seller", "order": {"status": "cancelled", "escrowTradeId": "t", "locked": true, "trouble": "returning"}, "key": "returning-seller"},
+  {"name": "cancelled on its way, and the money goes back", "role": "seller", "order": {"status": "cancelled", "escrowTradeId": "t", "locked": true, "left": true, "trouble": "returning"}, "key": "returning-left"},
+  {"name": "the money for a booked trip goes back", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "locked": true, "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}, "trouble": "returning"}, "key": "returning-seller"},
+  {"name": "the escrow provider decided for the seller", "role": "buyer", "order": {"status": "in-transit", "escrowTradeId": "t", "locked": true, "fulfillment": "merchant-delivery", "trouble": "decided"}, "key": "decided-buyer"},
+  {"name": "the escrow provider decided for the seller", "role": "seller", "order": {"status": "delivered", "escrowTradeId": "t", "locked": true, "released": true, "fulfillment": "merchant-delivery", "trouble": "decided"}, "key": "decided-seller"},
+  {"name": "the buyer cancelled, and the courier was told", "role": "seller", "order": {"status": "cancelled", "cancelledByOther": true, "deliveryOrderId": "d", "courierStatus": "cancelled"}, "key": "cancelled-other-courier"},
+  {"name": "the seller cancelled, and the courier was told", "role": "seller", "order": {"status": "cancelled", "deliveryOrderId": "d", "courierStatus": "cancelled"}, "key": "cancelled-courier"},
+  {"name": "paid, and how it gets there is agreed in messages", "role": "seller", "order": {"status": "accepted", "payment": {"status": "received"}}, "key": "send-agreed"},
+  {"name": "protected and paid, and how it gets there is agreed in messages", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "locked": true}, "key": "send-agreed"}
 ]

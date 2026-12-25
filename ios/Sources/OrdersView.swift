@@ -93,8 +93,8 @@ struct OrdersView: View {
                     }
                     Text(MarketOrderHistory.summary(orders)).font(.caption).foregroundStyle(MarketTheme.muted)
                 }
-                if section == .purchases, let basket = store.snapshot.basket, !basket.isEmpty {
-                    BasketSection(groups: basket) { basketSeller = $0.seller }
+                if section == .purchases, let basket = store.snapshot.basket, !basket.isEmpty || !store.snapshot.goneFromBasket.isEmpty {
+                    BasketSection(groups: basket, gone: store.snapshot.goneFromBasket) { basketSeller = $0.seller }
                 }
                 if section == .escrow && jobsAvailable {
                     EmptyView() // Escrow jobs are listed above.
@@ -142,10 +142,17 @@ struct OrdersView: View {
 private struct BasketSection: View {
     @EnvironmentObject private var store: MarketStore
     let groups: [MarketBasketGroup]
+    let gone: [MarketGoneListing]
     let onCheckout: (MarketBasketGroup) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Basket").marketFont(size: 20, weight: .semibold)
+            ForEach(gone) { listing in
+                HStack {
+                    Text("\(listing.title) is no longer available.").marketFont(size: 15).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Remove") { store.setBasketQuantity(listing.id, 0) }.marketFont(size: 15, weight: .medium)
+                }.accessibilityIdentifier("basketGone")
+            }
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: 14) {
                     UserRow(person: store.snapshot.people[group.seller] ?? .unnamed(group.seller), subtitle: "Seller")

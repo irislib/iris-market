@@ -48,3 +48,27 @@ test('the order page sees when the seller has checked the money and when the buy
   assert.deepEqual(facts(),[true,false,true],'the buyer let the money go');
   assert.ok(!JSON.stringify(book.rows(false)).includes('inputs'));
 });
+
+test('the order page and list see the money go back or be decided on, and carry the order to its end',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const hash=await globalThis.IrisEscrow.hash(deal),terms={deal_hash:hash,terms_hash:id(12)},swap={inputs:[]};
+  const order={id:deal.order_id,escrowTradeId:trade,escrowProvider:provider,seller,buyer,items:[{id:deal.listing_id,title:deal.title,currency:'SATS',quantity:1}],status:'accepted'};
+  const setup=async()=>{
+    const book=createMarketTrades(vault(),seller,id(5),()=>{});await book.load();await receive(book,step('invite',{deal}));
+    const send=s=>book.send([buyer,provider],s,id(operation++));
+    await send(step('join',{deal_hash:hash,key:'02'+id(6)}));await send(step('approve',terms));await receive(book,step('funded',{...terms,token:'locked'}));
+    await send(step('payout',{...terms,direction:'release',swap}));
+    const state=()=>({ownerPubkey:seller,status:'ready',canSign:true,mode:'local',conversations:[],orders:[order],tradeSteps:book.rows(false)});
+    const escrow=setupEscrowTrade({account:()=>({state,messaging:{},onChange:()=>()=>{}}),wallet:()=>undefined,lookup:async()=>undefined,isPreview:()=>false,relays:()=>[],inventory:()=>[],onOffer:()=>{}});
+    return {book,send,facts:()=>[escrow.trouble(order),escrow.stopped(order)]};
+  };
+  let {book,send,facts}=await setup();
+  assert.deepEqual(facts(),[undefined,false]);
+  await send(step('cosign',{...terms,direction:'refund',swap}));assert.deepEqual(facts(),[undefined,false],'the buyer has not asked for it');
+  await receive(book,step('payout',{...terms,direction:'refund',swap}));assert.deepEqual(facts(),['returning',true],'nothing is handed over any more');
+  await receive(book,step('settled',{...terms,direction:'refund'}));assert.deepEqual(facts(),['refunded',true]);
+  ({book,send,facts}=await setup());
+  await receive(book,step('cosign',{...terms,direction:'release',swap}),provider);assert.deepEqual(facts(),[undefined,false],'nobody asked for a decision');
+  await receive(book,step('dispute',terms));assert.deepEqual(facts(),['decided',true]);
+  await send(step('settled',{...terms,direction:'release'}));assert.deepEqual(facts(),['decided',true],'still said after the money was collected');
+});

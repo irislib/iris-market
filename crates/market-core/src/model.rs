@@ -488,6 +488,8 @@ pub struct Snapshot {
     pub saved_listings: Vec<Listing>,
     /// This device's basket, one group per seller; each group becomes one order request.
     pub basket: Vec<BasketGroup>,
+    /// Listings somebody has open or in the basket that nobody can order any more.
+    pub gone: Vec<GoneListing>,
     pub settings: Settings,
     pub conversations: Vec<Conversation>,
     pub orders: Vec<crate::orders::OrderView>,
@@ -502,6 +504,14 @@ pub struct Snapshot {
     pub graph_context_loaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_home: Option<PersonalHomeSummary>,
+}
+
+/// A listing its seller closed, or whose time ran out, while this person was still interested in it.
+#[derive(Debug, Clone, Serialize)]
+pub struct GoneListing {
+    pub id: String,
+    pub title: String,
+    pub in_basket: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

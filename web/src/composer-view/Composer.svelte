@@ -54,7 +54,7 @@
       {/each}
       <li class="post-photo-add"><label><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9Zm3 5.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg><span>{c.files.length ? 'Add more' : 'Add photos'}</span><input id="post-files" class="sr-only" type="file" multiple aria-describedby="post-file-help" disabled={c.busy} onchange={event => c.addFiles(event.currentTarget)}></label></li>
     </ul>
-    <p id="post-file-help" class="small muted">The first photo is the cover. Up to 8 photos or files, 8 MB each.</p>
+    <p id="post-file-help" class="small muted">The first photo is the cover. Up to 8 photos or files, 8 MB each.{#if !c.files.length && !c.editing && c.side === 'offer' && !c.escrowService && c.category !== 'transport'}{' Home shows listings with photos. People find others by searching.'}{/if}</p>
   </div>
   <label>Title<input name="title" maxlength="160" required autocomplete="off" disabled={c.busy}></label>
   <div class="form-pair"><label>Price<input name="price" inputmode="decimal" placeholder="Negotiable" disabled={c.busy}></label><label>Currency<input name="currency" maxlength="12" autocapitalize="characters" disabled={c.busy}></label></div>

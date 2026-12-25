@@ -20,6 +20,11 @@ class NativeMessageDraftsTest {
         drafts[key]="new typing";drafts.sent("sending",key,true);assertEquals("new typing",drafts[key])
         drafts.sent("new typing",key,true);assertEquals("",drafts[key]);assertTrue(drafts.snapshot().isEmpty())
     }
+    @Test fun wordsFromAnotherPlaceNeverReplaceWhatWasBeingWritten() {
+        val drafts=NativeMessageDrafts();val key=NativeMessageDrafts.key("account","peer","general")
+        drafts.add("Written for everyone",key);assertEquals("Written for everyone",drafts[key])
+        drafts.add("And this",key);assertEquals("Written for everyone\n\nAnd this",drafts[key])
+    }
     @Test fun emptyOrUnscopedDraftsAreNotRetained() {
         val drafts=NativeMessageDrafts();val key=NativeMessageDrafts.key("account","peer","general")
         drafts[key]="text";drafts[key]="";drafts[NativeMessageDrafts.key("","peer","general")]="unscoped"

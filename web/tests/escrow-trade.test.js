@@ -69,6 +69,8 @@ test('provider search separates advertised services, mutual follows and ordinary
   assert.deepEqual(E.candidates(known,buyer,seller,'  ROBIN ').map(p=>p.name),['Robin B','Robin C','Robin A']);
   assert.deepEqual(E.candidates(known,buyer,seller,'d'.repeat(12)).map(p=>p.name),['Robin C']);
   assert.deepEqual(E.candidates(known,buyer,seller,'unknown'),[]);
+  // Nobody is suggested who never offered to do this.
+  assert.deepEqual(E.candidates(known,buyer,seller,'').map(p=>p.name),['Robin B']);
 });
 
 test('traders check the exact private order before joining, approving or funding',async()=>{
@@ -169,14 +171,14 @@ function threePeople({refund_at}={}){
   const deal={...E.dealFromListing(listing,buyer,provider,mint,50,{refund_at}),order_id,quantity:1};
   const order={id:order_id,buyer,seller,listing_id:listing.id,title:listing.title,currency:'SATS',provider,trade_id:id,quantity:1,status:'requested'};
   const keys={[buyer]:key(4),[seller]:key(5),[provider]:key(6)}, log=[], spent=[], clock={at:1000};
-  const signed={}, calls=[];
+  const signed={}, calls=[], ended=[];
   const api=who=>async(method,args)=>{
     calls.push([who,method,args.op]);
     if(method==='listing')return listing;
     if(method==='order')return order;
     if(method==='certificate')return {profile:provider,key:args.key,signature:'0'.repeat(128)};
     if(method==='acceptOrder'){order.status='accepted';return true;}
-    if(method==='returned'){assert.equal(who,buyer);assert.equal(args.id,order_id);order.status='cancelled';return true;}
+    if(method==='returned'||method==='received'){assert.notEqual(who,provider);assert.equal(args.id,order_id);ended.push([who,method]);if(!['delivered','cancelled'].includes(order.status))order.status=method==='returned'?'cancelled':'delivered';return true;}
     if(method==='send'){for(const peer of args.peers)log.push({from:who,to:peer,step:args.step,created_at:clock.at});return true;}
     if(method==='wallet'){
       if(args.op==='key')return {key:keys[who]};
@@ -190,7 +192,7 @@ function threePeople({refund_at}={}){
   };
   const view=who=>E.project(log.filter(r=>r.from===who||r.to===who).map(r=>({mine:r.from===who,peer:r.from===who?r.to:r.from,created_at:r.created_at,step:r.step})),id,who);
   const seen={[buyer]:{},[seller]:{},[provider]:{}};
-  const settle=async()=>{for(let i=0;i<12;i++){let moved=false;for(const who of [buyer,seller,provider])if(await E.advance(api(who),who,await view(who),seen[who]))moved=true;if(!moved)return;}assert.fail('The trade never settled down');};
+  const settle=async(online=[buyer,seller,provider])=>{for(let i=0;i<12;i++){let moved=false;for(const who of online)if(await E.advance(api(who),who,await view(who),seen[who]))moved=true;if(!moved)return;}assert.fail('The trade never settled down');};
   const cosign=async(who,direction)=>{const t=await view(who);await E.say(api(who),who,t,'cosign',{direction,swap:t.payouts[direction]});};
   const agree=async()=>{
     await E.send(api(buyer),buyer,id,deal,{action:'invite',deal});
@@ -198,7 +200,7 @@ function threePeople({refund_at}={}){
     await settle();
   };
   const pay=async()=>{signed.paid='locked';await E.say(api(buyer),buyer,await view(buyer),'funded',{token:'locked'});await settle();};
-  return {api,view,settle,cosign,agree,pay,order,log,spent,calls,clock,deal};
+  return {api,view,settle,cosign,agree,pay,order,log,spent,calls,clock,deal,ended};
 }
 const soon=()=>Math.floor(Date.now()/1000)+30*86400;
 
@@ -225,6 +227,35 @@ test('a seller can give the money back at any time, and the buyer collects it by
   assert.deepEqual(p.spent,[[buyer,'refund']]);
   assert.equal((await p.view(seller)).settled.refund,true);
   assert.equal(p.order.status,'cancelled','a refunded order is over');
+});
+test('an order is over as soon as the seller gives the money back, also while the buyer is away',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await p.cosign(seller,'refund');await p.settle([seller,provider]);
+  assert.deepEqual(p.ended,[[seller,'returned']]);assert.equal(p.order.status,'cancelled');assert.deepEqual(p.spent,[]);
+  // The buyer still gets the money once they are back.
+  await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);
+});
+test('a decision of the escrow provider ends the order for both, whoever is there',async()=>{
+  for(const [direction,winner,status] of [['refund',buyer,'cancelled'],['release',seller,'delivered']]){
+    const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+    await E.say(p.api(buyer),buyer,await p.view(buyer),'dispute');
+    await p.cosign(provider,direction);await p.settle([seller]);
+    assert.equal(p.order.status,status,direction+' ends it for the seller');
+    await p.settle();assert.deepEqual(p.spent,[[winner,direction]]);
+    assert.ok(p.ended.some(([who])=>who===buyer));assert.ok(!p.ended.some(([who])=>who===provider));
+  }
+  // A buyer who releases the money says so themself, and nothing else ends the order.
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();await p.cosign(buyer,'release');await p.settle();
+  assert.deepEqual(p.spent,[[seller,'release']]);assert.deepEqual(p.ended,[]);
+});
+test('a refund the payment service refuses still leaves the buyer somebody to ask, and the refund date',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const own=await p.view(seller);await E.say(p.api(seller),seller,own,'cosign',{direction:'refund',swap:{...own.payouts.refund,by:seller}});
+  const buys=await screenOf(p,buyer,{answers:{complete:()=>{throw Error('The second signature is not valid.');}}});
+  await buys.until(/Ask Iris Escrow for help/);assert.ok(!buys.buttons().some(b=>/money back/.test(b)));buys.page.close();
+  const tries=[],late={...await p.view(buyer)};late.d={...late.d,refund_at:1};
+  await E.collect(async(method,args)=>{if(args.op==='complete'){tries.push(args.swap.by??'alone');if(args.swap.by)throw Error('not valid');}return true;},buyer,late,'refund','locked');
+  assert.deepEqual(tries,[seller,'alone']);
 });
 test('the payer can take the money back alone only after the agreed date',async()=>{
   const past=Math.floor(Date.now()/1000)-60, p=threePeople({refund_at:soon()});
@@ -436,6 +467,11 @@ test('asking for help or the money back always says what is wrong',async()=>{
       assert.deepEqual([...new Set(sent().map(r=>r.step.action))],[action,'comment']);
       assert.equal(sent().at(-1).step.text,'One leg is broken.');
       assert.match(host.textContent,/One leg is broken\./);
+      // The reason travels with the request, so nobody can decide before it arrives, and it is read once.
+      p.log.splice(0,p.log.length,...p.log.filter(r=>r.step.action!=='comment'));
+      assert.deepEqual((await p.view(provider)).messages.map(m=>m.text),['One leg is broken.']);
+      await E.say(p.api(buyer),buyer,await p.view(buyer),'comment',{message_id:sent().at(-1).step.message_id,text:'One leg is broken.'});
+      assert.equal((await p.view(provider)).messages.length,1);
     }finally{page.close();}
   }
 });
@@ -450,6 +486,26 @@ test('what somebody began to write is there again when the page opens anew, unti
   assert.equal(what(again.host).value,'One leg is');assert.equal(what(again.host).closest('details').open,true,'it is not hidden');
   what(again.host).value='One leg is broken.';what(again.host).oninput();await again.press(/^Ask .* for help/);
   assert.equal(p.log.filter(r=>r.step.action==='comment').at(-1).step.text,'One leg is broken.');assert.deepEqual(kept,{wrong:'',comment:''});
+});
+
+test('words written for the shared chat go along to a private message, and are not left for everyone',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const asked=[];let offline=true;
+  const seen=await screenOf(p,buyer,{answers:{contact:args=>{if(offline)throw Error('Could not open this conversation.');asked.push(args);return true;}}});await seen.until(/Shared chat/);
+  const input=()=>[...seen.host.querySelectorAll('label')].find(l=>/^Message/.test(l.textContent)).querySelector('textarea');
+  input().value='Is the seller telling the truth?';input().oninput();
+  await seen.press(/^Message only Iris Escrow$/);assert.equal(input().value,'Is the seller telling the truth?','nothing is lost when it could not open');
+  offline=false;await seen.press(/^Message only Iris Escrow$/);
+  assert.deepEqual(asked,[{peer:provider,trade_id:id,text:'Is the seller telling the truth?'}]);assert.equal(input().value,'');
+  await seen.press(/^Message only Iris Escrow$/);assert.deepEqual(asked.at(-1),{peer:provider,trade_id:id});
+});
+
+test('a provider sees who has not said anything before deciding',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'dispute',{message_id:'c'.repeat(64),text:'It never came.'});await p.settle();
+  const judge=await screenOf(p,provider);await judge.until(/Sam Seller hasn’t said anything yet\. Ask before you decide\./);assert.match(judge.host.textContent,/It never came\./);judge.page.close();
+  await E.say(p.api(seller),seller,await p.view(seller),'comment',{message_id:'d'.repeat(64),text:'It left on Monday.'});
+  const both=await screenOf(p,provider);await both.until(/It left on Monday/);assert.doesNotMatch(both.host.textContent,/said anything yet/);
 });
 
 test('photos go into the shared chat once each, together with the request for help',async()=>{

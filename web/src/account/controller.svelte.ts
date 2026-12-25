@@ -371,6 +371,8 @@ export class AccountController {
   private wordsName(key = this.selectionKey()) { return this.state.ownerPubkey + '/chat/' + key }
   /** Called while somebody types a message. */
   keepWords() { if (this.selected) this.words.write(this.wordsName(), this.chatText) }
+  /** Reading back what was typed here before; words added now go after it. */
+  private recalling?: Promise<void>
   private async recallWords() {
     const key = this.selectionKey(), name = this.wordsName(), kept = await this.words.read(name)
     if (kept && key === this.selectionKey() && name === this.wordsName() && !this.chatText.trim()) this.chatText = kept
@@ -380,7 +382,7 @@ export class AccountController {
     // A photo chosen for one person never follows into another conversation.
     if (nextKey !== this.selectionKey()) this.clearPhotos()
     this.chatText = this.drafts.select(nextKey, this.chatText, proposal); this.selected = pubkey; this.selectedContext = context; this.selectedThreadKey = threadKey
-    if (!this.chatText.trim()) void this.recallWords()
+    this.recalling = this.chatText.trim() ? undefined : this.recallWords()
     if (this.inbox.open) this.options.onMessagePage(pubkey)
     if (this.pendingDraft) {
       const current = this.chatText, next = current.trim() ? current + '\n\n' + this.pendingDraft : this.pendingDraft
@@ -410,6 +412,7 @@ export class AccountController {
     if (this.state.status !== 'ready') { this.pendingInbox = true; this.showAccount(); return }
     if (draft || !this.state.conversations.some(c => c.pubkey === this.selected && c.messages.some(m => m.id.startsWith('notice-')))) await this.messaging.open(this.selected)
     await this.showInbox()
+    await this.recalling
   }
 
   // Profile dialog actions.

@@ -18,10 +18,10 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Every courier is listed, so a new shop can deliver too. Those used before and people you know come first. */
+/** Every courier is listed, so a new shop can deliver too. Those used before and people you know come first, whoever just dropped a trip last. */
 internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = System.currentTimeMillis() / 1000): List<Listing> = state.listings.filter {
     it.side == "offer" && it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && it.author != order.seller && it.author != order.buyer && NativeTransportType.PARCEL.includes(it.tags)
-}.sortedBy { if (it.author in state.used.couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }
+}.sortedWith(compareBy({ it.author in state.used.dropped }, { if (it.author in state.used.couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }))
 
 @Composable fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, booked: (String) -> Unit, close: () -> Unit) {
     val merchant = order.seller == state.publicKey
@@ -86,6 +86,7 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
 ) {
     val connection = state.people[service.author]?.connection
     val (icon, note) = when {
+        service.author in state.used.dropped -> Icons.Filled.EventBusy to "Couldn’t do it last time"
         service.author in state.used.couriers -> Icons.Filled.Verified to "Delivered for you before"
         connection?.distance != null -> Icons.Filled.Group to connection.description
         else -> Icons.Filled.PersonSearch to "New to you"

@@ -96,6 +96,20 @@ class OrderModelsTest {
         assertFalse(cancelled.copy(status = "accepted").returnsMoney("seller"))
         assertFalse(cancelled.copy(nextStep = OrderNextStep("cancelled", false, "", "")).returnsMoney("seller"))
     }
+    /** Couriers and shops are often paid once it has arrived, so only cancelling ends that. */
+    @Test fun anOrderCanBePaidUntilItIsCancelled() {
+        val asked = OrderPayment("https://mint.example", "350", "sat", "requested")
+        for (status in listOf("accepted", "in-transit", "delivered")) {
+            assertEquals(status, "350", order(status).copy(payment = asked).due("buyer")?.amount)
+            assertNull(order(status).copy(payment = asked).due("seller"))
+        }
+        assertNull(order("cancelled").copy(payment = asked).due("buyer"))
+        assertNull(order("delivered").copy(payment = asked.copy(status = "received")).due("buyer"))
+        assertNull(order("accepted").copy(payment = asked.copy(amount = "0")).due("buyer"))
+        val owed = order("cancelled").copy(payment = asked.copy(status = "received"), nextStep = OrderNextStep("cancelled-return-other", true, "", ""))
+        assertEquals("350", owed.due("seller")?.amount)
+        assertNull(owed.due("buyer"))
+    }
     @Test fun paymentMessagesSayWhereTheMoneyIs() {
         val payment = CashuPayment("code", "100", "https://mint.example", "sat", "unverified")
         assertEquals("Sent. Whoever gets it still has to collect it.", payment.state(mine = true))

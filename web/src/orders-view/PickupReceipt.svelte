@@ -4,8 +4,8 @@
   import {dateTime} from './format.ts'
   import {nameFor} from '../people.ts'
   import HandoffCode from './HandoffCode.svelte'
-  /** `action` is what the person does at the handover; `receipt` keeps the signed record, folded away. */
-  let {orders,order,part}:{orders:OrdersState;order:OrderView;part:'action'|'receipt'}=$props()
+  /** `action` is what the person does at the handover; `receipt` keeps the signed record, folded away. `later`: something else comes first. */
+  let {orders,order,part,later=false}:{orders:OrdersState;order:OrderView;part:'action'|'receipt';later?:boolean}=$props()
   const receipt=$derived(order.pickupReceipt),role=$derived(order.pickupReceiptRole)
   // Releasing protected money already says the buyer has the order; the signed receipt is an extra.
   const folded=$derived(!!order.escrowTradeId && role==='collector')
@@ -35,7 +35,7 @@
       {:else if role==='merchant'}
         <HandoffCode {orders} label="Scan pickup code" readCode={value=>orders.account.messaging.checkOrderHandoff(order.id,'pickup',value)} />
       {:else if !receipt}
-        <button class="button primary" type="button" disabled={busy} onclick={()=>act()}>I’ve picked it up</button>
+        <button class="button {later?'secondary':'primary'}" type="button" disabled={busy} onclick={()=>act()}>I’ve picked it up</button>
       {:else}{@render unconfirmed()}{/if}
     </div>
   {/if}

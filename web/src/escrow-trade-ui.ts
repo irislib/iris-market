@@ -232,6 +232,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const said=(action:string)=>Math.max(-1,...(s.tradeSteps??[]).filter(r=>r.step?.trade_id===t.id&&r.step.action===action&&(r.mine?s.ownerPubkey:r.peer)===t.deal.provider).map(r=>r.created_at??0)), approved=said('approve'), declined=said('decline');
     return declined>=0&&declined>=approved?'declined':approved<0?'awaited':undefined;
   }
+  /** What the two of them agreed to lock. */
+  function amount(order:OrderView){const s=account()?.state(),t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;return t?Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint):'';}
   /** Another of this person's devices started or joined this trade, so paying and collecting happen there. */
   function elsewhere(order:OrderView){
     const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;
@@ -241,8 +243,9 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   /** The buyer let the money go, even if the seller has not collected it yet. */
   function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
-  /** Someone asked for help, the money goes back or somebody decided who gets it: nothing should be handed over now. */
-  function stopped(order:OrderView){return ['tell','wait','returning','refunded','decided'].includes(trouble(order)??'');}
+  /** Someone asked for help, the money goes back or somebody decided who gets it: nothing should be handed over now.
+   * Asking for the money back stops it too, unless the order is already on its way. */
+  function stopped(order:OrderView){const now=trouble(order);return !!now&&(now!=='return'||order.status==='accepted'||order.fulfillment==='pickup');}
   /** What is wrong with a protected payment, as the order list and page say it. */
   function trouble(order:OrderView):OrderFacts['trouble'] {
     const s=account()?.state(), t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;
@@ -361,7 +364,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
-  return {schedule,inbox,jobs,attention,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
+  return {schedule,inbox,jobs,attention,amount,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
     canCheckout:(l:any)=>enabled() && offersOrderEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();

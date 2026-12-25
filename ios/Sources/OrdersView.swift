@@ -428,7 +428,15 @@ struct OrderReviewView: View {
                     if either { CargoChoice(cargo: $cargo) }
                     TextField(listing.isTransportService ? "When, and anything they should know · optional" : "Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
                         .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
-                    if listing.isTransportService { PrivateDeliveryPlaceField(place: $pickup).id("receiving"); PrivateDeliveryPlaceField(place: $destination) }
+                    if listing.isTransportService {
+                        PrivateDeliveryPlaceField(place: $pickup).id("receiving").onAppear {
+                            // Somebody else is looked for after a driver or courier dropped out, so the trip is known.
+                            guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.snapshot.used?.trip else { return }
+                            pickup.address = trip.pickup.address; pickup.coordinates = trip.pickup.coordinates
+                            destination.address = trip.destination.address; destination.coordinates = trip.destination.coordinates
+                        }
+                        PrivateDeliveryPlaceField(place: $destination)
+                    }
                     if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: listing.deliveryCharge) }
                     if let delivery, !delivery.free { TotalWithDelivery(total: delivery.total(MarketOrderItem(id: listing.id, title: listing.title, price: listing.price, currency: listing.currency, quantity: quantity), each: listing.displayPrice.map { MarketOrderDisplayPrice(amount: $0.amount, currency: $0.currency, stale: $0.stale) })) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }

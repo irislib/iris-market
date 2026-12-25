@@ -15,11 +15,7 @@ struct NativeOrderPaymentView: View {
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
     private var returning: Bool { order?.returnsMoney(store.snapshot.publicKey) ?? false }
     /// What this person pays or sends back now, if anything.
-    private var due: (payment: MarketOrderPayment, amount: UInt64)? {
-        guard let order, let payment = order.payment, payment.unit == "sat", let amount = UInt64(payment.amount), amount > 0,
-              returning || payment.status == "requested" && order.buyer == store.snapshot.publicKey && !order.terminal else { return nil }
-        return (payment, amount)
-    }
+    private var due: (payment: MarketOrderPayment, amount: UInt64)? { order?.due(store.snapshot.publicKey) }
     private func display(_ amount: UInt64, mint: String) -> String {
         let rate = store.snapshot.satsDisplayPrice
         return NativeMoney.display(sats: amount, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)

@@ -14,6 +14,11 @@ export interface NextStep {
   /** A protected payment's own card already says this. */
   protected?:boolean
 }
+/** Whether an order says what it costs: a line without a price is still open, and one where all of it costs nothing is free. */
+export function openOrFree({items, deliveryCost}:{items:readonly {price?:string}[]; deliveryCost?:{price?:string}|null}):'open'|'free'|undefined {
+  const prices = [...items, ...(deliveryCost ? [deliveryCost] : [])].map(line => /^\d+(\.\d+)?$/.test(line.price?.trim() ?? '') ? Number(line.price) : undefined);
+  return prices.includes(undefined) ? 'open' : prices.length && prices.every(price => price === 0) ? 'free' : undefined;
+}
 export interface OrderFacts {
   status:string; fulfillment?:string; escrowTradeId?:string;
   /** Something is wrong with a protected payment: tell or wait for help, money back asked, money on its way back or there,
@@ -33,6 +38,8 @@ export interface OrderFacts {
   released?:boolean; payment?:{status:string}|null;
   /** A direct payment, which the seller confirms in the order. */
   money?:Money;
+  /** Nobody has said what it costs, or it costs nothing. */
+  cost?:'open'|'free';
   /** The seller asks for more than the order comes to. */
   asksMore?:boolean;
   deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
@@ -75,6 +82,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const status = order.status === 'requested' && (order.escrowTradeId ? order.locked : buyer && payment) ? 'accepted' : order.status;
   const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
   const escrow = !!order.escrowTradeId, received = payment?.status === 'received', sent = order.money === 'sent' || order.money === 'elsewhere';
+  const free = !escrow && !payment && order.cost === 'free', open = !escrow && !payment && order.cost === 'open';
   // Cancelling does not move money, so whoever has it is told what to do with it.
   if (status === 'cancelled' && !escrow && (buyer || role === 'seller')) {
     if (order.money === 'returning') return buyer ? 'cancelled-collect' : 'refund-sent';
@@ -107,25 +115,30 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   if (status === 'delivered') {
     // Finished is not the same as paid: a courier is often paid at the end.
     if (!escrow && payment?.status === 'requested') return collect ?? (buyer ? 'pay' : 'wait-late-payment');
-    if (job && !escrow && !payment) return buyer ? 'wait-late-request' : 'ask-late-payment';
     // Nobody asked the buyer yet, and nothing holds the money any more.
-    if (buyer && order.reported && !escrow && !order.pickupReceipt) return 'done-check';
-    return buyer ? 'done-buyer' : job && (!escrow || order.released) ? 'job-paid' : 'done-seller';
+    const check = buyer && order.reported && !escrow && !order.pickupReceipt;
+    if (!escrow && !payment && !free) return check ? 'done-check-unpaid' : buyer ? 'wait-late-request' : 'ask-late-payment';
+    if (check) return 'done-check';
+    return buyer ? 'done-buyer' : job && !free && (!escrow || order.released) ? 'job-paid' : 'done-seller';
   }
   if (order.deliveryRequest) {
-    if (status === 'requested') return buyer ? 'job-wait-accept' : escrow ? 'job-decide-protected' : 'job-decide';
+    if (status === 'requested') return buyer ? 'job-wait-accept' : escrow ? 'job-decide-protected' : open ? 'job-decide-open' : 'job-decide';
     // Nobody sets off before the money is locked.
     if (escrow && !order.locked) return buyer ? 'job-lock' : 'job-check-lock';
     if (escrow && order.checking && !buyer) return 'job-verify';
     if (collect) return collect;
+    // Whoever sets off without a price could ask for anything afterwards.
+    if (open && status === 'accepted' && (buyer || stops)) return buyer ? 'job-wait-price' : 'job-ask-price';
     if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
     return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
   }
-  if (status === 'requested') return buyer ? 'wait-accept' : fulfillment === 'pickup' || fulfillment === 'buyer-courier' ? escrow ? 'decide-pickup-protected' : 'decide-pickup' : escrow ? 'decide-protected' : 'decide';
+  if (status === 'requested') return buyer ? 'wait-accept' : free ? 'decide-free' : fulfillment === 'pickup' || fulfillment === 'buyer-courier' ? escrow ? 'decide-pickup-protected' : 'decide-pickup' : escrow ? 'decide-protected' : 'decide';
   if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
   if (buyer && fulfillment === 'pickup' && order.pickupReceipt) return 'wait-handover';
   if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && (unreleased || !escrow)) return escrow ? 'check-arrival' : 'confirm-arrival';
-  if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
+  // Codes exist only for a delivery agreed at checkout that somebody of theirs brings, not for a parcel service.
+  const plain = !fulfillment || !!order.shipment?.trackingUrl;
+  if (status === 'in-transit') return buyer ? plain ? 'receive-plain' : 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : plain ? 'deliver-plain' : 'deliver';
   if (order.stranded) return fulfillment === 'buyer-courier' ? buyer ? 'courier-left-buyer' : 'wait-courier-left-seller' : buyer ? 'wait-courier-left' : 'courier-left';
   if (escrow && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
   if (escrow && order.checking && !buyer) return 'protected-verify';
@@ -135,14 +148,14 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   // Only the person who booked the courier hears whether they accepted.
   if (courier) return buyer ? order.deliveryOrderId || order.courierStatus ? 'wait-courier' : 'wait-courier-asked' : 'hand-to-courier';
   if (fulfillment === 'buyer-courier' && !stops) return buyer ? 'wait-pickup-address' : 'add-pickup-address';
-  if (!payment && !order.locked) return buyer ? 'wait-payment-request' : 'ask-payment';
+  if (!payment && !order.locked && !free) return buyer ? 'wait-payment-request' : 'ask-payment';
   if (fulfillment === 'buyer-courier') return !buyer ? 'wait-courier-booking' : order.courierDeclined ? 'rebook-courier' : 'book-courier';
   if (fulfillment === 'pickup') return buyer ? 'pickup-go' : stops ? 'wait-pickup' : 'pickup-ready';
-  return buyer ? 'wait-send' : fulfillment !== 'merchant-delivery' ? 'send-agreed' : order.courierDeclined ? 'rebook-courier' : 'send';
+  return buyer ? free ? 'wait-send-free' : 'wait-send' : fulfillment !== 'merchant-delivery' ? 'send-agreed' : order.courierDeclined ? 'rebook-courier' : 'send';
 }
 
 /** Nothing is left to do or wait for. */
-export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
+export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-check-unpaid', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
 export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');

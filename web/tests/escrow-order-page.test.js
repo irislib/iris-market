@@ -68,7 +68,10 @@ test('the order page and list see the money go back or be decided on, and carry 
   await receive(book,step('payout',{...terms,direction:'refund',swap}));assert.deepEqual(facts(),['returning',true],'nothing is handed over any more');
   await receive(book,step('settled',{...terms,direction:'refund'}));assert.deepEqual(facts(),['refunded',true]);assert(cancelled(),'nobody had asked the seller for it');
   ({book,send,facts,cancelled}=await setup());
-  await receive(book,step('return',{...terms,text:'Not needed any more',message_id:id(77)}));await send(step('cosign',{...terms,direction:'refund',swap}));
+  await receive(book,step('return',{...terms,text:'Not needed any more',message_id:id(77)}));
+  assert.deepEqual(facts(),['return',true],'nothing is handed over while they ask for the money back');
+  order.status='in-transit';assert.deepEqual(facts(),['return',false],'what left can still arrive');order.fulfillment='pickup';assert.deepEqual(facts(),['return',true]);delete order.fulfillment;order.status='accepted';
+  await send(step('cosign',{...terms,direction:'refund',swap}));
   await receive(book,step('payout',{...terms,direction:'refund',swap}));await receive(book,step('settled',{...terms,direction:'refund'}));
   assert.deepEqual(facts(),['refunded',true]);assert(!cancelled(),'the buyer asked for it');
   ({book,send,facts}=await setup());

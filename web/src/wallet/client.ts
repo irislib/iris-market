@@ -25,7 +25,7 @@ export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
 const MAX_AMOUNT = 2_100_000_000_000_000n;
 const MAX_TOKEN = 256 * 1024;
 class WalletError extends Error {}
-const SPENT = 'This token was already spent. It cannot be reclaimed.';
+const SPENT = 'Somebody has already collected this money, so you can’t take it back.';
 const fail = (message:string):never => { throw new WalletError(message); };
 const integer = (value, positive = true) => {
   const text = String(value);

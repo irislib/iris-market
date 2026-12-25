@@ -24,7 +24,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
 @Composable fun OrderPaymentView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, close: () -> Unit) {
     val owner = state.publicKey
     val returning = order.returnsMoney(owner)
-    val payment = order.payment?.takeIf { it.unit == "sat" && (it.amount.toULongOrNull() ?: 0uL) > 0uL && (returning || it.status == "requested" && order.buyer == owner && !order.terminal) }
+    val payment = order.due(owner)
     var needed by remember(order.id) { mutableStateOf<MoneyNeeded?>(null) }
     // What stood here before they changed it.
     val opened = remember(order.id) { payment?.amount }

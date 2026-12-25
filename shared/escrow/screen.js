@@ -53,6 +53,8 @@
     const call=async(method,args={})=>{checked();const answer=await api(method,args);checked();return answer;};
     const suggested=()=>{const p=context.defaultProvider||globalThis.IrisEscrowDefault;return p && /^[0-9a-f]{64}$/.test(p.profile)?p:null;};
     const person=p=>p===suggested()?.profile ? suggested().name : context.names?.[p] || context.contacts.find(c=>c.id===p)?.name || p.slice(0,10)+'…'+p.slice(-4);
+    /** Asking for help is not the same as getting it: the provider is at work once they have written something. */
+    const helping=t=>person(t.d.provider)+(t.messages.some(m=>m.author===t.d.provider)?' is looking into this':' has been asked for help');
     const notice=p=>p===suggested()?.profile && suggested().notice ? caption(suggested().notice) : null;
     function button(label,action,secondary=false){const b=node('button',label,secondary?'esc-secondary'+(secondary==='quiet'?' esc-quiet':''):'esc-primary');b.type='button';b.disabled=pending;b.onclick=()=>run(action);return b;}
     async function run(action){if(pending||disposed)return;pending=true;error='';host.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -279,7 +281,7 @@
         if(!t.paid)return lost(panel('You started this on another device',at+(me===d.funder?'to pay, or to see where the money is.':me===d.beneficiary?'to see when the money is locked.'+of(' Don’t hand anything over before that.',' Don’t start before that.'):'to help.'),'esc-now'));
         const out=(t.cosigners.release||[]).length>0, back=(t.cosigners.refund||[]).length>0, mine=confirmed(t), payee=out?E.recipient(d,'release'):back?E.recipient(d,'refund'):undefined;
         const box=me===d.beneficiary && !mine && !out && !back ? panel('Check the payment on your other device',at+'first. '+of('Don’t hand anything over yet.','Don’t start yet.'),'esc-now')
-          :panel(out?'Money released':back?'Money on its way back':t.disputed?helper+' is looking into this':'Paid and locked',
+          :panel(out?'Money released':back?'Money on its way back':t.disputed?helping(t):'Paid and locked',
             payee?payee===me?at+'to collect it.':person(payee)+' collects it when they next open Market.'
               :me===d.provider?at+'to decide.':me===d.funder?at+'to release the money.':at+'to collect it when '+buyer+' releases it.','esc-now');
         box.append(row('Locked',total));return lost(box);
@@ -346,7 +348,7 @@
       let box;
       const told=t.messages.some(m=>m.author===me);
       if(me===d.funder){
-        box=t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
+        box=t.disputed?panel(helping(t),(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :t.returnAsked?panel('You asked for your money back','Waiting for '+seller+' to answer. If you can’t agree, ask '+helper+' for help.','esc-now')
           :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
           :t.sent==='accepted'?panel('Paid and locked','Now it’s '+seller+'’s turn. '+of('Release the money only when you have your order and it’s right.','Release the money only when the job is done.'),'esc-now')
@@ -358,7 +360,7 @@
       }else{
         const safe=confirmed(t);
         box=!safe?panel('Checking the payment…',of('Don’t hand anything over yet.','Don’t start yet.'),'esc-now')
-          :t.disputed?panel(helper+' is looking into this',(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :t.disputed?panel(helping(t),(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
           :t.returnAsked?panel(buyer+' asks for the money back','Agree, talk it through, or ask '+helper+' to decide.','esc-now')
           :d.fiat?panel('The bitcoin is locked','Send '+fiatPayment(d.fiat)+' now. '+buyer+' releases the bitcoin when it arrives.','esc-now')
           :t.sent && t.sent!=='accepted'?panel('Paid and locked',buyer+of(' releases the money after checking the order.',' releases the money when the job is done.'),'esc-now')

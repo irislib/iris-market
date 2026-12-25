@@ -43,6 +43,35 @@ test('a payment without enough money asks for exactly the missing amount and the
  rich=true;buttons(field('wallet-adding')).find(button=>button.textContent==='Back').click();await settle();
  assert(field('wallet-order-payment'));assert.equal(field('wallet-order-short'),null);assert(field('wallet-order-pay'));assert.match(field('wallet-order-fee').textContent,/2 test sats/);assert.equal(calls.send.length,0);
 });
+test('a first payment opens the wallet by itself and shows the code for what is missing',async t=>{
+ const made=[];const {ui,field,client,calls}=fixture(t,{status:'disabled',balance:'0',overrides:{previewSend:async()=>{throw Error('Not enough money in this wallet. Add 18 sats');},
+  createInvoice:async amount=>{const invoice={id:'top-up',mint:TEST_MINT,amount,state:'UNPAID',request:'lnbcfixture',expiresAt:Date.now()/1000+600};made.push(amount);client.state().invoices.push(invoice);return invoice;}}});
+ await ui.payOrder(order(),async()=>{},()=>{});await settle();
+ assert.deepEqual(calls.enable,[TEST_MINT]);assert(field('wallet-disabled').hidden,'nobody is asked which mint');
+ assert.match(field('wallet-order-title').textContent,/Coffee/);assert.match(field('wallet-order-short').textContent,/18 test sats/);assert(field('wallet-order-back'));
+ await click(field('wallet-order-add'));assert.deepEqual(made,['18'],'the amount is known, so nobody types or confirms it');
+ assert(!field('wallet-invoice').hidden);assert(field('wallet-invoice-form').hidden);
+ // Once the code has run out, another one can be made.
+ client.state().invoices[0].expiresAt=1;ui.followOrder();buttons(field('wallet-adding'))[0].click();await settle();assert(field('wallet-order-short'));
+});
+test('a wallet the first payment cannot open says so and stays closed',async t=>{
+ const {ui,field,calls}=fixture(t,{status:'disabled'});
+ await ui.payOrder(order('one','https://strange.example'),async()=>{},()=>{});await settle();
+ assert.deepEqual(calls.enable,[]);assert.match(field('wallet-error').textContent,/not supported/);assert.equal(calls.send.length,0);
+});
+test('money sent from another device can be taken back here, where no wallet was opened yet',async t=>{
+ const value=token(TEST_MINT);let own=0;const {ui,calls}=fixture(t,{status:'disabled',overrides:{takeBack:async()=>{own++;return false;}}});
+ await ui.takeBack(value,{...order(),status:'cancelled',payment:{...order().payment,amount:'128'}});
+ assert.equal(own,0);assert.deepEqual(calls.enable,[TEST_MINT]);assert.deepEqual(calls.receive,[value]);
+});
+test('a code that somebody used is no longer offered for copying',async t=>{
+ const {ui,field,client}=fixture(t,{overrides:{previewReclaimToken:async()=>{throw Error('Somebody has already collected this money, so you can’t take it back.');}}});
+ client.state().history.push({id:'sent',type:'send',state:'complete',mint:TEST_MINT,amount:'16',fee:'0',createdAt:1,canReclaim:true});
+ await ui.open();await settle();
+ const press=name=>click(buttons(field('wallet-history')).find(button=>button.textContent===name));
+ await press('Show code');assert(!field('wallet-token').hidden);
+ await press('Take back');assert(field('wallet-token').hidden);assert.match(field('wallet-error').textContent,/already collected/);
+});
 test('adding money for a protected payment returns to its order',async t=>{
  const {ui,field}=fixture(t,{balance:'4'});let returned=0;
  await ui.open({sats:36,mint:TEST_MINT,then:()=>returned++});await settle();

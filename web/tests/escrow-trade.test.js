@@ -509,6 +509,14 @@ test('a provider sees who has not said anything before deciding',async()=>{
   const both=await screenOf(p,provider);await both.until(/It left on Monday/);assert.doesNotMatch(both.host.textContent,/said anything yet/);
 });
 
+test('nobody is said to look into a problem before they have written something',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'dispute',{message_id:'c'.repeat(64),text:'It never came.'});await p.settle();
+  const seen=await screenOf(p,buyer);await seen.until(/Iris Escrow has been asked for help/);assert.doesNotMatch(seen.host.textContent,/looking into this/);seen.page.close();
+  await E.say(p.api(provider),provider,await p.view(provider),'comment',{message_id:'d'.repeat(64),text:'Can you show me the parcel?'});
+  const later=await screenOf(p,buyer);await later.until(/Iris Escrow is looking into this/);
+});
+
 test('photos go into the shared chat once each, together with the request for help',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
@@ -601,7 +609,7 @@ async function screenOf(p,who,{elsewhere=false,answers={}}={}){
   opened.add(page);
   const until=async text=>{for(let i=0;i<30 && !text.test(host.textContent);i++)await settle();assert.match(host.textContent,text);};
   const buttons=()=>[...host.querySelectorAll('button')].map(b=>b.textContent);
-  const press=async label=>{const b=[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));assert.ok(b,`no button ${label} among ${buttons()}`);b.click();for(let i=0;i<20;i++)await settle();};
+  const press=async label=>{const find=()=>[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));for(let i=0;i<30&&!find();i++)await settle();const b=find();assert.ok(b,`no button ${label} among ${buttons()}`);b.click();for(let i=0;i<20;i++)await settle();};
   return {host,page,until,buttons,press,calls,settle};
 }
 

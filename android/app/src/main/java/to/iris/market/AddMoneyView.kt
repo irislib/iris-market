@@ -30,6 +30,7 @@ import kotlinx.coroutines.delay
     DisposableEffect(session) { onDispose { session.close() } }
     var amount by remember { mutableStateOf(needed.sats.takeIf { it > 0 }?.toString().orEmpty()) }
     var before by remember { mutableStateOf<Long?>(null) }
+    var asked by remember(session) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val balance = wallet.balance(needed.mint)
@@ -38,6 +39,7 @@ import kotlinx.coroutines.delay
     val value = amount.toLongOrNull()?.takeIf { it > 0 }
     val arrived = before?.let { invoice != null && balance >= it + invoice.optLong("amount") } == true
     fun money(sats: Long) = displayWalletAmount(sats.toString(), needed.mint, state, test)
+    fun ask(sats: Long) { before = balance; session.run { topUp(needed.mint, sats.toULong()) } }
     LaunchedEffect(session) { session.run { open() } }
     LaunchedEffect(needed.mint) { PaymentMints.check(listOf(needed.mint)) }
     val refusal = PaymentMints.refusal(needed.mint)
@@ -46,6 +48,13 @@ import kotlinx.coroutines.delay
         // Money may have come in another way while the whole wallet was open.
         val had = start
         if (had == null) start = balance else if (balance >= had + needed.sats) close()
+    }
+    // What a payment needs is known, so there is nothing to choose. The wallet takes one task at a time.
+    val idle = wallet.ready && !wallet.busy
+    LaunchedEffect(idle, start) {
+        val had = start
+        if (!idle || asked || had == null || needed.sats <= 0 || balance >= had + needed.sats || refusal != null) return@LaunchedEffect
+        asked = true; ask(needed.sats)
     }
     LaunchedEffect(arrived) { if (arrived) { delay(1_200); close() } }
     LaunchedEffect(invoice?.optString("invoice"), arrived) { while (invoice != null && !arrived) { delay(3_000); session.run { refresh(true) } } }
@@ -67,10 +76,13 @@ import kotlinx.coroutines.delay
             }
             Working("Waiting for the money. This page closes when it arrives.")
         } else if (refusal != null) Text(refusal)
-        else {
+        else if (needed.sats > 0 && (wallet.busy || wallet.error.isBlank())) {
+            Text(money(needed.sats), style = MaterialTheme.typography.headlineLarge)
+            Working("Getting your payment code…")
+        } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(value?.let(::money) ?: if (needed.sats > 0) "" else "How much?", style = MaterialTheme.typography.headlineLarge); Text(if (needed.sats > 0) "What your payment and its fee still need." else "Choose how much to add to your wallet.", color = Muted) }
             OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("addMoneyAmount"), label = { Text(if (test) "Amount in test sats" else "Amount in sats") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { before = balance; session.run { topUp(needed.mint, value!!.toULong()) } }
+            MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { ask(value!!) }
             // Some mints take a while to answer.
             if (wallet.busy && before != null) Working("Getting your payment code…")
             Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "No bitcoin yet? People sell it here: search for “bitcoin” on Home. ${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)

@@ -77,6 +77,7 @@ data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:Or
     fun json()=JSONObject().put("pickup",pickup.json()).put("destination",destination.json()).apply {collection?.let {put("collection",JSONObject().put("merchant",it.merchant).put("reference",it.reference))}}
     companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))})}
 }
+data class ProtectedPay(val mint: String, val sats: Long)
 data class OrderPayment(val mint:String,val amount:String,val unit:String,val status:String)
 /** What this person does or waits for next, worded by the core. */
 data class OrderNextStep(val key: String, val yours: Boolean, val title: String, val detail: String,
@@ -94,10 +95,18 @@ data class OrderAction(val id: String, val label: String, val primary: Boolean =
     }
 }
 /** Addresses and couriers from this person's own orders, to choose again. */
-data class UsedPlaces(val delivery: OrderDeliveryPlace? = null, val pickup: OrderDeliveryPlace? = null, val couriers: List<String> = emptyList()) {
+data class UsedPlaces(
+    val delivery: OrderDeliveryPlace? = null, val pickup: OrderDeliveryPlace? = null, val couriers: List<String> = emptyList(),
+    /** Whoever turned down or cancelled the last trip they were booked for, within a day. */
+    val dropped: List<String> = emptyList(),
+    /** That trip, from and to, while nobody else has been booked for it. */
+    val trip: Pair<OrderDeliveryPlace, OrderDeliveryPlace>? = null
+) {
     companion object {
+        private fun people(value: JSONObject, name: String) = value.optJSONArray(name)?.let { rows -> List(rows.length()) { rows.optString(it) } }.orEmpty()
         fun parse(value: JSONObject) = UsedPlaces(value.optJSONObject("delivery")?.let(OrderDeliveryPlace::parse), value.optJSONObject("pickup")?.let(OrderDeliveryPlace::parse),
-            value.optJSONArray("couriers")?.let { rows -> List(rows.length()) { rows.optString(it) } }.orEmpty())
+            people(value, "couriers"), people(value, "dropped"),
+            value.optJSONObject("trip")?.let { OrderDeliveryPlace.parse(it.getJSONObject("pickup")) to OrderDeliveryPlace.parse(it.getJSONObject("destination")) })
     }
 }
 data class PickupAuthorization(val courierPubkey:String,val reference:String)
@@ -199,12 +208,14 @@ data class MarketOrder(
     /** The seller said no before accepting it. */
     val declined: Boolean = false,
     /** What the order comes to in sats, when the seller asks for less. The rest is not owed. */
-    val wholeSats: Long? = null
+    val wholeSats: Long? = null,
+    /** What the two of them agreed to lock, when the order itself names no price. */
+    val protectedPay: ProtectedPay? = null
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
     val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
@@ -231,6 +242,10 @@ data class MarketOrder(
     fun money(conversations: List<Conversation>): CashuPayment? = moneyMessage?.let { id -> conversations.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { it.id == id }?.cashu } }
     /** The seller of a cancelled order has the buyer's money and can send it back. */
     fun returnsMoney(owner: String): Boolean = seller == owner && status == "cancelled" && nextStep?.key?.startsWith("cancelled-return") == true
+    /** What this person pays or sends back now, if anything. An order can be paid after it has arrived too. */
+    fun due(owner: String): OrderPayment? = payment?.takeIf {
+        it.unit == "sat" && (it.amount.toULongOrNull() ?: 0uL) > 0uL && (returnsMoney(owner) || it.status == "requested" && buyer == owner && status != "cancelled")
+    }
     /** Everything there is to pay for: each item, and the delivery. */
     val lines: List<OrderItem> get() = items + listOfNotNull(deliveryCost?.item)
     /** The price of one, in the person's own currency when the core converted it. */
@@ -239,7 +254,7 @@ data class MarketOrder(
     val headline: String get() {
         lines.singleOrNull()?.takeIf { it.price.isBlank() && it.quantity == 1 } ?: return formattedTotal
         payment?.let { paid -> paid.amount.toLongOrNull()?.let { return MarketMoney.whole(it, isTestMint(paid.mint)) } }
-        return if (escrowTradeId == null) formattedTotal else ""
+        return if (escrowTradeId == null) formattedTotal else protectedPay?.let { MarketMoney.whole(it.sats, isTestMint(it.mint)) }.orEmpty()
     }
     val formattedTotal: String get() {
         lines.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
@@ -320,7 +335,8 @@ data class MarketOrder(
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 })
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
+                value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) })
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

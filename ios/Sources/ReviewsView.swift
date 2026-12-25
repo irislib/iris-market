@@ -17,6 +17,7 @@ struct ReviewsView: View {
     @State private var bodyText = ""
     @State private var publishing = false
     @State private var failure: String?
+    private var own: MarketReview? { reviews.first { $0.author == store.snapshot.publicKey && $0.ratingMax == 5 } }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -25,20 +26,24 @@ struct ReviewsView: View {
                 }.buttonStyle(.plain).font(.headline)
                 Spacer()
                 if !product && target != store.snapshot.publicKey && store.snapshot.canSign && !store.demo {
-                    Button(writing ? "Cancel" : "Write a review") { writing.toggle(); expanded = true }.font(.subheadline)
+                    Button(writing ? "Cancel" : own == nil ? "Write a review" : "Change your review") {
+                        writing.toggle(); expanded = true; failure = nil
+                        if writing { rating = own.map { Int($0.rating) } ?? 0; bodyText = own?.body ?? "" }
+                    }.font(.subheadline)
                 }
             }
             if writing {
+                Text("How was it with \((store.snapshot.people[target] ?? .unnamed(target)).displayName)?").font(.headline)
                 HStack { ForEach(1...5, id: \.self) { value in Button { rating = value } label: { Image(systemName: value <= rating ? "star.fill" : "star").font(.title2) }.buttonStyle(.plain).accessibilityLabel(value == 1 ? "1 star" : "\(value) stars").accessibilityAddTraits(value == rating ? .isSelected : []) } }
                 if rating == 0 { Text("Tap the stars to rate.").font(.caption).foregroundStyle(MarketTheme.muted) }
                 TextField("Your experience (optional)", text: $bodyText, axis: .vertical).lineLimit(3...6).marketField()
                 Text("Your review will be public.").font(.caption).foregroundStyle(MarketTheme.muted)
                 if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
-                Button(publishing ? "Publishing…" : "Publish review") {
+                Button(publishing ? "Publishing…" : own == nil ? "Publish review" : "Update review") {
                     publishing = true; failure = nil
                     let owner = store.snapshot.publicKey
                     Task { do { let next = try await store.publishReview(target: target, rating: UInt8(rating), body: bodyText, expectedOwner: owner); guard store.snapshot.publicKey == owner else { return }; reviews = next; writing = false; bodyText = ""; rating = 0 } catch is CancellationError { } catch { failure = marketErrorMessage(error) }; publishing = false }
-                }.disabled(publishing || rating == 0 || bodyText.count > 3000 || store.demo || !store.snapshot.canSign)
+                }.buttonStyle(PrimaryButton()).disabled(publishing || rating == 0 || bodyText.count > 3000 || store.demo || !store.snapshot.canSign)
             }
             if expanded {
                 ForEach(reviews) { review in

@@ -195,6 +195,7 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     var specs: [MarketListingSpec]? = nil
     var variationGroupID: String? { variationOf ?? (isVariable == true ? id : nil) }
     var matchesSearch: Bool { externalOrder != nil || relevance?.show == true }
+    var justPosted: Bool { mine && createdAt > Int64(Date().timeIntervalSince1970) - 600 }
     struct Relevance: Decodable, Hashable { let show: Bool; let reason: String; var score: Double? = nil; var unavailable: Bool? = nil }
     var localSearchRevision: String {
         var revision = Hasher()

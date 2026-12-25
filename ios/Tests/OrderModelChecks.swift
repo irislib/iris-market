@@ -132,6 +132,8 @@ import Foundation
         let guarded = try product(.merchantDelivery, extra: open.merging(["escrowTradeId": "t"]) { $1 })
         check(unpriced.headline(isTest) == "Negotiable", "An open price says so until they agree")
         check(agreed.headline(isTest) == 1500.formatted() + " test sats", "An agreed amount replaces an open price")
+        let locked = try product(.merchantDelivery, extra: open.merging(["escrowTradeId": "t", "protectedPay": ["mint": "https://testnut.cashu.space", "sats": 20]]) { $1 })
+        check(locked.headline(isTest) == "20 test sats", "The amount to lock replaces an open price")
         check(guarded.headline(isTest).isEmpty, "The payment card tells the amount of a protected order")
         var cheaper = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "35", "currency": "TESTSAT", "quantity": 1]]])
         cheaper.askSats = 35
@@ -157,6 +159,18 @@ import Foundation
         let cancelled = try product(.pickup, status: "cancelled", extra: ["nextStep": ["key": "cancelled-return", "yours": true, "title": "", "detail": ""], "moneyMessage": "money", "takenBack": 1, "refunded": "14",
             "paymentTitle": "Money sent back", "cancelQuestion": ["key": "cancel-paid-seller", "yours": true, "title": "Cancel this paid order?", "detail": "You keep it."]])
         check(cancelled.returnsMoney("seller") && !cancelled.returnsMoney("buyer") && cancelled.takenBack == 1 && cancelled.refunded == "14", "Only the seller of a cancelled order sends money back")
+        // Couriers and shops are often paid once it has arrived, so only cancelling ends that.
+        let unsettled: [String: Any] = ["payment": ["mint": "https://mint.example", "amount": "350", "unit": "sat", "status": "requested"]]
+        for status in ["accepted", "in-transit", "delivered"] {
+            let unpaid = try product(.merchantDelivery, status: status, extra: unsettled)
+            check(unpaid.due("buyer")?.amount == 350 && unpaid.due("seller") == nil, "The buyer can pay an order that is \(status)")
+        }
+        let called = try product(.merchantDelivery, status: "cancelled", extra: unsettled)
+        check(called.due("buyer") == nil, "Nobody pays for a cancelled order")
+        let owed = try product(.merchantDelivery, status: "cancelled", extra: ["payment": ["mint": "https://mint.example", "amount": "350", "unit": "sat", "status": "received"], "nextStep": ["key": "cancelled-return-other", "yours": true, "title": "", "detail": ""]])
+        check(owed.due("seller")?.amount == 350 && owed.due("buyer") == nil, "The seller of a cancelled order sends the money back")
+        let paid = try product(.merchantDelivery, status: "delivered", extra: ["payment": ["mint": "https://mint.example", "amount": "350", "unit": "sat", "status": "received"]])
+        check(paid.due("buyer") == nil, "What has been paid is not paid again")
         check(cancelled.paymentTitle == "Money sent back" && cancelled.cancelQuestion?.title == "Cancel this paid order?", "The core words the payment and the question before cancelling")
         check(cancelled.money(in: [("text", nil), ("money", cashu)])?.token == cashu.token && cancelled.money(in: [("other", cashu)]) == nil, "The core names the message that holds the money")
         check(cashu.state(mine: true).hasPrefix("Sent.") && !cashu.used, "A code nobody checked can still be collected")

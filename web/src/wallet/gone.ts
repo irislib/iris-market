@@ -4,7 +4,7 @@ export const MONEY_GONE = 'This money is gone: it was already collected, or the 
 /** Whether a payment code was used before. Mints and wallets only name it in their own terms. */
 export function isMoneyGone(cause: unknown) {
   const text = cause instanceof Error ? cause.message : String(cause)
-  return (cause as {code?: unknown})?.code === 11001 || text === MONEY_GONE || /already (been )?(spent|received|used)|proofs? (is|are|was|were) spent/i.test(text)
+  return (cause as {code?: unknown})?.code === 11001 || text === MONEY_GONE || /already (been )?(spent|received|used|collected)|proofs? (is|are|was|were) spent/i.test(text)
 }
 /** What this device has found out about a payment code: its money is in this person's wallet, or somebody had used it before. */
 export type MoneyFound = 'kept'|'gone'

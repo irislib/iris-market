@@ -380,6 +380,8 @@ export class WalletView {
       invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
       invoice: this.currentInvoice(),
       invoiceLabel: invoiceLabel(this.currentInvoice()?.state ?? ''),
+      // The amount is known already, so its code is all there is to see until that runs out.
+      invoiceMade: !!this.adding && this.invoiceShown && !(Number(this.currentInvoice()?.expiresAt) < Date.now() / 1000),
       disabled: this.busy || (!shared && !!state.busy),
     }
   })
@@ -546,6 +548,7 @@ export class WalletView {
   /** Opens the way to add money with the right amount filled in. */
   async addMoney(add: AddMoney) {
     if (!this.useShared) {
+      await this.startWallet(add.mint)
       if (this.wallet.status === 'ready') await this.run(async () => {
         if (!this.wallet.mints.some(mint => mint.url === add.mint)) await this.client.addMint(add.mint)
         await this.client.selectMint(add.mint)
@@ -556,7 +559,9 @@ export class WalletView {
     }
     this.adding = add; this.topUp = undefined; this.render()
     // A mint this app doesn’t know gets money only after the person has seen its name.
-    if (this.useShared && this.supportedMints.includes(normalizeMintUrl(add.mint))) await this.createTopUp()
+    if (!this.supportedMints.includes(normalizeMintUrl(add.mint))) return
+    if (this.useShared) await this.createTopUp()
+    else if (this.wallet.status === 'ready' && !this.errorText) await this.createInvoice()
   }
 
   get topUpMint(): string {
@@ -714,7 +719,18 @@ export class WalletView {
     const revision = this.walletRevision
     await this.open(); if (revision !== this.walletRevision || !this.dialog.open) return
     this.enableMint = order.payment.mint; this.render()
+    if (!await this.startWallet(order.payment.mint) || revision !== this.walletRevision || !this.dialog.open) return
     void this.quoteOrder()
+  }
+
+  /** A first payment opens this browser's wallet by itself: there is nothing to choose, because the order says where it is paid. */
+  private async startWallet(mint: string): Promise<boolean> {
+    if (this.useShared || this.wallet.status !== 'disabled') return true
+    await this.run(async () => {
+      if (!this.supportedMints.includes(normalizeMintUrl(mint))) throw new Error('This mint is not supported by this wallet.')
+      await this.client.enable({mintUrl: mint}); this.wallet = this.client.state()
+    })
+    return this.wallet.status !== 'disabled'
   }
 
   /** Whether an amount settles this order. Money sent back may be a little less, because of payment fees. */
@@ -784,8 +800,10 @@ export class WalletView {
   async takeBack(token: string, order: OrderView) {
     await this.load()
     if (!this.useShared) {
-      if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then take the money back.')
-      const sentHere = await this.moving(token, () => this.client.takeBack(token))
+      const {status} = this.client.state()
+      if (status === 'locked') throw new Error('Unlock your wallet first, then take the money back.')
+      // Paid from another device: this one has no wallet yet, and collecting the code below opens one.
+      const sentHere = status === 'ready' && await this.moving(token, () => this.client.takeBack(token))
       if (sentHere) { this.wallet = this.client.state(); return }
     }
     // Collecting an own code brings its money back too, also when another wallet of theirs sent it.
@@ -1051,7 +1069,12 @@ export class WalletView {
 
   reviewReclaim(id: string) {
     return this.run(async () => {
-      const revision = this.walletRevision, quote = await this.client.previewReclaimToken(id)
+      const revision = this.walletRevision
+      const quote = await this.client.previewReclaimToken(id).catch(cause => {
+        // Nobody needs a code that has been used.
+        if (isMoneyGone(cause) && revision === this.walletRevision) { this.tokenText = ''; this.tokenShown = false }
+        throw cause
+      })
       if (!this.dialog.open || revision !== this.walletRevision) return
       this.reclaimQuote = {...quote, id}
       this.reclaimSummary = this.reviewedAmount(quote.received, quote.mint) + ' to return · Fee ' + this.reviewedAmount(quote.fee, quote.mint)

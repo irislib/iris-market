@@ -79,6 +79,30 @@ pub enum Helper {
     Declined,
 }
 
+/// Whether an order says what it costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cost {
+    /// A line has no price, so the two people still have to agree on one.
+    Open,
+    Free,
+}
+impl Cost {
+    pub fn of(order: &Order) -> Option<Self> {
+        let prices: Vec<Option<f64>> = order
+            .lines()
+            .map(|(price, _, _)| {
+                let plain = price.trim().chars().all(|c| c.is_ascii_digit() || c == '.');
+                price.trim().parse().ok().filter(|_| plain)
+            })
+            .collect();
+        if prices.contains(&None) {
+            return Some(Self::Open);
+        }
+        (!prices.is_empty() && prices.iter().all(|price| *price == Some(0.0))).then_some(Self::Free)
+    }
+}
+
 /// What the order itself does not say, known only on this device.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
@@ -99,6 +123,8 @@ pub struct Facts {
     pub money: Option<Money>,
     /// The seller asks for more than the order comes to.
     pub asks_more: bool,
+    /// Nobody has said what it costs, or it costs nothing.
+    pub cost: Option<Cost>,
     pub courier_booked: bool,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
@@ -248,6 +274,8 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let job = order.delivery_request.is_some();
     let payment = order.payment.as_ref().map(|p| &p.status);
     let requested = payment == Some(&PaymentStatus::Requested);
+    let cost = facts.cost.filter(|_| !escrow && payment.is_none());
+    let (free, open) = (cost == Some(Cost::Free), cost == Some(Cost::Open));
     let collect = match facts.money.filter(|_| requested && !escrow) {
         Some(Money::Sent | Money::Elsewhere) => Some(pick("wait-collect", "collect-payment")),
         Some(Money::Taken) => Some(pick("wait-confirm", "confirm-money")),
@@ -264,16 +292,21 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         });
     }
     if *status == Delivered {
+        // Nobody asked the buyer yet, and nothing holds the money any more.
+        let check = buyer && facts.reported && !escrow && !facts.acknowledged && !facts.confirmed;
         // Finished is not the same as paid: a courier is often paid at the end.
         return Some(if !escrow && requested {
             collect.unwrap_or_else(|| pick("pay", "wait-late-payment"))
-        } else if job && !escrow && payment.is_none() {
-            pick("wait-late-request", "ask-late-payment")
-        } else if job && !buyer && (!escrow || facts.released) {
-            "job-paid"
-        } else if buyer && facts.reported && !escrow && !facts.acknowledged && !facts.confirmed {
-            // Nobody asked the buyer yet, and nothing holds the money any more.
+        } else if !escrow && payment.is_none() && !free {
+            if check {
+                "done-check-unpaid"
+            } else {
+                pick("wait-late-request", "ask-late-payment")
+            }
+        } else if check {
             "done-check"
+        } else if job && !buyer && !free && (!escrow || facts.released) {
+            "job-paid"
         } else {
             pick("done-buyer", "done-seller")
         });
@@ -282,10 +315,10 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         return Some(if *status == Requested {
             pick(
                 "job-wait-accept",
-                if escrow {
-                    "job-decide-protected"
-                } else {
-                    "job-decide"
+                match (escrow, open) {
+                    (true, _) => "job-decide-protected",
+                    (_, true) => "job-decide-open",
+                    _ => "job-decide",
                 },
             )
         } else if escrow && !facts.locked {
@@ -295,6 +328,9 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             "job-verify"
         } else if let Some(collect) = collect {
             collect
+        } else if open && *status == Accepted && (buyer || stops) {
+            // Whoever sets off without a price could ask for anything afterwards.
+            pick("job-wait-price", "job-ask-price")
         } else if buyer {
             match (requested, status) {
                 (true, _) => "pay",
@@ -319,6 +355,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         pick(
             "wait-accept",
             match (pickup || own_courier, escrow) {
+                _ if free => "decide-free",
                 (false, false) => "decide",
                 (false, true) => "decide-protected",
                 (true, false) => "decide-pickup",
@@ -336,12 +373,14 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             "confirm-arrival"
         }
     } else if *status == InTransit {
-        if buyer {
-            "receive"
-        } else if courier || own_courier {
-            "wait-delivery"
-        } else {
-            "deliver"
+        // Codes exist only for a delivery agreed at checkout that somebody of theirs brings, not for a parcel service.
+        let plain = how.is_none() || order.shipment.tracking_url.is_some();
+        match (buyer, plain) {
+            (true, true) => "receive-plain",
+            (true, _) => "receive",
+            _ if courier || own_courier => "wait-delivery",
+            (_, true) => "deliver-plain",
+            _ => "deliver",
         }
     } else if facts.stranded {
         if own_courier {
@@ -370,7 +409,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         }
     } else if own_courier && !stops {
         pick("wait-pickup-address", "add-pickup-address")
-    } else if payment.is_none() && !facts.locked {
+    } else if payment.is_none() && !facts.locked && !free {
         pick("wait-payment-request", "ask-payment")
     } else if own_courier {
         if buyer && facts.courier_declined {
@@ -389,7 +428,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     } else if !buyer && facts.courier_declined {
         "rebook-courier"
     } else {
-        pick("wait-send", "send")
+        pick(if free { "wait-send-free" } else { "wait-send" }, "send")
     })
 }
 
@@ -678,7 +717,11 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 add("confirm-handover", "Confirm handover", true, false);
             }
             // Releasing protected money already says the buyer has the order. Whoever still has to pay does that first.
-            _ if collects && !pays => add("collected", "I’ve picked it up", true, false),
+            // Without a price the courier asks for one first.
+            _ if collects && !pays => {
+                let now = step != "job-ask-price";
+                add("collected", "I’ve picked it up", now, false)
+            }
             _ => {}
         }
     }
@@ -707,8 +750,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     if !escrow && seller && !matches!(order.status, Requested | OrderStatus::Cancelled) {
         if payment.is_none() {
-            let now = matches!(step, "ask-payment" | "ask-late-payment");
-            add("request-payment", "Request payment", now, false);
+            let now = matches!(step, "ask-payment" | "ask-late-payment" | "job-ask-price");
+            // Something free is paid for only when the two of them think again.
+            let free = facts.cost == Some(Cost::Free);
+            add("request-payment", "Request payment", now, free);
             // Paid in cash or elsewhere: puts the finished job away.
             if step == "ask-late-payment" {
                 add("already-paid", "Already paid", false, false);
@@ -752,7 +797,14 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         "cancelled-return" | "cancelled-return-other" | "cancelled-return-left" => {
             add("send-back", "Send the money back", true, false)
         }
-        "cancelled-owed" | "cancelled-back-elsewhere" | "declined" | "done-check" if buyer => {
+        "cancelled-owed"
+        | "cancelled-back-elsewhere"
+        | "declined"
+        | "done-check"
+        | "done-check-unpaid"
+        | "job-wait-price"
+            if buyer =>
+        {
             add("message", "Message", false, false);
         }
         "pay-more" => add("message", "Message", true, false),
@@ -795,7 +847,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 later,
             );
         } else if view.pickup_receipt_role != Some(PickupReceiptRole::Collector) {
-            add("send", "Start the trip", true, false);
+            add("send", "Start the trip", step != "job-ask-price", false);
         }
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
@@ -979,6 +1031,7 @@ mod tests {
                 checking: given["checking"] == true,
                 released: given["released"] == true,
                 money: serde_json::from_value(given["money"].clone()).unwrap(),
+                cost: serde_json::from_value(given["cost"].clone()).unwrap(),
                 courier_booked: given.get("deliveryOrderId").is_some(),
                 courier: given
                     .get("courierStatus")
@@ -1005,6 +1058,30 @@ mod tests {
             }
         }
         assert_eq!(STEPS.len(), seen.len(), "every text is reachable");
+    }
+
+    #[test]
+    fn an_order_without_a_price_is_told_from_a_free_one() {
+        let cost = |prices: &[&str], delivery: Option<&str>| {
+            let items: Vec<Value> = prices
+                .iter()
+                .map(|price| json!({"id":"i","title":"","price":price,"currency":"EUR","quantity":1}))
+                .collect();
+            let mut full = json!({"id":"o","buyer":"b","seller":"s","items":items,"createdAt":1,
+                "updatedAt":1,"status":"accepted","shipment":{"stops":[]}});
+            if let Some(price) = delivery {
+                full["deliveryCost"] = json!({"price":price,"currency":"EUR"});
+            }
+            Cost::of(&serde_json::from_value(full).unwrap())
+        };
+        assert_eq!(cost(&[""], None), Some(Cost::Open));
+        assert_eq!(cost(&["5", "ask me"], None), Some(Cost::Open));
+        assert_eq!(cost(&["1e3"], None), Some(Cost::Open));
+        assert_eq!(cost(&["5"], None), None);
+        assert_eq!(cost(&["0", "0.00"], None), Some(Cost::Free));
+        assert_eq!(cost(&["0"], Some("4")), None);
+        assert_eq!(cost(&["0"], Some("0")), Some(Cost::Free));
+        assert_eq!(cost(&[], None), None);
     }
 
     #[test]
@@ -1165,6 +1242,31 @@ mod tests {
         assert_eq!(rest, ["message-courier", "send"]);
         let buyer = view("buyer", json!({"payment":paid("received")}), &gone, false);
         assert!(buyer.0.is_empty() && buyer.1.is_empty());
+        // Nobody sets off before there is a price, unless they agreed on it elsewhere.
+        let unpriced = Facts {
+            cost: Some(Cost::Open),
+            ..Facts::default()
+        };
+        let job = json!({"deliveryRequest":{"pickup":{"label":"","address":"A"},"destination":{"label":"","address":"B"}},
+            "shipment":{"stops":[{"id":"pickup","label":"","status":"pending"},{"id":"destination","label":"","status":"pending"}]}});
+        let (first, rest, _) = view("seller", job.clone(), &unpriced, false);
+        assert_eq!(first, ["request-payment"]);
+        assert_eq!(rest, ["send"]);
+        assert_eq!(view("seller", job.clone(), &none, false).0, ["send"]);
+        assert_eq!(view("buyer", job, &unpriced, false).1, ["message"]);
+        // A sale that was handed over is not over before it is paid, unless it was free.
+        let sold = json!({"status":"delivered"});
+        let (first, rest, _) = view("seller", sold.clone(), &none, false);
+        assert_eq!(
+            (first, rest),
+            (vec!["request-payment".into()], vec!["already-paid".into()])
+        );
+        let gift = Facts {
+            cost: Some(Cost::Free),
+            ..Facts::default()
+        };
+        let (first, rest, _) = view("seller", sold, &gift, false);
+        assert!(first.is_empty() && rest.is_empty());
         // Whoever drove for a customer cancelled: another one is a press away.
         let told = Facts {
             cancelled_by_other: true,

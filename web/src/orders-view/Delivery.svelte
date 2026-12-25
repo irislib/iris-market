@@ -26,8 +26,9 @@
       .sort((a, b) => rank(a.author) - rank(b.author))
   })
 
-  /** People you know come first, but every courier is listed, so a new one can get work too. */
-  function rank(author: string) { return s.usedCourier(author) ? 0 : isConnected(author) ? 1 : 2 }
+  const dropped = s.dropped().people
+  /** People you know come first, but every courier is listed, so a new one can get work too. Whoever just dropped a trip comes last. */
+  function rank(author: string) { return dropped.includes(author) ? 3 : s.usedCourier(author) ? 0 : isConnected(author) ? 1 : 2 }
 
   const service = $derived(offers.find(value => value.id === selectedId))
   function editor(anchor: HTMLElement, input: typeof places[number]) {
@@ -63,7 +64,7 @@
           <button type="button" class="order-service-option" data-order-action disabled={s.busy} aria-pressed={service?.id === value.id} onclick={() => { selectedId = value.id }}>
             <span hidden use:place={() => createUserRow(value.author, {size: 40})}></span>
             <strong>{s.price(value)}</strong>
-            <span class="small muted">{value.title} · {s.usedCourier(value.author) ? 'Delivered for you before' : isConnected(value.author) ? 'In your network' : 'New to you'}</span>
+            <span class="small muted">{value.title} · {dropped.includes(value.author) ? 'Couldn’t do it last time' : s.usedCourier(value.author) ? 'Delivered for you before' : isConnected(value.author) ? 'In your network' : 'New to you'}</span>
           </button>
           {#if service?.id === value.id}<button type="button" class="text-button" onclick={() => s.openProfile(value.author)}>View profile</button>{/if}
         </div>

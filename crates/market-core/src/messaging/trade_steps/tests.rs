@@ -508,15 +508,16 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
         }
         s
     };
-    let money = |t: &Trade| {
+    let money_when = |t: &Trade, status: &str, how: &str| {
         let order = serde_json::from_value(json!({
-            "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":"accepted",
-            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
+            "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":status,
+            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},"fulfillment":how,
             "escrowTradeId":id(0),"escrowProvider":t.provider,
         }))
         .unwrap();
         t.chat.protected_payment(&order, false)
     };
+    let money = |t: &Trade| money_when(t, "accepted", "merchant-delivery");
     let state = |t: &Trade| {
         let money = money(t);
         (money.locked, money.released, money.stopped, money.trouble)
@@ -526,6 +527,9 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     let approve = step(&t, "approve", "");
     t.chat.send_trade_step(everyone, id(3), approve).unwrap();
     assert_eq!(state(&t), (false, false, false, None));
+    let pay = money(&t).pay.unwrap();
+    assert_eq!(json!(pay.sats), t.deal["sats"]);
+    assert_eq!(json!(pay.mint), t.deal["mint"]);
     t.receive(t.buyer, 4, &step(&t, "funded", ""));
     assert_eq!(state(&t), (true, false, false, None));
     // The buyer's word is not enough: this device has to check the money before anything is handed over.
@@ -541,7 +545,10 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     t.receive(t.provider, 5, &step(&t, "return", ""));
     assert_eq!(state(&t), (true, false, false, None));
     t.receive(t.buyer, 6, &step(&t, "return", ""));
-    assert_eq!(state(&t), (true, false, false, Some(Trouble::Return)));
+    // Nothing is handed over while the buyer asks for the money back, but what left can still arrive.
+    assert_eq!(state(&t), (true, false, true, Some(Trouble::Return)));
+    assert!(!money_when(&t, "in-transit", "merchant-delivery").stopped);
+    assert!(money_when(&t, "in-transit", "pickup").stopped);
     t.receive(t.buyer, 7, &step(&t, "dispute", ""));
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Tell)));
     let mut comment = step(&t, "comment", "");

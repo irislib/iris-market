@@ -8,7 +8,7 @@
   import {isTestMint, mintUnitLabel} from '../wallet/mints.ts'
   import {testPriced} from '../wallet/usual-mint.ts'
   import {orderArrival} from '../order-arrival.ts'
-  import {moneyWaits} from '../order-next-step.ts'
+  import {moneyWaits, openOrFree} from '../order-next-step.ts'
   import {DELIVER_TO} from '../live-delivery.ts'
   import {insert} from './actions.ts'
   import {createStaticImage} from '../media.ts'
@@ -86,9 +86,11 @@
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
     if (onPay && next?.key.startsWith('cancelled-return')) add('Send back ' + due, () => { void onPay(source, {returning: true, round: s.takenBack(order)}) }, true)
     if (!order.escrowTradeId && role === 'seller' && !['requested', 'cancelled'].includes(order.status) && !order.payment) {
-      const now = ['ask-payment', 'ask-late-payment'].includes(step?.key)
+      const now = ['ask-payment', 'ask-late-payment', 'job-ask-price'].includes(step?.key)
       if (now && asking) add('Ask for ' + asking, () => s.ask(order, price!), true)
-      add(now && asking ? 'Ask for another amount' : 'Request payment', () => { s.changeView('payment'); s.render() }, now && !asking)
+      // Something free is paid for only when the two of them think again.
+      const request = openOrFree(order) === 'free' ? also : add
+      request(now && asking ? 'Ask for another amount' : 'Request payment', () => { s.changeView('payment'); s.render() }, now && !asking)
     }
     // Paid in cash or elsewhere: puts the finished job away.
     if (step?.key === 'ask-late-payment') add('Already paid', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, true); s.announce('Moved to Archived'); s.showHistory() }) })
@@ -117,7 +119,7 @@
     if (!held && order.status === 'accepted' && role === 'seller' && order.fulfillment !== 'pickup') {
       const send = () => s.update(order, {status: 'in-transit'}, 'Delivery started')
       if (!driving) { if (['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || ['send', 'send-agreed'].includes(next.key)) }
-      else if (order.pickupReceiptRole !== 'collector') add('Start the trip', () => s.update(order, {status: 'in-transit'}, 'Trip started'), true)
+      else if (order.pickupReceiptRole !== 'collector') add('Start the trip', () => s.update(order, {status: 'in-transit'}, 'Trip started'), next?.key !== 'job-ask-price')
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
     const collecting = order.fulfillment === 'pickup' && role === 'buyer' && !pays && order.pickupReceiptRole === 'collector' && !order.pickupReceipt && !order.escrowTradeId
@@ -134,7 +136,7 @@
     if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['refunded-other-job', 'cancelled-other', 'declined'].includes(next?.key ?? '')) add('Find someone else', () => s.options.onFindOther!(transportWord(s.options.current?.(order.items[0]?.id ?? ''))), true)
     const former = next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) })
-    if (['buyer', 'seller'].includes(role)) (['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
+    if (['buyer', 'seller'].includes(role)) (['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'job-wait-price'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
     // Whoever said they have the goods sorts out the rest with the seller.
     const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
     if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { cancelling = order.id })
@@ -146,6 +148,8 @@
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
       order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      // Without a price the courier asks for one first.
+      unpriced: next?.key === 'job-ask-price',
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -231,8 +235,10 @@
     <section class="order-next" class:yours={d.step.yours} aria-label="What happens next">
       <h3>{d.step.title}</h3><p class="small muted">{d.step.detail}</p>
       {@render leg()}
-      {#if d.receipt}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
-      {@render actions(d.actions)}{@render handoffs()}
+      {#if d.receipt && !d.unpriced}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
+      {@render actions(d.actions)}
+      {#if d.receipt && d.unpriced}{#key order.id}<PickupReceipt orders={s} {order} part="action" later />{/key}{/if}
+      {@render handoffs()}
       {#if d.leg && (d.driving || d.leg.id === DELIVER_TO)}{@render location(d.leg)}{/if}
     </section>
   {/if}

@@ -31,12 +31,17 @@ internal data class MarketReview(val id:String,val author:String,val body:String
         runCatching {model.loadReviews(target,product,false)}.onSuccess {reviews=it}
         runCatching {model.loadReviews(target,product,true)}.onSuccess {reviews=it}
     }
+    val own=reviews.firstOrNull {it.author==state.publicKey&&it.ratingMax==5}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
             TextButton(onClick={expanded=!expanded}) {Text(if (product&&reviews.isEmpty()) "No reviews of this item yet" else if (reviews.size==1) "1 review" else "${reviews.size} reviews")}
-            if(!product&&target!=state.publicKey&&state.canSign&&!state.demo) TextButton(onClick={writing=!writing;expanded=true}) {Text(if(writing) "Cancel" else "Write a review")}
+            if(!product&&target!=state.publicKey&&state.canSign&&!state.demo) TextButton(onClick={
+                writing=!writing;expanded=true;failed=false
+                if(writing) {rating=own?.rating?.toInt()?:0;body=own?.body.orEmpty()}
+            }) {Text(if(writing) "Cancel" else if(own!=null) "Change your review" else "Write a review")}
         }
         if(writing) Column(Modifier.staysAboveKeyboard(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Text("How was it with ${state.person(target).displayName}?",style=MaterialTheme.typography.titleMedium)
             Row { (1..5).forEach {value->IconButton(onClick={rating=value}) {Icon(if(value<=rating)Icons.Filled.Star else Icons.Filled.StarBorder,if(value==1)"1 star" else "$value stars")}} }
             if(rating==0)Text("Tap the stars to rate.",style=MaterialTheme.typography.bodySmall,color=Muted)
             OutlinedTextField(body,{body=it},label={Text("Your experience · optional")},modifier=Modifier.fillMaxWidth(),minLines=3)
@@ -47,7 +52,7 @@ internal data class MarketReview(val id:String,val author:String,val body:String
                 catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(_:Exception){failed=true}
                 finally{publishing=false}
-            }}) {Text(if(publishing) "Publishing…" else "Publish review")}
+            }}) {Text(if(publishing) "Publishing…" else if(own!=null) "Update review" else "Publish review")}
         }
         if(expanded)reviews.forEach { review->
             Column(Modifier.padding(vertical=6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {

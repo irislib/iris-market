@@ -146,13 +146,15 @@ pub(crate) struct ProtectedPayment {
     pub locked: bool,
     /// The buyer says it is locked, but this device has not confirmed it.
     pub checking: bool,
-    /// Someone asked for help or the money went back: hand nothing over.
+    /// Someone asked for help or the money goes back: hand nothing over.
+    /// Asking for the money back stops it too, unless the order is already on its way.
     pub stopped: bool,
     /// The buyer let the money go, even if the seller has not collected it yet.
     pub released: bool,
     pub trouble: Option<Trouble>,
     /// The seller gave the money back though nobody had asked for it: they cancelled.
     pub given_back: bool,
+    pub pay: Option<crate::orders::ProtectedPay>,
 }
 
 impl Messaging {
@@ -272,6 +274,13 @@ impl Messaging {
                 && !mine().any(|r| {
                     !r.elsewhere && matches!(r.step["action"].as_str(), Some("invite" | "join"))
                 }),
+            pay: invite.step["deal"]["sats"].as_u64().map(|sats| {
+                let mint = invite.step["deal"]["mint"].as_str().unwrap_or_default();
+                crate::orders::ProtectedPay {
+                    mint: mint.into(),
+                    sats,
+                }
+            }),
             trouble,
             given_back: given_back && !asked && !payer_did("return", None),
             helper,
@@ -280,7 +289,11 @@ impl Messaging {
                 && !checked
                 && !matches!(outcome, Some("release" | "refund"))
                 && invite.step["deal"]["beneficiary"] == self.owner.to_hex(),
-            stopped: trouble.is_some_and(|trouble| trouble != Trouble::Return),
+            stopped: trouble.is_some_and(|trouble| {
+                trouble != Trouble::Return
+                    || order.status == crate::orders::OrderStatus::Accepted
+                    || order.fulfillment == Some(crate::orders::Fulfillment::Pickup)
+            }),
             released,
         }
     }

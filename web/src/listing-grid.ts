@@ -1,5 +1,9 @@
 import {spaceSellers} from './seller-spacing.ts';
 
+/** Somebody posted or changed this in the last ten minutes. It comes first for them, so they see that it is there. */
+export const justPosted = (item:{author?:string;createdAt?:number}, owner:string|null|undefined, now = Date.now() / 1000) =>
+  !!owner && item.author === owner && item.createdAt > now - 600;
+
 /** A bounded window which keeps already-browsed cards in place as live data arrives. */
 export class ListingWindow {
   pageSize:number; key:string|null; limit:number; ids:string[]; pinned:boolean; pinnedCount:number;
@@ -12,15 +16,18 @@ export class ListingWindow {
     this.pinnedCount = Math.max(this.pinnedCount, next);
   }
   more(count = this.ids.length) { this.pin(count); this.limit = Math.max(this.limit, this.ids.length + this.pageSize); }
-  update<T extends {id:string;author?:string}>(items:T[], key:string, mixSellers=false) {
+  /** `leads` names what goes before the cards that keep their places. */
+  update<T extends {id:string;author?:string}>(items:T[], key:string, mixSellers=false, leads?:(item:T)=>boolean) {
     if (this.key !== key) { this.reset(); this.key = key; }
     const byId = new Map(items.map(item => [item.id, item]));
     const pinned = this.pinned ? this.ids.slice(0, this.pinnedCount) : [];
-    const shown:T[] = [];
+    const shown:T[] = leads ? items.filter(item => !pinned.includes(item.id) && leads(item)) : [];
+    for (const item of shown) byId.delete(item.id);
+    const lead = shown.length;
     for (const id of pinned) {
       if (byId.has(id)) { shown.push(byId.get(id)); byId.delete(id); }
     }
-    this.pinnedCount = shown.length;
+    this.pinnedCount = this.pinned ? shown.length : shown.length - lead;
     const available = this.limit - shown.length;
     const rest = [...byId.values()];
     const next = shown.concat(mixSellers ? spaceSellers(rest,shown,available) : rest.slice(0,available));
@@ -29,7 +36,7 @@ export class ListingWindow {
   }
 }
 
-export function setupListingGrid({grid, controls, button, status, makeCard, cardKey, olderState, loadOlder, onSettled = null, discardCard = (_card: HTMLElement) => {}}) {
+export function setupListingGrid({grid, controls, button, status, makeCard, cardKey, olderState, loadOlder, leads = undefined, onSettled = null, discardCard = (_card: HTMLElement) => {}}) {
   const windowed = new ListingWindow();
   let items = [], viewKey, rendered = new Map(), loading = false, loadGeneration = 0, disposed = false, visible = true, scrolled = false, mixSellers = false, autoPaused = false, observing = false;
   // Keep cards already in or above the viewport in their places; cards below the fold may reorder.
@@ -59,7 +66,7 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
   let pageFeedback = '';
   function paint() {
     if (disposed) return;
-    const shown = windowed.update(items, viewKey, mixSellers), next = new Map();
+    const shown = windowed.update(items, viewKey, mixSellers, leads), next = new Map();
     // Remove missing cards first so their neighbors stay mounted and focused.
     const shownIds = new Set(shown.map(item => item.id));
     for (const [id, entry] of rendered) if (!shownIds.has(id)) {

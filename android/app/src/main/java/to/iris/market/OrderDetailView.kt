@@ -242,7 +242,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 UserRow(state.person(other), if (other == order.buyer) (if (transport) "Customer" else "Buyer") else if (transport) "Driver or courier" else "Seller")
             }
             courier?.let { id -> Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") } }
-            if (participant) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
+            if (participant && order.actions.none { it.id == "message" && !it.other }) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
         }
         if (order.note.isNotBlank()) Text(order.note)
         OrderDelivery(order, state, blocked, booked = courier != null, onOwnLeg = leg != null, openProfile, changePickup = { page = OrderPage.PickupPlace }, editRoute = { page = OrderPage.Route },

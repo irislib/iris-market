@@ -165,7 +165,7 @@
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>
     <h3 hidden={!!w.adding}>Add money</h3>
     <div class="segments">{#each [['lightning', 'From a bitcoin wallet'], ['cashu', 'With a payment code']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
-    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p></form>
+    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden || view.invoiceMade} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p></form>
     <div id="wallet-invoice" hidden={!w.invoiceShown}>
       <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Payment code" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
       {#if w.copyByHand}<label>Payment code<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>{/if}

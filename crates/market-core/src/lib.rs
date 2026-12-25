@@ -357,6 +357,11 @@ impl State {
                 ranking::rank(&mut listings, &self.profiles, &self.query, now, use_ai);
             }
         }
+        let used = orders::used(&orders, &owner_hex, now);
+        // Whoever just dropped a trip comes last when somebody looks for the next one.
+        if !query.is_empty() && !used.dropped.is_empty() {
+            listings.sort_by_key(|l| used.dropped.contains(&l.author) && orders::is_transport(l));
+        }
         let raw_conversations = self
             .messaging
             .as_ref()
@@ -738,7 +743,7 @@ impl State {
                     .unwrap_or_default(),
                 settings: self.settings.clone(),
                 conversations,
-                used: orders::used(&orders, &owner_hex),
+                used,
                 orders,
                 invite: self.invite.clone(),
                 invite_qr: self.invite.as_deref().and_then(qr_modules),
@@ -781,6 +786,7 @@ impl State {
             released,
             trouble,
             given_back,
+            pay,
         } = self
             .messaging
             .as_ref()
@@ -823,6 +829,7 @@ impl State {
             released,
             money,
             asks_more: view.agreed_sats.is_some(),
+            cost: order_next_step::Cost::of(order),
             declined: view.declined,
             left: view.left,
             reported: view.reported,
@@ -843,6 +850,7 @@ impl State {
         let held = order_next_step::uncollected(&view.order, view.next_step.as_ref())
             || order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.held = held;
+        view.protected_pay = pay;
         (view.money_message, view.refunded) =
             direct.map_or((None, None), |direct| (direct.message, direct.refunded));
         view.taken_back = thread.map_or(0, |thread| {

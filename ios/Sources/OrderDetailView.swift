@@ -189,7 +189,7 @@ struct OrderDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest == nil ? "Seller" : "Driver or courier") }.buttonStyle(.plain)
                 if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
-                if participant {
+                if participant, !(order.actions ?? []).contains(where: { $0.id == "message" }) {
                     Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
                 }
             }

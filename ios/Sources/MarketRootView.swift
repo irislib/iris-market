@@ -355,7 +355,7 @@ struct BrowseView: View {
         store.filter(query: store.snapshot.query, side: store.snapshot.side, aiSearch: store.snapshot.aiSearch, networkOnly: enabled, remembered: true)
     }
     private var networkOnly: Bool { store.snapshot.networkOnly ?? true }
-    /// Cards already shown keep their places when more load; new ones join at the end (as on the web).
+    /// Cards already shown keep their places when more load; new ones join at the end, and what this person just posted at the start (as on the web).
     @State private var shownOrder: [String] = []
     @State private var shownKey = ""
     private var orderKey: String { [store.snapshot.query, store.snapshot.side, store.snapshot.sort, String(describing: store.snapshot.showAllResults), String(networkOnly), String(describing: photoFilter), String(showMap)].joined(separator: "|") }
@@ -363,7 +363,8 @@ struct BrowseView: View {
         guard shownKey == orderKey, !shownOrder.isEmpty else { return listings }
         let byID = Dictionary(listings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let kept = shownOrder.compactMap { byID[$0] }, keptIDs = Set(kept.map(\.id))
-        return kept + listings.filter { !keptIDs.contains($0.id) }
+        let new = listings.filter { !keptIDs.contains($0.id) }
+        return new.filter(\.justPosted) + kept + new.filter { !$0.justPosted }
     }
     private var photoChoice: Bool? {
         NativePhotoFilter.resolved(choice: photoFilter, loading: searching || store.snapshot.status == "Connecting", anyPhotos: store.snapshot.listings.contains { !($0.imageUrl ?? "").isEmpty })
@@ -377,7 +378,7 @@ struct BrowseView: View {
         let activeFilters = [wantsPhotos, requireMatch, !store.demo && networkOnly].filter { $0 }.count
         let photoChoice = photoChoice
         let visibleListings = store.snapshot.listings.filter { listing in
-            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, photoless: listing.isBitcoinOffer || listing.isTransportService)
+            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, photoless: listing.isBitcoinOffer || listing.isTransportService || listing.mine)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {

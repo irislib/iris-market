@@ -304,6 +304,9 @@ pub struct OrderView {
     /// Protected money is not locked or not checked yet, or is disputed or returned: hand nothing over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// What the two of them agreed to lock, when the order itself names no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_pay: Option<ProtectedPay>,
     /// The message with the money this person can collect or take back now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub money_message: Option<String>,
@@ -386,6 +389,11 @@ pub struct OrderView {
     /// The stop to name when this person shares their own live location.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProtectedPay {
+    pub mint: String,
+    pub sats: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1373,12 +1381,45 @@ pub struct Used {
     pub pickup: Option<DeliveryPlace>,
     /// Couriers who finished a delivery for them, latest first.
     pub couriers: Vec<String>,
+    /// Whoever turned down or cancelled the last trip they were booked for, within a day.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
+    /// That trip, while nobody else has been booked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trip: Option<Trip>,
 }
-pub(crate) fn used(orders: &[OrderView], owner: &str) -> Used {
-    let mut recent: Vec<&Order> = orders.iter().map(|view| &view.order).collect();
-    recent.sort_by_key(|order| std::cmp::Reverse(order.created_at));
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Trip {
+    pub pickup: DeliveryPlace,
+    pub destination: DeliveryPlace,
+}
+pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
+    let mut recent: Vec<&OrderView> = orders.iter().collect();
+    recent.sort_by_key(|view| std::cmp::Reverse(view.order.created_at));
     let mut used = Used::default();
-    for order in recent {
+    let mut drove = std::collections::BTreeSet::new();
+    for view in recent {
+        let order = &view.order;
+        if let Some(job) = order
+            .delivery_request
+            .as_ref()
+            .filter(|_| order.buyer == owner)
+        {
+            let dropped = order.status == OrderStatus::Cancelled
+                && view.cancelled_by.as_ref().is_some_and(|by| by != owner)
+                && order.updated_at + 86_400 > now;
+            // A courier for an order is booked again on that order.
+            if dropped && drove.is_empty() && view.source_order_id.is_none() {
+                used.trip = Some(Trip {
+                    pickup: job.pickup.clone(),
+                    destination: job.destination.clone(),
+                });
+            }
+            // Only the last trip with somebody counts.
+            if drove.insert(&order.seller) && dropped {
+                used.dropped.push(order.seller.clone());
+            }
+        }
         if order.buyer == owner {
             if used.delivery.is_none() {
                 used.delivery = order.deliver_to.clone();
@@ -1520,6 +1561,7 @@ impl OrderBook {
                         cancel_question: None,
                         actions: vec![],
                         held: false,
+                        protected_pay: None,
                         pickup_code: None,
                         code_hint: None,
                         source_order_id: r.source_order_id.clone(),
@@ -3613,11 +3655,38 @@ mod tests {
                 json!({"deliverTo":place("Their home")}),
             ),
         ];
-        let found = used(&orders, &me);
+        let found = used(&orders, &me, 10);
         assert_eq!(found.delivery.unwrap().address, "Home");
         assert_eq!(found.pickup.unwrap().address, "Shop");
         assert_eq!(found.couriers, ["cora"]);
-        assert_eq!(used(&orders, "nobody"), Used::default());
+        assert_eq!(used(&orders, "nobody", 10), Used::default());
+        // Finn cancelled by themself, or this person did: only the first is a reason to look further.
+        assert!(found.dropped.is_empty() && found.trip.is_none());
+        let left = |by: &str, at: u64| {
+            let mut gone = json!({"cancelledBy":by});
+            gone["deliveryRequest"] =
+                json!({"pickup":place("Station"),"destination":place("Hotel")});
+            view(&me, "finn", at, "cancelled", gone)
+        };
+        let after = |more: OrderView, now: u64| {
+            let mut all = orders.to_vec();
+            all.push(more);
+            used(&all, &me, now)
+        };
+        let found = after(left("finn", 6), 10);
+        assert_eq!(found.dropped, ["finn"]);
+        assert_eq!(found.trip.unwrap().destination.address, "Hotel");
+        assert_eq!(after(left(&me, 6), 10).dropped, Vec::<String>::new());
+        assert_eq!(after(left("finn", 6), 90_000).trip, None);
+        // Somebody else has been booked since, so the trip is taken care of.
+        let mut all = orders.to_vec();
+        all.push(left("finn", 6));
+        all.push(view(&me, "cora", 7, "requested", job("someone else")));
+        let found = used(&all, &me, 10);
+        assert_eq!((found.dropped, found.trip), (vec!["finn".into()], None));
+        // They finished a trip after the one they dropped.
+        all.push(view(&me, "finn", 8, "delivered", job("someone else")));
+        assert!(used(&all, &me, 10).dropped.is_empty());
     }
     #[test]
     fn merchant_books_private_parcel_without_charging_buyer_or_sharing_the_product() {

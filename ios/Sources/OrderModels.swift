@@ -20,6 +20,9 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let displayPrice: MarketOrderDisplayPrice?
     /// The agreed total in sats at today's rate, to suggest when asking for payment.
     var askSats: UInt64?
+    /// What the two of them agreed to lock, when the order itself names no price.
+    var protectedPay: ProtectedPay?
+    struct ProtectedPay: Decodable, Hashable { let mint: String; let sats: UInt64 }
     /// What the order comes to in sats, when the seller asks for more than that.
     var agreedSats: UInt64? = nil
     /// The same, when the seller asks for less. The rest is not owed.
@@ -104,6 +107,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     func headline(_ isTest: (String) -> Bool) -> String {
         guard lines.count == 1, let item = lines.first, item.price.isEmpty, item.quantity == 1 else { return formattedTotal }
         if let payment, let sats = UInt64(payment.amount) { return sats.formatted() + (isTest(payment.mint) ? " test sats" : " sats") }
+        if let protectedPay { return protectedPay.sats.formatted() + (isTest(protectedPay.mint) ? " test sats" : " sats") }
         return escrowTradeId == nil ? formattedTotal : ""
     }
     /// The money this person can collect or take back now.
@@ -112,6 +116,12 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     }
     /// The seller of a cancelled order has the buyer's money and can send it back.
     func returnsMoney(_ owner: String) -> Bool { seller == owner && status == "cancelled" && nextStep?.key.hasPrefix("cancelled-return") == true }
+    /// What this person pays or sends back now, if anything. An order can be paid after it has arrived too.
+    func due(_ owner: String) -> (payment: MarketOrderPayment, amount: UInt64)? {
+        guard let payment, payment.unit == "sat", let amount = UInt64(payment.amount), amount > 0,
+              returnsMoney(owner) || payment.status == "requested" && buyer == owner && status != "cancelled" else { return nil }
+        return (payment, amount)
+    }
     var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
     /// Exchange rates move a little, so only a price in sats is exact.
     func isMoreThanAgreed(_ sats: UInt64) -> Bool {
@@ -173,7 +183,7 @@ extension MarketOrder {
     /// What is asked for now, when the money was sent before the seller changed that.
     var changedAsk: UInt64? { status != "cancelled" && payment?.status == "requested" && refunded != nil && moneyMessage != nil ? payment.flatMap { UInt64($0.amount) } : nil }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-check-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"].contains(nextStep?.key) ? nil : nextStep }
 }
 extension [MarketOrder] {
     /// The job of the courier who dropped out last.
@@ -184,6 +194,11 @@ struct MarketUsed: Decodable {
     let delivery: MarketDeliveryPlace?
     let pickup: MarketDeliveryPlace?
     let couriers: [String]
+    /// Whoever turned down or cancelled the last trip they were booked for, within a day.
+    var dropped: [String]?
+    /// That trip, while nobody else has been booked for it.
+    var trip: Trip?
+    struct Trip: Decodable { let pickup, destination: MarketDeliveryPlace }
 }
 struct MarketNextStep: Decodable, Hashable {
     let key: String; let yours: Bool; let title: String; let detail: String

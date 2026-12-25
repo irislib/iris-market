@@ -59,8 +59,8 @@ private class Receiving(state: MarketSnapshot) {
     // Somebody who takes both has to know what to come with.
     val either = NativeTransportType.classify(listing.tags) == NativeTransportType.BOTH
     var cargo by remember(listing.id) { mutableStateOf<String?>(null) }
-    var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup")) }
-    var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination")) }
+    var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.trip?.first)) }
+    var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(state.used.trip?.second)) }
     val receiving = remember(listing.id) { Receiving(state) }
     val payment = remember(listing.id) { OrderPaymentChoice(state.escrowUi) }
     var checkout by remember(listing.id) { mutableStateOf<EscrowCheckout?>(null) }

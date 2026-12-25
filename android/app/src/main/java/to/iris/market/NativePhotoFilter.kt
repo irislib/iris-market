@@ -8,6 +8,6 @@ object NativePhotoFilter {
     fun wantsPhotos(choice: Boolean?, query: String, side: String, map: Boolean): Boolean =
         choice ?: (!map && query.isBlank() && side == "offer")
     fun includes(imageURL: String?, choice: Boolean?, query: String, side: String, map: Boolean, photoless: Boolean = false): Boolean =
-        // Bitcoin, rides and deliveries are offered without a photo.
+        // Bitcoin, rides and deliveries are offered without a photo, and nobody should miss their own listing.
         (photoless && choice == null) || !wantsPhotos(choice,query,side,map) || !imageURL.isNullOrEmpty()
 }

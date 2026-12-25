@@ -143,20 +143,19 @@ private fun BrowseViewModeControl(
     // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
     val homeFallback = homeFeed && state.error != null
     val onlyMatches = canCurate && !showAll && !homeFallback
-    // Cards already shown keep their places when more load; new ones join at the end (as on the web).
+    // Cards already shown keep their places when more load; new ones join at the end, and what this person just posted at the start (as on the web).
     val shown = remember(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap) {
         mutableStateOf(emptyList<Listing>())
     }
     val visibleListings = remember(state.listings, shown, onlyMatches, wantsPhotos) {
         val eligible = if (!onlyMatches && !wantsPhotos) state.listings else state.listings.filter { listing ->
-            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer || listing.isTransport)
+            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer || listing.isTransport || listing.mine)
         }
         if (shown.value.isEmpty()) eligible else {
             val remaining = eligible.associateByTo(LinkedHashMap()) { it.id }
-            buildList(eligible.size) {
-                for (previous in shown.value) remaining.remove(previous.id)?.let { add(it) }
-                addAll(remaining.values)
-            }
+            val kept = shown.value.mapNotNull { remaining.remove(it.id) }
+            val (posted, others) = remaining.values.partition { it.justPosted }
+            posted + kept + others
         }
     }
     val mappedCount = remember(visibleListings) { visibleListings.count { it.hasMapLocation() } }

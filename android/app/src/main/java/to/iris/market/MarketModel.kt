@@ -105,6 +105,7 @@ data class Listing(
         (expiresAt == null || expiresAt > System.currentTimeMillis() / 1000)
     val reviewAddress: String get() = if(isBitcoinOffer) id else "30402:" + id
     val matchesSearch: Boolean get() = externalOrder != null || relevanceShow == true
+    val justPosted: Boolean get() = mine && createdAt > System.currentTimeMillis() / 1000 - 600
     val localSearchRevision: String get() {
         if (eventId.isNotEmpty()) return eventId
         val content = (listOf(title, description, side, price, currency, location, category) + tags).joinToString("\u0000")

@@ -215,6 +215,20 @@ test('ordinary buyer order books a separate courier after reviewing private dest
     assert.equal(f.deliveries.length,1);assert.equal(f.deliveries[0].note,'A heavy lamp');assert.equal(f.deliveries[0].id,'job');assert.equal(f.deliveries[0].service.author,courier);assert.equal(f.deliveries[0].destination.address,'A private meeting point');assert.equal(geo.calls.length,0);
   }finally{f.cleanup();}
 });
+test('after a driver or courier cancels, the trip is filled in again and they come last',async()=>{
+  const finn='e'.repeat(64),service=(id,author)=>({id,author,title:'Parcel delivery '+id,side:'offer',category:'transport',tags:['parcel'],price:'8',currency:'TESTSAT'});
+  const f=fixture({buyerView:true,offers:[service('one',finn),service('two',courier)]}),at=Math.floor(Date.now()/1000);
+  const gone={id:'gone',buyer,seller:finn,items:[{id:'one',title:'Ride',price:'8',currency:'EUR',quantity:1}],status:'cancelled',cancelledBy:finn,createdAt:at,updatedAt:at,shipment:{stops:[]},deliveryRequest:{pickup:{label:'Pickup',address:'Station'},destination:{label:'Destination',address:'Hotel'}}};
+  const typed=()=>all(f.page).filter(el=>/address or meeting point/.test(el.getAttribute?.('aria-label')??'')).map(el=>el.value);
+  try{
+    f.ui.buy({id:courier+':van',author:courier,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags:['passenger']});assert.deepEqual(typed(),['','']);
+    f.setState({orders:[f.job,gone]});
+    f.ui.buy({id:courier+':van',author:courier,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags:['passenger']});assert.deepEqual(typed(),['Station','Hotel']);
+    f.ui.open('job');find(f.page,'Book a courier').click();
+    const options=[...f.page.querySelectorAll('.order-service-option')].map(el=>el.textContent);
+    assert.match(options[0],/delivery two/);assert.match(options[1],/delivery one/);assert.match(options[1],/Couldn’t do it last time/);
+  }finally{f.cleanup();}
+});
 test('an old problem goes away once the order moves on, and stays while nothing has changed',async()=>{
   const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{throw Error('This money is gone.');}});
   const messages=[],arrives=id=>{messages.push({id,text:token(10),mine:false,context:{order_id:'job'}});f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[...messages]}]});};
@@ -595,10 +609,28 @@ test('after a courier drops out on the way, the shop reaches them and books anot
 });
 
 test('a price that was open is shown as the amount they agreed on',async()=>{
-  const f=fixture({buyerView:true}),price=()=>f.page.querySelector('.order-item-price').textContent.trim();try{
+  let agreed='';const escrow={showJobs:()=>false,attach(){},amount:()=>agreed};
+  const f=fixture({buyerView:true,escrow}),price=()=>f.page.querySelector('.order-item-price').textContent.trim();try{
     Object.assign(f.job.items[0],{price:''});f.setState({});f.ui.open('job');await settle();assert.doesNotMatch(price(),/test sats/);
     f.job.payment={mint:'https://testnut.cashu.space',amount:'1500',unit:'sat',status:'requested'};f.setState({});await settle();assert.equal(price(),'1,500 test sats');
     f.job.payment=undefined;f.job.escrowTradeId='t';f.setState({});await settle();assert.equal(price(),'');
+    agreed='20 test sats';f.setState({});await settle();assert.equal(price(),'20 test sats');
+  }finally{f.cleanup();}
+});
+
+test('nobody sets off before there is a price, and a sale is not over before it is paid',async()=>{
+  const f=fixture({buyerView:true}),section=()=>f.page.querySelector('.order-next'),primary=()=>[...section().querySelectorAll('.button.primary')].map(b=>b.textContent.trim());try{
+    const stops=[{id:'pickup',label:'Pickup',address:'A',status:'pending'},{id:'destination',label:'Destination',address:'B',status:'pending'}];
+    Object.assign(f.job.items[0],{price:''});Object.assign(f.job,{deliveryRequest:{pickup:stops[0],destination:stops[1]},shipment:{stops}});
+    f.setState({});f.ui.open('job');await settle();
+    assert.match(section().textContent,/There is no price yet/);assert(all(section()).some(e=>/^Message /.test(e.textContent)&&e.tagName==='BUTTON'));
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    assert.match(section().textContent,/Agree on the price first/);assert.deepEqual(primary(),['Request payment']);assert(section().contains(find(f.page,'Start the trip')));
+    f.job.items[0].price='5';f.setState({});await settle();assert.deepEqual(primary(),['Start the trip']);
+    // Handed over, but nobody asked for the money.
+    Object.assign(f.job,{deliveryRequest:undefined,status:'delivered',fulfillment:'merchant-delivery'});f.setState({});await settle();
+    assert.match(section().textContent,/Done\. Now get paid/);assert(find(f.page,'Already paid'));
+    f.job.items[0].price='0';f.setState({});await settle();assert.doesNotMatch(f.page.textContent,/get paid/);assert(!find(f.page,'Already paid'));
   }finally{f.cleanup();}
 });
 

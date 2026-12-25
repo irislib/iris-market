@@ -16,6 +16,7 @@ struct AddMoneyView: View {
     @State private var amount = ""
     @State private var before: UInt64?
     @State private var start: UInt64?
+    @State private var asked = false
     @State private var copied = false
     @State private var fullWallet = false
     private var value: UInt64? { UInt64(amount).flatMap { $0 > 0 ? $0 : nil } }
@@ -38,7 +39,10 @@ struct AddMoneyView: View {
                         if needed.sats > 0 { Text("Your payment is next.").foregroundStyle(MarketTheme.muted) }
                     } else if let invoice = wallet.invoice { pay(invoice) }
                     else if let refusal = mints.refusal(needed.mint) { Text(refusal).fixedSize(horizontal: false, vertical: true) }
-                    else { choose }
+                    else if needed.sats > 0 && (wallet.busy || wallet.error == nil) {
+                        Text(money(needed.sats)).marketFont(size: 34, weight: .semibold)
+                        working("Getting your payment code…")
+                    } else { choose }
                     if let error = wallet.error { Text(WalletWords.plain(error)).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     if wallet.opened && !arrived && needed.sats > 0 {
                         Button("Other ways to add money") { wallet.clear(); fullWallet = true }.marketFont(size: 14, weight: .semibold).disabled(wallet.busy)
@@ -58,6 +62,13 @@ struct AddMoneyView: View {
             // Money may have come in another way while the whole wallet was open.
             if let start, have >= start + needed.sats { dismiss() } else if start == nil { start = have; amount = needed.sats > 0 ? String(needed.sats) : "" }
         }
+        // What a payment needs is known, so there is nothing to choose. The wallet takes one task at a time.
+        .onChange(of: wallet.opened && !wallet.busy) { idle in
+            if !wallet.opened { asked = false }
+            let have = balance?.amount ?? 0
+            guard idle, !asked, needed.sats > 0, mints.refusal(needed.mint) == nil, have < (start ?? have) + needed.sats else { return }
+            asked = true; ask(needed.sats)
+        }
         .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
         .onChange(of: arrived) { value in if value { Task { try? await Task.sleep(nanoseconds: 1_200_000_000); dismiss() } } }
         .task(id: wallet.invoice?.invoice) {
@@ -72,6 +83,7 @@ struct AddMoneyView: View {
         guard !wallet.opened else { return }
         do { wallet.open(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
     }
+    private func ask(_ sats: UInt64) { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: sats) }
     @ViewBuilder private var choose: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(value.map(money) ?? (needed.sats > 0 ? " " : "How much?")).marketFont(size: 34, weight: .semibold)
@@ -82,7 +94,7 @@ struct AddMoneyView: View {
             TextField("Amount", text: $amount).textFieldStyle(.plain).marketDecimalKeyboard().padding(.horizontal, 16).padding(.vertical, 14)
                 .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1)).accessibilityIdentifier("addMoneyAmount")
         }
-        Button("Continue") { if let value { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: value) } }
+        Button("Continue") { if let value { ask(value) } }
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
         // Some mints take a while to answer.
         if wallet.busy && before != nil { working("Getting your payment code…") }

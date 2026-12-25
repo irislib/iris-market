@@ -14,7 +14,8 @@ import type { Coordinates, DeliveryPlace, OrderListing, OrderView } from '../ord
 import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
-import { cancelQuestion, nothingLeft, orderNextStep, paymentTitle } from '../order-next-step.ts';
+import { droppedTrips } from '../dropped-trips.ts';
+import { cancelQuestion, nothingLeft, openOrFree, orderNextStep, paymentTitle } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, orderSats, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
@@ -162,7 +163,7 @@ export class OrdersState {
   shownPrice(order:OrderView, item:OrderView['items'][number]) {
     if (item.price !== '' || order.items.length > 1 || item.quantity > 1 || Number(order.deliveryCost?.price) > 0) return this.price(item);
     if (order.payment) return `${new Intl.NumberFormat().format(BigInt(order.payment.amount))} ${mintUnitLabel(order.payment.mint)}`;
-    return order.escrowTradeId ? '' : this.price(item);
+    return order.escrowTradeId ? this.escrow?.amount?.(order) ?? '' : this.price(item);
   }
   /** The job of the courier who dropped out last. */
   formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
@@ -242,7 +243,7 @@ export class OrdersState {
   nextStep(order:OrderView) {
     const role = this.role(order), receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return orderNextStep({...order, cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(this.peer(order)));
+    return orderNextStep({...order, cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(this.peer(order)));
   }
   announce(text:string) { this.announcement = text; }
 
@@ -351,6 +352,7 @@ export class OrdersState {
   }
   /** This courier already finished a delivery for this person. */
   usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && order.status === 'delivered'); }
+  dropped() { return droppedTrips(this.orders(), this.owner()); }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
   sections():[string,string][] {
     if (this.data.status === 'signed-out') return [];
@@ -492,7 +494,7 @@ export class OrdersState {
     this.forgetOldError();
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
-    if (this.view === 'review' && this.listing && isTransportService(this.listing)) this.editors = [this.placeInput('Pickup'), this.placeInput('Destination')];
+    if (this.view === 'review' && this.listing && isTransportService(this.listing)) { const last = this.dropped().trip; this.editors = [this.placeInput('Pickup', last?.pickup), this.placeInput('Destination', last?.destination)]; }
     // Typed home addresses stay on this device until the order is sent, so nothing is looked up until asked.
     else if (this.view === 'review' && this.listing) this.editors = [this.placeInput('Delivery', this.usedPlace('delivery'), {title:'Delivery address', plain:true, optional:true})];
     if (this.view === 'pickup-place') this.editors = [this.placeInput('Pickup', this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'), {title:'Pickup address', plain:true})];

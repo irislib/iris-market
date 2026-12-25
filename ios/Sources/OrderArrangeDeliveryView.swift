@@ -15,18 +15,20 @@ struct OrderArrangeDeliveryView: View {
     private var mayRequest: Bool { merchant ? order.canBookMerchantCourier(store.snapshot.publicKey) : order.canBookBuyerCourier(store.snapshot.publicKey) }
     private var services: [MarketListing] {
         let now = Int64(Date().timeIntervalSince1970)
-        // Every courier is listed, so a new shop can deliver too. Those you used before and people you know come first.
-        let distance = { (service: MarketListing) in used(service) ? 0 : store.snapshot.people[service.author]?.connection.followDistance ?? .max }
+        // Every courier is listed, so a new shop can deliver too. Those you used before and people you know come first, whoever just dropped a trip last.
+        let distance = { (service: MarketListing) in dropped(service) ? Int.max : used(service) ? 0 : store.snapshot.people[service.author]?.connection.followDistance ?? .max - 1 }
         return store.snapshot.listings.filter { service in
             service.side == "offer" && service.status == "active" && (service.expiresAt ?? .max) > now &&
                 service.author != order.seller && service.author != order.buyer && NativeTransportType.parcel.includes(service.tags ?? [])
         }.enumerated().sorted { (distance($0.element), $0.offset) < (distance($1.element), $1.offset) }.map(\.element)
     }
     private func used(_ service: MarketListing) -> Bool { store.snapshot.used?.couriers.contains(service.author) == true }
+    private func dropped(_ service: MarketListing) -> Bool { store.snapshot.used?.dropped?.contains(service.author) == true }
     @ViewBuilder private func familiarity(_ service: MarketListing) -> some View {
         let connection = store.snapshot.people[service.author]?.connection
         Group {
-            if used(service) { Label("Delivered for you before", systemImage: "checkmark.seal.fill") }
+            if dropped(service) { Label("Couldn’t do it last time", systemImage: "calendar.badge.exclamationmark") }
+            else if used(service) { Label("Delivered for you before", systemImage: "checkmark.seal.fill") }
             else if let connection, connection.followDistance != nil { Label(connection.description, systemImage: "person.2.fill") }
             else { Label("New to you", systemImage: "person.fill.questionmark") }
         }.font(.caption).foregroundStyle(MarketTheme.muted)

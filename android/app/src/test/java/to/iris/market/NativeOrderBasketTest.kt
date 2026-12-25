@@ -39,6 +39,7 @@ class NativeOrderBasketTest {
         assertEquals("Negotiable", open.headline)
         assertEquals("1,500 test sats", open.copy(payment = OrderPayment("https://testnut.cashu.space", "1500", "sat", "requested")).headline)
         assertEquals("", open.copy(escrowTradeId = "t").headline)
+        assertEquals("20 test sats", open.copy(escrowTradeId = "t", protectedPay = ProtectedPay("https://testnut.cashu.space", 20)).headline)
     }
     @Test fun deliveryIsPartOfTheTotal() {
         val vase = OrderItem("vase", "Vase", "20", "EUR", 1)

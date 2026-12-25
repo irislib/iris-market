@@ -104,6 +104,8 @@ class EscrowModelsTest {
             listings = listOf(listing("new", "new", tags), listing("far", "far", tags), listing("friend", "friend", tags), listing("used", "used", tags),
                 listing("ride", "driver", NativeTransportType.PASSENGER.tags), listing("own", "seller", tags), listing("buyer", "buyer", tags), listing("chair", "shop"), listing("gone", "late", tags).copy(expiresAt = 10)))
         assertEquals(listOf("used", "friend", "far", "new"), couriersFor(order("one"), state, now = 100).map { it.id })
+        val dropped = state.copy(used = UsedPlaces(couriers = listOf("used"), dropped = listOf("used")))
+        assertEquals("whoever just cancelled comes last", listOf("friend", "far", "new", "used"), couriersFor(order("one"), dropped, now = 100).map { it.id })
     }
     @Test fun anOrderWhoseMoneyCameBackIsNotCalledDelivered() {
         assertEquals("Delivered", order("one", status = "delivered").statusLabel)

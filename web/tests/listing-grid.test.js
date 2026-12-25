@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ListingWindow, setupListingGrid } from '../src/listing-grid.ts';
+import { ListingWindow, justPosted, setupListingGrid } from '../src/listing-grid.ts';
 const items = n => Array.from({length:n}, (_,id) => ({id:String(id),title:String(id)}));
+test('what somebody just posted comes first for them, also when the cards before it keep their places',()=>{
+  const old=[{id:'a',author:'x',createdAt:990},{id:'b',author:'me',createdAt:100}],posted={id:'c',author:'me',createdAt:950};
+  const rows=(view,items,owner='me')=>view.update(items,'home',false,item=>justPosted(item,owner,1000)).map(l=>l.id).join('');
+  const view=new ListingWindow();assert.equal(rows(view,old),'ab');view.pin(2);
+  assert.equal(rows(view,[...old,posted]),'cab');assert.equal(rows(view,[...old,posted]),'cab','it stays there');
+  assert.equal(rows(new ListingWindow(),[...old,posted]),'cab');
+  assert.equal(rows(new ListingWindow(),[...old,posted],'other'),'abc');assert.equal(rows(new ListingWindow(),[...old,posted],null),'abc');
+});
 function streamingGrid(t, loadOlder, olderState=()=>({hasMore:true})) {
   const saved=Object.getOwnPropertyDescriptor(globalThis,'window');
   globalThis.window={scrollY:0,addEventListener(){},removeEventListener(){}};

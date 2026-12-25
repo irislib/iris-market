@@ -82,17 +82,28 @@ class OrderModelsTest {
         assertEquals("Scan drop-off code", dropoff.buttonLabel)
         assertEquals("Pickup verified on this device", OrderHandoff("pickup", "checked").buttonLabel)
     }
-    @Test fun onlyAFullPaymentForThisOrderCounts() {
-        val order = order().copy(payment = OrderPayment("https://mint.example", "100", "sat", "requested"))
-        fun message(id: String, amount: String, mine: Boolean = false, orderId: String? = "order", mint: String = "https://mint.example", unit: String = "sat") =
-            Message(id, "", mine, null, CashuPayment(id, amount, mint, unit, "unverified"), context = MessageContext("order:order", orderId, null))
-        fun tokens(order: MarketOrder, owner: String, vararg messages: Message) = order.payments(owner, listOf(Conversation(if (owner == "seller") "buyer" else "seller", "", messages.toList()))).map { it.token }
-        assertEquals(listOf("full", "more"), tokens(order, "seller", message("less", "99"), message("full", "100"), message("more", "120"), message("mine", "100", mine = true),
-            message("elsewhere", "100", orderId = "other"), message("mint", "100", mint = "https://other.example"), message("unit", "100", unit = "usd"), message("odd", "x")))
-        assertEquals(listOf("mine"), tokens(order, "buyer", message("mine", "100", mine = true), message("theirs", "100")))
-        assertEquals(emptyList<String>(), tokens(order, "stranger", message("full", "100")))
-        assertEquals(emptyList<String>(), tokens(order.copy(escrowTradeId = "trade"), "seller", message("full", "100")))
-        assertEquals(emptyList<String>(), tokens(order.copy(payment = order.payment!!.copy(status = "received")), "seller", message("full", "100")))
+    @Test fun theCoreNamesTheMoneyToCollectOrTakeBack() {
+        val chats = listOf(Conversation("seller", "", listOf(Message("text", "Hello", false, null), Message("money", "", true, null, CashuPayment("code", "100", "https://mint.example", "sat", "unverified")))))
+        assertEquals("code", order().copy(moneyMessage = "money").money(chats)?.token)
+        assertNull(order().money(chats))
+        assertNull(order().copy(moneyMessage = "text").money(chats))
+        assertNull(order().copy(moneyMessage = "gone").money(chats))
+    }
+    @Test fun onlyTheSellerOfACancelledOrderSendsMoneyBack() {
+        val cancelled = order("cancelled").copy(nextStep = OrderNextStep("cancelled-return", true, "", ""))
+        assertTrue(cancelled.returnsMoney("seller"))
+        assertFalse(cancelled.returnsMoney("buyer"))
+        assertFalse(cancelled.copy(status = "accepted").returnsMoney("seller"))
+        assertFalse(cancelled.copy(nextStep = OrderNextStep("cancelled", false, "", "")).returnsMoney("seller"))
+    }
+    @Test fun paymentMessagesSayWhereTheMoneyIs() {
+        val payment = CashuPayment("code", "100", "https://mint.example", "sat", "unverified")
+        assertEquals("Sent. Whoever gets it still has to collect it.", payment.state(mine = true))
+        assertEquals("Open it in your wallet to keep the money.", payment.state(mine = false))
+        assertEquals(listOf("You took it back", "In your wallet"), listOf(true, false).map(payment.copy(status = "kept")::state))
+        assertEquals(listOf("Collected", "Already collected, or taken back"), listOf(true, false).map(payment.copy(status = "gone")::state))
+        assertFalse(payment.used)
+        assertTrue(payment.copy(status = "kept").used && payment.copy(status = "gone").used)
     }
     @Test fun courierJobsHaveTheirOwnListAndLeg() {
         val job = order(stops = listOf(stop("pickup"), stop("destination"))).copy(deliveryRequest = route)
@@ -118,7 +129,8 @@ class OrderModelsTest {
     @Test fun lockedMoneyKeepsTheOrderInTheList() {
         val delivered = { key: String -> order("delivered").copy(nextStep = OrderNextStep(key, true, "", "")) }
         assertTrue(delivered("check-arrival").moneyWaits && delivered("trouble-wait").moneyWaits)
-        assertTrue(!delivered("refunded-buyer").moneyWaits && !delivered("done-buyer").moneyWaits)
+        assertTrue(delivered("cancelled-take-back").moneyWaits && delivered("cancelled-elsewhere").moneyWaits && delivered("cancelled-collect").moneyWaits)
+        assertTrue(!delivered("cancelled").moneyWaits && !delivered("refunded-buyer").moneyWaits && !delivered("done-buyer").moneyWaits)
     }
     @Test fun eachPersonReadsWhoArrangesTheDelivery() {
         assertEquals("You arrange delivery", OrderFulfillment.MERCHANT_DELIVERY.label(buyer = false))

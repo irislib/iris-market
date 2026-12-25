@@ -109,7 +109,7 @@ import Foundation
         protected["escrowProvider"] = "provider-fixture"
         let linked = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
         check(linked.escrowTradeId == "trade-fixture" && linked.escrowProvider == "provider-fixture", "Checkout keeps the exact trade and provider")
-        for (key, waits) in [("check-arrival", true), ("trouble-wait", true), ("refunded-buyer", false), ("done-buyer", false)] {
+        for (key, waits) in [("check-arrival", true), ("trouble-wait", true), ("cancelled-take-back", true), ("cancelled-elsewhere", true), ("cancelled-collect", true), ("cancelled", false), ("refunded-buyer", false), ("done-buyer", false)] {
             protected["nextStep"] = ["key": key, "yours": true, "title": "", "detail": ""]
             let stored = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
             check(stored.moneyWaits == waits, "Locked money keeps the order in the list: \(key)")
@@ -130,6 +130,22 @@ import Foundation
         check(!privateJSON.contains("sourceOrderId") && !privateJSON.contains("deliveryOrderId") && !privateJSON.contains("source-local-only"), "Local links never enter delivery request payload")
         do { _ = try MarketDeliveryPlace(label: "Destination").projection(); fatalError("Empty destination accepted") } catch { checks += 1 }
         do { _ = try MarketDeliveryPlace(label: "Destination", address: "Entrance", coordinates: [181, 60]).projection(); fatalError("Invalid destination coordinates accepted") } catch { checks += 1 }
+        // Money on the way, and money that comes back.
+        let cancelled = try product(.pickup, status: "cancelled", extra: ["nextStep": ["key": "cancelled-return", "yours": true, "title": "", "detail": ""], "moneyMessage": "money", "takenBack": 1, "refunded": "14",
+            "paymentTitle": "Money sent back", "cancelQuestion": ["key": "cancel-paid-seller", "yours": true, "title": "Cancel this paid order?", "detail": "You keep it."]])
+        check(cancelled.returnsMoney("seller") && !cancelled.returnsMoney("buyer") && cancelled.takenBack == 1 && cancelled.refunded == "14", "Only the seller of a cancelled order sends money back")
+        check(cancelled.paymentTitle == "Money sent back" && cancelled.cancelQuestion?.title == "Cancel this paid order?", "The core words the payment and the question before cancelling")
+        check(cancelled.money(in: [("text", nil), ("money", cashu)])?.token == cashu.token && cancelled.money(in: [("other", cashu)]) == nil, "The core names the message that holds the money")
+        check(cashu.state(mine: true).hasPrefix("Sent.") && !cashu.used, "A code nobody checked can still be collected")
+        let kept = CashuPayment(testOnly: nil, token: "", amount: "1", mint: "", unit: "sat", status: "kept"), gone = CashuPayment(testOnly: nil, token: "", amount: "1", mint: "", unit: "sat", status: "gone")
+        check(kept.used && gone.used && kept.state(mine: true) == "You took it back" && kept.state(mine: false) == "In your wallet" && gone.state(mine: true) == "Collected", "A payment message says where the money is")
+        // Delivery is part of the total.
+        let brought = try product(.merchantDelivery, extra: ["deliveryCost": ["price": "4.90", "currency": "EUR"], "display_delivery": ["amount": 5.3, "currency": "USD", "stale": false]])
+        check(brought.formattedTotal == NativeMoney.amount(28.9, "EUR") && brought.delivery?.sentence == "Delivery · " + NativeMoney.amount(5.3, "USD"), "Delivery is one line of the total")
+        check(MarketOrderHistory.csv([brought], owner: "buyer", name: { $0 }).contains("Purchase,Delivery,1,4.90,EUR,4.9") && MarketOrderHistory.summary([brought]).contains("28"), "Exports and totals count the delivery")
+        let free = MarketDeliveryCost(price: "0", currency: "EUR"), lamp = MarketOrderItem(id: "l", title: "Lamp", price: "12", currency: "EUR", quantity: 2)
+        check(free.free && free.sentence == "Free delivery" && free.total(lamp, each: nil) == NativeMoney.amount(24, "EUR"), "Free delivery adds nothing")
+        check(MarketDeliveryCost(price: "5", currency: "EUR").shown(MarketOrderDisplayPrice(amount: 6, currency: "USD", stale: false)).total(lamp, each: MarketOrderDisplayPrice(amount: 13, currency: "USD", stale: false)) == NativeMoney.amount(32, "USD"), "The checkout total uses the person's own currency when both prices are known in it")
         print("\(checks) native order projection checks passed.")
     }
 }

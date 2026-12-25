@@ -35,7 +35,7 @@
       {:else if role==='merchant'}
         <HandoffCode {orders} label="Scan pickup code" readCode={value=>orders.account.messaging.checkOrderHandoff(order.id,'pickup',value)} />
       {:else if !receipt}
-        <button class="button primary" type="button" disabled={busy} onclick={()=>act()}>I’ve collected it</button>
+        <button class="button primary" type="button" disabled={busy} onclick={()=>act()}>I’ve picked it up</button>
       {:else}{@render unconfirmed()}{/if}
     </div>
   {/if}
@@ -52,7 +52,7 @@
       {:else}
         <p class="small">{receipt?`Waiting for ${nameFor(order.deliveryRequest?.collection?.merchant ?? order.seller)} to confirm the handover.`:'It appears here after the handover. If a phone is offline, scan it from the other person’s screen.'}</p>
         {#if role==='collector' && receipt}{@render unconfirmed()}
-        {:else if folded}<button class="button secondary" type="button" disabled={busy} onclick={()=>act()}>I’ve collected it</button>{/if}
+        {:else if folded}<button class="button secondary" type="button" disabled={busy} onclick={()=>act()}>I’ve picked it up</button>{/if}
         <HandoffCode {orders} label="Scan receipt QR" readCode={value=>orders.account.messaging.verifyPickupReceipt(order.id,value)} />
       {/if}
     </details>

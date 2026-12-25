@@ -136,7 +136,7 @@ private struct WalletPage: View {
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
-            .onAppear { if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
+            .onAppear { wallet.found = { store.foundMoney($0, kept: $1) }; if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; accepted = nil; if adding == nil { kept = nil }; wallet.clear() }
             .onChange(of: store.ready) { if $0 { start() } }

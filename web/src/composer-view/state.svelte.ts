@@ -30,7 +30,7 @@ export interface ComposerOptions {
 type AreaPicker = ReturnType<typeof setupServiceAreaPicker>
 export interface ComposerPreview {draft: any; files: DraftFile[]; delivery: string | null; area?: AreaPicker; areaInMedia: boolean; areaReused?: boolean}
 
-const DELIVERY_HINT = 'Choose destinations and a fixed delivery cost.'
+const DELIVERY_HINT = 'Buyers see the cost before they order, and it is added to the total.'
 
 /**
  * Form values stay in their native controls (form reset, FormData and the trade
@@ -184,7 +184,7 @@ export class ComposerState {
   }
   removeCountry(code: string) { this.countries = this.countries.filter(value => value !== code); this.changedDelivery(); this.paintDelivery() }
   removeDelivery() {
-    this.removeExistingDelivery = true; this.fields.shippingEnabled.checked = false; this.changedDelivery(); this.paintDelivery()
+    this.removeExistingDelivery = true; this.fields.shippingEnabled.checked = false; this.fields.shippingPrice.value = ''; this.countries = []; this.changedDelivery(); this.paintDelivery()
     this.canRemoveDelivery = false; this.deliveryHint = 'Existing delivery will be removed when you publish.'
   }
 
@@ -235,7 +235,7 @@ export class ComposerState {
     const values = this.reviewedValues
     const draft = this.pendingEvent || (this.editing ? revisedListingDraft(values, this.editing) : listingDraft(values, {identifier: this.draftId}))
     const localFiles = this.localFiles = createDraftFiles(this.selection.items().map(item => item.file))
-    const delivery = deliveryPreviewLabel(values.shipping, String(values.currency || 'EUR'))
+    const delivery = deliveryPreviewLabel(values.shipping === undefined && this.editing?.deliveryCost ? {countries: [], price: this.editing.deliveryCost.price} : values.shipping, String(values.currency || 'EUR'))
     this.areaPicker.hide()
     const areas = parseServiceAreas(draft.tags)
     if (areas) this.areaPreview = setupServiceAreaPicker({value: areas, readOnly: true})
@@ -274,7 +274,7 @@ export class ComposerState {
         if (values.transportType === this.initialTransportType) delete values.transportType
         values.tags = [...String(values.tags || '').split(','), ...this.preservedTransportTags]
       } else if (this.editing && values.transportType === '') values.transportType = 'none'
-      if (!this.editing || fields.shippingEnabled.checked || this.removeExistingDelivery) values.shipping = validateDelivery(fields.shippingEnabled.checked ? {countries: [...this.countries], price: typedPrice(fields.shippingPrice.value)} : null)
+      if (!this.editing || this.shippingTouched || this.removeExistingDelivery) values.shipping = validateDelivery(fields.shippingEnabled.checked ? {countries: [...this.countries], price: typedPrice(fields.shippingPrice.value)} : null)
       if (this.areaTouched) values.serviceAreas = this.areaPicker.validate()
       this.reviewedValues = values; this.reviewOwner = account.state().ownerPubkey
       this.drawPreview()
@@ -387,9 +387,11 @@ export class ComposerState {
     fields.tags.value = (listing.tags || []).filter(tag => tag !== listing.category && (!isTransportCategory(listing) || !isTransportTag(tag))).join(', ')
     fields.expiration.value = 'keep'; fields.shippingEnabled.checked = false; fields.shippingPrice.value = ''
     this.countries = []; this.shippingTouched = false; this.removeExistingDelivery = false
+    if (listing.deliveryCost) { fields.shippingEnabled.checked = true; fields.shippingPrice.value = listing.deliveryCost.price }
+    // Destinations stay as they were until they are chosen again.
     const hasDelivery = !!listing.originalTags?.some(tag => tag[0] === 'shipping_option')
     this.canRemoveDelivery = hasDelivery; this.paintDelivery()
-    this.deliveryHint = hasDelivery ? 'Existing delivery options are kept unless you change these fields.' : DELIVERY_HINT
+    this.deliveryHint = hasDelivery ? 'Existing delivery options are kept unless you change these fields. Then choose the destinations again.' : DELIVERY_HINT
     this.areaPicker.setValue(listing.serviceAreas ?? null); this.areaTouched = false; this.areaEditor.open = !!listing.serviceAreas
     this.currencyTouched = true; this.showEditor(); this.open(true)
   }

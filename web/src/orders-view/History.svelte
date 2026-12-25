@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {deliveryCostOf, deliveryLabel} from '../delivery-cost.ts'
   import {place} from '../svelte/place.ts'
   import {insert, collect} from './actions.ts'
   import type {OrdersState} from './state.svelte.ts'
@@ -54,6 +55,7 @@
               <button type="button" class="text-button" onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {item.listing.title} with protected payment</button>
             {/if}
           {/each}
+          {#if deliveryCostOf(group.items.map(item => item.listing))}<p class="small muted">{deliveryLabel(deliveryCostOf(group.items.map(item => item.listing))!, value => s.price(value))}, if the seller brings it</p>{/if}
           {#if group.items.length > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice({items: group.items.map(item => ({...item.listing, quantity: item.quantity}))}, value => s.price(value))}</span></p>{/if}
           <button type="button" class="button primary" onclick={() => s.checkoutBasket(group.seller)}>Request order</button>
         </div>

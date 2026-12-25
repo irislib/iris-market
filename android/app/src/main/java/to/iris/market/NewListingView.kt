@@ -40,6 +40,8 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     var title by mutableStateOf(if (kind.provider) "Escrow services" else kind.transport?.serviceTitle.orEmpty())
     var price by mutableStateOf("")
     var currency by mutableStateOf(state.currency.uppercase().takeIf { it in listingCurrencies } ?: "EUR")
+    /** Empty leaves it to messages with the buyer, 0 is free. */
+    var deliveryCost by mutableStateOf("")
     var description by mutableStateOf("")
     var category by mutableStateOf(if (kind.provider) "Services" else if (kind.transport == null) "Other" else "Transport")
     var transport by mutableStateOf(kind.transport)
@@ -57,7 +59,9 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
 
     val offer: Boolean get() = side == "offer"
     /** Something here would be a pity to lose. */
-    val written: Boolean get() = files.isNotEmpty() || serviceAreas != null || mapPoint != null || (!kind.knownService && title.isNotBlank()) || listOf(description, price, location, imageUrl).any(String::isNotBlank)
+    val written: Boolean get() = files.isNotEmpty() || serviceAreas != null || mapPoint != null || (!kind.knownService && title.isNotBlank()) || listOf(description, price, deliveryCost, location, imageUrl).any(String::isNotBlank)
+    /** Something a buyer may want brought to them. */
+    val delivers: Boolean get() = offer && !bitcoinTrade && !kind.provider && transport == null && category.lowercase() !in setOf("services", "work", "transport")
     val servesArea: Boolean get() = transport != null && category == "Transport"
     fun escrow(state: MarketSnapshot) = protectedPayment && state.escrowUi && !kind.provider
     fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && (!servesArea || serviceAreas != null) &&
@@ -68,7 +72,7 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
         val text = (listOf(description.trim()) + uploads.filter { !it.isImage }.map { "[${it.name.filter { c -> c !in "[]" }}](${it.url})\n${it.fileLink}" }).filter(String::isNotEmpty).joinToString("\n\n")
         val photos = listOf(imageUrl.trim()).filter(String::isNotEmpty) + uploads.filter { it.isImage }.map { it.url }
         val tags = (if (category == "Transport") transport?.tags.orEmpty() else emptyList()) + if (kind.provider && state.escrowUi) listOf("escrow-provider") else emptyList()
-        return JSONObject().put("title", title.trim()).put("description", text).put("side", side).put("price", price.trim()).put("currency", currency).put("location", location.trim())
+        return JSONObject().put("title", title.trim()).put("description", text).put("side", side).put("price", price.trim()).put("currency", currency).put("delivery_cost", if (delivers) deliveryCost.trim() else "").put("location", location.trim())
             .put("coordinates", mapPoint?.let(::JSONArray) ?: JSONObject.NULL).put("category", category).put("tags", JSONArray(tags))
             .put("image_url", photos.firstOrNull() ?: JSONObject.NULL).put("photos", JSONArray(photos.drop(1))).apply {
                 if (category == "Transport") serviceAreas?.let { put("service_areas", JSONObject(it)) }
@@ -119,6 +123,10 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         })
         // Escrow works from anywhere, so it asks for no place.
         if (!draft.kind.provider) ListingPlace(draft, state) { choosingAreas = true }
+        if (draft.delivers) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            MarketField(draft.deliveryCost, { draft.deliveryCost = it }, "Delivery cost · optional", hint = "0 for free delivery", keyboard = KeyboardType.Decimal)
+            Text(if (draft.deliveryCost.isBlank()) "Leave it empty to agree on it with each buyer." else "In ${if (draft.currency == "SATS") "sats" else draft.currency}, for the whole order. It is added to the total.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
         if (state.escrowUi && !draft.kind.provider) ProtectedPaymentOffer(draft)
         FoldedSection("More options") {
             Choice(draft.expiry, NativeListingExpiry.entries, { it.label }, Modifier.fillMaxWidth().testTag("listingExpiry"), "Expires in") { draft.expiry = it }
@@ -228,6 +236,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         if (!draft.kind.knownService) ReviewLine("Listing", (if (draft.offer) "Selling" else "Buying") + if (bitcoin) " bitcoin" else "")
         if (draft.description.isNotBlank()) ReviewLine("Description", draft.description.trim())
         ReviewLine(if (bitcoin) "Total fiat price" else if (draft.offer) "Price" else "Budget", if (draft.price.isBlank()) "Negotiable" else "${draft.price.trim()} ${if (draft.currency == "SATS") "sats" else draft.currency}")
+        if (draft.delivers && draft.deliveryCost.isNotBlank()) ReviewLine("Delivery", if (draft.deliveryCost.trim().replace(',', '.').toDoubleOrNull() == 0.0) "Free" else "${draft.deliveryCost.trim()} ${if (draft.currency == "SATS") "sats" else draft.currency}")
         if (escrow) ReviewLine("Payment protection", if (bitcoin) "Escrow · ${draft.bitcoinAmount} sats · ${if (draft.fiatMethod == "cash") "Cash in person" else "Bank transfer"}" else "Protected payment offered")
         if (draft.kind.provider && state.escrowUi) ReviewLine("Escrow directory", "People can find you and privately invite you to a job.")
         if (!draft.kind.knownService) ReviewLine("Category", draft.category)

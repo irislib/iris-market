@@ -1,3 +1,4 @@
+import {deliveryCostFromTags} from './delivery-cost.ts'
 import {BITCOIN_KIND,bitcoinFilter,readEscrowOffer} from './escrow-offer.ts';
 import {keywordSearches,matchesLiteralSearch,listingSearchText} from './lexical-search.ts'
 import type { Event as NostrEvent } from 'nostr-tools/pure'
@@ -97,6 +98,7 @@ export function parseEvent(input: NostrEvent, { now = seconds() } = {}) {
   return Object.freeze({
     rawEvent: event, escrow:quote.escrow, id: (event.kind===BITCOIN_KIND?"38383:":"")+`${event.pubkey}:${identifier}`, eventId: event.id, author: event.pubkey,
     identifier, title, description: event.content, price, currency, location,
+    deliveryCost: deliveryCostFromTags(event.tags, currency),
     geohash: geo?.geohash ?? null, coordinates: exactPoint ? Object.freeze(exactPoint) : geo?.coordinates ?? null, locationBounds: geo?.bounds ?? null,
     serviceAreas: parseServiceAreas(event.tags),
     isVariable: variation.isVariable, variationOf: variation.variationOf, specs: variation.specs,

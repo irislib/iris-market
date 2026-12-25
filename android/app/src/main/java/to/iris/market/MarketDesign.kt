@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -96,6 +97,18 @@ private val DarkColors = darkColorScheme(
     val shape = RoundedCornerShape(15.dp)
     if (primary) Button(onClick, modifier.fillMaxWidth().heightIn(min = 50.dp), enabled, shape) { Text(text) }
     else FilledTonalButton(onClick, modifier.fillMaxWidth().heightIn(min = 50.dp), enabled, shape) { Text(text) }
+}
+
+/** Whatever a tap opens slides up over the page. It closes by itself only when somebody sends it away. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun MarketSheet(close: () -> Unit, whole: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = whole)
+    val scope = rememberCoroutineScope()
+    ModalBottomSheet(onDismissRequest = {
+        // A swipe before the sheet has come to rest reports it as sent away, wherever it goes.
+        if (sheet.targetValue == SheetValue.Hidden) close() else scope.launch { sheet.show() }
+        // Under the status bar an almost whole sheet would grow with every step up, and take seconds to come to rest.
+    }, modifier = Modifier.statusBarsPadding(), sheetState = sheet, containerColor = Cream, content = content)
 }
 
 /** A page's title and its way back. */

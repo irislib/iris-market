@@ -267,12 +267,15 @@
     const {d}=t;
     if(t.elsewhere)return;
     if(t.settled.refund && d.order_id && owner===d.buyer){await api('returned',{id:d.order_id}).catch(()=>{});return;}
-    if(t.declined || !t.joins[owner] || t.settled.release || t.settled.refund)return;
+    if(t.declined || t.settled.release || t.settled.refund)return;
+    if(!t.joins[owner] && owner!==d.taker)return;
     if(owner!==d.provider && d.order_id && !t.token){
       const order=await api('order',{id:d.order_id});
       // Cancelling the order also tells the provider that no payment is coming.
       if(order?.status==='cancelled'){await say(api,owner,t,'decline');return 'decline';}
     }
+    // Inviting the others was this person's own decision, so an interrupted order goes on without asking them again.
+    if(!t.joins[owner]){await join(api,owner,t);return 'join';}
     if(!t.terms)return;
     if(!t.approved.has(owner)){
       if(owner!==d.provider && d.order_id){
@@ -332,28 +335,35 @@
     await join(api,owner,t);
     return t;
   }
-  /** The order total in whole sats, when the listing or today’s rate gives one. */
-  function orderSats(l,quantity=1){
-    const unit=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency)?Number(l.price):l.sats_estimate;
-    return Number.isSafeInteger(unit) && unit>0 ? unit*quantity : null;
+  /** What a whole order costs: every item, and bringing it when the seller does that at a named price.
+   * `sats` is null when neither the listing nor today’s rate gives a number. */
+  function orderCost(l,order){
+    const quantity=order?.quantity||1, delivery=order?.fulfillment==='merchant-delivery' && l.delivery || null;
+    const inSats=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency), whole=v=>inSats?Number(v.price):v.sats_estimate;
+    const unit=whole(l), extra=Number(delivery?.price)>0?whole(delivery):0, sats=unit*quantity+extra;
+    return {inSats, delivery:delivery?.price, price:Number(l.price)>0?Number(l.price)*quantity+Number(delivery?.price||0):0,
+      sats:unit>0 && Number.isSafeInteger(unit) && Number.isSafeInteger(extra) && Number.isSafeInteger(sats)?sats:null};
   }
   /** What the listing asks for the whole order, to hold against the money offered. Null when it names no price. */
   async function asked(api,d){
-    const l=await api('listing',{id:d.listing_id}), quantity=d.quantity||1, price=Number(l?.price)*quantity;
-    if(d.fiat || l?.event_id!==d.revision || !(price>0))return null;
-    const sats=orderSats(l,quantity), inSats=isTestCurrency(l.currency)||/^sats?$/i.test(l.currency);
+    const l=await api('listing',{id:d.listing_id});
+    if(d.fiat || l?.event_id!==d.revision)return null;
+    const order=d.order_id?await api('order',{id:d.order_id}):undefined;
+    const {price,sats,inSats}=orderCost(l,{quantity:d.quantity,fulfillment:order?.fulfillment});
+    if(!price)return null;
     // The rate moves between the order and its answer. A price in sats does not.
     return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),worth:sats&&!inSats?d.sats/sats*price:null};
   }
   /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
   async function request(api,context,{id,listing_id,provider,order,onOrder}){
-    const listing=await api('listing',{id:listing_id}), sats=orderSats(listing,order.quantity);
+    const listing=await api('listing',{id:listing_id}), {sats}=orderCost(listing,order);
     const mint=mintFor(context,listing,sats);
     insist(sats,'This price can’t be protected yet. Agree on a price in sats with the seller.');insist(mint,NO_MINT);
     return propose(api,context.owner,{id,listing,provider,mint,sats,order,onOrder});
   }
+  /** Whoever sent the invitation is in, also while the rest of it still has to go out. */
   function list(records, owner) {
-    const items=new Map(),joined=new Set(records.filter(r=>r.mine && r.step?.action==='join').map(r=>r.step.trade_id));
+    const items=new Map(),joined=new Set(records.filter(r=>r.mine && ['join','invite'].includes(r.step?.action)).map(r=>r.step.trade_id));
     for(const r of records){
       const s=r.step;
       if(s?.v!==1 || !hex.test(s.trade_id) || s.action!=='invite')continue;
@@ -361,5 +371,5 @@
     }
     return [...items.values()].reverse();
   }
-  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,mintFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,asked,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
+  globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,mintFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,orderCost,asked,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};
 })();

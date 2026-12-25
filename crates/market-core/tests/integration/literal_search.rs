@@ -34,6 +34,7 @@ fn draft(title: &str, description: &str, side: &str, tags: &[&str]) -> Draft {
         side: side.into(),
         price: String::new(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: "Helsinki".into(),
         category: "transport".into(),
         tags: tags.iter().map(|value| (*value).into()).collect(),

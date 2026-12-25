@@ -467,13 +467,21 @@ impl crate::State {
     /// The signed listing, with today's estimate in sats when it is priced in another currency.
     fn trade_listing_json(&self, event: &Event, at: u64) -> Result<serde_json::Value> {
         let listing = listing::parse(event, at)?;
-        let estimate = self
-            .rates
-            .convert(&listing.price, &listing.currency, "SATS", at)
-            .map(|price| price.amount.round())
-            .filter(|sats| (1.0..=MAX_SATS as f64).contains(sats));
+        let sats = |price: &str, currency: &str| {
+            self.rates
+                .convert(price, currency, "SATS", at)
+                .map(|price| price.amount.round())
+                .filter(|sats| (1.0..=MAX_SATS as f64).contains(sats))
+        };
+        let estimate = sats(&listing.price, &listing.currency);
+        let delivery = listing.delivery_cost.as_ref().map(|cost| {
+            let sats = sats(&cost.price, &cost.currency).map(|sats| sats as u64);
+            serde_json::json!({"price": cost.price, "sats_estimate": sats})
+        });
         let trip = crate::orders::is_transport(&listing);
         let mut result = serde_json::to_value(listing)?;
+        // The page means what bringing it costs, not whether the listing was sent.
+        result["delivery"] = delivery.into();
         result["trip"] = trip.into();
         if let Some(sats) = estimate {
             result["sats_estimate"] = (sats as u64).into();

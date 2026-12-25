@@ -33,6 +33,33 @@ class NativeOrderBasketTest {
         val basket = order.copy(items = listOf(item, item.copy(id = "chair")), displayPrice = converted)
         assertEquals(converted.formatted, basket.formattedPrice)
     }
+    @Test fun deliveryIsPartOfTheTotal() {
+        val vase = OrderItem("vase", "Vase", "20", "EUR", 1)
+        val order = MarketOrder("o", "b", "s", listOf(vase), "", "requested", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
+        val delivered = order.copy(deliveryCost = DeliveryCost("4.90", "EUR"))
+        assertEquals("€20.00", order.formattedTotal)
+        assertEquals("€24.90", delivered.formattedTotal)
+        assertEquals("€44.90", delivered.copy(items = listOf(vase.copy(quantity = 2))).formattedTotal)
+        assertEquals("€20.00", order.copy(deliveryCost = DeliveryCost("0", "EUR")).formattedTotal)
+        assertEquals("1 order · 24.9 EUR", OrderHistory.summary(listOf(delivered)))
+        assertTrue(OrderHistory.csv(listOf(delivered), "b") { it }.contains("Purchase,Delivery,1,4.90,EUR,4.9"))
+        assertEquals("Delivery · €4.90", DeliveryCost("4.90", "EUR").sentence)
+        assertEquals("Delivery · $5.30", DeliveryCost("4.90", "EUR", PriceDisplay(5.3, "USD", true, false)).sentence)
+        assertEquals("Free delivery", DeliveryCost("0", "EUR").sentence)
+    }
+    @Test fun checkoutAddsDeliveryOnceForTheWholeOrder() {
+        val listing = Listing(id = "seller:vase", author = "seller", title = "Vase", description = "", side = "offer", price = "20", currency = "EUR", location = "", category = "Home",
+            imageUrl = null, saved = false, mine = false, status = "active", delivery = "sent", relevance = null, relevanceShow = null, deliveryCost = DeliveryCost("5", "EUR"))
+        val state = MarketSnapshot(satsDisplayPrice = PriceDisplay(0.001, "EUR", true, false))
+        assertEquals("€45.00", listing.totalWith(listing.deliveryCost!!, 2))
+        assertEquals("$52.00", listing.copy(priceDisplay = PriceDisplay(23.0, "USD", true, false)).totalWith(DeliveryCost("5", "EUR", PriceDisplay(6.0, "USD", true, false)), 2))
+        assertEquals(40_000L, state.sats(listing, 2))
+        assertEquals(45_000L, state.sats(listing, 2, listing.deliveryCost))
+        assertEquals(40_000L, state.sats(listing, 2, DeliveryCost("0", "EUR")))
+        // A cost nobody can convert must not quietly become free.
+        assertEquals(null, state.sats(listing, 2, DeliveryCost("5", "SEK")))
+        assertEquals(23L, state.sats(listing.copy(price = "9", currency = "TESTSATS"), 2, DeliveryCost("5", "TESTSATS")))
+    }
     @Test fun courierBookingBelongsToTheChosenOrganizer() {
         val stop = DeliveryStop("pickup", "Pickup", "Shop", null, null, "pending")
         val order = MarketOrder("id", "buyer", "seller", emptyList(), "", "accepted", 0, 0,

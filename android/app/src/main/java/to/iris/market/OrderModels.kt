@@ -16,6 +16,30 @@ data class OrderItem(val id: String, val title: String, val price: String, val c
     /** The price of this line: unit price times count. */
     val lineDisplayPrice: String get() = price.toBigDecimalOrNull()?.takeIf { quantity > 1 }?.let { copy(price = (it * quantity.toBigDecimal()).stripTrailingZeros().toPlainString(), quantity = 1).displayPrice } ?: displayPrice
 }
+/** What the seller charges to bring an order: as they wrote it, and in the person's own currency when that is known. */
+data class DeliveryCost(val price: String, val currency: String, val shown: PriceDisplay? = null) {
+    val item: OrderItem get() = OrderItem("", "Delivery", price, currency, 1)
+    val free: Boolean get() = price.toDoubleOrNull() == 0.0
+    val label: String get() = if (free) "Free" else shown?.formatted ?: item.displayPrice
+    /** Said on its own, without a row title. */
+    val sentence: String get() = if (free) "Free delivery" else "Delivery · $label"
+    companion object {
+        fun parse(cost: JSONObject?, shown: JSONObject?): DeliveryCost? = cost?.let { DeliveryCost(it.optString("price"), it.optString("currency"), shown?.let(PriceDisplay::parse)) }
+    }
+}
+/** The sum of several lines in their own currency, when they share one and have numeric prices. */
+internal fun linesTotal(lines: List<OrderItem>): String? {
+    val first = lines.firstOrNull() ?: return null
+    if (lines.any { it.currency != first.currency }) return null
+    val sum = lines.fold(java.math.BigDecimal.ZERO) { total, item -> total + ((item.price.toBigDecimalOrNull() ?: return null) * item.quantity.toBigDecimal()) }
+    return first.copy(price = sum.stripTrailingZeros().toPlainString(), quantity = 1).displayPrice
+}
+/** What the whole order costs with delivery, in the person's own currency when both prices are known in it. */
+internal fun Listing.totalWith(delivery: DeliveryCost, quantity: Int): String {
+    val each = priceDisplay; val cost = delivery.shown
+    return if (each != null && cost != null && each.currency == cost.currency) each.copy(amount = each.amount * quantity + cost.amount, stale = each.stale || cost.stale).formatted
+        else linesTotal(listOf(OrderItem(id, title, price, currency, quantity), delivery.item)) ?: displayPrice
+}
 data class DeliveryStop(val id: String, val label: String, val address: String, val coordinates: List<Double>?, val courierPubkey: String?, val status: String) {
     fun json(): JSONObject = JSONObject().put("id", id).put("label", label).put("address", address).put("status", status).apply {
         coordinates?.let { put("coordinates", JSONArray(it)) }
@@ -155,14 +179,25 @@ data class MarketOrder(
     /** Another of this person's devices has taken part in this order. */
     val otherDevice: Boolean = false,
     /** Who cancelled the order or turned it down. */
-    val cancelledBy: String? = null
+    val cancelledBy: String? = null,
+    /** What the seller charges to bring it. Null means they agree on it. */
+    val deliveryCost: DeliveryCost? = null,
+    /** The message with the money this person can collect or take back now. */
+    val moneyMessage: String? = null,
+    /** How often this person took back money for this order. Paying again is then a new payment. */
+    val takenBack: Int = 0,
+    /** What came back for a cancelled order, which may be a little less because of fees. */
+    val refunded: String? = null,
+    val paymentTitle: String? = null,
+    /** What to ask before cancelling an order that was paid. */
+    val cancelQuestion: OrderNextStep? = null
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "job-paid", "wait-late-request", "cancelled") }
-    /** Protected money is still locked, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait")
+    /** This person's money is still locked or waits to be collected, so the order must not be put away. */
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
@@ -183,30 +218,21 @@ data class MarketOrder(
         else shipment.stops[if (status == "accepted") 0 else 1]
     /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
     val mapFirst: Boolean get() = live != null && (live.located || status == "requested" || status == "in-transit")
-    /** Payments of the whole amount asked for on this order, which the seller has not confirmed yet. */
-    fun payments(owner: String, conversations: List<Conversation>): List<CashuPayment> {
-        val due = payment?.takeIf { escrowTradeId == null && it.status == "requested" } ?: return emptyList()
-        val asked = due.amount.toULongOrNull() ?: return emptyList()
-        if (owner != buyer && owner != seller) return emptyList()
-        val buying = buyer == owner
-        return conversations.firstOrNull { it.id == if (buying) seller else buyer }?.messages.orEmpty()
-            .filter { it.mine == buying && it.context?.orderId == id }.mapNotNull { it.cashu }
-            .filter { it.mint == due.mint && it.unit == due.unit && (it.amount.toULongOrNull() ?: 0uL) >= asked }
-    }
+    /** The money this person can collect or take back now. */
+    fun money(conversations: List<Conversation>): CashuPayment? = moneyMessage?.let { id -> conversations.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { it.id == id }?.cashu } }
+    /** The seller of a cancelled order has the buyer's money and can send it back. */
+    fun returnsMoney(owner: String): Boolean = seller == owner && status == "cancelled" && nextStep?.key == "cancelled-return"
+    /** Everything there is to pay for: each item, and the delivery. */
+    val lines: List<OrderItem> get() = items + listOfNotNull(deliveryCost?.item)
     /** The price of one, in the person's own currency when the core converted it. */
     val formattedPrice: String get() = displayPrice?.takeIf { it.amount.isFinite() }?.formatted ?: items.firstOrNull()?.displayPrice ?: "Negotiable"
     val formattedTotal: String get() {
-        items.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
-        return itemsTotal ?: if (displayPrice == null) "See item prices" else formattedPrice
+        lines.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
+        return itemsTotal ?: if (displayPrice != null) formattedPrice else items.singleOrNull()?.displayPrice ?: "See item prices"
     }
     val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
-    /** A basket's sum in its items' own currency, when they share one and have numeric prices. */
-    val itemsTotal: String? get() {
-        val first = items.firstOrNull() ?: return null
-        if (items.size < 2 || items.any { it.currency != first.currency }) return null
-        val sum = items.fold(java.math.BigDecimal.ZERO) { total, item -> total + ((item.price.toBigDecimalOrNull() ?: return null) * item.quantity.toBigDecimal()) }
-        return first.copy(price = sum.stripTrailingZeros().toPlainString(), quantity = 1).displayPrice
-    }
+    /** The sum of several lines in their own currency, when they share one and have numeric prices. */
+    val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
     val statusLabel: String get() = if (nextStep?.key?.startsWith("refunded") == true) "Refunded" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
@@ -249,7 +275,9 @@ data class MarketOrder(
                 value.optJSONObject("pickupReceipt")?.let { PickupReceipt.parse(it) }, PreviousPickupReceipt.parse(value.optJSONArray("previousPickupReceipts")),
                 value.optLong("askSats").takeIf { it > 0 }, value.optJSONObject("deliverTo")?.let(OrderDeliveryPlace::parse),
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
-                value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"))
+                value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
+                DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }
@@ -292,7 +320,7 @@ object OrderHistory {
     /** Totals in each listing's own currency; cancelled orders and negotiable prices are left out. */
     fun summary(orders: List<MarketOrder>): String {
         val totals = sortedMapOf<String, Double>()
-        orders.filter { it.status != "cancelled" }.flatMap { it.items }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
+        orders.filter { it.status != "cancelled" }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
         val format = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 }
         return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> format.format(amount) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
     }
@@ -307,7 +335,7 @@ object OrderHistory {
         val rows = mutableListOf(listOf("Date", "Order", "Type", "Item", "Quantity", "Unit price", "Currency", "Total", "Status", "Other person", "Other person ID", "Listing", "Listing revision"))
         for (order in orders) {
             val sale = order.seller == owner; val other = if (sale) order.buyer else order.seller
-            for (item in order.items) {
+            for (item in order.lines) {
                 val total = item.price.toDoubleOrNull()?.let { java.math.BigDecimal(it * item.quantity).stripTrailingZeros().toPlainString() } ?: ""
                 rows.add(listOf(day.format(java.time.Instant.ofEpochSecond(order.createdAt)), order.id, if (sale) "Sale" else "Purchase", item.title, item.quantity.toString(), item.price, item.currency, total, order.status, name(other), other, item.id, item.eventId ?: ""))
             }

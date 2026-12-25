@@ -91,10 +91,15 @@ struct EscrowCheckout: Identifiable {
     var consumeBasket = false
     /// The buyer asked for another provider than the suggested one.
     var choosesProvider = false
+    /// The one this order was sent with before, who said no or never answered.
+    var without: String?
 
     var selection: [String: Any] {
         var value: [String: Any] = ["quantity": quantity, "note": note]
         if choosesProvider { value["choose"] = true }
+        if let without { value["without"] = without }
+        // Delivery is part of the price when the seller brings the order.
+        if let way = resumeOrder?.fulfillment ?? fulfillment?.rawValue { value["fulfillment"] = way }
         if let resumeOrder {
             value["resume"] = true
             value["provider"] = resumeOrder.escrowProvider
@@ -152,6 +157,10 @@ private struct EscrowDestinations: ViewModifier {
 struct OrderEscrowSection: View {
     @EnvironmentObject private var store: MarketStore
     let order: MarketOrder
+    var openOrder: (String) -> Void = { _ in }
+    /// Sending this order again with another provider, and the order that made.
+    @State private var again: EscrowCheckout?
+    @State private var sentAgain: String?
     /// Heights the panel had before, so opening an order again does not make the page jump.
     private static var heights: [String: CGFloat] = [:]
     @State private var height: CGFloat?
@@ -166,7 +175,10 @@ struct OrderEscrowSection: View {
                 EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: known ? nil : item.id, tradeID: trade,
                           checkout: known ? nil : EscrowCheckout(quantity: item.quantity, note: order.note, delivery: order.deliveryRequest, resumeOrder: order),
                           mode: .inline,
-                          events: EscrowEvents(contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }, height: { height = $0; Self.heights[order.id] = $0 }),
+                          events: EscrowEvents(contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }, chooseProvider: {
+                              sentAgain = nil
+                              again = EscrowCheckout(quantity: item.quantity, note: order.note, delivery: order.deliveryRequest, fulfillment: order.fulfillment.flatMap(MarketFulfillment.init(rawValue:)), deliverTo: order.deliverTo, choosesProvider: true, without: order.escrowProvider)
+                          }, height: { height = $0; Self.heights[order.id] = $0 }),
                           revision: store.escrowRevision &+ (wallet || needed != nil ? 1 : 0))
                     .id("\(trade).\(known)").frame(height: height ?? Self.heights[order.id] ?? 250)
                     .overlay(alignment: .top) {
@@ -193,6 +205,13 @@ struct OrderEscrowSection: View {
                 Text("The payment details are on their way from the buyer.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
             }
         }.modifier(EscrowDestinations(chatPeer: $chatPeer, wallet: $wallet, needed: $needed))
+            .marketPage(item: $again, onDismiss: { if let sentAgain { openOrder(sentAgain) } }) { checkout in
+                MarketplaceEscrowView(listingID: order.items.first?.id, checkout: checkout, created: $sentAgain).marketSheetScope()
+            }
+            // The new order takes the place of this one.
+            .onChange(of: sentAgain) { id in
+                if id != nil, store.snapshot.orders.first(where: { $0.id == order.id })?.actions?.contains(where: { $0.id == "cancel" }) == true { store.updateOrder(order.id, patch: ["status": "cancelled"]) { _ in } }
+            }
     }
 }
 
@@ -273,6 +292,7 @@ private struct EscrowEvents {
     var contact: (String) -> Void = { _ in }
     var wallet: () -> Void = {}
     var addMoney: (MoneyNeeded) -> Void = { _ in }
+    var chooseProvider: () -> Void = {}
     var height: (CGFloat) -> Void = { _ in }
     var finished: (String?) -> Void = { _ in }
 }
@@ -412,6 +432,7 @@ private struct EscrowWeb {
                 return true
             case "trades": return ["owner": owner, "ids": mode == .background ? store.unattendedTrades : []] as [String: Any]
             case "sent": events.sent(); return true
+            case "chooseProvider": events.chooseProvider(); return true
             case "openWallet":
                 if let mint = args["mint"] as? String, let sats = args["sats"] as? NSNumber, sats.int64Value > 0 { events.addMoney(MoneyNeeded(mint: mint, sats: sats.uint64Value)) }
                 else { events.wallet() }
@@ -469,7 +490,7 @@ private struct EscrowWeb {
                     throw MarketRouteError.message("The linked order has not reached this device yet.")
                 }
                 return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id,
-                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "quantity":item.quantity] as [String: Any]
+                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "quantity":item.quantity, "fulfillment":order.fulfillment ?? ""] as [String: Any]
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })

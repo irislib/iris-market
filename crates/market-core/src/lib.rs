@@ -2,6 +2,7 @@ pub mod ai;
 mod bitcoin_order;
 pub mod collections;
 pub mod conversation_context;
+pub mod delivery_cost;
 pub mod escrow;
 pub mod geo;
 pub mod home_linear;
@@ -17,7 +18,7 @@ pub mod mints;
 pub mod mobile_push;
 pub mod model;
 pub mod network;
-mod order_next_step;
+pub mod order_next_step;
 pub mod orders;
 pub mod places;
 pub mod profile_listings;
@@ -412,22 +413,34 @@ impl State {
                     seller: line.listing.author.clone(),
                     items: vec![line],
                     total: None,
+                    delivery_cost: None,
+                    display_delivery: None,
+                    delivered_total: None,
                 }),
             }
         }
         for group in &mut basket {
-            group.total = rates::total(
+            let shown = &self.settings.currency;
+            let delivery = delivery_cost::DeliveryCost::of(group.items.iter().map(|l| &l.listing));
+            let lines = || {
                 group.items.iter().map(|line| {
                     (
                         line.listing.price.as_str(),
                         line.listing.currency.as_str(),
                         line.quantity,
                     )
-                }),
-                &self.rates,
-                &self.settings.currency,
-                now,
-            );
+                })
+            };
+            let cost = delivery
+                .as_ref()
+                .map(|cost| (cost.price.as_str(), cost.currency.as_str(), 1));
+            let total = rates::total(lines(), &self.rates, shown, now);
+            group.delivered_total =
+                cost.and_then(|cost| rates::total(lines().chain([cost]), &self.rates, shown, now));
+            group.display_delivery =
+                cost.and_then(|(price, from, _)| self.rates.convert(price, from, shown, now));
+            group.total = total;
+            group.delivery_cost = delivery;
         }
         for person in people.values_mut() {
             signer.person(person);
@@ -519,15 +532,16 @@ impl State {
                 .iter()
                 .any(|action| action.id == "request-payment")
             {
-                view.ask_sats = rates::sats(&view.order.items, &self.rates, now);
+                view.ask_sats = rates::sats(view.order.lines(), &self.rates, now);
             }
-            // A basket shows its total when every item shares a currency.
-            if view.order.items.len() > 1 {
+            view.display_delivery = view.order.delivery_cost.as_ref().and_then(|cost| {
+                self.rates
+                    .convert(&cost.price, &cost.currency, &self.settings.currency, now)
+            });
+            // A basket, or an order with delivery, shows its total when everything shares a currency.
+            if view.order.lines().count() > 1 {
                 view.display_price = rates::total(
-                    view.order
-                        .items
-                        .iter()
-                        .map(|item| (item.price.as_str(), item.currency.as_str(), item.quantity)),
+                    view.order.lines(),
                     &self.rates,
                     &self.settings.currency,
                     now,
@@ -703,6 +717,7 @@ impl State {
         let peer = if buyer { &order.seller } else { &order.buyer };
         let messaging::ProtectedPayment {
             elsewhere,
+            helper,
             locked,
             checking,
             stopped,
@@ -713,26 +728,20 @@ impl State {
             .as_ref()
             .map(|m| m.protected_payment(order, view.other_device))
             .unwrap_or_default();
+        let thread = conversations.iter().find(|thread| &thread.id == peer);
+        let direct =
+            thread.and_then(|thread| order_next_step::direct_money(order, buyer, &thread.messages));
+        let money = direct.as_ref().map(|direct| direct.money);
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
         let facts = order_next_step::Facts {
             trouble,
+            helper,
             locked,
             elsewhere,
             checking,
             released,
-            payment_sent: order.payment.as_ref().is_some_and(|due| {
-                conversations.iter().any(|thread| {
-                    &thread.id == peer
-                        && thread.messages.iter().any(|m| {
-                            m.mine == buyer
-                                && m.cashu.as_ref().is_some_and(|paid| due.is_met_by(paid))
-                                && m.context
-                                    .as_ref()
-                                    .is_some_and(|c| c.order_id.as_ref() == Some(&order.id))
-                        })
-                })
-            }),
+            money,
             courier_booked: view.delivery_order_id.is_some(),
             courier: view
                 .delivery_order_id
@@ -748,6 +757,18 @@ impl State {
         let held = order.escrow.escrow_trade_id.is_some() && (!locked || checking || stopped);
         view.next_step = order_next_step::next_step(&view.order, &role, facts.clone(), &name);
         view.held = held;
+        (view.money_message, view.refunded) =
+            direct.map_or((None, None), |direct| (direct.message, direct.refunded));
+        view.taken_back = thread.map_or(0, |thread| {
+            let id = Some(&view.order.id);
+            let about = |m: &&messaging::Message| m.order_id.as_ref() == id;
+            let back =
+                |m: &&messaging::Message| m.mine && m.money == Some(messaging::MoneyFound::Kept);
+            thread.messages.iter().filter(about).filter(back).count()
+        });
+        view.payment_title =
+            order_next_step::payment_title(&view.order, &role, money).map(String::from);
+        view.cancel_question = order_next_step::cancel_question(&view.order, &role, money, &name);
         view.pickup_code = order_next_step::pickup_code(view, held);
         view.actions = order_next_step::actions(view, &facts, held);
     }
@@ -1718,6 +1739,7 @@ impl Market {
                     "Approve this device before publishing a listing"
                 );
                 draft.price = listing::typed_price(&draft.price)?;
+                draft.delivery_cost = listing::typed_price(&draft.delivery_cost)?;
                 // An area next to one this profile used before stays that earlier area.
                 let area = draft
                     .coordinates
@@ -2214,6 +2236,13 @@ impl Market {
                     .send_order_payment_token(&order_id, &token)
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
+            }
+            Command::FoundMoney { token, found } => {
+                s.messaging
+                    .as_mut()
+                    .context("Private orders unavailable")?
+                    .found_money(&token, found)
+                    .map_err(anyhow::Error::msg)?;
             }
             Command::UpdateOrder { order_id, patch } => {
                 s.messaging
@@ -2893,6 +2922,7 @@ fn seed_preview(state: &mut State) -> Result<()> {
             side: (*side).into(),
             price: (*price).into(),
             currency: "EUR".into(),
+            delivery_cost: String::new(),
             location: (*location).into(),
             category: (*category).into(),
             tags: Vec::new(),

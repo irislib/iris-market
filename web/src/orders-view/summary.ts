@@ -1,8 +1,9 @@
 import {npubEncode} from 'nostr-tools/nip19';
+import {orderLines, type DeliveryCost} from '../delivery-cost.ts';
 
 /** Order fields the history filters, totals and export read. */
 export interface SummaryOrder {
-  id: string; buyer: string; seller: string; status: string; createdAt: number; archived?: boolean
+  id: string; buyer: string; seller: string; status: string; createdAt: number; archived?: boolean; deliveryCost?: DeliveryCost
   items: Array<{id: string; title: string; price: string; currency: string; quantity: number; eventId?: string}>
 }
 export type OrderPeriod = 'all' | '30d' | 'year' | 'last-year';
@@ -29,7 +30,7 @@ export function orderTotals(orders: SummaryOrder[]) {
   const totals = new Map<string, number>();
   for (const order of orders) {
     if (order.status === 'cancelled') continue;
-    for (const item of order.items) {
+    for (const item of orderLines(order)) {
       const price = Number(item.price);
       if (item.price === '' || !Number.isFinite(price)) continue;
       totals.set(item.currency, (totals.get(item.currency) ?? 0) + price * item.quantity);
@@ -45,11 +46,11 @@ export function linePrice<T extends PricedItem>(item: T, price: (item: T) => str
   return item.quantity > 1 && item.price !== '' && Number.isFinite(unit) ? price({...item, price: String(unit * item.quantity)}) : price(item);
 }
 
-/** The order total when every item shares a currency; otherwise the first item with a count. */
-export function orderPrice<T extends PricedItem>(order: {items?: T[]}, price: (item: T) => string): string {
-  const items = order.items || [], first = items[0] ?? ({price: '', currency: '', quantity: 1} as T);
+/** The order total, delivery included, when every price is a number in one currency; otherwise the first item with a count. */
+export function orderPrice<T extends PricedItem>(order: {items?: T[]; deliveryCost?: DeliveryCost}, price: (item: T) => string): string {
+  const items = orderLines(order), first = items[0] ?? ({price: '', currency: '', quantity: 1} as T);
   if (items.length > 1 && items.every(item => item.currency === first.currency && item.price !== '' && Number.isFinite(Number(item.price)))) return price({...first, price: String(items.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0))});
-  return `${price(first)}${first.quantity > 1 ? ` × ${first.quantity}` : ''}${items.length > 1 ? ` + ${items.length - 1} more` : ''}`;
+  return `${price(first)}${first.quantity > 1 ? ` × ${first.quantity}` : ''}${(order.items?.length ?? 0) > 1 ? ` + ${order.items!.length - 1} more` : ''}`;
 }
 
 const cell = (value: unknown) => { const text = String(value ?? ''); return /[",\n\r]/.test(text) || /^[=+\-@\t]/.test(text) ? `"${(/^[=+\-@\t]/.test(text) ? "'" : '') + text.replaceAll('"', '""')}"` : text; };
@@ -58,10 +59,10 @@ export function ordersCsv(orders: SummaryOrder[], owner: string, nameFor: (pubke
   const rows: unknown[][] = [['Date', 'Order', 'Type', 'Item', 'Quantity', 'Unit price', 'Currency', 'Total', 'Status', 'Other person', 'Other person ID', 'Listing', 'Listing revision']];
   for (const order of orders) {
     const sale = order.seller === owner, other = sale ? order.buyer : order.seller;
-    for (const item of order.items) {
+    for (const item of orderLines(order)) {
       const price = Number(item.price), total = item.price !== '' && Number.isFinite(price) ? String(price * item.quantity) : '';
       let otherId = other; try { otherId = npubEncode(other); } catch {}
-      rows.push([new Date(order.createdAt * 1000).toISOString().slice(0, 10), order.id, sale ? 'Sale' : 'Purchase', item.title, item.quantity, item.price, item.currency, total, order.status, nameFor(other), otherId, item.id, item.eventId ?? '']);
+      rows.push([new Date(order.createdAt * 1000).toISOString().slice(0, 10), order.id, sale ? 'Sale' : 'Purchase', item.title, item.quantity, item.price, item.currency, total, order.status, nameFor(other), otherId, item.id ?? '', item.eventId ?? '']);
     }
   }
   return rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';

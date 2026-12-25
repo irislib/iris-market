@@ -256,6 +256,20 @@ test('trades nobody is looking at carry on, and one that cannot move does not ho
   assert.ok(!p.calls.some(([,method,op])=>method==='wallet'&&['fund','cosign'].includes(op)));
   assert.equal(asked,3,'a trade that failed rests before the next try');
 });
+test('an order cut off right after its invitation goes on by itself, and never asks its buyer to accept it',async()=>{
+  const p=threePeople({refund_at:soon()});
+  await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
+  const steps=who=>p.log.filter(r=>r.from===who||r.to===who).map(r=>({mine:r.from===who,peer:r.from===who?r.to:r.from,created_at:r.created_at,step:r.step}));
+  assert.equal(E.list(steps(buyer),buyer)[0].joined,true);assert.equal(E.list(steps(seller),seller)[0].joined,false);
+  await p.settle();
+  assert.ok((await p.view(seller)).joins[buyer]);
+  for(const who of [seller,provider])assert.equal((await p.view(who)).joins[who],undefined,'the others still decide themselves');
+  const accept=async who=>E.join(p.api(who),who,await p.view(who));
+  await accept(seller);await accept(provider);await p.settle();assert.equal((await p.view(buyer)).approved.size,3);
+  const gone=threePeople({refund_at:soon()});gone.order.status='cancelled';
+  await E.send(gone.api(buyer),buyer,id,gone.deal,{action:'invite',deal:gone.deal});await gone.settle();
+  assert.equal((await gone.view(provider)).declined,buyer,'and a cancelled one is taken back instead');
+});
 test('cancelling an unpaid order also withdraws from the trade',async()=>{
   const p=threePeople({refund_at:soon()});
   await p.agree();p.order.status='cancelled';await p.settle();
@@ -529,6 +543,16 @@ test('a price in another currency is not for the buyer to change',async()=>{
     else{assert.match(host.textContent,/Agree with Sam Seller how many sats €40\.00 is/);assert.equal(host.querySelectorAll('input[type=number]').length,1);}
     page.close();
   }
+});
+
+test('a protected order locks the delivery too, once, and only when the seller brings it',()=>{
+  const goods={price:'20',currency:'EUR',sats_estimate:23400,delivery:{price:'5',sats_estimate:5850}},brought={quantity:2,fulfillment:'merchant-delivery'};
+  assert.deepEqual(E.orderCost(goods,brought),{inSats:false,delivery:'5',price:45,sats:52650});
+  assert.equal(E.orderCost(goods,{quantity:2,fulfillment:'pickup'}).sats,46800);assert.equal(E.orderCost(goods).sats,23400);
+  assert.equal(E.orderCost({...goods,delivery:{price:'0',sats_estimate:null}},brought).sats,46800,'free delivery adds nothing');
+  assert.equal(E.orderCost({...goods,delivery:{price:'5',sats_estimate:null}},brought).sats,null,'half a price is no price');
+  assert.equal(E.orderCost({price:'9',currency:'TESTSAT',delivery:{price:'5'}},brought).sats,23);
+  assert.deepEqual([E.orderCost({price:'',currency:'EUR',delivery:{price:'5',sats_estimate:5850}},brought)].map(({price,sats})=>[price,sats]),[[0,null]]);
 });
 
 test('a payment is locked where the buyer already has the money, else at the best service that answers',()=>{

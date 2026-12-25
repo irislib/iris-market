@@ -88,6 +88,13 @@ pub struct Draft {
     pub price: String,
     #[serde(default = "eur")]
     pub currency: String,
+    /// What delivery costs, in the listing currency. "0" is free; empty is agreed with the buyer.
+    #[serde(
+        default,
+        alias = "deliveryCost",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub delivery_cost: String,
     #[serde(default)]
     pub location: String,
     /// A point chosen on the map as `[longitude, latitude]`; published as district-level geohash cells.
@@ -145,6 +152,11 @@ pub struct Listing {
     pub currency: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_price: Option<crate::rates::DisplayPrice>,
+    /// What the seller charges to bring it. Nothing means they agree on it with the buyer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_cost: Option<crate::delivery_cost::DeliveryCost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_delivery: Option<crate::rates::DisplayPrice>,
     pub location: String,
     pub category: String,
     #[serde(default)]
@@ -483,6 +495,11 @@ pub struct BasketGroup {
     pub items: Vec<BasketLine>,
     /// The sum when every item has a numeric price in one currency.
     pub total: Option<crate::rates::DisplayPrice>,
+    /// What the seller charges to bring all of it, when they have named that.
+    pub delivery_cost: Option<crate::delivery_cost::DeliveryCost>,
+    pub display_delivery: Option<crate::rates::DisplayPrice>,
+    /// The sum with delivery.
+    pub delivered_total: Option<crate::rates::DisplayPrice>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -749,6 +766,11 @@ pub enum Command {
     SendOrderPaymentToken {
         order_id: String,
         token: String,
+    },
+    /// What the wallet found out about a payment code from a message.
+    FoundMoney {
+        token: String,
+        found: crate::messaging::MoneyFound,
     },
     UpdateOrder {
         order_id: String,

@@ -267,6 +267,7 @@ impl Messaging {
                 order_id: m.order,
                 escrow: None,
                 cashu: None,
+                money: None,
                 update: m.update,
                 read: !m.mine && m.at < joined,
             });

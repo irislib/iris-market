@@ -143,12 +143,29 @@ pub struct OrderPayment {
     pub unit: String,
     pub status: PaymentStatus,
 }
+/// Mints keep a small fee from each payment, so somebody who has only the money they were paid
+/// cannot send all of it back. This much is still the whole refund.
+pub fn least_refund(amount: u64) -> u64 {
+    amount
+        .saturating_sub(amount.div_ceil(50).clamp(12, 200))
+        .max(1)
+}
+
 impl OrderPayment {
     /// The sent money is what was asked for: the same mint and unit, and at least the amount.
     pub fn is_met_by(&self, paid: &crate::messaging::CashuPayment) -> bool {
         paid.mint == self.mint
             && paid.unit == self.unit
             && matches!((paid.amount.parse::<u64>(), self.amount.parse::<u64>()), (Ok(paid), Ok(due)) if paid >= due)
+    }
+    /// What is sent back covers it, apart from payment fees.
+    pub fn is_returned_by(&self, paid: &crate::messaging::CashuPayment) -> bool {
+        let least = self.amount.parse().map(least_refund).unwrap_or(u64::MAX);
+        OrderPayment {
+            amount: least.to_string(),
+            ..self.clone()
+        }
+        .is_met_by(paid)
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -215,6 +232,9 @@ pub struct Order {
     pub recipient_handoff: Option<RecipientHandoff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fulfillment: Option<Fulfillment>,
+    /// What the seller charges to bring it, as their listing said when this was ordered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_cost: Option<crate::delivery_cost::DeliveryCost>,
     #[serde(flatten)]
     pub escrow: OrderEscrow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +257,23 @@ pub struct Order {
     pub route_id: String,
 }
 impl Order {
+    /// Everything there is to pay for: each item and the delivery, as price, currency and count.
+    pub fn lines(&self) -> impl Iterator<Item = (&str, &str, u16)> {
+        let items = self.items.iter();
+        items
+            .map(|item| (item.price.as_str(), item.currency.as_str(), item.quantity))
+            .chain(
+                self.delivery_cost
+                    .iter()
+                    .map(|cost| (cost.price.as_str(), cost.currency.as_str(), 1)),
+            )
+    }
+    /// The seller has confirmed that this money arrived.
+    pub(crate) fn has_received(&self, paid: &crate::messaging::CashuPayment) -> bool {
+        self.payment
+            .as_ref()
+            .is_some_and(|due| due.status == PaymentStatus::Received && due.is_met_by(paid))
+    }
     fn delivery_organizer(&self) -> Option<&str> {
         match self.fulfillment {
             Some(Fulfillment::MerchantDelivery) => Some(&self.seller),
@@ -266,6 +303,21 @@ pub struct OrderView {
     /// Protected money is not locked or not checked yet, or is disputed or returned: hand nothing over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The message with the money this person can collect or take back now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money_message: Option<String>,
+    /// How often this person took back money they sent for this order. Paying again is then a new payment.
+    #[serde(default)]
+    pub taken_back: usize,
+    /// What was sent back for a cancelled order, which may be a little less because of fees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refunded: Option<String>,
+    /// The heading above the amount of a direct payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_title: Option<String>,
+    /// What to ask before cancelling an order that was paid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_question: Option<crate::order_next_step::NextStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pickup_code: Option<String>,
     /// Where to find a code that this device cannot make.
@@ -281,6 +333,12 @@ pub struct OrderView {
     /// Who cancelled the order or turned it down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled_by: Option<String>,
+    #[serde(
+        default,
+        rename = "display_delivery",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_delivery: Option<crate::rates::DisplayPrice>,
     #[serde(
         default,
         rename = "display_price",
@@ -614,6 +672,12 @@ fn snapshot_with_mint(mut value: Order, developer_mint: Option<&str>) -> Result<
         )?;
         delivery_place(place)?;
     }
+    if let Some(cost) = &value.delivery_cost {
+        require(
+            value.fulfillment == Some(Fulfillment::MerchantDelivery) && cost.valid(),
+            "Only an order the seller delivers has a delivery cost",
+        )?;
+    }
     require(
         value.escrow.escrow_trade_id.is_none() || value.payment.is_none(),
         "Use the escrow agreement for this payment",
@@ -706,6 +770,14 @@ fn snapshot_with_mint(mut value: Order, developer_mint: Option<&str>) -> Result<
     value.shipment = wire_shipment(value.shipment)?;
     Ok(value)
 }
+fn delivery_cost<'a>(
+    fulfillment: Option<Fulfillment>,
+    listings: impl IntoIterator<Item = &'a crate::model::Listing>,
+) -> Option<crate::delivery_cost::DeliveryCost> {
+    (fulfillment == Some(Fulfillment::MerchantDelivery))
+        .then(|| crate::delivery_cost::DeliveryCost::of(listings))
+        .flatten()
+}
 fn immutable(a: &Order, b: &Order) -> bool {
     a.id == b.id
         && a.buyer == b.buyer
@@ -718,6 +790,7 @@ fn immutable(a: &Order, b: &Order) -> bool {
         && (b.recipient_handoff.is_none() || a.recipient_handoff == b.recipient_handoff)
         // An older client can omit this field from its echo of the initial request.
         && (b.fulfillment.is_none() || a.fulfillment == b.fulfillment)
+        && (b.delivery_cost.is_none() || a.delivery_cost == b.delivery_cost)
 }
 fn role(order: &Order, owner: &str) -> Option<&'static str> {
     if order.buyer == owner {
@@ -1226,11 +1299,21 @@ impl OrderBook {
     pub(crate) fn get(&self, id: &str) -> Option<&Order> {
         self.records.get(id).map(|record| &record.order)
     }
-    pub(crate) fn buyer_payment_request(
-        &self,
-        id: &str,
-        owner: &str,
-    ) -> Result<(String, OrderPayment)> {
+    /// What the seller of a cancelled order gives back: the amount that was asked for.
+    pub(crate) fn returned_payment(&self, id: &str, owner: &str) -> Result<OrderPayment> {
+        let order = self.get(id).ok_or("Order not found")?;
+        require(
+            order.seller == owner
+                && order.status == OrderStatus::Cancelled
+                && order.escrow.escrow_trade_id.is_none(),
+            "Only money for a cancelled order is sent back here",
+        )?;
+        payment(
+            order.payment.clone().ok_or("No payment to send back")?,
+            self.developer_mint.as_deref(),
+        )
+    }
+    pub(crate) fn buyer_payment_request(&self, id: &str, owner: &str) -> Result<OrderPayment> {
         let order = self.get(id).ok_or("Order not found")?;
         require(
             order.buyer == owner,
@@ -1250,10 +1333,7 @@ impl OrderBook {
             request.status == PaymentStatus::Requested,
             "Payment is already received",
         )?;
-        Ok((
-            order.seller.clone(),
-            payment(request, self.developer_mint.as_deref())?,
-        ))
+        payment(request, self.developer_mint.as_deref())
     }
     pub(crate) fn context_participant(&self, id: &str, owner: &str, peer: &str) -> bool {
         self.records.get(id).is_some_and(|record| {
@@ -1299,6 +1379,11 @@ impl OrderBook {
                         pickup_receipt,
                         handoffs: r.handoff_views(owner),
                         next_step: None,
+                        money_message: None,
+                        taken_back: 0,
+                        refunded: None,
+                        payment_title: None,
+                        cancel_question: None,
                         actions: vec![],
                         held: false,
                         pickup_code: None,
@@ -1311,6 +1396,7 @@ impl OrderBook {
                             .any(|clock| clock.starts_with(&mine) && *clock != here),
                         cancelled_by: r.cancelled_by.clone(),
                         display_price: None,
+                        display_delivery: None,
                         ask_sats: None,
                         display_image: None,
                         role: role(&order, owner).map(str::to_string),
@@ -1420,6 +1506,7 @@ impl OrderBook {
         let item = order_item(listing, quantity, now)?;
         let order = snapshot_with_mint(
             Order {
+                delivery_cost: delivery_cost(fulfillment, [listing]),
                 deliver_to,
                 recipient_handoff,
                 fulfillment,
@@ -1474,6 +1561,7 @@ impl OrderBook {
             .collect::<Result<Vec<_>>>()?;
         let order = snapshot_with_mint(
             Order {
+                delivery_cost: delivery_cost(fulfillment, lines.iter().map(|(listing, _)| listing)),
                 deliver_to,
                 recipient_handoff,
                 fulfillment,
@@ -2837,6 +2925,64 @@ mod tests {
         assert_eq!(restored.views(&buyer, &buyer, 1000)[0].sync, "queued");
     }
     #[test]
+    fn delivery_costs_what_the_listing_says_and_only_when_the_seller_delivers() {
+        let [buyer, seller] = ["1", "2"].map(|c| c.repeat(64));
+        let mut a = OrderBook::default();
+        let priced = |price: &str, id: &str| {
+            let mut listing = listing(&seller);
+            listing.id = format!("{seller}:{id}");
+            listing.delivery_cost = Some(crate::delivery_cost::DeliveryCost {
+                price: price.into(),
+                currency: listing.currency.clone(),
+            });
+            listing
+        };
+        let mut ask = |lines: &[(crate::model::Listing, u16)], how| {
+            let id = a
+                .request_basket(lines, "", how, None, None, &buyer, &buyer, 1000)
+                .unwrap();
+            a.get(&id).unwrap().clone()
+        };
+        let delivered = Some(Fulfillment::MerchantDelivery);
+        let order = ask(&[(priced("5", "one"), 3)], delivered);
+        assert_eq!(order.delivery_cost.as_ref().unwrap().price, "5");
+        let unit = order.items[0].price.as_str();
+        let currency = order.items[0].currency.as_str();
+        assert_eq!(
+            order.lines().collect::<Vec<_>>(),
+            [(unit, currency, 3), ("5", currency, 1)],
+            "once for the order, however many there are"
+        );
+        assert_eq!(
+            serde_json::to_value(&order).unwrap()["deliveryCost"]["price"],
+            "5"
+        );
+        let several = [(priced("5", "one"), 1), (priced("12", "two"), 1)];
+        assert_eq!(ask(&several, delivered).delivery_cost.unwrap().price, "12");
+        for how in [
+            Some(Fulfillment::Pickup),
+            Some(Fulfillment::BuyerCourier),
+            None,
+        ] {
+            assert_eq!(ask(&several, how).delivery_cost, None, "{how:?}");
+        }
+        assert_eq!(ask(&[(listing(&seller), 1)], delivered).delivery_cost, None);
+
+        // A made-up cost, or one on an order nobody delivers, is refused.
+        let mut wrong = order.clone();
+        wrong.fulfillment = Some(Fulfillment::Pickup);
+        assert!(snapshot_with_mint(wrong, None).is_err());
+        let mut wrong = order.clone();
+        wrong.delivery_cost.as_mut().unwrap().price = "-5".into();
+        assert!(snapshot_with_mint(wrong, None).is_err());
+        // Nobody changes it afterwards, and an older app that leaves it out changes nothing.
+        let mut other = order.clone();
+        other.delivery_cost.as_mut().unwrap().price = "50".into();
+        assert!(!immutable(&order, &other));
+        other.delivery_cost = None;
+        assert!(immutable(&order, &other));
+    }
+    #[test]
     fn a_couriers_taps_carry_the_order_along_and_a_declined_job_frees_it() {
         let [buyer, seller, courier] = ["1", "2", "3"].map(|c| c.repeat(64));
         let (mut a, mut b, mut c) = <(OrderBook, OrderBook, OrderBook)>::default();
@@ -2978,6 +3124,20 @@ mod tests {
         assert!(!due.is_met_by(&paid("https://other.example", "100", "sat")));
         assert!(!due.is_met_by(&paid("https://mint.example", "100", "usd")));
         assert!(!due.is_met_by(&paid("https://mint.example", "", "sat")));
+        // Sending money back may cost a little of it.
+        assert!(due.is_returned_by(&paid("https://mint.example", "88", "sat")));
+        assert!(!due.is_returned_by(&paid("https://mint.example", "87", "sat")));
+        assert!(!due.is_returned_by(&paid("https://other.example", "100", "sat")));
+        for (amount, least) in [
+            (1, 1),
+            (10, 1),
+            (13, 1),
+            (24, 12),
+            (1_000, 980),
+            (1_000_000, 999_800),
+        ] {
+            assert_eq!(least_refund(amount), least, "{amount}");
+        }
     }
     #[test]
     fn a_delivered_order_can_still_be_paid_but_a_cancelled_one_cannot() {

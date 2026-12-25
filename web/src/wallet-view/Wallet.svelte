@@ -42,9 +42,26 @@
   })
 </script>
 
+{#snippet orderPayment(order: NonNullable<typeof view.order>)}
+  <section id="wallet-order-payment" class="wallet-flow">
+    <p id="wallet-order-title">{order.title}</p>
+    <p id="wallet-order-amount">{order.amount}</p>
+    {#if order.less}<p id="wallet-order-less" class="small muted">{order.less}</p>{/if}
+    <p id="wallet-order-mint" class="small muted">{order.mint}</p>
+    {#if order.fee}<p id="wallet-order-fee" class="small muted">{order.fee}</p>{/if}
+    {#if order.short}
+      <p id="wallet-order-short">You need {order.missing} more to {order.returning ? 'send this back' : 'pay this'}.</p>
+      <button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: order.short, mint: order.mintUrl})}>Add money</button>
+    {:else}
+      <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{order.action}</button>
+    {/if}
+    <button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
+  </section>
+{/snippet}
+
 <button class="dialog-close icon-button" id="wallet-close" aria-label="Close wallet" onclick={() => w.dialog.close()}>×</button>
 <div class="wallet-head">
-  <h2>{w.adding ? 'Add money' : view.order ? 'Pay order' : 'Wallet'}</h2>
+  <h2>{w.adding ? 'Add money' : view.order ? view.order.returning ? 'Send money back' : 'Pay order' : 'Wallet'}</h2>
   {#if view.shared}
     <div class="wallet-head-actions">
       {#if w.legacyLocalExists}
@@ -91,19 +108,7 @@
         <button type="button" class="text-button" onclick={() => { if (w.adding) w.finishAdding(); else { w.topUp = undefined; w.topUpShown = false } }}>Back</button>
       </section>
     {:else if view.order}
-      <section id="wallet-order-payment" class="wallet-flow">
-        <p id="wallet-order-title">{view.order.title}</p>
-        <p id="wallet-order-amount">{view.order.amount}</p>
-        <p id="wallet-order-mint" class="small muted">{view.order.mint}</p>
-        {#if view.order.fee}<p id="wallet-order-fee" class="small muted">{view.order.fee}</p>{/if}
-        {#if view.order.short}
-          <p id="wallet-order-short">You need {view.order.missing} more to pay this.</p>
-          <button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: view.order.short, mint: view.order.mintUrl})}>Add money</button>
-        {:else}
-          <button id="wallet-order-pay" class="button primary" disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order.action}</button>
-        {/if}
-        <button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
-      </section>
+      {@render orderPayment(view.order)}
     {:else if !w.receiveShown}
       <button id="wallet-add-money" type="button" class="button primary" onclick={() => w.showTopUp()}>Add money</button>
     {/if}
@@ -144,10 +149,7 @@
   </div>
   <form id="wallet-unlock" hidden={!view.locked} onsubmit={unlock}><label id="wallet-password-label" hidden={view.passwordHidden}>Password<input name="password" type="password" autocomplete="current-password"></label><button class="button primary" disabled={view.disabled}>Unlock wallet</button></form>
   <div id="wallet-ready" hidden={w.previewNotice || !view.ready}>
-    <section id="wallet-order-payment" class="wallet-flow" hidden={!view.order || !!w.adding}>
-      <p id="wallet-order-title">{view.order?.title ?? ''}</p><p id="wallet-order-amount">{view.order?.amount ?? ''}</p><p id="wallet-order-mint" class="small muted">{view.order?.mint ?? ''}</p><p id="wallet-order-fee" class="small muted">{view.order?.fee ?? ''}</p>
-      {#if view.order?.short}<p id="wallet-order-short">You need {view.order.missing} more to pay this.</p><button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: view.order.short, mint: view.order.mintUrl})}>Add money</button>{/if}<button id="wallet-order-pay" class="button primary" hidden={!!view.order?.short} disabled={view.disabled} onclick={() => void w.payCurrentOrder()}>{view.order?.action ?? 'Review payment'}</button><button id="wallet-order-back" class="text-button" onclick={() => w.backToOrder()}>Back to order</button>
-    </section>
+    {#if view.order && !w.adding}{@render orderPayment(view.order)}{/if}
     {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more. Once it arrives, you go straight on with your payment. <button class="text-button" onclick={() => w.finishAdding()}>Back</button></p>{/if}
     <div hidden={!!view.order && !w.adding}>
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
@@ -184,12 +186,12 @@
     </div>
   </section>
   <section id="wallet-reclaim" class="wallet-flow" hidden={!w.reclaimShown}>
-    <h3>Reclaim payment</h3><p id="wallet-reclaim-summary">{w.reclaimSummary}</p><p class="small muted">If it is still unspent, this returns the funds to your wallet and the code you shared stops working.</p>
-    <div class="wallet-actions"><button id="wallet-reclaim-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReclaim()}>Reclaim payment</button><button id="wallet-reclaim-cancel" class="button secondary" onclick={() => w.cancelReclaim()}>Cancel</button></div>
+    <h3>Take the money back</h3><p id="wallet-reclaim-summary">{w.reclaimSummary}</p><p class="small muted">If nobody has collected it, it returns to your wallet and the code you shared stops working.</p>
+    <div class="wallet-actions"><button id="wallet-reclaim-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReclaim()}>Take it back</button><button id="wallet-reclaim-cancel" class="button secondary" onclick={() => w.cancelReclaim()}>Cancel</button></div>
   </section>
   <div class="wallet-history" hidden={!!w.adding}>
     <div class="wallet-history-head"><h3>Activity</h3><button id="wallet-refresh" class="text-button" disabled={view.disabled} onclick={() => void w.refresh()}>Refresh</button></div>
-    <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{row.detail}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Reclaim payment</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
+    <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Back up before adding funds. Messages and your Nostr profile do not back up this wallet.</p>

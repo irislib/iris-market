@@ -1,6 +1,6 @@
 //! Authenticated private wallet coordination. Keep proof material out of general snapshots.
 use super::{Messaging, MessagingResult, PendingContactMessage, now};
-use crate::order_next_step::Trouble;
+use crate::order_next_step::{Helper, Trouble};
 use nostr::{EventBuilder, EventId, Kind, PublicKey, Tag, Timestamp, UnsignedEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -141,6 +141,8 @@ fn invitation_hash(deal: &Value) -> String {
 pub(crate) struct ProtectedPayment {
     /// Another of this person's devices started or joined it, so paying and collecting happen there.
     pub elsewhere: bool,
+    /// What is still missing from the escrow provider before anything can be locked.
+    pub helper: Option<Helper>,
     pub locked: bool,
     /// The buyer says it is locked, but this device has not confirmed it.
     pub checking: bool,
@@ -218,6 +220,25 @@ impl Messaging {
         };
         let locked =
             payer_did("funded", None) || matches!(outcome, Some("release" | "refund" | "disputed"));
+        let said = |action: &str| {
+            rows.iter()
+                .filter(|r| {
+                    let actor = if r.mine { self.owner } else { r.peer };
+                    r.step["action"] == action
+                        && r.step["trade_id"] == trade
+                        && invite.step["deal"]["provider"] == actor.to_hex()
+                })
+                .map(|r| r.created_at)
+                .max()
+        };
+        let (approved, declined) = (said("approve"), said("decline"));
+        let helper = if locked {
+            None
+        } else if declined.is_some() && declined >= approved {
+            Some(Helper::Declined)
+        } else {
+            approved.is_none().then_some(Helper::Awaited)
+        };
         // A device asks for its share of the money only after checking it at the mint.
         let checked = rows.iter().any(|r| {
             r.mine
@@ -235,6 +256,7 @@ impl Messaging {
                     !r.elsewhere && matches!(r.step["action"].as_str(), Some("invite" | "join"))
                 }),
             trouble,
+            helper,
             locked,
             checking: locked
                 && !checked

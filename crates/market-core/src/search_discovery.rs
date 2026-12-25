@@ -586,6 +586,7 @@ mod tests {
             side: "offer".into(),
             price: String::new(),
             currency: "EUR".into(),
+            delivery_cost: String::new(),
             location: String::new(),
             category: "Other".into(),
             tags: vec![],

@@ -106,6 +106,7 @@ fn two_profiles_publish_discover_and_exchange_private_enquiries_over_internet_tr
         side: "offer".into(),
         price: "20".into(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: "Test neighbourhood".into(),
         category: "Other".into(),
         tags: Vec::new(),

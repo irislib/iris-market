@@ -161,6 +161,9 @@ pub fn validate(d: &Draft) -> Result<()> {
             bail!("Enter a non-negative price");
         }
     }
+    if !d.delivery_cost.is_empty() && !crate::delivery_cost::valid_price(&d.delivery_cost) {
+        bail!("Enter what delivery costs, or 0 when it is free");
+    }
     if d.photos.len() >= MAX_PHOTOS {
         bail!("Choose up to {MAX_PHOTOS} photos");
     }
@@ -295,6 +298,12 @@ pub(crate) fn builder(
             d.currency.to_uppercase(),
         ]);
     }
+    if !d.delivery_cost.is_empty() {
+        tags.push(crate::delivery_cost::DeliveryCost::to_tag(
+            &d.delivery_cost,
+            &d.currency,
+        ));
+    }
     if let Some(image) = d.image_url.as_ref().filter(|x| !x.is_empty()) {
         tags.push(vec!["image".into(), image.clone()]);
     }
@@ -364,8 +373,10 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
         .take(24)
         .collect();
     let escrow = crate::escrow::Offer::from_event(event)?;
+    let delivery_cost = crate::delivery_cost::DeliveryCost::from_tags(&event.tags, &currency);
     let mut draft = Draft {
         coordinates: None,
+        delivery_cost: String::new(),
         escrow,
         title: field(event, "title")?.context("Listing has no title")?,
         description: event.content.clone(),
@@ -426,6 +437,8 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
         price: draft.price,
         currency: draft.currency,
         display_price: None,
+        delivery_cost,
+        display_delivery: None,
         location: location_label(&draft.location),
         category: draft.category,
         tags: draft.tags,
@@ -493,6 +506,11 @@ pub fn draft_from(l: &Listing) -> Draft {
         side: l.side.clone(),
         price: l.price.clone(),
         currency: l.currency.clone(),
+        delivery_cost: l
+            .delivery_cost
+            .as_ref()
+            .map(|cost| cost.price.clone())
+            .unwrap_or_default(),
         location: l.location.clone(),
         coordinates: l.coordinates,
         category: l.category.clone(),
@@ -553,7 +571,9 @@ mod photo_tests {
         assert!(draft.image_url.is_none() && draft.photos.is_empty());
         draft.image_url = Some(photo(1));
         draft.photos = vec![photo(2), photo(3)];
+        draft.delivery_cost = "4.50".into();
         let sold = parse(&build(&keys, &draft, "bike", now(), true).unwrap(), now()).unwrap();
+        assert_eq!(draft_from(&sold).delivery_cost, "4.50");
         assert_eq!(sold.image_url, draft.image_url);
         assert_eq!(sold.photos, draft.photos);
 

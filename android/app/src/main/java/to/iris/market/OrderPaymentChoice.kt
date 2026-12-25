@@ -34,11 +34,11 @@ internal class OrderPaymentChoice(protected: Boolean) {
 }
 
 /** The provider to suggest: configured, not part of this order, and with a total that can be locked. */
-internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int): EscrowDefault? =
-    escrowDefault?.takeIf { sats(listing, quantity) != null && it.profile != listing.author && it.profile != publicKey }
+internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int, delivery: DeliveryCost? = null): EscrowDefault? =
+    escrowDefault?.takeIf { sats(listing, quantity, delivery) != null && it.profile != listing.author && it.profile != publicKey }
 
-@Composable internal fun OrderPaymentChoiceView(choice: OrderPaymentChoice, listing: Listing, quantity: Int, state: MarketSnapshot, openProfile: (String) -> Unit) {
-    val suggested = state.suggestedProvider(listing, quantity)
+@Composable internal fun OrderPaymentChoiceView(choice: OrderPaymentChoice, listing: Listing, quantity: Int, delivery: DeliveryCost?, state: MarketSnapshot, openProfile: (String) -> Unit) {
+    val suggested = state.suggestedProvider(listing, quantity, delivery)
     SideEffect { choice.provider = suggested }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Payment", style = MaterialTheme.typography.titleMedium)
@@ -48,7 +48,7 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int): 
             Text(if (choice.otherProvider) "You choose the provider next." else suggested.notice, color = Muted, style = MaterialTheme.typography.bodySmall)
             if (!choice.otherProvider) TextButton(onClick = { openProfile(suggested.profile) }, contentPadding = PaddingValues(0.dp)) { Text("About ${suggested.name}") }
             TextButton(onClick = { choice.otherProvider = !choice.otherProvider }, contentPadding = PaddingValues(0.dp)) { Text(if (choice.otherProvider) "Use ${suggested.name}" else "Use another escrow provider") }
-            if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) state.sats(listing, quantity)?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
+            if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) state.sats(listing, quantity, delivery)?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
         }
         PaymentOption(!choice.protected, if (listing.isTransport) "Pay them directly" else "Pay the seller directly", "Choose this only if you trust ${if (listing.isTransport) "them" else "the seller"}. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.protected = false }
         choice.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }

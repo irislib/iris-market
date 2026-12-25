@@ -33,7 +33,8 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
     for (i in 0 until rows.length()) {
         val r = rows.optJSONObject(i) ?: continue
         val s = r.optJSONObject("step") ?: continue
-        if (r.optBoolean("mine") && s.optString("action") == "join") joined += s.optString("trade_id")
+        // Whoever sent the invitation is in, also while the rest of it still has to go out.
+        if (r.optBoolean("mine") && s.optString("action") in setOf("join", "invite")) joined += s.optString("trade_id")
         val d = s.optJSONObject("deal") ?: continue
         val actor = if (r.optBoolean("mine")) owner else r.optString("peer")
         val participants = listOf("buyer", "seller", "provider").map { d.optString(it) }

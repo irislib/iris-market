@@ -105,7 +105,8 @@ extension MarketSnapshot {
     var waitingForMe: Int { orders.filter(\.waitsForMe).count + escrowJobs.filter(\.needsProvider).count }
     var escrowCards: [EscrowCard] {
         let rows = tradeSteps ?? []
-        let joined = Set(rows.filter { $0.mine && $0.step.action == "join" }.map { $0.step.tradeId })
+        // Whoever sent the invitation is in, also while the rest of it still has to go out.
+        let joined = Set(rows.filter { $0.mine && ["join", "invite"].contains($0.step.action) }.map { $0.step.tradeId })
         // An order in Orders keeps its payment usable whatever the setting says.
         let linked = Set(orders.compactMap(\.escrowTradeId))
         var seen = Set<String>()
@@ -178,6 +179,10 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     let coordinates: [Double]?
     let serviceAreas: MarketServiceAreas?
     let displayPrice: MarketDisplayPrice?
+    /// What the seller charges to bring an order. Nil means the two of them agree on it.
+    var deliveryCost: MarketDeliveryCost? = nil
+    var displayDelivery: MarketOrderDisplayPrice? = nil
+    var deliveryCharge: MarketDeliveryCost? { hasGoodsFulfillment ? deliveryCost?.shown(displayDelivery) : nil }
     let relevance: Relevance?
     var directMatch: Bool? = nil
     var isVariable: Bool? = nil
@@ -248,6 +253,11 @@ struct MarketBasketGroup: Decodable, Hashable, Identifiable {
     let seller: String
     let items: [MarketBasketLine]
     let total: MarketDisplayPrice?
+    /// What the seller charges to bring all of it, and the sum with that.
+    var deliveryCost: MarketDeliveryCost? = nil
+    var displayDelivery: MarketOrderDisplayPrice? = nil
+    var deliveredTotal: MarketDisplayPrice? = nil
+    var deliveryCharge: MarketDeliveryCost? { deliveryCost?.shown(displayDelivery) }
     var id: String { seller }
     var count: Int { items.reduce(0) { $0 + $1.quantity } }
 }

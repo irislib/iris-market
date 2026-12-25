@@ -705,6 +705,7 @@ mod tests {
             order_id: None,
             escrow: None,
             cashu: None,
+            money: None,
             reactions: Vec::new(),
             update: false,
             read: false,

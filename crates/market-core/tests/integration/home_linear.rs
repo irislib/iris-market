@@ -22,6 +22,7 @@ fn listing_draft(
         side: "offer".into(),
         price: "50".into(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: location.into(),
         category: category.into(),
         tags: tags.iter().map(|t| (*t).to_owned()).collect(),

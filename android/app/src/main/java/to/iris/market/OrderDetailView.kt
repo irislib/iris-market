@@ -35,7 +35,7 @@ import org.json.JSONObject
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment",
-    "confirm-collected", "collect", "pay", "collected", "confirm-handover", "open-delivery", "open-source")
+    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
@@ -58,8 +58,8 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
         if (ids.isNotEmpty() && !state.demo) { read += ids; model.markMessagesRead(ids) { if (!it) read -= ids.toSet() } }
     }
     val blocked = busy || state.demo || wallet.busy
-    val payments = remember(order, state.conversations, owner) { order.payments(owner, state.conversations) }
-    val paid = order.payment?.status == "received" || payments.isNotEmpty()
+    /** Money on the way that is this person's to collect or to take back. */
+    val money = remember(order, state.conversations) { order.money(state.conversations) }
     fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
     fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
@@ -77,11 +77,14 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
             "already-paid" -> archive()
             "confirm-payment", "confirm-collected" -> confirmingPayment = true
             "collect" -> {
-                val payment = payments.lastOrNull()
                 error = null
-                if (payment == null) page = OrderPage.Chat
-                else { uncollected = true; session.run { collect(payment.token, payment.mint); withContext(Dispatchers.Main) { uncollected = false; received() } } }
+                if (money == null) page = OrderPage.Chat
+                // Only the seller says that an order is paid. A buyer collects what came back.
+                else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received() } } }
             }
+            "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint) } }
+            "send-back" -> page = OrderPage.Pay
+            "message" -> chat()
             "pay" -> page = OrderPage.Pay
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
@@ -102,17 +105,19 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
         OrderPage.PickupPlace -> { OrderPickupPlaceView(order, state, model, busy, back); return }
         null -> Unit
     }
-    if (confirmingPayment) AlertDialog(onDismissRequest = { confirmingPayment = false }, title = { Text(if (payments.isEmpty()) "Do you have the money?" else "Is this money already in your wallet?") },
-        text = { Text(if (payments.isEmpty()) "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone."
+    if (confirmingPayment) AlertDialog(onDismissRequest = { confirmingPayment = false }, title = { Text(if (money == null) "Do you have the money?" else "Is this money already in your wallet?") },
+        text = { Text(if (money == null) "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone."
             else "It could not be collected here. Check your wallet first: until you collect it, ${if (order.deliveryRequest != null) "the customer" else "the buyer"} can take it back.") },
         confirmButton = { TextButton(onClick = { confirmingPayment = false; received() }) { Text("Yes, I have it") } },
         dismissButton = { TextButton(onClick = { confirmingPayment = false }) { Text("Not yet") } })
     if (cancelling) {
         val declining = order.status == "requested" && seller
+        // An order that was paid asks what happens to the money.
+        val paid = order.cancelQuestion
         AlertDialog(onDismissRequest = { cancelling = false },
-            title = { Text(if (paid) "Cancel this paid order?" else if (declining) "Decline this request?" else "Cancel this order?") },
-            text = if (paid) ({ Text(if (seller) "Cancelling doesn’t return the money. Send it back to the buyer in messages first." else "Cancelling doesn’t return your money. Ask the seller to send it back first.") }) else null,
-            confirmButton = { TextButton(onClick = { cancelling = false; update(JSONObject().put("status", "cancelled")) }) { Text(if (paid) "Cancel anyway" else if (declining) "Decline request" else "Cancel order", color = MaterialTheme.colorScheme.error) } },
+            title = { Text(paid?.title ?: if (declining) "Decline this request?" else "Cancel this order?") },
+            text = paid?.let { { Text(it.detail) } },
+            confirmButton = { TextButton(onClick = { cancelling = false; update(JSONObject().put("status", "cancelled")) }) { Text(if (paid != null) "Cancel anyway" else if (declining) "Decline request" else "Cancel order", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { cancelling = false }) { Text("Keep order") } })
     }
 
@@ -122,6 +127,17 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
     val sharing = state.liveLocationSupported && !confirmingPayment && !cancelling
     // Whoever brings the order themselves shares the way next to their next step.
     val sharesInStep = state.liveLocationSupported && order.shareTo != null && (leg != null || order.shipment.stops.isEmpty())
+    /** Buttons that move money say how much. */
+    fun label(action: OrderAction): String {
+        val due = order.payment?.let { CashuPayment("", it.amount, it.mint, it.unit, "").displayAmount }
+        return when (action.id) {
+            "collect" -> money?.let { "Collect " + it.displayAmount }
+            "take-back" -> money?.let { "Take back " + it.displayAmount }
+            "send-back" -> due?.let { "Send back $it" }
+            "pay" -> due?.let { "Pay $it" }
+            else -> null
+        } ?: action.label
+    }
     /** What a person does now: the address, code and buttons that belong to the step. */
     @Composable fun ColumnScope.StepBody() {
         leg?.let { stop ->
@@ -137,12 +153,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
             }
         }
         order.actions.filter { !it.other && it.id in KNOWN_ACTIONS }.forEach { action ->
-            val label = when (action.id) {
-                "collect" -> payments.lastOrNull()?.let { "Collect " + it.displayAmount }
-                "pay" -> order.payment?.let { "Pay " + CashuPayment("", it.amount, it.mint, it.unit, "").displayAmount }
-                else -> null
-            } ?: action.label
-            MarketButton(label, Modifier.testTag("order.${action.id}"), primary = action.primary, enabled = !blocked) { perform(action) }
+            MarketButton(label(action), Modifier.testTag("order.${action.id}"), primary = action.primary, enabled = !blocked) { perform(action) }
         }
         if (!state.demo && !order.held && (order.scansPickup || order.currentHandoffs.isNotEmpty())) key(owner, order.id) {
             OrderHandoffActions(order.currentHandoffs, busy, order.scansPickup,
@@ -173,12 +184,12 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
                 StepBody()
             }
         }
-        if (participant && order.escrowTradeId != null && !state.demo) OrderEscrowSection(order, state, model)
+        if (participant && order.escrowTradeId != null && !state.demo) OrderEscrowSection(order, state, model, openOrder)
         if (step == null) StepBody()
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         (error ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it, order.buyer == owner, state) }
+        if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", state) }
         // The time the seller or carrier set. A live position says more.
         if (order.live?.title == null) ArrivalEstimate(order.shipment.eta, order.status)
         if (!order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
@@ -203,7 +214,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
         }
         Column {
             order.actions.filter { it.other && it.id in KNOWN_ACTIONS && (it.id != "confirm-collected" || uncollected && !wallet.busy) }.forEach { action ->
-                TextButton(enabled = !blocked, onClick = { perform(action) }, modifier = Modifier.testTag("order.${action.id}")) { Text(action.label, color = if (action.id == "cancel" && !blocked) MaterialTheme.colorScheme.error else LocalContentColor.current) }
+                TextButton(enabled = !blocked, onClick = { perform(action) }, modifier = Modifier.testTag("order.${action.id}")) { Text(label(action), color = if (action.id == "cancel" && !blocked) MaterialTheme.colorScheme.error else LocalContentColor.current) }
             }
         }
         if (order.terminal && (order.archived || !order.moneyWaits)) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = ::archive)
@@ -212,13 +223,14 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
 
 /** Quantity, unit price and total stay distinguishable. */
 @Composable private fun OrderPrices(order: MarketOrder) {
-    val single = order.items.singleOrNull()
+    val single = order.lines.singleOrNull()
     if (single != null) Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(order.formattedTotal, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         val detail = if (single.quantity > 1) "${single.quantity} × ${order.formattedPrice} each" else single.displayPrice.takeIf { order.displayPrice != null }
         detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
     } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         order.items.forEach { item -> Row(Modifier.fillMaxWidth()) { Text("${item.quantity} × ${item.title}", Modifier.weight(1f), fontWeight = FontWeight.Medium); Text(item.lineDisplayPrice, style = MaterialTheme.typography.bodyMedium) } }
+        order.deliveryCost?.let { Row(Modifier.fillMaxWidth().testTag("orderDeliveryCost")) { Text("Delivery", Modifier.weight(1f), fontWeight = FontWeight.Medium); Text(if (it.free) "Free" else it.item.displayPrice, style = MaterialTheme.typography.bodyMedium) } }
         Row(Modifier.fillMaxWidth()) {
             Text("Total", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             Column(horizontalAlignment = Alignment.End) {
@@ -229,9 +241,9 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
     }
 }
 
-@Composable private fun OrderPaymentSummary(payment: OrderPayment, buying: Boolean, state: MarketSnapshot) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+@Composable private fun OrderPaymentSummary(payment: OrderPayment, title: String, state: MarketSnapshot) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val test = isTestMint(payment.mint)
-    Text(if (payment.status != "received") "Payment requested" else if (buying) "Paid" else "Payment received", style = MaterialTheme.typography.titleMedium)
+    Text(title, Modifier.testTag("orderPaymentTitle"), style = MaterialTheme.typography.titleMedium)
     val shown = displayWalletAmount(payment.amount, payment.mint, state)
     val exact = MarketMoney.whole(payment.amount.toLongOrNull() ?: 0, test)
     Text(shown, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)

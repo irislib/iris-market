@@ -424,11 +424,11 @@ final class MarketStore: ObservableObject {
             return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations"].contains(cmdType)
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -612,8 +612,8 @@ final class MarketStore: ObservableObject {
     func sendOrderPaymentToken(orderID: String, token: String, expectedOwner: String) async throws {
         try Task.checkCancellation()
         guard !demo, snapshot.publicKey == expectedOwner,
-              let order = snapshot.orders.first(where: { $0.id == orderID }), order.buyer == expectedOwner,
-              order.payment?.status == "requested" else { throw CancellationError() }
+              let order = snapshot.orders.first(where: { $0.id == orderID }),
+              order.buyer == expectedOwner && order.payment?.status == "requested" || order.returnsMoney(expectedOwner) else { throw CancellationError() }
         let generation = accountGeneration
         let success = await withCheckedContinuation { continuation in
             command(["type": "send_order_payment_token", "order_id": orderID, "token": token]) { continuation.resume(returning: $0) }
@@ -621,6 +621,8 @@ final class MarketStore: ObservableObject {
         guard generation == accountGeneration else { throw CancellationError() }
         guard success else { throw NativePaymentNotSent(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
+    /// What the wallet found out about a payment code from a message: it is here now, or somebody used it.
+    func foundMoney(_ token: String, kept: Bool) { command(["type": "found_money", "token": token, "found": kept ? "kept" : "gone"]) }
     func archiveOrder(_ order: MarketOrder, completion: ((Bool) -> Void)? = nil) {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)
     }

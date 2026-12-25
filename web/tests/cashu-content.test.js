@@ -35,7 +35,7 @@ test('rendering creates a hidden token card and makes no wallet or mint calls',a
   try{
     const fragment=await renderCashuContent(value,{document,onToken:input=>{assert.equal(input,value);opened++;},copyText:async input=>{assert.equal(input,value);copied++;}});
     assert.equal(opened,0);assert.equal(copied,0);assert.equal(fetched,0);
-    assert.match(visibleText(fragment),/8 sats/);assert.match(visibleText(fragment),/Not checked/);assert(!visibleText(fragment).includes(value));
+    assert.match(visibleText(fragment),/8 sats/);assert.match(visibleText(fragment),/Open it in your wallet to keep the money/);assert(!visibleText(fragment).includes(value));
     const nodes=descendants(fragment);assert.equal(nodes.find(node=>node.tag==='textarea').value,value);
     nodes.find(node=>node.textContent==='Open in wallet').onclick();assert.equal(opened,1);
     nodes.find(node=>node.textContent==='Copy payment code').onclick();await new Promise(resolve=>setImmediate(resolve));assert.equal(copied,1);

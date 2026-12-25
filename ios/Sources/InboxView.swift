@@ -276,7 +276,7 @@ struct ConversationView: View {
                                     if message.mine { Spacer(minLength: 42) }
                                     VStack(alignment: .leading, spacing: 12) {
                                         if let payment = message.cashu {
-                                            PaymentMessageView(payment: payment)
+                                            PaymentMessageView(payment: payment, mine: message.mine)
                                             if message.text != "Cashu payment" && !message.text.isEmpty { Text(message.text).font(.system(size: 15)).lineSpacing(3) }
                                         } else if message.mine || message.id.hasPrefix("notice-") {
                                             Text(message.text).font(.system(size: 16)).lineSpacing(3)

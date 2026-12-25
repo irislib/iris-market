@@ -421,6 +421,22 @@ test('a delivery address reaches only the seller, never a courier, and only when
  assert(await a.book.receive({...raw,tags:raw.tags.map(tag=>tag[0]===ORDER_TAG?[ORDER_TAG,tag[1],JSON.stringify(old)]:tag)},seller));assert.deepEqual(a.book.state()[0].deliverTo,deliverTo);
 });
 
+test('delivery costs what the listing says, only when the seller delivers, and never changes afterwards',async()=>{
+ const a=await book(buyer),b=await book(seller),priced=(price,d='chair')=>({...listing,id:`${seller}:${d}`,deliveryCost:{price,currency:listing.currency}});
+ const order=await a.book.request(priced('5'),{quantity:3,fulfillment:'merchant-delivery'});
+ assert.deepEqual(order.deliveryCost,{price:'5',currency:listing.currency});
+ await b.book.receive(rumorFor(a.book,'request'),buyer);assert.deepEqual(b.book.state()[0].deliveryCost,order.deliveryCost);
+ // A seller's update cannot raise it.
+ await b.book.update(order.id,{status:'accepted'});await b.book.update(order.id,{shipment:{stops:[{id:'pickup'}]}});
+ const raw=rumorFor(b.book,'route',buyer),old=decodeOrder(raw);old.snapshot.deliveryCost.price='500';
+ await a.book.receive({...raw,tags:raw.tags.map(tag=>tag[0]===ORDER_TAG?[ORDER_TAG,tag[1],JSON.stringify(old)]:tag)},seller).catch(()=>{});
+ assert.equal(a.book.state().find(value=>value.id===order.id).deliveryCost.price,'5');
+ const basket=[{listing:priced('12','lamp'),quantity:1}];
+ assert.equal((await a.book.request(priced('5'),{fulfillment:'merchant-delivery',basket})).deliveryCost.price,'12');
+ assert.equal((await a.book.request(priced('5'),{fulfillment:'pickup'})).deliveryCost,undefined);
+ assert.equal((await a.book.request(listing,{fulfillment:'merchant-delivery'})).deliveryCost,undefined);
+});
+
 test('a courier’s taps carry the route and the goods order along, and a declined job frees the order',async()=>{
  const a=await book(buyer),b=await book(seller),c=await book(courier),pass=async(from,to,fromKey)=>{for(const job of from.book.jobs().filter(job=>job.recipient===(to===a?buyer:to===b?seller:courier))){await to.book.receive(job.rumor,fromKey);await from.book.sent(job.id,job.recipient);}};
  const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};

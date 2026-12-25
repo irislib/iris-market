@@ -18,6 +18,7 @@ import {COLLECTION_KIND, checkCollectionRevision, parseCollection, rememberAccep
 import { finalizeEvent, generateSecretKey, getEventHash, getPublicKey, nip19 } from 'nostr-tools';
 import { AppKeys, Invite, NdrRuntime, hasExistingSessionWithRecipient, CHAT_SETTINGS_KIND, getExpirationTimestampSeconds, createPersistentNostrOutbox, hasMetadataPrivacyVersion } from 'nostr-double-ratchet';
 import { createVault } from './vault.ts';
+import type {MoneyFound} from '../wallet/gone.ts';
 import { createPrivateTransport, verifiedPrivateEvent } from './transport.ts';
 import { RemoteSigner } from './remote-signer.ts';
 import { authorizeSignerDevice, fetchSignerRoster, installDeviceKey, prepareSignerAuthorization, selectSignerRoster, validateSignerAuthorization } from './authorization.ts';
@@ -34,7 +35,7 @@ import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, Orde
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
-export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
+export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
 export interface MessagingState {/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
@@ -67,9 +68,12 @@ function publicAccountEvent(event:VerifiedEvent):boolean {
 function secretBytes(value) {
   if (value instanceof Uint8Array && value.length === 32) return new Uint8Array(value);
   const text = String(value).trim();
-  if (text.startsWith('nsec1')) {
-    const decoded = nip19.decode(text);
-    if (decoded.type === 'nsec') return new Uint8Array(decoded.data);
+  if (/^nsec1/i.test(text)) {
+    try {
+      const decoded = nip19.decode(text.toLowerCase());
+      if (decoded.type === 'nsec') return new Uint8Array(decoded.data);
+    } catch { /* The decoder's own message repeats the whole key. */ }
+    throw new Error('That key has a typing mistake. Copy it again.');
   }
   if (HEX.test(text)) return Uint8Array.from(text.match(/../g), byte => parseInt(byte, 16));
   throw new Error('That is not a backup key. It starts with nsec1.');
@@ -1098,6 +1102,16 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async checkOrderHandoff(id:string,kind:HandoffKind,qr:string){requireReady();return orders.checkHandoff(id,kind,qr);},
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace) { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
+    /** Remembers what became of a payment code, so that nobody is asked to collect it again. */
+    async foundMoney(token:string,found:MoneyFound) {
+      requireReady();if(!token)return;
+      await changeChats(()=>{
+        // What is known to be in the wallet stays known, whatever a later try says.
+        const about=(message:ChatMessage)=>message.money!=='kept'&&message.money!==found&&message.text.includes(token);
+        return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:found}:row)]));
+      });
+      notify();
+    },
     async archiveOrder(id, archived=true) { requireReady();return orders.archive(id,archived); },
     inviteUrl() { requireChat(); const invite = Invite.deserialize(runtime.getDelegateManager().getInvite().serialize()); invite.ownerPubkey = account.owner; return invite.getUrl(invitationBase(undefined)); },
     async acceptInvite(url) { requireChat(); const invite = Invite.fromUrl(url); if (invite.metadataPrivacyVersion !== 2) throw new Error('Ask for a new chat invitation.'); const result = await runtime.acceptInvite(invite); await this.open(result.ownerPublicKey); return result.ownerPublicKey; },
@@ -1179,7 +1193,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async destroy() { await this.lock(); },
   };
   // A click in a paused tab also brings it back; let that finish before acting on saved data.
-  for(const name of ['send','react','setChatTimer','requestOrder','requestDelivery','updateOrder','archiveOrder','acknowledgeOrderPickup','confirmOrderPickup','showPickupReceipt','verifyPickupReceipt','showOrderHandoff','checkOrderHandoff','publishSignedEvent','publishSignedEvents','publishEvent','updateProfile','sendTradeStep','privateMatch','privateMatchSend','open','setRetention','setReceiptPreferences','shareHistory'] as const) {
+  for(const name of ['send','react','setChatTimer','requestOrder','requestDelivery','updateOrder','archiveOrder','foundMoney','acknowledgeOrderPickup','confirmOrderPickup','showPickupReceipt','verifyPickupReceipt','showOrderHandoff','checkOrderHandoff','publishSignedEvent','publishSignedEvents','publishEvent','updateProfile','sendTradeStep','privateMatch','privateMatchSend','open','setRetention','setReceiptPreferences','shareHistory'] as const) {
     const run=client[name] as (...args:unknown[])=>Promise<unknown>;
     (client as Record<string,unknown>)[name]=async(...args:unknown[])=>{
       if(paused||resuming){

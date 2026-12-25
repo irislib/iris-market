@@ -32,6 +32,18 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let pickupAuthorization: MarketPickupAuthorization?
     let sourceOrderId: String?
     let deliveryOrderId: String?
+    /// What the seller charges to bring it. Nil means they agree on it.
+    var deliveryCost: MarketDeliveryCost? = nil
+    var displayDelivery: MarketOrderDisplayPrice? = nil
+    /// The message with the money this person can collect or take back now.
+    var moneyMessage: String? = nil
+    /// How often this person took back money for this order. Paying again is then a new payment.
+    var takenBack: Int? = nil
+    /// What came back for a cancelled order, which may be a little less because of fees.
+    var refunded: String? = nil
+    var paymentTitle: String? = nil
+    /// What to ask before cancelling an order that was paid.
+    var cancelQuestion: MarketNextStep? = nil
     /// Another of this person's devices has taken part in this order.
     let otherDevice: Bool?
     /// Who cancelled the order or turned it down.
@@ -72,19 +84,23 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     }
     var formattedPrice: String {
         guard let displayPrice, displayPrice.amount.isFinite else { return items.first?.formattedPrice ?? "Negotiable" }
-        return NativeMoney.amount(displayPrice.amount, displayPrice.currency) + (displayPrice.stale ? " · older rate" : "")
+        return displayPrice.formatted
     }
-    /// A basket's sum in its items' own currency, when they share one and have numeric prices.
-    var itemsTotal: String? {
-        guard items.count > 1, let first = items.first, items.allSatisfy({ $0.currency == first.currency }) else { return nil }
-        var sum = Decimal(0)
-        for item in items { guard let unit = Decimal(string: item.price) else { return nil }; sum += unit * Decimal(item.quantity) }
-        return MarketOrderItem(id: first.id, title: "", price: NSDecimalNumber(decimal: sum).stringValue, currency: first.currency, quantity: 1).formattedPrice
-    }
+    var delivery: MarketDeliveryCost? { deliveryCost?.shown(displayDelivery) }
+    /// Everything there is to pay for: each item, and the delivery.
+    var lines: [MarketOrderItem] { items + [delivery?.item].compactMap { $0 } }
+    /// The sum of several lines in their own currency, when they share one and have numeric prices.
+    var itemsTotal: String? { lines.count > 1 ? MarketOrderItem.total(lines) : nil }
     var formattedTotal: String {
-        if items.count == 1, let item = items.first { return item.quantity > 1 ? item.lineFormattedPrice : formattedPrice }
-        return itemsTotal ?? (displayPrice == nil ? "See item prices" : formattedPrice)
+        if lines.count == 1, let item = lines.first { return item.quantity > 1 ? item.lineFormattedPrice : formattedPrice }
+        return itemsTotal ?? (displayPrice != nil ? formattedPrice : items.count == 1 ? items[0].formattedPrice : "See item prices")
     }
+    /// The money this person can collect or take back now.
+    func money(in messages: [(id: String, cashu: CashuPayment?)]) -> CashuPayment? {
+        moneyMessage.flatMap { id in messages.first { $0.id == id }?.cashu }
+    }
+    /// The seller of a cancelled order has the buyer's money and can send it back.
+    func returnsMoney(_ owner: String) -> Bool { seller == owner && status == "cancelled" && nextStep?.key == "cancelled-return" }
     var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
@@ -112,8 +128,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
 
 /// What this person does or waits for next, worded by the core.
 extension MarketOrder {
-    /// Protected money is still locked, so the order must not be put away.
-    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait"].contains(nextStep?.key) }
+    /// This person's money is still locked or waits to be collected, so the order must not be put away.
+    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.
@@ -204,7 +220,30 @@ enum MarketFulfillment: String, CaseIterable {
     }
 }
 
-struct MarketOrderDisplayPrice: Decodable, Hashable { let amount: Double; let currency: String; let stale: Bool }
+struct MarketOrderDisplayPrice: Decodable, Hashable {
+    let amount: Double; let currency: String; let stale: Bool
+    var formatted: String { NativeMoney.amount(amount, currency) + (stale ? " · older rate" : "") }
+}
+
+/// What the seller charges to bring an order: as they wrote it, and in the person's own currency when that is known.
+struct MarketDeliveryCost: Decodable, Hashable {
+    let price: String
+    let currency: String
+    var shown: MarketOrderDisplayPrice? = nil
+    func shown(_ price: MarketOrderDisplayPrice?) -> Self { var cost = self; cost.shown = price; return cost }
+    var item: MarketOrderItem { MarketOrderItem(id: "", title: "Delivery", price: price, currency: currency, quantity: 1) }
+    var free: Bool { Decimal(string: price) == 0 }
+    var label: String { free ? "Free" : shown?.formatted ?? item.formattedPrice }
+    /// Said on its own, without a row title.
+    var sentence: String { free ? "Free delivery" : "Delivery · " + label }
+    /// What the whole order costs with delivery, in the person's own currency when both prices are known in it.
+    func total(_ item: MarketOrderItem, each: MarketOrderDisplayPrice?) -> String {
+        if let each, let shown, each.currency == shown.currency {
+            return MarketOrderDisplayPrice(amount: each.amount * Double(item.quantity) + shown.amount, currency: each.currency, stale: each.stale || shown.stale).formatted
+        }
+        return MarketOrderItem.total([item, self.item]) ?? item.lineFormattedPrice
+    }
+}
 
 struct MarketDeliveryPlace: Codable, Hashable {
     var label: String
@@ -259,6 +298,13 @@ struct MarketOrderItem: Decodable, Hashable, Identifiable {
         if Decimal(string: price) == 0 { return "Free" }
         guard let amount = Double(price), amount.isFinite else { return price + " " + currency }
         return NativeMoney.amount(amount, currency)
+    }
+    /// The sum of several lines in their own currency, when they share one and have numeric prices.
+    static func total(_ lines: [MarketOrderItem]) -> String? {
+        guard let first = lines.first, lines.allSatisfy({ $0.currency == first.currency }) else { return nil }
+        var sum = Decimal(0)
+        for line in lines { guard let unit = Decimal(string: line.price) else { return nil }; sum += unit * Decimal(line.quantity) }
+        return MarketOrderItem(id: first.id, title: "", price: NSDecimalNumber(decimal: sum).stringValue, currency: first.currency, quantity: 1).formattedPrice
     }
     /// The price of this line: unit price times count.
     var lineFormattedPrice: String {
@@ -315,6 +361,16 @@ struct CashuPayment: Decodable, Hashable {
     var isTestMoney: Bool { testOnly == true || ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host ?? "") }
     var formattedAmount: String { amount + " " + (["sat", "sats"].contains(unit.lowercased()) ? (isTestMoney ? "test sats" : "sats") : unit.uppercased()) }
     var mintLabel: String { URL(string: mint)?.host ?? "Mint" }
+    /// A wallet found that the money is here, or that somebody used the code.
+    var used: Bool { status == "kept" || status == "gone" }
+    /// What a person should know about the money in a payment message.
+    func state(mine: Bool) -> String {
+        switch status {
+        case "kept": return mine ? "You took it back" : "In your wallet"
+        case "gone": return mine ? "Collected" : "Already collected, or taken back"
+        default: return mine ? "Sent. Whoever gets it still has to collect it." : "Open it in your wallet to keep the money."
+        }
+    }
 }
 
 enum MarketOrderList: String, CaseIterable {
@@ -400,7 +456,7 @@ enum MarketOrderHistory {
     static func summary(_ orders: [MarketOrder]) -> String {
         var totals: [String: Double] = [:]
         for order in orders where order.status != "cancelled" {
-            for item in order.items { if let price = Double(item.price), price.isFinite { totals[item.currency, default: 0] += price * Double(item.quantity) } }
+            for item in order.lines { if let price = Double(item.price), price.isFinite { totals[item.currency, default: 0] += price * Double(item.quantity) } }
         }
         let format = NumberFormatter(); format.numberStyle = .decimal; format.maximumFractionDigits = 2
         func unit(_ currency: String) -> String { ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) ? "test sats" : ["SAT", "SATS"].contains(currency.uppercased()) ? "sats" : currency }
@@ -418,7 +474,7 @@ enum MarketOrderHistory {
         var rows = [["Date", "Order", "Type", "Item", "Quantity", "Unit price", "Currency", "Total", "Status", "Other person", "Other person ID", "Listing", "Listing revision"]]
         for order in orders {
             let sale = order.seller == owner, other = sale ? order.buyer : order.seller
-            for item in order.items {
+            for item in order.lines {
                 let total = Double(item.price).map { String(format: "%g", $0 * Double(item.quantity)) } ?? ""
                 rows.append([day.string(from: Date(timeIntervalSince1970: TimeInterval(order.createdAt))), order.id, sale ? "Sale" : "Purchase", item.title, String(item.quantity), item.price, item.currency, total, order.status, name(other), other, item.id, item.eventId ?? ""])
             }

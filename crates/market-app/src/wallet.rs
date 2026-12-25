@@ -133,6 +133,16 @@ impl MarketWallet {
             move |wallet| async move { wallet.preview_send(&mint, amount, &request_id).await },
         )
     }
+    pub fn preview_refund(
+        &self,
+        mint: String,
+        amount: u64,
+        request_id: String,
+    ) -> Result<String, MarketError> {
+        self.json(
+            move |wallet| async move { wallet.preview_refund(&mint, amount, &request_id).await },
+        )
+    }
     pub fn send_reviewed(
         &self,
         mint: String,
@@ -165,6 +175,9 @@ impl MarketWallet {
     }
     pub fn pending_token(&self, operation_id: String) -> Result<String, MarketError> {
         self.json(move |wallet| async move { wallet.pending_token(&operation_id).await })
+    }
+    pub fn take_back(&self, token: String, mint: String) -> Result<u64, MarketError> {
+        self.run(move |wallet| async move { wallet.take_back(&token, &mint).await })
     }
     pub fn reclaim(&self, mint: String, operation_id: String) -> Result<u64, MarketError> {
         self.run(move |wallet| async move { wallet.reclaim(&mint, &operation_id).await })

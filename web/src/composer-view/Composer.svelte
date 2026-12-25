@@ -82,14 +82,14 @@
     <button type="button" id="post-remove-delivery" class="text-button" hidden={!c.canRemoveDelivery} disabled={c.busy} onclick={() => c.removeDelivery()}>Remove existing delivery</button>
     <fieldset id="post-delivery-fields" hidden={!c.shippingEnabled} disabled={c.controls.deliveryDisabled}>
       <legend class="sr-only">Delivery destinations and cost</legend>
-      <label>Delivers to<select id="post-country-add" disabled={c.busy} onchange={event => c.addCountry(event.currentTarget)}><option value="">Add a country…</option>{#each COUNTRY_CODES as code}<option value={code} disabled={c.countries.includes(code)}>{countryNames.of(code)} ({code})</option>{/each}</select></label>
+      <label>Delivery cost<input name="shippingPrice" inputmode="decimal" placeholder="0 for free delivery" required={c.shippingEnabled} disabled={c.busy}></label>
+      <p class="small muted">For the whole order, in the listing currency.</p>
+      <label>Delivers to <span class="muted">· optional</span><select id="post-country-add" disabled={c.busy} onchange={event => c.addCountry(event.currentTarget)}><option value="">Add a country…</option>{#each COUNTRY_CODES as code}<option value={code} disabled={c.countries.includes(code)}>{countryNames.of(code)} ({code})</option>{/each}</select></label>
       <div id="post-delivery-countries">
         {#each c.countries as code (code)}
           <button type="button" class="text-button" aria-label="Remove {countryNames.of(code)}" disabled={c.busy} onclick={() => c.removeCountry(code)}>{countryNames.of(code)} ×</button>
         {/each}
       </div>
-      <label>Delivery cost<input name="shippingPrice" inputmode="decimal" placeholder="0 for free delivery" disabled={c.busy}></label>
-      <p class="small muted">In the listing currency. Your location is separate.</p>
     </fieldset>
   </details>
   <details class="post-more"><summary>More options</summary>

@@ -210,10 +210,10 @@ class OrderHandoffTest {
         // The order page offers collecting itself; an order with protected payment does it from this record.
         compose.onNodeWithText("Pickup receipt").performClick()
         compose.onNodeWithText("Show authorization code").assertIsEnabled()
-        compose.onNodeWithText("I’ve collected it").performClick()
+        compose.onNodeWithText("I’ve picked it up").performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(0, count.get())
-        compose.onNodeWithText("I’ve collected it").performClick()
+        compose.onNodeWithText("I’ve picked it up").performClick()
         compose.onNodeWithText("I collected the item").performClick()
         compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
         compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
@@ -222,12 +222,12 @@ class OrderHandoffTest {
         compose.runOnIdle { order.value = original.copy(status = "delivered", pickupReceipt = PickupReceipt("confirmed", 101, 105)) }
         compose.onNodeWithText("Handed over", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Show receipt QR").assertIsEnabled()
-        compose.onNodeWithText("I’ve collected it").assertDoesNotExist()
+        compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
         compose.onNodeWithText("Scan receipt QR").assertDoesNotExist()
         compose.runOnIdle { order.value = original.copy(pickupReceiptRole = "observer") }
         compose.onNodeWithText("It appears here after the handover.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
-        compose.onNodeWithText("I’ve collected it").assertDoesNotExist()
+        compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
         compose.onNodeWithText("Show authorization code").assertDoesNotExist()
     }
 

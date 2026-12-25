@@ -88,7 +88,9 @@ data class Listing(
     val eventId: String = "", val externalOrder: ExternalBitcoinOrder? = null,
     val isVariable: Boolean = false, val variationOf: String? = null, val specs: List<ListingSpec> = emptyList(),
     /** More photos, shown after `imageUrl`. */
-    val photos: List<String> = emptyList()
+    val photos: List<String> = emptyList(),
+    /** What the seller charges to bring an order. Null means the two of them agree on it. */
+    val deliveryCost: DeliveryCost? = null
 ) {
     val allPhotos: List<String> get() = (listOfNotNull(imageUrl) + photos).distinct()
     val variationGroupId: String? get() = variationOf ?: if (isVariable) id else null
@@ -144,7 +146,8 @@ data class Listing(
                     if (name.isNotEmpty() && value.isNotEmpty()) ListingSpec(name, value) else null
                 }
             } ?: emptyList(),
-            photos = l.optJSONArray("photos")?.let { a -> (0 until minOf(a.length(), 7)).map { a.optString(it) }.filter(String::isNotBlank) } ?: emptyList())
+            photos = l.optJSONArray("photos")?.let { a -> (0 until minOf(a.length(), 7)).map { a.optString(it) }.filter(String::isNotBlank) } ?: emptyList(),
+            deliveryCost = DeliveryCost.parse(l.optJSONObject("delivery_cost"), l.optJSONObject("display_delivery")))
     }
 
 }
@@ -170,14 +173,16 @@ data class BasketLine(val listing: Listing, val quantity: Int, val total: PriceD
     val formattedTotal: String get() = total?.formatted ?: listing.displayPrice
 }
 /** One seller's basket lines; requesting them makes one order. */
-data class BasketGroup(val seller: String, val items: List<BasketLine>, val total: PriceDisplay?) {
+data class BasketGroup(val seller: String, val items: List<BasketLine>, val total: PriceDisplay?,
+    /** What the seller charges to bring all of it, and the sum with that. */
+    val deliveryCost: DeliveryCost? = null, val deliveredTotal: PriceDisplay? = null) {
     val count: Int get() = items.sumOf { it.quantity }
     companion object {
         fun parse(o: JSONObject): BasketGroup {
             val lines = o.optJSONArray("items") ?: JSONArray()
             return BasketGroup(o.getString("seller"), (0 until lines.length()).map { i -> val line = lines.getJSONObject(i)
                 BasketLine(Listing.parse(line.getJSONObject("listing")), line.optInt("quantity", 1), line.optJSONObject("total")?.let(PriceDisplay::parse)) },
-                o.optJSONObject("total")?.let(PriceDisplay::parse))
+                o.optJSONObject("total")?.let(PriceDisplay::parse), DeliveryCost.parse(o.optJSONObject("delivery_cost"), o.optJSONObject("display_delivery")), o.optJSONObject("delivered_total")?.let(PriceDisplay::parse))
         }
     }
 }
@@ -257,15 +262,18 @@ data class MarketSnapshot(
     val currency: String get() = runCatching { JSONObject(settings).optString("currency", "USD") }.getOrDefault("USD")
     fun person(author: String): PublicPerson = people[author] ?: PublicPerson.unnamed(author)
     /** An order total in whole sats, when the listing's price or today's rate gives one. */
-    fun sats(listing: Listing, quantity: Int): Long? {
-        val amount = (listing.priceDisplay?.amount ?: listing.price.toDoubleOrNull())?.takeIf { it > 0 } ?: return null
-        val unit = (listing.priceDisplay?.currency ?: listing.currency).uppercase()
-        val each = if (MarketMoney.inSats(unit)) amount else {
+    fun sats(listing: Listing, quantity: Int, delivery: DeliveryCost? = null): Long? {
+        fun whole(price: String, currency: String, shown: PriceDisplay?): Long? {
+            val amount = (shown?.amount ?: price.toDoubleOrNull())?.takeIf { it >= 0 } ?: return null
+            val unit = (shown?.currency ?: currency).uppercase()
+            if (MarketMoney.inSats(unit)) return amount.toLong()
             val rate = satsDisplayPrice?.takeIf { it.currency.uppercase() == unit && it.amount > 0 } ?: return null
-            Math.rint(amount / rate.amount)
+            return Math.rint(amount / rate.amount).toLong()
         }
-        if (quantity < 1 || each < 1 || each * quantity > 1_000_000_000_000.0) return null
-        return each.toLong() * quantity
+        val each = whole(listing.price, listing.currency, listing.priceDisplay) ?: return null
+        val extra = if (delivery == null) 0 else whole(delivery.price, delivery.currency, delivery.shown) ?: return null
+        if (quantity < 1 || each < 1 || each.toDouble() * quantity + extra > 1_000_000_000_000.0) return null
+        return each * quantity + extra
     }
     companion object {
         fun parse(raw: String): MarketSnapshot = parse(JSONObject(raw))
@@ -829,13 +837,15 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation=accountGeneration
         check(!preview&&state.value.publicKey==expectedOwner)
         val order=state.value.orders.firstOrNull {it.id==orderID} ?: error("Order unavailable")
-        check(order.buyer==expectedOwner&&order.payment?.status=="requested")
+        check(order.buyer==expectedOwner&&order.payment?.status=="requested"||order.returnsMoney(expectedOwner))
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
             submit(JSONObject().put("type","send_order_payment_token").put("order_id",orderID).put("token",token),
                 {if(continuation.isActive)continuation.resumeWith(if(generation==accountGeneration)Result.success(Unit)else Result.failure(kotlinx.coroutines.CancellationException()))},
                 {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(PaymentNotSent("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
         }
     }
+    /** What the wallet found out about a payment code from a message: it is here now, or somebody used it. */
+    internal fun foundMoney(token:String,kept:Boolean) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone"),null,{})
     internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {
         val app=core ?: error("Open your profile first")
         check(!preview && state.value.publicKey==owner)
@@ -898,7 +908,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations") &&
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money") &&
             request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }

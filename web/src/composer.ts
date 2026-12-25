@@ -9,6 +9,7 @@ import {expiryFromChoice} from './expiry.ts';
 import {LISTING_CATEGORIES,LEGACY_CATEGORIES} from './categories.ts';
 import {isTransportTag,transportTypeTags} from './transport-type.ts';
 import {deliveryDraft,validateDelivery} from './delivery.ts';
+import {deliveryCostTag} from './delivery-cost.ts';
 import {serviceAreaTags} from './service-area.ts';
 import {formatPrice,typedPrice} from './currency.ts';
 import Composer from './composer-view/Composer.svelte';
@@ -18,8 +19,9 @@ export function deliveryPreviewLabel(value,currency='EUR',locale=undefined):stri
   const delivery=validateDelivery(value);if(!delivery)return null;
   const names=new Intl.DisplayNames([locale||navigator.language||'en'],{type:'region'});
   const destinations=new Intl.ListFormat(locale,{style:'long',type:'conjunction'}).format(delivery.countries.map(code=>names.of(code)));
-  if(Number(delivery.price)===0)return `Free delivery to ${destinations}`;
-  return `Delivery to ${destinations} · ${formatPrice({price:delivery.price,currency},{preferredCurrency:currency,locale}).primary}`;
+  const to=delivery.countries.length?` to ${destinations}`:'';
+  if(Number(delivery.price)===0)return `Free delivery${to}`;
+  return `Delivery${to} · ${formatPrice({price:delivery.price,currency},{preferredCurrency:currency,locale}).primary}`;
 }
 export function composerControlState({busy=false,editing=false,shippingEnabled=false,category='other'}={}) {
   return {deliveryDisabled:busy||!shippingEnabled,transportDisabled:busy||category!=='transport',keepDisabled:busy||!editing};
@@ -36,7 +38,7 @@ function attachment(value) {
   return {...value,url:url.href,fileLink};
 }
 export function listingDraft(values, { identifier=crypto.randomUUID(), createdAt=Math.floor(Date.now()/1000), attachments=[], previousExpiration=undefined }={}) {
-  validateDelivery(values.shipping);
+  const delivery=validateDelivery(values.shipping);
   const title=String(values.title||'').trim(), description=String(values.description||'').trim(), price=typedPrice(String(values.price??'')), currency=String(values.currency||'EUR').trim().toUpperCase(), location=String(values.location||'').trim(), image=String(values.image||'').trim();
   if(!title||Array.from(title).length>160)throw new Error('Choose a title of up to 160 characters.');
   if(price!==''&&(!/^\d+(?:\.\d{1,8})?$/.test(price)||price.length>24||!Number.isFinite(Number(price))))throw new Error('Enter a positive price, or leave it blank.');
@@ -57,6 +59,7 @@ export function listingDraft(values, { identifier=crypto.randomUUID(), createdAt
   for(const label of [...new Set([...extraTags.filter(tag=>!selectedType||!isTransportTag(tag)),...generated])])if(label!==values.category)tags.push(['t',label]);
   const expiration=expiryFromChoice(values.expiration,createdAt,previousExpiration);
   if(expiration!==undefined)tags.push(['expiration',String(expiration)]);
+  if(delivery)tags.push(deliveryCostTag(delivery.price,currency));
   const pin = Object.hasOwn(values,'pinCoordinates') ? listingPin(String(values.pinCoordinates), String(values.pinPrecision)) : null;
   const hash = pin?.hash ?? (!Object.hasOwn(values,'pinCoordinates') ? locationHash(location) : undefined);
   const label = locationLabel(location);
@@ -87,7 +90,9 @@ export function revisedListingDraft(values, previous, attachments=[]) {
     if(tag[0]==='g'&&tag.length===2&&values.location!==previousLocation&&(locationHash(values.location)||locationHash(previousLocation)))continue;
     if(values.category==='transport'&&values.transportType&&tag[0]==='t'&&isTransportTag(tag[1]))continue;
     if(Object.hasOwn(values,'serviceAreas')&&(tag[0]==='service_area'||tag[0]==='g'&&['pickup','destination'].includes(tag[2])))continue;
-    if(Object.hasOwn(values,'shipping')&&tag[0]==='shipping_option')continue;
+    if(Object.hasOwn(values,'shipping')&&['shipping_option','shipping'].includes(tag[0]))continue;
+    // Kept, in the currency the listing has now.
+    if(tag[0]==='shipping'&&previous.deliveryCost){draft.tags.push(deliveryCostTag(previous.deliveryCost.price,String(values.currency||'EUR').trim()));continue;}
     if(replaced.has(tag[0])||tag[0]==='t'&&(tag[1]===previous.category||Object.hasOwn(values,'tags'))||tag[0]==='image'&&tag[1]===previous.imageUrl)continue;
     if(!draft.tags.some(value=>JSON.stringify(value)===JSON.stringify(tag)))draft.tags.push([...tag]);
   }
@@ -114,7 +119,7 @@ export async function signedListingPublication(values,{previous=undefined,identi
   // Reject every listing field before requesting even the option signature.
   if(previous)revisedListingDraft(values,previous,attachments);else listingDraft(values,{identifier,attachments});
   let shipping=pendingShipping;
-  if(delivery&&!shipping){shipping=await signEvent(deliveryDraft(delivery,String(values.currency||'EUR').trim().toUpperCase()));onShipping(shipping);}
+  if(delivery?.countries.length&&!shipping){shipping=await signEvent(deliveryDraft(delivery,String(values.currency||'EUR').trim().toUpperCase()));onShipping(shipping);}
   const event=await signedListingForPublish(values,{previous,identifier,attachments,signEvent:draft=>{
     if(shipping)draft.tags.push(['shipping_option',`30406:${shipping.pubkey}:${shipping.tags.find(tag=>tag[0]==='d')[1]}`]);
     return signEvent(draft);

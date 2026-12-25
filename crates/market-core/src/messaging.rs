@@ -93,6 +93,18 @@ pub struct Message {
     /// From before this device joined: history, never news.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
+    /// What became of the money in it, once this device has found out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money: Option<MoneyFound>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MoneyFound {
+    /// In this person's wallet: collected, or taken back.
+    Kept,
+    /// Somebody had used the code before.
+    Gone,
 }
 
 /// Parsing establishes structure and amount, not mint solvency or unspentness.
@@ -857,7 +869,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, reactions:Vec::new(), update:false, read:false });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -875,6 +887,7 @@ impl Messaging {
                     delivery: "pending".into(),
                     escrow,
                     cashu: None,
+                    money: None,
                 reactions: Vec::new(),
                 update: false,
                 read: false,
@@ -1226,6 +1239,7 @@ impl Messaging {
                     context: None,
                     order_id: None,
                     cashu: None,
+                    money: None,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -1240,6 +1254,7 @@ impl Messaging {
             .into_values()
             .chain(self.alias_conversations())
             .collect::<Vec<_>>();
+        let mine = self.owner.to_hex();
         for conversation in &mut items {
             conversation
                 .messages
@@ -1256,6 +1271,22 @@ impl Messaging {
                 message.text = text;
                 if message.cashu.is_none() {
                     message.cashu = payment;
+                }
+                if let (Some(payment), Some(found)) = (&mut message.cashu, message.money) {
+                    payment.status = match found {
+                        MoneyFound::Kept => "kept",
+                        MoneyFound::Gone => "gone",
+                    }
+                    .into();
+                } else if let Some(payment) = &mut message.cashu
+                    && message.mine
+                    && message
+                        .order_id
+                        .as_ref()
+                        .and_then(|id| self.state.orders.get(id))
+                        .is_some_and(|order| order.buyer == mine && order.has_received(payment))
+                {
+                    payment.status = "gone".into();
                 }
             }
         }
@@ -1466,16 +1497,23 @@ impl Messaging {
     /// Metadata validation is not redemption. Only a seller confirmation changes payment status.
     pub fn send_order_payment_token(&mut self, id: &str, encoded: &str) -> MessagingResult<()> {
         use std::str::FromStr;
+        let owner = self.owner.to_hex();
         let order = self.state.orders.get(id).ok_or("Order not found")?;
-        if order.buyer != self.owner.to_hex() {
+        // A seller sends money only to give back what a cancelled order was paid with.
+        let returning = order.seller == owner;
+        if order.buyer != owner && !returning {
             return Err("Only the buyer can send this order payment".into());
         }
         let token = encoded.trim();
         if token.is_empty() || token.len() > MAX_MESSAGE_BYTES {
             return Err("Invalid payment token size".into());
         }
-        let seller = order.seller.clone();
-        if self.state.conversations.get(&seller).is_some_and(|thread| {
+        let peer = if returning {
+            order.buyer.clone()
+        } else {
+            order.seller.clone()
+        };
+        if self.state.conversations.get(&peer).is_some_and(|thread| {
             thread.messages.iter().any(|message| {
                 message.mine
                     && message.delivery != "failed"
@@ -1488,10 +1526,11 @@ impl Messaging {
         }) {
             return Ok(());
         }
-        let (seller, request) = self
-            .state
-            .orders
-            .buyer_payment_request(id, &self.owner.to_hex())?;
+        let request = if returning {
+            self.state.orders.returned_payment(id, &owner)?
+        } else {
+            self.state.orders.buyer_payment_request(id, &owner)?
+        };
         let parsed = cashu::Token::from_str(token).map_err(|_| "Invalid payment token")?;
         if parsed.unit().unwrap_or_default() != cashu::CurrencyUnit::Sat {
             return Err("Payment token unit does not match the order".into());
@@ -1504,20 +1543,26 @@ impl Messaging {
         )
         .map_err(|_| "Invalid payment mint")?;
         let mint = mint.as_str().strip_suffix('/').unwrap_or(mint.as_str());
-        if mint != request.mint
-            || parsed
-                .value()
-                .map_err(|_| "Invalid payment amount")?
-                .to_u64()
-                .to_string()
-                != request.amount
-        {
+        let amount = parsed
+            .value()
+            .map_err(|_| "Invalid payment amount")?
+            .to_u64();
+        let due: u64 = request
+            .amount
+            .parse()
+            .map_err(|_| "Invalid payment amount")?;
+        let least = if returning {
+            crate::orders::least_refund(due)
+        } else {
+            due
+        };
+        if mint != request.mint || !(least..=due).contains(&amount) {
             return Err(
                 "Payment token mint and amount must match the current order request".into(),
             );
         }
         self.send_with_context(
-            &seller,
+            &peer,
             token,
             Some(crate::conversation_context::MessageContext::for_order(id)),
         )
@@ -1533,6 +1578,25 @@ impl Messaging {
                 now(),
             )?;
             this.prepare_order_threads()
+        })
+    }
+
+    /// Remembers what became of a payment code, so that nobody is asked to collect it again.
+    pub fn found_money(&mut self, token: &str, found: MoneyFound) -> MessagingResult<()> {
+        let token = token.trim();
+        if token.is_empty() || token.len() > MAX_MESSAGE_BYTES {
+            return Err("Invalid payment token size".into());
+        }
+        self.transaction(|this| {
+            for thread in this.state.conversations.values_mut() {
+                for message in &mut thread.messages {
+                    // What is known to be in the wallet stays known, whatever a later try says.
+                    if message.money != Some(MoneyFound::Kept) && message.text.contains(token) {
+                        message.money = Some(found);
+                    }
+                }
+            }
+            Ok(())
         })
     }
 
@@ -1589,6 +1653,7 @@ impl Messaging {
                         order_id: Some(job.order_id),
                         escrow: None,
                         cashu: None,
+                        money: None,
                         reactions: Vec::new(),
                         update: true,
                         read: false,
@@ -2240,6 +2305,7 @@ impl Messaging {
             order_id,
             escrow,
             cashu: None,
+            money: None,
             reactions: Vec::new(),
             update,
             read: false,
@@ -2612,6 +2678,7 @@ mod chronology_tests {
             order_id: None,
             escrow: None,
             cashu: None,
+            money: None,
             reactions: Vec::new(),
             update: false,
             read: false,

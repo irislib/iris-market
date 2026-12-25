@@ -304,7 +304,7 @@ private fun BrowseViewModeControl(
         }
     }
     }
-    if(filtersSheet) ModalBottomSheet(onDismissRequest={filtersSheet=false}, containerColor = Cream) {
+    if(filtersSheet) MarketSheet({ filtersSheet = false }, whole = false) {
         var homeEnabled by remember { mutableStateOf(ai?.optBoolean("curate_feed",true) ?: true) }
         var homePrompt by remember { mutableStateOf(ai?.optString("interests") ?: "") }
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp).testTag("listingFiltersSheet")) {
@@ -473,6 +473,7 @@ private fun BrowseViewModeControl(
         Spacer(Modifier.height(8.dp));Text(reading.text.first(),style=MaterialTheme.typography.headlineMedium)
         TranslationControl(reading)
         Spacer(Modifier.height(9.dp));Text(listing.displayPrice,fontSize=29.sp,fontWeight=FontWeight.SemiBold)
+        if(listing.isGoodsOffer)listing.deliveryCost?.let { Text(it.sentence,Modifier.testTag("listingDeliveryCost"),color=Muted) }
         if (variations != null && variations.choices.isNotEmpty() && onSelectVariation != null) {
             ListingVariationsSection(variations, listing, onSelectVariation)
         }

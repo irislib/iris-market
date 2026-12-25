@@ -126,7 +126,7 @@ test('editing an own listing fills the form and keeps its expiry by default',()=
   f.composer.edit(listing);
   assert.equal(f.$('h2').textContent,'Edit listing');assert.equal(f.field('side').value,'request');assert.equal(f.field('title').value,'Desk');assert.equal(f.field('tags').value,'oak');
   const keep=f.$('option[value=keep]');assert.equal(f.field('expiration').value,'keep');assert.equal(keep.hidden,false);assert.equal(keep.disabled,false);assert.match(keep.textContent,/^Keep current \(/);
-  assert.equal(f.$('#post-remove-delivery').hidden,false);assert.equal(f.$('#post-delivery-hint').textContent,'Existing delivery options are kept unless you change these fields.');
+  assert.equal(f.$('#post-remove-delivery').hidden,false);assert.equal(f.$('#post-delivery-hint').textContent,'Existing delivery options are kept unless you change these fields. Then choose the destinations again.');
   f.$('#post-remove-delivery').click();
   assert.equal(f.$('#post-remove-delivery').hidden,true);assert.equal(f.$('#post-delivery-hint').textContent,'Existing delivery will be removed when you publish.');
   assert.equal(f.composer.prefill({side:'offer',category:'other',title:'Other'}),false);

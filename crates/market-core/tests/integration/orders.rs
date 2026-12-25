@@ -360,7 +360,10 @@ fn relay_three(buyer: &mut Messaging, merchant: &mut Messaging, courier: &mut Me
     }
 }
 fn metadata_token(amount: u64, mint: &str) -> String {
-    format!("cashuA{}",URL_SAFE_NO_PAD.encode(json!({"token":[{"mint":mint,"proofs":[{"amount":amount,"id":"009a1f293253e41e","secret":"synthetic-metadata-only-not-redeemable","C":"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}]}],"unit":"sat"}).to_string()))
+    named_token(amount, mint, "synthetic-metadata-only-not-redeemable")
+}
+fn named_token(amount: u64, mint: &str, secret: &str) -> String {
+    format!("cashuA{}",URL_SAFE_NO_PAD.encode(json!({"token":[{"mint":mint,"proofs":[{"amount":amount,"id":"009a1f293253e41e","secret":secret,"C":"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}]}],"unit":"sat"}).to_string()))
 }
 #[test]
 fn private_separate_checkout_payment_send_boundary_and_live_location_actual_ndr() {
@@ -572,4 +575,86 @@ fn a_basket_order_reaches_the_seller_with_every_line() {
         [("Scarf", 1), ("Delivery", 3)]
     );
     assert_eq!(order.note, "Both please");
+}
+
+/// A direct payment is the buyer's until it is collected, and the seller's to give back afterwards.
+#[test]
+fn money_for_a_cancelled_order_finds_its_way_back() {
+    use iris_market_core::{
+        messaging::MoneyFound,
+        order_next_step::{Money, direct_money},
+    };
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let id = b.request_order(&listing(&mk), 1, "").unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let due = |status: &str| json!({"payment":{"mint":mint,"amount":"1024","unit":"sat","status":status}});
+    m.update_order(&id, json!({"status":"accepted"})).unwrap();
+    m.update_order(&id, due("requested")).unwrap();
+    exchange(&mut b, &mut m);
+    let money = |who: &Messaging, buyer: bool| {
+        let peer = if buyer { &mk } else { &bk }.public_key().to_hex();
+        let threads = who.conversations();
+        let thread = threads.iter().find(|thread| thread.id == peer).unwrap();
+        direct_money(&who.orders()[0].order, buyer, &thread.messages)
+            .map(|direct| (direct.money, direct.message.is_some()))
+    };
+    assert_eq!((money(&b, true), money(&m, false)), (None, None));
+    let token = named_token(1024, mint, "first payment");
+    b.send_order_payment_token(&id, &token).unwrap();
+    exchange(&mut b, &mut m);
+    let waits = Some((Money::Sent, true));
+    assert_eq!((money(&b, true), money(&m, false)), (waits, waits));
+    // Nobody sends money back for an order that goes on.
+    assert!(m.send_order_payment_token(&id, &token).is_err());
+
+    // Taken back: the buyer may pay again, and the seller finds nothing.
+    b.found_money(&token, MoneyFound::Kept).unwrap();
+    m.found_money(&token, MoneyFound::Gone).unwrap();
+    assert_eq!(money(&b, true), Some((Money::Back, false)));
+    assert_eq!(money(&m, false), None);
+    b.found_money(&token, MoneyFound::Gone).unwrap();
+    assert_eq!(
+        money(&b, true),
+        Some((Money::Back, false)),
+        "a later failed try does not take away what is in the wallet"
+    );
+    drop(b);
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    assert_eq!(money(&b, true), Some((Money::Back, false)), "saved");
+
+    // Collected, confirmed and cancelled: the seller sends it back, less a small payment fee.
+    m.update_order(&id, due("received")).unwrap();
+    m.update_order(&id, json!({"status":"cancelled"})).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(
+        money(&m, false),
+        None,
+        "confirmed by hand, so no code is left"
+    );
+    let refund = named_token(1010, mint, "money back");
+    let less = named_token(1000, mint, "too little");
+    assert!(m.send_order_payment_token(&id, &less).is_err());
+    m.send_order_payment_token(&id, &refund).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(money(&m, false), Some((Money::Returning, false)));
+    assert_eq!(money(&b, true), Some((Money::Returning, true)));
+    b.found_money(&refund, MoneyFound::Kept).unwrap();
+    assert_eq!(money(&b, true), Some((Money::Returned, false)));
+    let shown = |who: &Messaging, token: &str| {
+        let threads = who.conversations();
+        let mut paid = threads
+            .iter()
+            .flat_map(|thread| &thread.messages)
+            .filter_map(|message| message.cashu.clone());
+        paid.find(|paid| paid.token == token).unwrap().status
+    };
+    assert_eq!(shown(&b, &refund), "kept");
+    assert_eq!(shown(&m, &refund), "unverified");
+    assert_eq!(shown(&m, &token), "gone");
 }

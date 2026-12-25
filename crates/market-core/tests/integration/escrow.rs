@@ -87,6 +87,10 @@ fn native_checkout_requires_opt_in_and_retries_without_duplicating_the_order() {
     let id = listing::parse(&event, now).unwrap().id;
     let mut db = Store::open(&directory.path().join("market.sqlite")).unwrap();
     assert!(db.ingest(&event, now, false).unwrap());
+    let mut brought = draft(false, "offer", now);
+    brought.delivery_cost = "2.50".into();
+    let brought = listing::build(&seller, &brought, "brought", now, false).unwrap();
+    assert!(db.ingest(&brought, now, false).unwrap());
     let mut settings = Settings::default();
     settings.relays.clear();
     db.save_settings(&settings).unwrap();
@@ -106,6 +110,15 @@ fn native_checkout_requires_opt_in_and_retries_without_duplicating_the_order() {
     let offered: serde_json::Value =
         serde_json::from_str(&app.trade_listing(&id, false).unwrap()).unwrap();
     assert_eq!(offered["sats_estimate"], 25_000);
+    // Whether the listing was sent is not a delivery cost.
+    assert!(offered["delivery"].is_null());
+    let brought = listing::parse(&brought, now).unwrap().id;
+    let brought: serde_json::Value =
+        serde_json::from_str(&app.trade_listing(&brought, false).unwrap()).unwrap();
+    assert_eq!(
+        brought["delivery"],
+        json!({"price": "2.50", "sats_estimate": 5_000})
+    );
     let provider = Keys::generate().public_key().to_hex();
     let trade = "a".repeat(64);
     let request=json!({"type":"request_order","listing_id":id,"quantity":2,"escrow_trade_id":trade,"escrow_provider":provider}).to_string();

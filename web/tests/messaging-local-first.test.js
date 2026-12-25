@@ -21,6 +21,18 @@ const waitFor=async predicate=>{const deadline=Date.now()+1500;while(!predicate(
 const make=(vault,network)=>createMessaging({vault,getRelays:()=>['wss://silent.invalid'],transportFactory:network.factory});
 const listing={kind:30402,created_at:1,tags:[['d','offline-listing'],['title','Bicycle']],content:'Available locally'};
 
+test('a mistyped backup key is never repeated on screen',async t=>{
+  const app=make(createVault({backend:memoryBackend()}),silentNetwork());t.after(()=>app.destroy());
+  const key=nip19.nsecEncode(generateSecretKey()),swapped=key.slice(0,-1)+(key.endsWith('q')?'p':'q');
+  for(const typed of [swapped,key.slice(0,-3),key+'q',swapped.toUpperCase(),key.slice(0,20)+' '+key.slice(20)]){
+    const error=await app.loginWithKey({key:typed}).then(()=>assert.fail('accepted'),cause=>cause);
+    assert.equal(error.message,'That key has a typing mistake. Copy it again.');
+  }
+  const other=await app.loginWithKey({key:nip19.npubEncode(getPublicKey(generateSecretKey()))}).catch(cause=>cause);
+  assert.equal(other.message,'That is not a backup key. It starts with nsec1.');
+  assert.equal((await app.loginWithKey({key:` ${key.toUpperCase()} `})).status,'ready','the same key in capitals is the same key');
+});
+
 test('new profile, name, listing and conversation persist while every relay stays silent', {timeout:3000}, async t=>{
   const network=silentNetwork(),vault=createVault({backend:memoryBackend()}),app=make(vault,network);
   t.after(()=>app.destroy());

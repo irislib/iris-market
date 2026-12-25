@@ -1,5 +1,6 @@
 //! What happens next in an order, for one person in it. The web app uses the
 //! same texts and test cases from `shared/order-next-step`.
+use crate::messaging::{Message, MoneyFound};
 use crate::orders::{Fulfillment, Order, OrderStatus, OrderView, PaymentStatus, PickupReceiptRole};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -44,10 +45,38 @@ pub enum Trouble {
     Refunded,
 }
 
+/// Where money sent straight to the seller is now, as far as this device knows.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Money {
+    /// The buyer's payment is in the messages, and nobody has collected it.
+    Sent,
+    /// The same, but the code to take it back is on another of the buyer's devices.
+    Elsewhere,
+    /// The seller has it, though the order does not say so yet.
+    Taken,
+    /// The buyer took it back before the seller collected it.
+    Back,
+    /// The order was cancelled, and the seller sent the money back.
+    Returning,
+    /// The buyer has collected what the seller sent back.
+    Returned,
+}
+
+/// The escrow provider of a protected payment has not accepted yet, or said no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Helper {
+    Awaited,
+    Declined,
+}
+
 /// What the order itself does not say, known only on this device.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub trouble: Option<Trouble>,
+    /// What a protected payment still waits for from its escrow provider.
+    pub helper: Option<Helper>,
     /// The buyer's money for a protected order is locked.
     pub locked: bool,
     /// Paying and releasing happen on another of this person's devices.
@@ -56,8 +85,8 @@ pub struct Facts {
     pub checking: bool,
     /// The buyer has released the protected money.
     pub released: bool,
-    /// The buyer's payment is in the messages and the seller has not confirmed it yet.
-    pub payment_sent: bool,
+    /// A direct payment, which the seller confirms in the order.
+    pub money: Option<Money>,
     pub courier_booked: bool,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
@@ -88,6 +117,12 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         &order.status
     };
     if *status == Cancelled {
+        if !escrow
+            && (buyer || role == "seller")
+            && let Some(key) = cancelled_money(order, buyer, facts.money)
+        {
+            return Some(key);
+        }
         // Money that goes back closes a protected order too, and nobody cancelled that.
         return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
             "cancelled-other"
@@ -114,11 +149,24 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     if escrow && buyer && facts.elsewhere && !facts.locked {
         return Some("other-device");
     }
+    // Without a provider nothing can be locked, whatever the seller says.
+    if escrow && !facts.locked && matches!(status, Requested | Accepted) {
+        match facts.helper {
+            Some(Helper::Declined) => {
+                return Some(pick("protected-declined", "protected-declined-wait"));
+            }
+            Some(Helper::Awaited) if *status == Accepted => return Some("protected-wait"),
+            _ => {}
+        }
+    }
     let job = order.delivery_request.is_some();
     let payment = order.payment.as_ref().map(|p| &p.status);
     let requested = payment == Some(&PaymentStatus::Requested);
-    let sent = requested && facts.payment_sent;
-    let collect = pick("wait-collect", "collect-payment");
+    let collect = match facts.money.filter(|_| requested && !escrow) {
+        Some(Money::Sent | Money::Elsewhere) => Some(pick("wait-collect", "collect-payment")),
+        Some(Money::Taken) => Some(pick("wait-confirm", "confirm-money")),
+        _ => None,
+    };
     // The goods have arrived, but protected money waits until the buyer has checked them.
     let unreleased = escrow && facts.locked && !facts.released;
     if *status == Delivered && unreleased {
@@ -131,11 +179,7 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     if *status == Delivered {
         // Finished is not the same as paid: a courier is often paid at the end.
         return Some(if !escrow && requested {
-            if sent {
-                collect
-            } else {
-                pick("pay", "wait-late-payment")
-            }
+            collect.unwrap_or_else(|| pick("pay", "wait-late-payment"))
         } else if job && !escrow && payment.is_none() {
             pick("wait-late-request", "ask-late-payment")
         } else if job && !buyer && (!escrow || facts.released) {
@@ -159,7 +203,7 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             pick("job-lock", "job-check-lock")
         } else if escrow && facts.checking && !buyer {
             "job-verify"
-        } else if sent {
+        } else if let Some(collect) = collect {
             collect
         } else if buyer {
             match (requested, status) {
@@ -205,7 +249,7 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         pick("protected-pay", "protected-check")
     } else if escrow && facts.checking && !buyer {
         "protected-verify"
-    } else if sent {
+    } else if let Some(collect) = collect {
         collect
     } else if requested {
         pick("pay", "wait-payment")
@@ -243,8 +287,177 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     })
 }
 
+/// Where a direct payment is, and which messages say so.
+pub struct DirectMoney {
+    pub money: Money,
+    /// The message with the money this person can collect or take back now.
+    pub message: Option<String>,
+    /// What was sent back, after fees.
+    pub refunded: Option<String>,
+}
+impl From<Money> for DirectMoney {
+    fn from(money: Money) -> Self {
+        Self {
+            money,
+            message: None,
+            refunded: None,
+        }
+    }
+}
+
+/// Where a direct payment is now, and the message whose money this person can still move.
+pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<DirectMoney> {
+    let due = order.payment.as_ref()?;
+    if order.escrow.escrow_trade_id.is_some() {
+        return None;
+    }
+    let about = |message: &&Message| {
+        !message.update
+            && message
+                .context
+                .as_ref()
+                .is_some_and(|context| context.order_id.as_ref() == Some(&order.id))
+    };
+    // Newest first, from the person who sent it.
+    let sent = |mine: bool| {
+        messages
+            .iter()
+            .rev()
+            .filter(about)
+            .filter(move |message| message.mine == mine)
+    };
+    let whole = |message: &&Message| {
+        message
+            .cashu
+            .as_ref()
+            .is_some_and(|paid| due.is_met_by(paid))
+    };
+    if order.status == OrderStatus::Cancelled {
+        let refund = |message: &&Message| {
+            message
+                .cashu
+                .as_ref()
+                .is_some_and(|paid| due.is_returned_by(paid))
+        };
+        let refunded = |message: &Message| message.cashu.as_ref().map(|paid| paid.amount.clone());
+        for message in sent(!buyer).filter(refund) {
+            match (message.money, buyer) {
+                (None, _) => {
+                    return Some(DirectMoney {
+                        message: buyer.then(|| message.id.clone()),
+                        refunded: refunded(message),
+                        money: Money::Returning,
+                    });
+                }
+                (Some(MoneyFound::Kept), true) | (Some(MoneyFound::Gone), false) => {
+                    return Some(DirectMoney {
+                        refunded: refunded(message),
+                        ..Money::Returned.into()
+                    });
+                }
+                // The seller took it back, so it was never returned.
+                _ => {}
+            }
+        }
+    }
+    if let Some(message) = sent(buyer)
+        .filter(whole)
+        .find(|message| message.money.is_none())
+    {
+        return Some(DirectMoney {
+            message: Some(message.id.clone()),
+            ..Money::Sent.into()
+        });
+    }
+    for message in sent(buyer).filter(whole) {
+        match (message.money, buyer) {
+            (Some(MoneyFound::Kept), true) => return Some(Money::Back.into()),
+            (Some(MoneyFound::Gone), true) | (Some(MoneyFound::Kept), false) => {
+                return Some(Money::Taken.into());
+            }
+            // There is nothing in it for the seller.
+            _ => {}
+        }
+    }
+    // Another device of this person got the message without the code in it.
+    (buyer && sent(true).any(|message| message.cashu.is_none() && message.text == "Cashu payment"))
+        .then(|| Money::Elsewhere.into())
+}
+
+/// Cancelling does not move money, so whoever has it is told what to do with it.
+fn cancelled_money(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'static str> {
+    let received =
+        matches!(&order.payment, Some(payment) if payment.status == PaymentStatus::Received);
+    let pick = |own: &'static str, other: &'static str| Some(if buyer { own } else { other });
+    match money {
+        Some(Money::Returning) => pick("cancelled-collect", "refunded-seller"),
+        Some(Money::Returned) => pick("refunded-buyer", "refunded-seller"),
+        Some(Money::Back) if buyer => Some("refunded-buyer"),
+        _ if received => pick("cancelled-owed", "cancelled-return"),
+        Some(Money::Taken) => pick("cancelled-owed", "cancelled-return"),
+        Some(Money::Elsewhere) => pick("cancelled-elsewhere", "cancelled-uncollected"),
+        Some(Money::Sent) => pick("cancelled-take-back", "cancelled-uncollected"),
+        _ => None,
+    }
+}
+
+/// What cancelling means for money that was already sent. Without any there is nothing to add.
+fn cancel_key(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'static str> {
+    let payment = order.payment.as_ref()?;
+    if order.status.terminal() || order.escrow.escrow_trade_id.is_some() {
+        return None;
+    }
+    let taken = payment.status == PaymentStatus::Received || money == Some(Money::Taken);
+    match (buyer, money) {
+        (true, _) if taken => Some("cancel-paid-buyer"),
+        (false, _) if taken => Some("cancel-paid-seller"),
+        (true, Some(Money::Sent | Money::Elsewhere)) => Some("cancel-uncollected-buyer"),
+        (false, Some(Money::Sent | Money::Elsewhere)) => Some("cancel-uncollected-seller"),
+        _ => None,
+    }
+}
+
+/// The question before cancelling an order that has been paid.
+pub fn cancel_question(
+    order: &Order,
+    role: &str,
+    money: Option<Money>,
+    other: &str,
+) -> Option<NextStep> {
+    let buyer = role == "buyer";
+    (buyer || role == "seller").then_some(())?;
+    words(cancel_key(order, buyer, money)?, other)
+}
+
+/// The heading above the amount of a direct payment.
+pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<&'static str> {
+    let payment = order.payment.as_ref()?;
+    if order.escrow.escrow_trade_id.is_some() {
+        return None;
+    }
+    let (buyer, cancelled) = (role == "buyer", order.status == OrderStatus::Cancelled);
+    Some(match money {
+        Some(Money::Back | Money::Returned) if cancelled => "Money back",
+        Some(Money::Returning) if cancelled => "Sent back",
+        _ if payment.status == PaymentStatus::Received || money == Some(Money::Taken) => {
+            if buyer {
+                "Paid"
+            } else {
+                "Payment received"
+            }
+        }
+        Some(Money::Sent | Money::Elsewhere) if buyer => "Sent, not collected yet",
+        Some(Money::Sent | Money::Elsewhere) => "Not collected yet",
+        _ if cancelled => "Not paid",
+        _ => "Payment requested",
+    })
+}
+
 pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option<NextStep> {
-    let key = key(order, role, facts)?;
+    words(key(order, role, facts)?, other)
+}
+
+fn words(key: &str, other: &str) -> Option<NextStep> {
     let step = STEPS.get(key)?;
     Some(NextStep {
         key: key.into(),
@@ -284,6 +497,11 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         Some(Fulfillment::Pickup) => false,
         _ => buyer,
     };
+    let collects = !held
+        && moving
+        && !escrow
+        && view.pickup_receipt_role == Some(PickupReceiptRole::Collector)
+        && view.pickup_receipt.is_none();
     let mut add = |id: &str, label: &str, primary: bool, other: bool| {
         list.push(Action {
             id: id.into(),
@@ -297,10 +515,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             Some(PickupReceiptRole::Merchant) if facts.acknowledged && !facts.confirmed => {
                 add("confirm-handover", "Confirm handover", true, false);
             }
-            // Releasing protected money already says the buyer has the order.
-            Some(PickupReceiptRole::Collector) if view.pickup_receipt.is_none() && !escrow => {
-                add("collected", "I’ve collected it", true, false);
-            }
+            // Releasing protected money already says the buyer has the order. Whoever still has to pay does that first.
+            _ if collects && step != "pay" => add("collected", "I’ve picked it up", true, false),
             _ => {}
         }
     }
@@ -330,7 +546,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 add("already-paid", "Already paid", false, false);
             }
         } else if payment == Some(&PaymentStatus::Requested) {
-            if facts.payment_sent {
+            if facts.money == Some(Money::Sent) {
                 add("collect", "Collect payment", true, false);
                 // Only for money that reached another wallet: apps offer it once collecting has failed.
                 add(
@@ -340,17 +556,30 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                     true,
                 );
             } else {
-                add("confirm-payment", "Confirm payment received", false, false);
+                let now = step == "confirm-money";
+                add("confirm-payment", "Confirm payment received", now, false);
             }
         }
     }
     if !escrow
         && buyer
         && payment == Some(&PaymentStatus::Requested)
-        && !facts.payment_sent
+        && matches!(facts.money, None | Some(Money::Back))
         && order.status != OrderStatus::Cancelled
     {
         add("pay", "Pay", true, false);
+    }
+    // Money sent straight to somebody stays the sender's until it is collected.
+    let cancelled = order.status == OrderStatus::Cancelled;
+    if step == "cancelled-take-back" || (step == "wait-collect" && facts.money == Some(Money::Sent))
+    {
+        add("take-back", "Take the money back", cancelled, !cancelled);
+    }
+    match step {
+        "cancelled-collect" => add("collect", "Collect the money", true, false),
+        "cancelled-return" => add("send-back", "Send the money back", true, false),
+        "cancelled-owed" if buyer => add("message", "Message", false, false),
+        _ => {}
     }
     if !escrow && seller && order.status == Requested {
         add("accept", "Accept order", true, false);
@@ -379,18 +608,21 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             add("send", "Start the trip", true, false);
         }
     }
-    if !held && moving && !(escrow && buyer) && !(driving && accepted) {
+    // Whoever collects says so once: the button for that comes first, and this one after it.
+    let collecting = pickup && buyer && collects && step != "pay";
+    if !held && moving && !(escrow && buyer) && !(driving && accepted) && !collecting {
         // A driver finishes a trip; only a parcel is delivered.
         let job = order.delivery_request.as_ref();
         let label = match (pickup, buyer, job.map(|job| job.collection.is_some())) {
-            (true, ..) => "Mark collected",
+            (true, ..) => "Mark picked up",
             (_, true, Some(_)) => "Confirm arrival",
             (_, true, None) => "Mark received",
             (_, _, Some(false)) => "Finish the trip",
             _ => "Mark delivered",
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
-        let shown = order.status == InTransit || pickup;
+        // Whoever collects pays first.
+        let shown = order.status == InTransit || pickup && !(buyer && step == "pay");
         add(
             "finish",
             label,
@@ -489,13 +721,14 @@ mod tests {
             let order: Order = serde_json::from_value(full).unwrap();
             let facts = Facts {
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
+                helper: serde_json::from_value(given["helper"].clone()).unwrap(),
                 locked: given["locked"] == true,
                 elsewhere: given["elsewhere"] == true,
                 courier_declined: given["courierDeclined"] == true,
                 cancelled_by_other: given["cancelledByOther"] == true,
                 checking: given["checking"] == true,
                 released: given["released"] == true,
-                payment_sent: given["paymentSent"] == true,
+                money: serde_json::from_value(given["money"].clone()).unwrap(),
                 courier_booked: given.get("deliveryOrderId").is_some(),
                 courier: given
                     .get("courierStatus")
@@ -503,9 +736,23 @@ mod tests {
                 acknowledged: given.get("pickupReceipt").is_some(),
                 confirmed: given["pickupReceipt"]["state"] == "confirmed",
             };
-            let found = key(&order, case["role"].as_str().unwrap(), facts);
+            let (role, money) = (case["role"].as_str().unwrap(), facts.money);
+            let found = key(&order, role, facts);
             assert_eq!(found, case["key"].as_str(), "{}", case["name"]);
             seen.extend(found);
+            if let Some(question) = case["cancel"].as_str() {
+                let asked = cancel_key(&order, role == "buyer", money);
+                assert_eq!(asked, Some(question), "{}", case["name"]);
+                seen.extend(asked);
+            }
+            if let Some(title) = case["paymentTitle"].as_str() {
+                assert_eq!(
+                    payment_title(&order, role, money),
+                    Some(title),
+                    "{}",
+                    case["name"]
+                );
+            }
         }
         assert_eq!(STEPS.len(), seen.len(), "every text is reachable");
     }
@@ -539,7 +786,7 @@ mod tests {
         assert_eq!(of("seller", json!({})).0, ["request-payment"]);
         assert_eq!(of("buyer", json!({"payment":paid("requested")})).0, ["pay"]);
         let sent = Facts {
-            payment_sent: true,
+            money: Some(Money::Sent),
             ..Facts::default()
         };
         assert_eq!(
@@ -584,6 +831,18 @@ mod tests {
             .0,
             ["pickup-address"]
         );
+        // A buyer who collects says so once, and can finish the order themselves after that.
+        let counter = json!({"fulfillment":"pickup","pickupReceiptRole":"collector","payment":paid("received")});
+        let mut told = counter.clone();
+        told["pickupReceipt"] = json!({"state":"claimed","collectedAt":5});
+        let named = |list: Vec<(String, bool, bool)>| {
+            list.into_iter()
+                .map(|a| a.0)
+                .filter(|id| id == "collected" || id == "finish")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(ids("buyer", counter, &none)), ["collected"]);
+        assert_eq!(named(ids("buyer", told, &none)), ["finish"]);
         assert_eq!(of("buyer", json!({"status":"in-transit"})).0, ["finish"]);
         assert_eq!(
             of(

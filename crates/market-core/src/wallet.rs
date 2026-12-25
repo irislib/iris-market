@@ -425,6 +425,41 @@ impl Wallet {
             review => review,
         }
     }
+    /// Reviews sending money back: all of it, or what is left of it after payment fees.
+    pub async fn preview_refund(
+        &self,
+        mint: &str,
+        amount: u64,
+        request_id: &str,
+    ) -> Result<cashu_service::CashuSendReview> {
+        let whole = match self.preview_send(mint, amount, request_id).await {
+            Err(error) => error,
+            review => return review,
+        };
+        let least = crate::orders::least_refund(amount);
+        let text = format!("{whole:#}");
+        if text.contains("different terms") {
+            // Already started with another amount; looking that up asks nobody.
+            for amount in (least..amount).rev() {
+                match self.preview_send(mint, amount, request_id).await {
+                    Err(error) if format!("{error:#}").contains("different terms") => {}
+                    review => return review,
+                }
+            }
+        }
+        if !text.contains("Not enough money in this wallet") {
+            return Err(whole);
+        }
+        let normal = normalize_mint(mint, self.developer_mint.as_deref())?;
+        let affordable = self.spendable(&normal).await?.min(amount - 1);
+        // Splitting the coins can cost a little more than spending them.
+        for amount in (least.max(affordable.saturating_sub(2))..=affordable).rev() {
+            if let Ok(review) = self.preview_send(mint, amount, request_id).await {
+                return Ok(review);
+            }
+        }
+        Err(whole)
+    }
     pub async fn send_reviewed(
         &self,
         mint: &str,
@@ -527,6 +562,35 @@ impl Wallet {
             operation_id: operation_id.into(),
             token,
         })
+    }
+    /// Brings back money this person sent, from the code in their own message.
+    pub async fn take_back(&self, encoded: &str, mint: &str) -> Result<u64> {
+        use cashu_service::CashuWalletActivityStatus::Reclaimed;
+        let token = normalize_token(encoded).to_owned();
+        let sent = {
+            let _guard = self.operation.lock().await;
+            self.service.load_wallet_activity().await?
+        }
+        .into_iter()
+        .find(|entry| entry.token.as_deref() == Some(token.as_str()));
+        let amount = match sent {
+            Some(entry) if entry.status == Reclaimed => entry.amount_sat,
+            Some(cashu_service::CashuWalletActivityEntry {
+                operation_id: Some(id),
+                ..
+            }) => match self.reclaim(mint, &id).await {
+                Ok(amount) => amount,
+                // The wallet has already closed this payment. Only the mint can say why.
+                Err(error) if format!("{error:#}").contains("Saga not found") => {
+                    self.receive(encoded, mint).await?.amount
+                }
+                Err(error) => return Err(error),
+            },
+            // Sent from another wallet of theirs: collecting it brings it here.
+            _ => self.receive(encoded, mint).await?.amount,
+        };
+        ensure!(amount > 0, "This money was already spent");
+        Ok(amount)
     }
     pub async fn reclaim(&self, mint: &str, operation_id: &str) -> Result<u64> {
         let _guard = self.operation.lock().await;
@@ -995,7 +1059,47 @@ mod wallet_acceptance {
             .unwrap();
         assert!(received.amount > 0 && received.amount <= 16);
         assert!(received.test_only);
+        // Somebody who has only what they were paid still gets to send it back, less the fees.
+        let refund = receiver
+            .preview_refund(&mint, 16, "order-return:one")
+            .await
+            .unwrap();
+        assert!((4..16).contains(&refund.amount_sat) && !refund.existing);
+        assert!(refund.max_total_sat <= received.amount);
+        let returned = receiver
+            .send_reviewed(&mint, refund.amount_sat, refund.fee_sat, "order-return:one")
+            .await
+            .unwrap();
+        let again = receiver
+            .preview_refund(&mint, 16, "order-return:one")
+            .await
+            .unwrap();
+        assert!(again.existing);
+        assert_eq!(again.amount_sat, refund.amount_sat);
+        assert!(sender.receive(&returned.token, &mint).await.unwrap().amount > 0);
+        // Too little left is said as it is, and nothing is sent.
+        let short = receiver
+            .preview_refund(&mint, 1_000, "order-return:two")
+            .await
+            .err()
+            .unwrap();
+        assert!(short.to_string().contains("Not enough money"), "{short:#}");
         assert!(sender.reclaim(&mint, &sent.operation_id).await.is_err());
+        // From an order, the sender only has the code in their own message.
+        let gone = sender.take_back(&sent.token, &mint).await.err().unwrap();
+        assert!(gone.to_string().contains("already spent"), "{gone:#}");
+        let waiting = sender.send(&mint, 8).await.unwrap();
+        let back = sender.take_back(&waiting.token, &mint).await.unwrap();
+        assert!(back > 0 && back <= 8);
+        assert!(sender.take_back(&waiting.token, &mint).await.unwrap() > 0);
+        let elsewhere = sender.send(&mint, 8).await.unwrap();
+        assert!(receiver.take_back(&elsewhere.token, &mint).await.unwrap() > 0);
+        let gone = sender
+            .take_back(&elsewhere.token, &mint)
+            .await
+            .err()
+            .unwrap();
+        assert!(gone.to_string().contains("already spent"), "{gone:#}");
         let unclaimed = sender.send(&mint, 8).await.unwrap();
         let before = sender.snapshot(false).await.unwrap().test_sats;
         let returned = sender

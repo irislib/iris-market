@@ -79,6 +79,7 @@ fn listing_contact_checks_the_verified_cached_author_before_opening() {
         side: "offer".into(),
         price: "10".into(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: "Test area".into(),
         category: "Home".into(),
         tags: vec![],

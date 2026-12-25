@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The buyer queues one recoverable token; only the seller confirms redemption.
+/// The buyer pays the seller directly, or the seller of a cancelled order sends the money back.
 struct NativeOrderPaymentView: View {
     let orderID: String
     @EnvironmentObject private var store: MarketStore
@@ -11,6 +11,13 @@ struct NativeOrderPaymentView: View {
     @State private var approvedAmount = ""
     @State private var needed: MoneyNeeded?
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
+    private var returning: Bool { order?.returnsMoney(store.snapshot.publicKey) ?? false }
+    /// What this person pays or sends back now, if anything.
+    private var due: (payment: MarketOrderPayment, amount: UInt64)? {
+        guard let order, let payment = order.payment, payment.unit == "sat", let amount = UInt64(payment.amount), amount > 0,
+              returning || payment.status == "requested" && order.buyer == store.snapshot.publicKey && !order.terminal else { return nil }
+        return (payment, amount)
+    }
     private func display(_ amount: UInt64, mint: String) -> String {
         let rate = store.snapshot.satsDisplayPrice
         return NativeMoney.display(sats: amount, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
@@ -19,15 +26,17 @@ struct NativeOrderPaymentView: View {
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if let order, let payment = order.payment, payment.status == "requested", payment.unit == "sat", let amount = UInt64(payment.amount), amount > 0 {
-                        let payee = store.snapshot.people[order.seller] ?? .unnamed(order.seller)
+                    if let order, let (payment, paid) = due {
+                        let to = returning ? order.buyer : order.seller, payee = store.snapshot.people[to] ?? .unnamed(to)
+                        let amount = wallet.sendReview?.amountSat ?? paid
                         UserRow(person: payee, subtitle: order.items.first?.title, size: 44)
                         Text(display(amount, mint: payment.mint)).font(.title.weight(.semibold))
+                        if amount < paid { Text("They paid \(display(paid, mint: payment.mint)). Payment fees take the rest.").foregroundStyle(MarketTheme.muted).accessibilityIdentifier("refundLess") }
                         if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption) }
                         if let review = wallet.sendReview {
                             if review.feeSat > 0 { Text("Plus " + display(review.feeSat, mint: review.mintUrl) + " payment fee").foregroundStyle(MarketTheme.muted) }
                             if review.existing && wallet.error == nil { Text("You started this payment earlier. You only pay once.").foregroundStyle(MarketTheme.muted) }
-                            Button(review.existing ? "Finish the payment" : "Pay " + display(review.maxTotalSat, mint: review.mintUrl)) {
+                            Button(review.existing ? "Finish the payment" : returning ? "Send back " + display(amount, mint: review.mintUrl) : "Pay " + display(review.maxTotalSat, mint: review.mintUrl)) {
                                 let capturedOwner = owner, capturedMint = approvedMint, capturedAmount = approvedAmount
                                 wallet.payOrder(review) { token in
                                     guard owner == capturedOwner, store.snapshot.publicKey == capturedOwner,
@@ -38,14 +47,14 @@ struct NativeOrderPaymentView: View {
                             }.buttonStyle(PrimaryButton()).disabled(wallet.busy || store.snapshot.publicKey != owner || payment.mint != approvedMint || payment.amount != approvedAmount)
                         } else {
                             if let missing = wallet.missing { Button("Add money") { wallet.clear(); needed = MoneyNeeded(mint: payment.mint, sats: missing) }.buttonStyle(PrimaryButton()).disabled(wallet.busy) }
-                            else if wallet.error != nil { Button("Try again") { review(payment, amount) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
+                            else if wallet.error != nil { Button("Try again") { review(payment, paid) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
                             else { HStack { ProgressView().controlSize(.small); Text("Checking your wallet…").foregroundStyle(MarketTheme.muted) } }
                         }
-                        Text("The money goes straight to \(payee.name). Once they collect it, you can’t take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
-                    } else { Text("This order has no payment awaiting confirmation.") }
+                        Text(returning ? "The money goes straight back to \(payee.name). They collect it on their order." : "The money goes straight to \(payee.name). Until they collect it, you can take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
+                    } else { Text("There is nothing to pay on this order now.") }
                     if let error = wallet.error { Text(error).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
-            }.background(MarketTheme.paper).navigationTitle("Pay order").marketInlineTitle()
+            }.background(MarketTheme.paper).navigationTitle(returning ? "Send money back" : "Pay order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { dismiss() } } }
         }
         .onAppear { reviewNow() }
@@ -57,13 +66,14 @@ struct NativeOrderPaymentView: View {
         .marketSheetFrame()
     }
     private func reviewNow() {
-        guard needed == nil, wallet.sendReview == nil, let payment = order?.payment, payment.status == "requested", payment.unit == "sat", let amount = UInt64(payment.amount), amount > 0 else { return }
+        guard needed == nil, wallet.sendReview == nil, let (payment, amount) = due else { return }
         review(payment, amount)
     }
     private func review(_ payment: MarketOrderPayment, _ amount: UInt64) {
         do {
             owner = store.snapshot.publicKey; approvedMint = payment.mint; approvedAmount = payment.amount
-            wallet.reviewOrder(material: try store.walletCredentials(), mint: payment.mint, amount: amount, requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount))
+            wallet.reviewOrder(material: try store.walletCredentials(), mint: payment.mint, amount: amount,
+                requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount, returning: returning, round: order?.takenBack ?? 0), returning: returning)
         } catch { wallet.error = error.localizedDescription }
     }
 }

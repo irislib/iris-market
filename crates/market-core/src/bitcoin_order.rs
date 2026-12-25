@@ -109,6 +109,8 @@ pub fn parse(event: &Event, id: &str) -> Result<Listing> {
         price: amounts.first().cloned().unwrap_or_default(),
         currency: currency.into(),
         display_price: None,
+        delivery_cost: None,
+        display_delivery: None,
         location: String::new(),
         category: "Other".into(),
         tags: vec![

@@ -14,7 +14,7 @@ function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={}}={}
  const page=document.createElement('main');document.body.append(page);
  let state={status,selectedMint:mint,balance,mints:status==='ready'?[{url:mint,supported:true,balance}]:[],history:[],invoices:[],pending:[]},onChange;
  const calls={send:[],add:[],receive:[],enable:[],estimates:[],preview:[]},tokens=new Map();
- const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
+ const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},checkSent:async()=>state,getToken:async()=>'cashuBsaved',destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
  const ui=setupWallet({page,isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
  t.after(()=>{window.dispatchEvent(new window.Event('pagehide'));page.remove();});return{ui,calls,client,field:id=>page.querySelector('#'+id),state};
 }
@@ -37,11 +37,11 @@ test('order payment reviews fees, labels test sats, retries identical payment af
 test('a payment without enough money asks for exactly the missing amount and then goes on',async t=>{
  let rich=false,made;const {ui,field,client,calls}=fixture(t,{balance:'4',overrides:{previewSend:async amount=>{if(!rich)throw Error('Not enough money in this wallet. Add 14 sats');return{amount,fee:'2',maxTotal:'18'};},createInvoice:async amount=>{made=amount;return{id:'top-up'};}}});
  await ui.payOrder(order(),async()=>{},()=>{});await settle();
- assert.match(field('wallet-order-short').textContent,/14 test sats/);assert.equal(field('wallet-order-pay').hidden,true);assert.equal(field('wallet-error').textContent,'');
- await click(field('wallet-order-add'));assert.equal(field('wallet-order-payment').hidden,true);assert.equal(field('wallet-invoice-form').elements.amount.value,'14');
+ assert.match(field('wallet-order-short').textContent,/14 test sats/);assert.equal(field('wallet-order-pay'),null);assert.equal(field('wallet-error').textContent,'');
+ await click(field('wallet-order-add'));assert.equal(field('wallet-order-payment'),null);assert.equal(field('wallet-invoice-form').elements.amount.value,'14');
  await submit(field('wallet-invoice-form'));assert.equal(made,'14');
  rich=true;buttons(field('wallet-adding')).find(button=>button.textContent==='Back').click();await settle();
- assert.equal(field('wallet-order-payment').hidden,false);assert.equal(field('wallet-order-short'),null);assert.equal(field('wallet-order-pay').hidden,false);assert.match(field('wallet-order-fee').textContent,/2 test sats/);assert.equal(calls.send.length,0);
+ assert(field('wallet-order-payment'));assert.equal(field('wallet-order-short'),null);assert(field('wallet-order-pay'));assert.match(field('wallet-order-fee').textContent,/2 test sats/);assert.equal(calls.send.length,0);
 });
 test('adding money for a protected payment returns to its order',async t=>{
  const {ui,field}=fixture(t,{balance:'4'});let returned=0;
@@ -55,10 +55,16 @@ test('duplicate pay clicks serialize; closing during mint selection prevents bur
  await ui.payOrder(order(),async()=>sent++,()=>{});field('wallet-order-pay').click();await click(field('wallet-order-pay'));ui.hide();wait.resolve();await settle();
  assert.equal(calls.send.length,0);assert.equal(calls.preview.length,0);assert.equal(sent,0);
 });
+test('sending back a little less than was paid says why',async t=>{
+ const {ui,field}=fixture(t,{overrides:{previewRefund:async()=>({amount:'14',fee:'1',maxTotal:'15'})}});
+ await ui.payOrder({...order(),status:'cancelled',payment:{...order().payment,status:'received'}},async()=>{},()=>{},{returning:true});await settle();
+ if(!field('wallet-order-less'))await click(field('wallet-order-pay'));
+ assert.equal(field('wallet-order-less').textContent,'They paid 16 test sats. Payment fees take the rest.');assert.equal(field('wallet-order-pay').textContent,'Send back 14 test sats');
+});
 test('a late send result cannot deliver token using a different order callback',async t=>{
  const wait=defer();const {ui,field}=fixture(t,{overrides:{send:()=>wait.promise}});let first=0,second=0;
  await ui.payOrder(order(),async()=>first++,()=>{});await click(field('wallet-order-pay'));field('wallet-order-pay').click();await settle();
- ui.hide();await ui.payOrder(order('two'),async()=>second++,()=>{});wait.resolve({token:'cashuBfixture'});await settle();assert.equal(first,0);assert.equal(second,0);assert.equal(field('wallet-order-fee').textContent,'');
+ ui.hide();await ui.payOrder(order('two'),async()=>second++,()=>{});wait.resolve({token:'cashuBfixture'});await settle();assert.equal(first,0);assert.equal(second,0);assert.equal(field('wallet-order-fee'),null);
 });
 test('unsupported order and token mints cannot be enabled or redeemed',async t=>{
  const {ui,calls,field}=fixture(t,{overrides:{previewReceive:async()=>({mint:'https://untrusted.example',unknownMint:true,amount:'128'})}});
@@ -116,7 +122,7 @@ test('fake-mint invoices never expose a real-wallet link or payable QR',async t=
 
 test('reclaim reviews fee and invalidation before spending and ignores a closed review',async t=>{
  let reclaimed=0;const {ui,field,state}=fixture(t,{overrides:{previewReclaimToken:async()=>({mint:TEST_MINT,amount:'16',fee:'1',received:'15'}),reclaimToken:async(id,options)=>{reclaimed++;assert.equal(id,'sent');assert.equal(options.maxFee,'1');return{amount:'15'};}}});state.history.push({id:'sent',mint:TEST_MINT,type:'send',amount:'16',fee:'1',state:'complete',createdAt:1700000000,canReclaim:true});await ui.open();
- const reclaim=buttons(field('wallet-history')).find(el=>el.textContent==='Reclaim payment');await click(reclaim);assert.equal(reclaimed,0);assert.equal(field('wallet-reclaim').hidden,false);assert.match(field('wallet-reclaim-summary').textContent,/15 test sats.*1 test sats/);await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
+ const reclaim=buttons(field('wallet-history')).find(el=>el.textContent==='Take back');await click(reclaim);assert.equal(reclaimed,0);assert.equal(field('wallet-reclaim').hidden,false);assert.match(field('wallet-reclaim-summary').textContent,/15 test sats.*1 test sats/);await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
  await click(reclaim);ui.hide();await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
 });
 
@@ -129,7 +135,7 @@ test('Activity identifies escrow deposits, payouts and refunds and keeps bearer-
  const rows=[...field('wallet-history').children];
  assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Escrow deposit','Escrow payout','Escrow refund','Sent']);
  for(const row of rows.slice(0,3))assert.deepEqual(buttons(row).map(el=>el.textContent),[]);
- assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show code','Reclaim payment']);
+ assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show code','Take back']);
 });
 
 test('a top-up paid in another app is collected on return and before saying there is not enough money',async t=>{

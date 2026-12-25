@@ -7,53 +7,68 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Trying a payment again reuses the wallet's saved transfer, so it is only paid once. */
-internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String): String =
-    "order-payment:" + java.security.MessageDigest.getInstance("SHA-256").digest("$orderId\n$mint\n$amount".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+/**
+ * Trying a payment again reuses the wallet's saved transfer, so it is only paid once. Sending money back is
+ * another transfer, and so is paying again after taking the money back: that is what `round` counts.
+ */
+internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String, returning: Boolean = false, round: Int = 0): String =
+    (if (returning) "order-return:" else "order-payment:") + java.security.MessageDigest.getInstance("SHA-256")
+        .digest(("$orderId\n$mint\n$amount" + if (round > 0) "\n$round" else "").toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
 
-/** The buyer pays the seller directly. Only the seller confirms that the money arrived. */
+/** The buyer pays the seller directly, or the seller of a cancelled order sends the money back. */
 @Composable fun OrderPaymentView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, close: () -> Unit) {
     val owner = state.publicKey
-    val payment = order.payment?.takeIf { it.status == "requested" && it.unit == "sat" && (it.amount.toULongOrNull() ?: 0uL) > 0uL && order.buyer == owner }
+    val returning = order.returnsMoney(owner)
+    val payment = order.payment?.takeIf { it.unit == "sat" && (it.amount.toULongOrNull() ?: 0uL) > 0uL && (returning || it.status == "requested" && order.buyer == owner && !order.terminal) }
     var needed by remember(order.id) { mutableStateOf<MoneyNeeded?>(null) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        PageHeader("Pay order", "Done", close)
+        PageHeader(if (returning) "Send money back" else "Pay order", "Done", close)
         val missing = needed
-        if (payment == null) Text("This order has no payment awaiting confirmation.")
+        if (payment == null) Text("There is nothing to pay on this order now.")
         // Only one page can hold the wallet, so this one starts over after adding money.
         else if (missing != null) FullPage({ needed = null }) { AddMoneyView(missing, state, model) { needed = null } }
-        else key(owner, payment.mint, payment.amount) { OrderPaymentReview(order, payment, state, model, { needed = MoneyNeeded(payment.mint, it) }, close) }
+        else key(owner, payment.mint, payment.amount) { OrderPaymentReview(order, payment, returning, state, model, { needed = MoneyNeeded(payment.mint, it) }, close) }
     }
 }
 
-@Composable private fun ColumnScope.OrderPaymentReview(order: MarketOrder, payment: OrderPayment, state: MarketSnapshot, model: MarketModel, addMoney: (Long) -> Unit, close: () -> Unit) {
+@Composable private fun ColumnScope.OrderPaymentReview(order: MarketOrder, payment: OrderPayment, returning: Boolean, state: MarketSnapshot, model: MarketModel, addMoney: (Long) -> Unit, close: () -> Unit) {
     val session = remember { NativeWalletSession(model, state.publicKey) }
     val wallet by session.state.collectAsState()
     DisposableEffect(session) { onDispose { session.close() } }
-    fun review() = session.run { if (!this.state.value.ready) open(); if (this.state.value.snapshot.optBoolean("review_required")) refresh(true); reviewSend(payment.mint, payment.amount.toULong(), orderPaymentRequestId(order.id, payment.mint, payment.amount)) }
+    // The order changes while this page is open, for example when the payment reaches it.
+    val request = remember { orderPaymentRequestId(order.id, payment.mint, payment.amount, returning, order.takenBack) }
+    fun review() = session.run {
+        if (!this.state.value.ready) open()
+        if (this.state.value.snapshot.optBoolean("review_required")) refresh(true)
+        if (returning) reviewRefund(payment.mint, payment.amount.toULong(), request) else reviewSend(payment.mint, payment.amount.toULong(), request)
+    }
     LaunchedEffect(session) { review() }
     fun money(sats: Long) = displayWalletAmount(sats.toString(), payment.mint, state)
-    val payee = state.person(order.seller)
-    UserRow(payee, order.items.firstOrNull()?.title, 44.dp)
-    Text(displayWalletAmount(payment.amount, payment.mint, state), style = MaterialTheme.typography.headlineMedium)
-    if (isTestMint(payment.mint)) Text("Test money · no bitcoin value", style = MaterialTheme.typography.bodySmall)
+    val payee = state.person(if (returning) order.buyer else order.seller)
     val review = wallet.sendReview
+    val paid = payment.amount.toLong()
+    val amount = review?.optLong("amount_sat")?.takeIf { it > 0 } ?: paid
+    UserRow(payee, order.items.firstOrNull()?.title, 44.dp)
+    Text(money(amount), style = MaterialTheme.typography.headlineMedium)
+    if (amount < paid) Text("They paid ${money(paid)}. Payment fees take the rest.", Modifier.testTag("refundLess"), color = Muted)
+    if (isTestMint(payment.mint)) Text("Test money · no bitcoin value", style = MaterialTheme.typography.bodySmall)
     val missing = wallet.missing
     if (review != null) {
         val existing = review.optBoolean("existing"); val fee = review.optLong("fee_sat")
         if (fee > 0) Text("Plus ${money(fee)} payment fee", color = Muted)
         if (existing && wallet.error.isBlank()) Text("You started this payment earlier. You only pay once.", color = Muted)
-        MarketButton(if (existing) "Finish the payment" else "Pay " + money(review.optLong("max_total_sat", review.optLong("amount_sat") + fee)), enabled = !wallet.busy) {
+        MarketButton(if (existing) "Finish the payment" else if (returning) "Send back " + money(amount) else "Pay " + money(review.optLong("max_total_sat", amount + fee)), Modifier.testTag("payOrder"), enabled = !wallet.busy) {
             // The order page shows what happens next.
             session.run { payOrder(review, order.id); withContext(Dispatchers.Main) { close() } }
         }
     } else if (missing != null) MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
     else if (wallet.error.isNotBlank()) MarketButton("Try again", primary = false, enabled = !wallet.busy, onClick = ::review)
     else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Checking your wallet…", color = Muted) }
-    Text("The money goes straight to ${payee.displayName}. Once they collect it, you can’t take it back.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    Text(if (returning) "The money goes straight back to ${payee.displayName}. They collect it on their order." else "The money goes straight to ${payee.displayName}. Until they collect it, you can take it back.", color = Muted, style = MaterialTheme.typography.bodySmall)
     if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
 }

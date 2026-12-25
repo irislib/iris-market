@@ -132,6 +132,7 @@ struct ListingDetailView: View {
                         VStack(alignment: .leading, spacing: 23) {
                             Text(fields[0]).font(.system(size: 32, weight: .medium)).tracking(-0.7).foregroundStyle(MarketTheme.ink)
                             HStack { Text(current.formattedPrice).font(.system(size: 28, weight: .semibold)); Spacer(); Label(current.placeLabel, systemImage: "mappin.circle.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }.foregroundStyle(MarketTheme.ink)
+                            if let delivery = current.deliveryCharge { Text(delivery.sentence).font(.system(size: 15)).foregroundStyle(MarketTheme.muted).padding(.top, -15).accessibilityIdentifier("listingDeliveryCost") }
                             if let variations = activeVariations {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }

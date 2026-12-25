@@ -440,6 +440,7 @@ mod tests {
             category: "home".into(),
             price: "20".into(),
             currency: "EUR".into(),
+            delivery_cost: String::new(),
             location: String::new(),
             tags: vec![],
             image_url: None,

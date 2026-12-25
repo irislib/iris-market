@@ -1,7 +1,14 @@
 import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
 
 /** What happens next in an order, for one person in it. The native apps use the same texts and test cases. */
-export type NextStepKey = keyof typeof steps;
+type StepKey = keyof typeof steps;
+/** Questions before cancelling share the texts, but are never a step of their own. */
+type QuestionKey = Extract<StepKey, `cancel-${string}`>;
+export type NextStepKey = Exclude<StepKey, QuestionKey>;
+/** Where money sent straight to the seller is now, as far as this device knows:
+ * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
+ * taken back by the buyer, sent back by the seller, or sent back and collected. */
+export type Money = 'sent'|'elsewhere'|'taken'|'back'|'returning'|'returned';
 export interface NextStep {
   key:NextStepKey; yours:boolean; title:string; detail:string
   /** A protected payment's own card already says this. */
@@ -11,6 +18,8 @@ interface OrderFacts {
   status:string; fulfillment?:string; escrowTradeId?:string;
   /** Something is wrong with a protected payment: tell or wait for help, money back asked, money went back. */
   trouble?:'tell'|'wait'|'return'|'refunded';
+  /** The escrow provider of a protected payment has not accepted yet, or said no. */
+  helper?:'awaited'|'declined';
   /** The buyer's money for a protected order is locked. */
   locked?:boolean;
   /** Paying and releasing happen on another of this person's devices. */
@@ -19,8 +28,8 @@ interface OrderFacts {
   checking?:boolean;
   /** The buyer has released the protected money. */
   released?:boolean; payment?:{status:string}|null;
-  /** The buyer's payment for this order is in the messages, and the seller has not confirmed it yet. */
-  paymentSent?:boolean;
+  /** A direct payment, which the seller confirms in the order. */
+  money?:Money;
   deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
@@ -37,22 +46,34 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   // Money is locked only after the seller accepted, even when that news has not reached this device.
   const status = order.status === 'requested' && order.escrowTradeId && order.locked ? 'accepted' : order.status;
   const stops = !!order.shipment?.stops?.length, courier = !!order.deliveryOrderId || !!order.pickupAuthorization;
+  const escrow = !!order.escrowTradeId, received = payment?.status === 'received', sent = order.money === 'sent' || order.money === 'elsewhere';
+  // Cancelling does not move money, so whoever has it is told what to do with it.
+  if (status === 'cancelled' && !escrow && (buyer || role === 'seller')) {
+    if (order.money === 'returning') return buyer ? 'cancelled-collect' : 'refunded-seller';
+    if (order.money === 'returned') return buyer ? 'refunded-buyer' : 'refunded-seller';
+    if (order.money === 'back' && buyer) return 'refunded-buyer';
+    if (received || order.money === 'taken') return buyer ? 'cancelled-owed' : 'cancelled-return';
+    if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
+  }
   // Money that goes back closes a protected order too, and nobody cancelled that.
   if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
   if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
   if (order.trouble) return `trouble-${order.trouble}`;
-  const escrow = !!order.escrowTradeId, job = !!order.deliveryRequest;
+  const job = !!order.deliveryRequest;
   // Whether it was paid is only known where it was ordered, so never say that no money has moved.
   if (escrow && buyer && order.elsewhere && !order.locked) return 'other-device';
-  const sent = payment?.status === 'requested' && !!order.paymentSent;
+  // Without a provider nothing can be locked, whatever the seller says.
+  if (escrow && !order.locked && order.helper === 'declined' && ['requested', 'accepted'].includes(status)) return buyer ? 'protected-declined' : 'protected-declined-wait';
+  if (escrow && !order.locked && order.helper === 'awaited' && status === 'accepted') return 'protected-wait';
+  const collect = escrow || payment?.status !== 'requested' ? undefined : sent ? buyer ? 'wait-collect' : 'collect-payment' : order.money === 'taken' ? buyer ? 'wait-confirm' : 'confirm-money' : undefined;
   // The goods have arrived, but protected money waits until the buyer has checked them.
   const unreleased = escrow && !!order.locked && !order.released;
   if (status === 'delivered' && unreleased) return job ? buyer ? 'job-release' : 'job-wait-release' : buyer ? 'check-arrival' : 'wait-release';
   if (status === 'delivered') {
     // Finished is not the same as paid: a courier is often paid at the end.
-    if (!escrow && payment?.status === 'requested') return sent ? buyer ? 'wait-collect' : 'collect-payment' : buyer ? 'pay' : 'wait-late-payment';
+    if (!escrow && payment?.status === 'requested') return collect ?? (buyer ? 'pay' : 'wait-late-payment');
     if (job && !escrow && !payment) return buyer ? 'wait-late-request' : 'ask-late-payment';
     return buyer ? 'done-buyer' : job && (!escrow || order.released) ? 'job-paid' : 'done-seller';
   }
@@ -61,7 +82,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
     // Nobody sets off before the money is locked.
     if (escrow && !order.locked) return buyer ? 'job-lock' : 'job-check-lock';
     if (escrow && order.checking && !buyer) return 'job-verify';
-    if (sent) return buyer ? 'wait-collect' : 'collect-payment';
+    if (collect) return collect;
     if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
     return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
   }
@@ -72,7 +93,7 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
   if (escrow && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
   if (escrow && order.checking && !buyer) return 'protected-verify';
-  if (sent) return buyer ? 'wait-collect' : 'collect-payment';
+  if (collect) return collect;
   if (payment?.status === 'requested') return buyer ? 'pay' : 'wait-payment';
   if (courier && order.courierStatus === 'requested') return 'wait-courier-accept';
   // Only the person who booked the courier hears whether they accepted.
@@ -87,12 +108,37 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
 /** Nothing is left to do or wait for. */
 export const nothingLeft = (key?:string) => ['done-buyer', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled'].includes(key ?? '');
 
-/** Protected money is still locked, so the order must not be put away. */
-export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'other-device'].includes(key ?? '');
+/** This person's money is still locked or waits to be collected, so the order must not be put away. */
+export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
+
+function words(key:keyof typeof steps, other:string) {
+  const {yours, title, detail, protected:covered} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
+  return {yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {})};
+}
+
+/** What cancelling means for money that was already sent. Without any there is nothing to ask about. */
+export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|undefined {
+  if (!order.payment || order.escrowTradeId || ['delivered', 'cancelled'].includes(order.status) || !['buyer', 'seller'].includes(role)) return;
+  const who = role as 'buyer'|'seller';
+  if (order.payment.status === 'received' || order.money === 'taken') return `cancel-paid-${who}`;
+  if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
+}
+export function cancelQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
+  const key = cancelQuestionKey(order, role);
+  return key && words(key, other);
+}
+
+/** The heading above the amount of a direct payment. */
+export function paymentTitle(order:OrderFacts, role:string):string {
+  const {money} = order, buyer = role === 'buyer', cancelled = order.status === 'cancelled';
+  if (cancelled && (money === 'back' || money === 'returned')) return 'Money back';
+  if (cancelled && money === 'returning') return 'Sent back';
+  if (order.payment?.status === 'received' || money === 'taken') return buyer ? 'Paid' : 'Payment received';
+  if (money === 'sent' || money === 'elsewhere') return buyer ? 'Sent, not collected yet' : 'Not collected yet';
+  return cancelled ? 'Not paid' : 'Payment requested';
+}
 
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
-  if (!key) return;
-  const {yours, title, detail, protected:covered} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
-  return {key, yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {})};
+  return key && {key, ...words(key, other)};
 }

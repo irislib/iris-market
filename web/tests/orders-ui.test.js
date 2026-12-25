@@ -23,14 +23,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,backup}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,backup}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup)=>{deliveries.push({id,service,destination,pickup});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onReceiveToken(){},onPay:order=>payments.push(order),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onReceiveToken(){},onPay:(order,options)=>payments.push({id:order.id,...options}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -41,6 +41,16 @@ test('arrival countdown advances without network updates or replacing controls a
     t.mock.timers.tick(75000);assert.equal(headline.textContent,'Less than a minute');assert(find(f.page,'Share live location')===button);
     t.mock.timers.tick(45000);assert.equal(headline.textContent,'Taking longer than expected');
     f.job.status='delivered';f.setState({});assert.equal(find(f.page,'Estimated arrival'),undefined);
+  }finally{f.cleanup();}
+});
+
+test('asking for payment shows the agreed price, also when nobody knows its worth in sats',async()=>{
+  const f=fixture({delivered:true});try{
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    find(f.page,'Request payment').click();await settle();
+    const form=f.page.querySelector('.order-payment-form');
+    assert.match(form.querySelector('.order-basket-row').textContent,/^Agreed price.*10/);
+    assert.equal(form.querySelector('input').value,'');assert.match(form.textContent,/exchange rate isn’t available right now, so enter the amount yourself/);
   }finally{f.cleanup();}
 });
 
@@ -168,7 +178,7 @@ test('ordinary buyer order books a separate courier after reviewing private dest
 });
 test('payment uses the normal order action and keeps test funds visibly distinct',()=>{
   const f=fixture({buyerView:true,payment:{amount:'16',mint:'https://testnut.cashu.space',unit:'sat',status:'requested'}});try{
-    f.ui.open('job');assert(find(f.page,'16 test sats'));assert(find(f.page,'testnut.cashu.space · Test money · no bitcoin value'));find(f.page,'Pay 16 test sats').click();assert.deepEqual(f.payments,[f.job]);
+    f.ui.open('job');assert(find(f.page,'16 test sats'));assert(find(f.page,'testnut.cashu.space · Test money · no bitcoin value'));find(f.page,'Pay 16 test sats').click();assert.deepEqual(f.payments,[{id:'job',round:0}]);
     f.job.payment.status='received';f.setState({});assert(find(f.page,'Paid'));assert.equal(find(f.page,'Pay 16 test sats'),undefined);
     f.setState({ownerPubkey:seller});f.ui.open('job');assert(find(f.page,'Payment received'));
   }finally{f.cleanup();}
@@ -185,7 +195,7 @@ const enter=(field,value)=>{field.value=value;field.dispatchEvent(new window.Eve
 
 test('checkout sends a protected order in one step with the suggested provider and shows what it does and does not do',async()=>{
   const requests=[],direct=[];
-  const escrow={showJobs:()=>false,canCheckout:()=>true,newId:()=>'t'.repeat(64),total:(l,n)=>20*n,suggestedProvider:()=>({profile:courier,name:'Iris Escrow',notice:'Run by AI. No guarantee.'}),
+  const escrow={showJobs:()=>false,canCheckout:()=>true,newId:()=>'t'.repeat(64),total:(l,order)=>20*order.quantity,suggestedProvider:()=>({profile:courier,name:'Iris Escrow',notice:'Run by AI. No guarantee.'}),
     request:async(l,draft,saved,id)=>{requests.push({draft,id});if(requests.length===1)throw Error('Try again.');},checkout:()=>assert.fail('not needed')};
   const f=fixture({buyerView:true,escrow,requestOrder:async(l,draft)=>{direct.push(draft);return f.job;}});try{
     f.ui.buy(camera());const form=f.page.querySelector('form.order-review');
@@ -197,6 +207,20 @@ test('checkout sends a protected order in one step with the suggested provider a
     assert.deepEqual(requests[1].draft,{quantity:3,note:'Leave it at the door',fulfillment:'merchant-delivery',deliverTo:home});assert.equal(direct.length,0);
     choose(form,'Pay the seller directly');assert(!find(form,'Run by AI. No guarantee.'));submit(form);await settle();
     assert.equal(requests.length,2);assert.equal(direct.length,1);
+  }finally{f.cleanup();}
+});
+
+test('checkout shows what delivery costs and counts it, or says to agree on it',async()=>{
+  const asked=[],escrow={showJobs:()=>false,canCheckout:()=>true,newId:()=>'t'.repeat(64),total:(l,order)=>{asked.push(order);return 20;},suggestedProvider:()=>({profile:courier,name:'Iris Escrow'})};
+  const f=fixture({buyerView:true,escrow});try{
+    f.ui.buy({...camera(),price:'9',deliveryCost:{price:'5',currency:camera().currency}});let form=f.page.querySelector('form.order-review');
+    assert.match(form.textContent,/Seller arranges delivery · /);assert.match(form.textContent,/Total with delivery\D*14/);assert.doesNotMatch(form.textContent,/Agree on the delivery cost/);
+    assert.equal(asked.at(-1).fulfillment,'merchant-delivery','the protected amount includes it');
+    enter(form.querySelector('input[type=number]'),'2');assert.match(form.textContent,/Total with delivery\D*23/);
+    pick(form.querySelector('select'),'pickup');assert.doesNotMatch(form.textContent,/Total with delivery/);assert.equal(asked.at(-1).fulfillment,'pickup');
+    f.ui.buy({...camera(),deliveryCost:{price:'0',currency:camera().currency}});form=f.page.querySelector('form.order-review');
+    assert.match(form.textContent,/Seller arranges delivery · free/);assert.doesNotMatch(form.textContent,/Total with delivery|Agree on the delivery cost/);
+    f.ui.buy(camera());assert.match(f.page.querySelector('form.order-review').textContent,/Agree on the delivery cost with them in messages/);
   }finally{f.cleanup();}
 });
 
@@ -262,7 +286,7 @@ test('a direct payment shows as paid to the buyer and is collected and confirmed
     f.ui.open('job');assert(find(f.page,'Pay 10 test sats'));
     f.setState({conversations:thread(true)});await settle();assert(!find(f.page,'Pay 10 test sats'),'never invite paying twice');assert.match(f.page.querySelector('.order-next h3').textContent,/^You sent .* the money$/);
     f.setState({ownerPubkey:seller,conversations:thread(false)});f.ui.open('job');
-    assert.match(f.page.querySelector('.order-next h3').textContent,/ has paid$/);
+    assert.match(f.page.querySelector('.order-next h3').textContent,/ sent the money$/);
     assert.deepEqual(hand(),[],'money that waits is collected, never waved through');
     assert.equal(f.page.querySelectorAll('.order-next .button.primary').length,1,'collecting comes before setting off');
     find(f.page,'Collect 10 test sats').click();await settle();assert.equal(f.updates.length,0,'only confirmed after the money arrived');assert(find(f.page,'Offline'));
@@ -476,7 +500,7 @@ test('a courier has one place to go and one thing to tap at each stage',async()=
       deliveryRequest:{pickup:{label:'Pickup',address:'Shop counter'},destination:{label:'Destination',address:'Home street 1'},collection:{merchant:seller,reference:'abcd1234-0056'}},
       shipment:{stops:[{id:'pickup',label:'Pickup',address:'Shop counter',status:'pending'},{id:'destination',label:'Destination',address:'Home street 1',status:'pending'}]}});
     f.setState({ownerPubkey:courier});f.ui.open('job');
-    assert.deepEqual(primary(),['I’ve collected it']);assert(find(f.page.querySelector('.order-leg'),'Shop counter'));assert(!f.page.querySelector('.transport-next-stop'));
+    assert.deepEqual(primary(),['I’ve picked it up']);assert(find(f.page.querySelector('.order-leg'),'Shop counter'));assert(!f.page.querySelector('.transport-next-stop'));
     for(const gone of ['Mark on the way','Mark delivered','Complete stop','Edit delivery'])assert(!find(f.page,gone),gone);
     f.job.status='in-transit';f.job.shipment.stops[0].status='completed';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
     assert.deepEqual(primary(),['Mark delivered']);assert(find(f.page.querySelector('.order-leg'),'Home street 1'));assert(!find(f.page,'Cancel order'));
@@ -490,15 +514,59 @@ test('a courier has one place to go and one thing to tap at each stage',async()=
 test('cancelling a paid order first says that the money does not come back by itself',async()=>{
   const f=fixture({buyerView:true});try{
     f.job.status='accepted';f.job.payment={mint:'https://testnut.cashu.space',amount:'5',unit:'sat',status:'received'};f.setState({});f.ui.open('job');
-    const before=f.updates.length;find(f.page,'Cancel order').click();await settle();assert.equal(f.updates.length,before);assert.match(f.page.textContent,/Cancelling doesn’t return your money/);
-    find(f.page,'Keep order').click();await settle();assert.doesNotMatch(f.page.textContent,/Cancelling doesn’t return/);
+    const before=f.updates.length;find(f.page,'Cancel order').click();await settle();assert.equal(f.updates.length,before);assert.match(f.page.textContent,/has your money, and cancelling doesn’t bring it back/);
+    find(f.page,'Keep order').click();await settle();assert.doesNotMatch(f.page.textContent,/doesn’t bring it back/);
     find(f.page,'Cancel order').click();await settle();find(f.page,'Cancel anyway').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'cancelled'});
+  }finally{f.cleanup();}
+});
+
+test('money for a cancelled order stays with, or goes back to, the person who paid',async()=>{
+  const text=token(10),refund=token(9),taken=[],collected=[];
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);},onTakeBack:async token=>{taken.push(token);}});
+  const title=()=>f.page.querySelector('.order-next h3').textContent,context={order_id:'job'};
+  const primary=()=>[...f.page.querySelectorAll('.order-next .button.primary')].map(button=>button.textContent);
+  /** The same two messages as each side sees them. */
+  const chat=(owner,rows)=>{f.setState({ownerPubkey:owner,conversations:[{pubkey:owner===buyer?seller:buyer,messages:rows.map(([from,text,money],i)=>({id:'m'+i,mine:from===owner,text,context,money}))}]});f.ui.open('job');};
+  try{
+    f.job.shipment.stops=[];chat(buyer,[[buyer,text]]);
+    assert.equal(f.page.querySelector('.order-payment h3').textContent,'Sent, not collected yet');
+    find(f.page,'Take back 10 test sats').click();await settle();assert.deepEqual(taken,[text],'possible before cancelling too');
+    find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/hasn’t collected your money yet\. After you cancel, you can take it back here/);
+    chat(seller,[[buyer,text]]);find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/You haven’t collected the money yet/);
+    find(f.page,'Keep order').click();await settle();
+    // Nobody has collected it: it is still the buyer’s.
+    f.job.status='cancelled';chat(seller,[[buyer,text]]);
+    assert(!all(f.page).some(element=>element.tagName==='BUTTON'&&/^(Collect|Send back|I already)/.test(element.textContent)));assert.match(f.page.textContent,/You didn’t collect the money, so .* can take it back/);
+    chat(buyer,[[buyer,text]]);assert.equal(title(),'Take your money back');assert.deepEqual(primary(),['Take back 10 test sats']);assert(!find(f.page,'Archive order'));
+    find(f.page,'Take back 10 test sats').click();await settle();assert.equal(taken.length,2);
+    chat(buyer,[[buyer,text,'kept']]);assert.equal(title(),'Your money came back');assert(find(f.page,'Archive order'));assert.equal(f.page.querySelector('.order-payment h3').textContent,'Money back');
+    // The seller has collected it: they owe it, and both can see that.
+    f.job.payment={...f.job.payment,status:'received'};
+    chat(buyer,[[buyer,text]]);assert.match(title(),/ has your money$/);assert(find(f.page.querySelector('.order-next'),'Message seller'));assert(!find(f.page,'Take back 10 test sats'));
+    chat(seller,[[buyer,text,'kept']]);assert.match(title(),/^Send .* their money back$/);find(f.page,'Send back 10 test sats').click();assert.deepEqual(f.payments.at(-1),{id:'job',returning:true,round:0});
+    chat(seller,[[buyer,text,'kept'],[seller,refund]]);assert.match(title(),/^The money went back to /);assert(!find(f.page,'Send back 10 test sats'));
+    chat(seller,[[buyer,text,'kept'],[seller,refund,'kept']]);assert.match(title(),/^Send .* their money back$/,'took it back, so it is owed again');find(f.page,'Send back 10 test sats').click();assert.equal(f.payments.at(-1).round,1);
+    chat(buyer,[[buyer,text],[seller,refund]]);assert.match(title(),/ sent your money back$/);for(let i=0;i<20&&!find(f.page,'Collect 9 test sats');i++)await settle();assert.equal(find(f.page.querySelector('.order-payment'),'9 test sats')?.textContent,'9 test sats','fees took one');find(f.page,'Collect 9 test sats').click();await settle();
+    assert.deepEqual(collected,[refund]);assert(!f.updates.some(({patch})=>patch.payment),'only the seller confirms payments');
+    chat(buyer,[[buyer,text],[seller,refund,'kept']]);assert.equal(title(),'Your money came back');
+  }finally{f.cleanup();}
+});
+
+test('after taking the money back the buyer can pay again, as a new payment, and the seller waits',()=>{
+  const text=token(10),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'}}),context={order_id:'job'};
+  try{
+    f.job.shipment.stops=[];f.setState({conversations:[{pubkey:seller,messages:[{id:'m',mine:true,text,context,money:'kept'}]}]});f.ui.open('job');
+    find(f.page,'Pay 10 test sats').click();assert.deepEqual(f.payments,[{id:'job',round:1}]);
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'m',mine:false,text,context,money:'gone'}]}]});f.ui.open('job');
+    assert.match(f.page.querySelector('.order-next h3').textContent,/^Waiting for .* to pay$/);assert(!find(f.page,'Collect 10 test sats'));
+    f.setState({ownerPubkey:buyer,conversations:[{pubkey:seller,messages:[{id:'m',mine:true,text:'Cashu payment',context}]}]});f.ui.open('job');
+    assert(!find(f.page,'Pay 10 test sats'),'paid from another device');
   }finally{f.cleanup();}
 });
 
 test('pickup receipts distinguish the collector, the merchant, and earlier handovers in the order',()=>{
   const f=fixture({buyerView:true});try{
-    f.job.pickupReceiptRole='collector';f.ui.open('job');assert(find(f.page,'I’ve collected it'));
+    f.job.pickupReceiptRole='collector';f.ui.open('job');assert(find(f.page,'I’ve picked it up'));
     f.job.pickupReceiptRole='merchant';f.job.pickupReceipt={state:'awaiting-confirmation',collectedAt:Math.floor(Date.now()/1000)};f.setState({});
     assert(find(f.page,'Confirm handover'));assert.equal(find(f.page,'Pickup confirmed'),undefined);
     f.job.pickupReceiptRole='observer';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});

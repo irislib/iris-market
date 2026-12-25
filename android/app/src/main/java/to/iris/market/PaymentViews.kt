@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -24,6 +25,14 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
     val displayAmount: String get() {
         val value = amount.toLongOrNull()
         return if (value != null && unit.lowercase() in listOf("sat", "sats")) MarketMoney.whole(value, testOnly || isTestMint(mint)) else "$amount ${unit.uppercase()}"
+    }
+    /** A wallet found that the money is here, or that somebody used the code. */
+    val used: Boolean get() = status == "kept" || status == "gone"
+    /** What a person should know about the money in a payment message. */
+    fun state(mine: Boolean): String = when (status) {
+        "kept" -> if (mine) "You took it back" else "In your wallet"
+        "gone" -> if (mine) "Collected" else "Already collected, or taken back"
+        else -> if (mine) "Sent. Whoever gets it still has to collect it." else "Open it in your wallet to keep the money."
     }
     val mintLabel: String get() = runCatching { java.net.URI(mint).host }.getOrNull() ?: "Mint"
     companion object {
@@ -43,8 +52,10 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
         Text(displayAmount, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         if(displayAmount!=payment.displayAmount)Text(payment.displayAmount,style=MaterialTheme.typography.bodySmall)
         Text(payment.mintLabel, style = MaterialTheme.typography.bodySmall)
-        Text("Open it in your wallet to keep the money.", style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick={openWallet(payment.token)}) { Text("Open in wallet") }
+        Text(payment.state(mine), Modifier.testTag("paymentState"), style = MaterialTheme.typography.bodySmall)
+        // A used code is history: there is nothing left in it to open or copy.
+        if (payment.used) return@Column
+        if (!mine) TextButton(onClick={openWallet(payment.token)}) { Text("Open in wallet") }
         TextButton(onClick = {
             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = ClipData.newPlainText("Payment code", payment.token)

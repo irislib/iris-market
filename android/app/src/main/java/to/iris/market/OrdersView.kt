@@ -49,7 +49,7 @@ import org.json.JSONObject
     val basketShown = tab == OrderList.PURCHASES && state.basket.isNotEmpty()
     var checkoutSeller by remember { mutableStateOf<String?>(null) }
     checkoutSeller?.let { seller ->
-        ModalBottomSheet(onDismissRequest = { checkoutSeller = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        FullPage({ checkoutSeller = null }) {
             BasketCheckout(seller, state, model, busy, openProfile) { id -> checkoutSeller = null; id?.let(openOrder) }
         }
     }
@@ -153,6 +153,7 @@ import org.json.JSONObject
                             }
                         }
                     }
+                    group.deliveryCost?.let { Text(it.sentence + ", if the seller brings it", color = Muted, style = MaterialTheme.typography.bodySmall) }
                     if (group.items.size > 1) group.total?.let { total -> HorizontalDivider(color = Line); Row(Modifier.fillMaxWidth()) { Text("Total", Modifier.weight(1f), fontWeight = FontWeight.SemiBold); Text(total.formatted, fontWeight = FontWeight.SemiBold) } }
                     MarketButton("Review order", Modifier.testTag("basketRequestOrder"), enabled = !busy && !state.demo && state.canSign) { checkout(group.seller) }
                 }

@@ -162,6 +162,7 @@ private struct BasketSection: View {
                             }
                         }
                     }
+                    if let delivery = group.deliveryCharge { Text(delivery.sentence + ", if the seller brings it").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
                     if group.items.count > 1, let total = group.total {
                         Divider()
                         HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(total.formatted).fontWeight(.semibold) }.font(.system(size: 16))
@@ -203,7 +204,9 @@ struct BasketCheckoutView: View {
                         Text(group.items.count == 1 ? group.items[0].listing.title : "\(group.count) items").font(.system(size: 30, weight: .medium))
                         if let total = group.total { Text(total.formatted).font(.system(size: 26, weight: .semibold)) }
                         UserRow(person: store.snapshot.people[seller] ?? .unnamed(seller), subtitle: "Seller")
-                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing) }
+                        let delivery = goods && fulfillment == .merchantDelivery ? group.deliveryCharge : nil
+                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: group.deliveryCharge) }
+                        if let delivery, !delivery.free, let total = group.deliveredTotal { TotalWithDelivery(total: total.formatted) }
                         TextField("Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
                             .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                         VStack(spacing: 10) {
@@ -225,7 +228,7 @@ struct BasketCheckoutView: View {
                             }
                         }
                         let single = !store.demo && group.items.count == 1 && group.items[0].offersEscrowCheckout ? group.items.first : nil
-                        if let line = single { OrderPaymentChoiceView(choice: payment, listing: line.listing, quantity: line.quantity) }
+                        if let line = single { OrderPaymentChoiceView(choice: payment, listing: line.listing, quantity: line.quantity, delivery: delivery) }
                         OrderPaymentTiming(protected: single != nil && payment.protected)
                         MarketInlineError()
                         Button(single != nil && payment.choosesProvider ? "Choose escrow provider" : "Send order request") {
@@ -298,13 +301,18 @@ private struct FulfillmentPicker: View {
     @Binding var deliverTo: MarketDeliveryPlace
     /// The buyer tried to order without the address the seller needs.
     let missing: Bool
+    let cost: MarketDeliveryCost?
+    private func title(_ option: MarketFulfillment) -> String {
+        guard option == .merchantDelivery, let cost else { return option.checkoutLabel }
+        return option.checkoutLabel + " · " + (cost.free ? "free" : cost.label)
+    }
     var body: some View {
         #if !os(macOS)
         // A menu hides its own title on phones.
         Text("Delivery or pickup").font(.headline).accessibilityHidden(true)
         #endif
         Picker("Delivery or pickup", selection: $selection) {
-            ForEach(MarketFulfillment.allCases, id: \.self) { option in Text(option.checkoutLabel).tag(Optional(option)) }
+            ForEach(MarketFulfillment.allCases, id: \.self) { option in Text(title(option)).tag(Optional(option)) }
             Text("Agree in chat").tag(nil as MarketFulfillment?)
         }.accessibilityIdentifier("orderFulfillment")
         if selection == .merchantDelivery {
@@ -316,7 +324,15 @@ private struct FulfillmentPicker: View {
         if selection == .merchantDelivery && missing && deliverTo.named("Delivery") == nil {
             Text("Add your delivery address, or choose another way to get your order.").font(.system(size: 13)).foregroundStyle(.red).accessibilityIdentifier("deliveryAddressMissing")
         }
-        if let note = selection?.checkoutNote { Text(note).font(.caption).foregroundStyle(MarketTheme.muted) }
+        if let note = selection?.checkoutNote { Text(selection == .merchantDelivery && cost == nil ? note + " Agree on the delivery cost with them in messages." : note).font(.caption).foregroundStyle(MarketTheme.muted) }
+    }
+}
+
+private struct TotalWithDelivery: View {
+    let total: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) { Text("Total with delivery").font(.headline); Spacer(); Text(total).font(.system(size: 22, weight: .semibold)) }
+            .accessibilityElement(children: .combine).accessibilityIdentifier("totalWithDelivery")
     }
 }
 
@@ -336,6 +352,8 @@ struct OrderReviewView: View {
     @State private var checkout: EscrowCheckout?
     @State private var createdOrderID: String?
     @State private var fulfillment: MarketFulfillment? = .merchantDelivery
+    /// Part of the price when the seller brings the order.
+    private var delivery: MarketDeliveryCost? { fulfillment == .merchantDelivery ? listing.deliveryCharge : nil }
     private var canUseEscrow: Bool { !store.demo && listing.offersOrderEscrow }
     private var protected: Bool { canUseEscrow && payment.protected }
     private var submitLabel: String {
@@ -354,12 +372,13 @@ struct OrderReviewView: View {
                     } else { Text(listing.formattedPrice).font(.system(size: 26, weight: .semibold)) }
                     UserRow(person: store.snapshot.people[listing.author] ?? .unnamed(listing.author))
                     if !listing.isTransportService { Stepper("Quantity: \(quantity)", value: $quantity, in: 1...999).accessibilityIdentifier("orderQuantity") }
-                    TextField("Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
+                    TextField(listing.isTransportService ? "When, and anything they should know · optional" : "Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
                         .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                     if listing.isTransportService { PrivateDeliveryPlaceField(place: $pickup); PrivateDeliveryPlaceField(place: $destination) }
-                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing) }
+                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: listing.deliveryCharge) }
+                    if let delivery, !delivery.free { TotalWithDelivery(total: delivery.total(MarketOrderItem(id: listing.id, title: listing.title, price: listing.price, currency: listing.currency, quantity: quantity), each: listing.displayPrice.map { MarketOrderDisplayPrice(amount: $0.amount, currency: $0.currency, stale: $0.stale) })) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
-                    if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity) }
+                    if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity, delivery: delivery) }
                     OrderPaymentTiming(protected: protected, trip: listing.isTransportService)
                     MarketInlineError()
                     Button {

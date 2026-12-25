@@ -17,7 +17,10 @@ use nostr_pubsub_relay::{RelayEventBus, RelaySession, RelaySessionEvent};
 use std::{path::Path, time::Duration};
 
 pub fn public_key(secret: &str) -> Result<String> {
-    Ok(Keys::parse(secret)?.public_key().to_hex())
+    // Said to whoever types their key in, without repeating any of it.
+    let keys = Keys::parse(secret)
+        .map_err(|_| anyhow::anyhow!("That key has a typing mistake. Copy it again."))?;
+    Ok(keys.public_key().to_hex())
 }
 
 /// The form people save a profile's key in, and sign in with elsewhere.
@@ -501,5 +504,8 @@ mod tests {
         assert!(saved.starts_with("nsec1"));
         assert_eq!(public_key(&saved).unwrap(), public_key(&secret).unwrap());
         assert!(backup_key("not a key").is_err());
+        let mistyped = format!("{}qq", &saved[..saved.len() - 2]);
+        let problem = public_key(&mistyped).unwrap_err().to_string();
+        assert_eq!(problem, "That key has a typing mistake. Copy it again.");
     }
 }

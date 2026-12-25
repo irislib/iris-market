@@ -37,9 +37,14 @@ import to.iris.market.core.escrowProfileKey
 internal data class EscrowCheckout(val quantity: Int, val note: String, val delivery: OrderDeliveryRequest? = null, val resumeOrder: MarketOrder? = null,
     val fulfillment: OrderFulfillment? = null, val deliverTo: OrderDeliveryPlace? = null, val consumeBasket: Boolean = false,
     /** The buyer asked for another provider than the suggested one. */
-    val choosesProvider: Boolean = false) {
+    val choosesProvider: Boolean = false,
+    /** The one this order was sent with before, who said no or never answered. */
+    val without: String? = null) {
     fun selection(): JSONObject = JSONObject().put("quantity", quantity).put("note", note).apply {
         if (choosesProvider) put("choose", true)
+        putOpt("without", without)
+        // Delivery is part of the price when the seller brings the order.
+        putOpt("fulfillment", resumeOrder?.fulfillment ?: fulfillment?.wire)
         resumeOrder?.let { put("resume", true); put("provider", it.escrowProvider) }
     }
 }
@@ -55,7 +60,7 @@ internal sealed interface EscrowMode {
     data class Request(val id: String, val provider: String) : EscrowMode
 }
 internal class EscrowEvents(val orderCreated: (String) -> Unit = {}, val contact: (String) -> Unit = {}, val wallet: () -> Unit = {}, val addMoney: (MoneyNeeded) -> Unit = {},
-    val height: (Double) -> Unit = {}, val show: (top: Double, bottom: Double) -> Unit = { _, _ -> }, val finished: (String?) -> Unit = {}, val sent: () -> Unit = {})
+    val height: (Double) -> Unit = {}, val show: (top: Double, bottom: Double) -> Unit = { _, _ -> }, val finished: (String?) -> Unit = {}, val sent: () -> Unit = {}, val chooseProvider: () -> Unit = {})
 
 private const val escrowOrigin = "https://escrow.iris.invalid/"
 private val assets = mapOf("index.html" to "text/html", "default-provider.js" to "text/javascript", "trade.js" to "text/javascript", "screen.js" to "text/javascript", "native.js" to "text/javascript", "trade.css" to "text/css")
@@ -108,6 +113,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
             "trades" -> JSONObject().put("owner", owner).put("ids", JSONArray(if (mode == EscrowMode.Background) s.unattendedTrades else emptyList<String>()))
             // The order page shows the rest.
             "sent" -> { events.sent(); true }
+            "chooseProvider" -> { events.chooseProvider(); true }
             "openWallet" -> {
                 val mint = args.textOrNull("mint"); val sats = args.optLong("sats")
                 if (mint != null && sats > 0) events.addMoney(MoneyNeeded(mint, sats)) else events.wallet()
@@ -131,7 +137,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
                 JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
-                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("quantity", order.items.first().quantity)
+                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("quantity", order.items.first().quantity).putOpt("fulfillment", order.fulfillment)
             }
             "contact" -> {
                 val peer = args.getString("peer")
@@ -301,7 +307,10 @@ private class EscrowDestinations {
 private val panelHeights = mutableMapOf<String, Double>()
 
 /** The protected payment of an order, on the order page itself. */
-@Composable internal fun OrderEscrowSection(order: MarketOrder, state: MarketSnapshot, model: MarketModel) {
+@Composable internal fun OrderEscrowSection(order: MarketOrder, state: MarketSnapshot, model: MarketModel, openOrder: (String) -> Unit = {}) {
+    /** Sending this order again with another provider, and the order that made. */
+    var again by remember(order.id) { mutableStateOf<EscrowCheckout?>(null) }
+    var sentAgain by remember(order.id) { mutableStateOf<String?>(null) }
     val pages = remember(order.id) { EscrowDestinations() }
     val known = state.escrowCards.any { it.matches(order) }
     val item = order.items.firstOrNull()
@@ -312,7 +321,11 @@ private val panelHeights = mutableMapOf<String, Double>()
             EscrowWeb(model, if (known) null else item.id, order.escrowTradeId, if (known) null else EscrowCheckout(item.quantity, order.note, order.deliveryRequest, order), EscrowMode.Inline,
                 EscrowEvents(contact = { pages.chat = it }, wallet = { pages.wallet = true }, addMoney = { pages.needed = it }, height = { height = it; panelHeights[order.id] = it },
                     // The page has just grown around it.
-                    show = { top, bottom -> scope.launch { delay(150); with(density) { reveal.bringIntoView(Rect(0f, (top - 16).dp.toPx(), 1f, (bottom + 16).dp.toPx())) } } }),
+                    show = { top, bottom -> scope.launch { delay(150); with(density) { reveal.bringIntoView(Rect(0f, (top - 16).dp.toPx(), 1f, (bottom + 16).dp.toPx())) } } },
+                    chooseProvider = {
+                        sentAgain = null
+                        again = EscrowCheckout(item.quantity, order.note, order.deliveryRequest, null, OrderFulfillment.entries.firstOrNull { it.wire == order.fulfillment }, order.deliverTo, choosesProvider = true, without = order.escrowProvider)
+                    }),
                 pages.revision(state), Modifier.fillMaxWidth().height((height ?: panelHeights[order.id] ?: 250.0).dp).bringIntoViewRequester(reveal))
             // The panel takes a moment to load. Until then this shows the step the app already knows.
             val step = order.nextStep
@@ -337,6 +350,13 @@ private val panelHeights = mutableMapOf<String, Double>()
             }
         }
     } else if (order.status != "cancelled") Text("The payment details are on their way from the buyer.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+    again?.let { checkout -> EscrowDialog(model, item?.id, null, checkout, orderCreated = { id ->
+        if (sentAgain == null) {
+            sentAgain = id
+            // The new order takes the place of this one.
+            if (model.state.value.orders.firstOrNull { it.id == order.id }?.actions?.any { it.id == "cancel" } == true) model.updateOrder(order.id, JSONObject().put("status", "cancelled")) {}
+        }
+    }) { again = null; sentAgain?.let(openOrder) } }
     EscrowDestinationPages(pages, state, model)
 }
 

@@ -7,6 +7,7 @@
   import {relativeExpiry} from '../expiry.ts'
   import {courierListingType, isTransportCategory, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import {offersOrderEscrow} from '../orders.ts'
+  import {deliveryLabel} from '../delivery-cost.ts'
   import {listingVariationAxes} from '../listing-variations.ts'
   import {place} from '../svelte/place.ts'
   import {heroImage} from './hero.ts'
@@ -17,7 +18,7 @@
 
   let {listing, options}: {listing: ListingPresentation; options: ListingPageOptions} = $props()
   const saved = $derived(options.saved ?? false)
-  const {onSave = () => {}, onBuy = () => {}, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
+  const {onSave = () => {}, onBuy = () => {}, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, priceText = undefined, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
 
   const hero = heroImage(listing, {draftPreview, localImage})
   let showingOriginal = $state(false)
@@ -95,6 +96,7 @@
     <h1>{title}</h1>
     <span hidden use:place={() => priceNode(listing, 'detail-price')}></span>
     {#if !listing.externalOrder}<p class="detail-place">{listing.location || (listing.geohash || listing.serviceAreas ? 'On the map' : 'Anywhere')}</p>{/if}
+    {#if listing.deliveryCost && priceText && !service && listing.side !== 'request'}<p class="detail-place">{deliveryLabel(listing.deliveryCost, priceText)}</p>{/if}
     {#if bitcoin}<p class="detail-quote">{bitcoin.sats.toLocaleString() + ' sats · ' + fiatMethodLabel(bitcoin.method)}</p>{/if}
     {#if author}<span hidden use:place={() => author}></span>{/if}
     {#if hasAdded || expiry !== null}

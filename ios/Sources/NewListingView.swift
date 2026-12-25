@@ -7,6 +7,7 @@ private struct KeptListing {
     var mapPoint: [Double]?, category: String, imageURL: String, files: [ListingDraftFile], expiry: NativeListingExpiry
     var transport: NativeTransportType?, serviceAreas: MarketServiceAreas?, offerEscrow: Bool?
     var bitcoinTrade: Bool, bitcoinAmount: String, fiatMethod: String
+    var deliveryCost = ""
     @MainActor static var all: [String: KeptListing] = [:]
 }
 
@@ -18,6 +19,8 @@ struct NewListingView: View {
     @State private var description = ""
     @State private var price = ""
     @State private var currency = ""
+    /// Empty leaves it to messages with the buyer, 0 is free.
+    @State private var deliveryCost = ""
     private static let currencies = ["EUR", "USD", "GBP", "SATS", "BTC"]
     @State private var location = ""
     /// A point chosen on the map as [longitude, latitude]; published as district-level cells.
@@ -56,6 +59,8 @@ struct NewListingView: View {
     /// Opened to offer deliveries, rides or escrow, so what is being offered is already known.
     private var knownService: Bool { transportService || providerService }
     private let transportService: Bool
+    /// Something a buyer may want brought to them.
+    private var delivers: Bool { side == "offer" && !(bitcoinTrade && escrowEnabled) && !knownService && !["Services", "Work", "Transport"].contains(category) }
     private var servesArea: Bool { transport != nil && category == "Transport" }
     private var advertisingProvider: Bool { providerService && side == "offer" && store.snapshot.settings.escrowUi }
     init(providerService: Bool = false, transport: NativeTransportType? = nil, published: Binding<MarketListing?>) {
@@ -86,10 +91,10 @@ struct NewListingView: View {
     }
     private var draftKey: String { store.snapshot.publicKey + (providerService ? "|escrow" : transportService ? "|transport" : "") }
     private var written: Bool {
-        !(description + price + location + imageURL).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || serviceAreas != nil || mapPoint != nil || (!knownService && !title.isEmpty)
+        !(description + price + deliveryCost + location + imageURL).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || serviceAreas != nil || mapPoint != nil || (!knownService && !title.isEmpty)
     }
     private func keep() {
-        KeptListing.all[draftKey] = finished || !written ? nil : KeptListing(side: side, title: title, description: description, price: price, currency: currency, location: location, mapPoint: mapPoint, category: category, imageURL: imageURL, files: files, expiry: expiry, transport: transport, serviceAreas: serviceAreas, offerEscrow: offerEscrow, bitcoinTrade: bitcoinTrade, bitcoinAmount: bitcoinAmount, fiatMethod: fiatMethod)
+        KeptListing.all[draftKey] = finished || !written ? nil : KeptListing(side: side, title: title, description: description, price: price, currency: currency, location: location, mapPoint: mapPoint, category: category, imageURL: imageURL, files: files, expiry: expiry, transport: transport, serviceAreas: serviceAreas, offerEscrow: offerEscrow, bitcoinTrade: bitcoinTrade, bitcoinAmount: bitcoinAmount, fiatMethod: fiatMethod, deliveryCost: deliveryCost)
     }
     private func resume() {
         guard !opened else { return }
@@ -101,7 +106,7 @@ struct NewListingView: View {
         side = kept.side; title = kept.title; description = kept.description; price = kept.price; currency = kept.currency; location = kept.location
         mapPoint = kept.mapPoint; category = kept.category; imageURL = kept.imageURL; files = kept.files; expiry = kept.expiry
         transport = kept.transport; serviceAreas = kept.serviceAreas; offerEscrow = kept.offerEscrow
-        bitcoinTrade = kept.bitcoinTrade; bitcoinAmount = kept.bitcoinAmount; fiatMethod = kept.fiatMethod
+        bitcoinTrade = kept.bitcoinTrade; bitcoinAmount = kept.bitcoinAmount; fiatMethod = kept.fiatMethod; deliveryCost = kept.deliveryCost
     }
     private func startOver() {
         fill(KeptListing(side: "offer", title: providerService ? "Escrow services" : transportService ? transport?.serviceTitle ?? "" : "", description: "", price: "", currency: currency, location: "", mapPoint: nil, category: providerService ? "Services" : transportService ? "Transport" : "Other", imageURL: "", files: [], expiry: .quarter, transport: transportService ? transport : nil, serviceAreas: nil, offerEscrow: nil, bitcoinTrade: false, bitcoinAmount: "", fiatMethod: "bank_transfer"))
@@ -149,6 +154,13 @@ struct NewListingView: View {
                             Button { chooseServiceAreas = true } label: { Label(serviceAreas == nil ? "Choose where you pick up and deliver" : "Edit service areas", systemImage: "map.fill") }.disabled(store.demo).accessibilityIdentifier("transportServiceAreas")
                             Text("Search a place, drop a pin, and choose your range. Boundaries become public only when you publish.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+                }
+                if delivers {
+                    Section {
+                        TextField("Delivery cost", text: $deliveryCost, prompt: Text("Delivery cost · optional").foregroundColor(MarketTheme.muted)).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("listingDeliveryCost")
+                    } footer: {
+                        Text(deliveryCost.isEmpty ? "Leave it empty to agree on it with each buyer. 0 is free." : "In \(currency == "SATS" ? "sats" : currency), for the whole order. It is added to the total.")
                     }
                 }
                 if store.snapshot.settings.escrowUi && !providerService {
@@ -201,6 +213,8 @@ struct NewListingView: View {
                     if !knownService { reviewDetail("Listing", (side == "offer" ? "Selling" : "Buying") + (escrowEnabled && bitcoinTrade ? " bitcoin" : "")) }
                     if !description.isEmpty { reviewDetail("Description", description) }
                     reviewDetail(escrowEnabled && bitcoinTrade ? "Total fiat price" : (side == "offer" ? "Price" : "Budget"), price.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Negotiable" : price + " " + (currency == "SATS" ? "sats" : currency))
+                    let delivery = deliveryCost.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if delivers && !delivery.isEmpty { reviewDetail("Delivery", Decimal(string: delivery.replacingOccurrences(of: ",", with: ".")) == 0 ? "Free" : delivery + " " + (currency == "SATS" ? "sats" : currency)) }
                     if escrowEnabled {
                         reviewDetail("Payment protection", bitcoinTrade ? "Escrow · " + bitcoinAmount + " sats · " + (fiatMethod == "cash" ? "Cash in person" : "Bank transfer") : "Protected payment offered")
                     }
@@ -260,7 +274,7 @@ struct NewListingView: View {
             text += (text.isEmpty ? "" : "\n\n") + "[\(name)](\(upload.url))\n\(upload.fileLink)"
         }
         let photos = (imageURL.isEmpty ? [] : [imageURL]) + uploads.filter(\.isImage).map(\.url)
-        var draft: [String: Any] = ["title": title, "description": text, "side": side, "price": price, "currency": currency, "location": location, "coordinates": mapPoint.map { $0 as Any } ?? NSNull(), "category": category, "tags": category == "Transport" ? (transport?.tags ?? []) : [], "image_url": photos.first.map { $0 as Any } ?? NSNull(), "photos": Array(photos.dropFirst())]
+        var draft: [String: Any] = ["title": title, "description": text, "side": side, "price": price, "currency": currency, "delivery_cost": delivers ? deliveryCost : "", "location": location, "coordinates": mapPoint.map { $0 as Any } ?? NSNull(), "category": category, "tags": category == "Transport" ? (transport?.tags ?? []) : [], "image_url": photos.first.map { $0 as Any } ?? NSNull(), "photos": Array(photos.dropFirst())]
         if advertisingProvider { draft["tags"] = (draft["tags"] as? [String] ?? []) + ["escrow-provider"] }
         if category == "Transport", let serviceAreas, let data = try? JSONEncoder().encode(serviceAreas), let geometry = try? JSONSerialization.jsonObject(with: data) { draft["service_areas"] = geometry }
         if escrowEnabled {

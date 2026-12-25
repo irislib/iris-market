@@ -1,4 +1,5 @@
 import {isTestMint,mintUnitLabel,configuredLocalTestMint} from './wallet/mints.ts';
+import type {MoneyFound} from './wallet/gone.ts';
 import { byId, element as domElement, formFields } from './dom.ts';
 const MAX_TEXT = 16_000, MAX_TOKENS = 4;
 const TOKEN_PATTERN = /(?<![A-Za-z0-9_/:?=&-])(?:cashu:)?(cashu[AB][A-Za-z0-9_-]+={0,2})(?![A-Za-z0-9_=-])/g;
@@ -42,8 +43,11 @@ function hiddenText(doc,text,label) {
   details.append(summary,field);return details;
 }
 
+/** What a person should know about the money in a payment message. */
+export const moneyState=(mine:boolean,found?:MoneyFound)=>found==='kept'?mine?'You took it back':'In your wallet':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':'Open it in your wallet to keep the money.';
+
 /** Caller guards attachment across conversation changes. Actions never run on render. */
-export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value)}: {document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
+export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found}: {/** Sent by this person. */mine?:boolean;/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
   const parts=await cashuParts(text),fragment=doc.createDocumentFragment();
   if(!isActive())return fragment;
   const node=<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,className?:string)=>element(doc,tag,text,className);
@@ -55,9 +59,11 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
     }
     const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Payment code');
     card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Payment code','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
-    const actions=node('div',undefined,'chat-token-actions'),status=node('span','Not checked','small muted');status.setAttribute('role','status');
-    if(onToken){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}
-    const copy=node('button','Copy payment code','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied · Not checked'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
+    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found),'small muted');status.setAttribute('role','status');
+    // A used code is history: there is nothing left in it to open or copy.
+    if(found){card.append(status);fragment.append(card);continue;}
+    if(onToken&&!mine){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}
+    const copy=node('button','Copy payment code','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
     card.append(actions,status,hiddenText(doc,part.token,'Show token'));fragment.append(card);
   }
   return fragment;

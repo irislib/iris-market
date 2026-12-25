@@ -138,18 +138,32 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun clearPreview(){tokenReviewGeneration.incrementAndGet();state.value=state.value.copy(preview=null,error=if(state.value.error==TOKEN_REVIEW_ERROR)"" else state.value.error)}
     fun clearActionFeedback(){clearPreview();state.value=state.value.copy(message="")}
     fun clearReviews(){state.value=state.value.copy(sendReview=null,lightningReview=null,token=null,error="",missing=null)}
-    fun receive(token:String,mint:String){requireNotNull(wallet).receive(token,mint);refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
+    /** Orders and messages say where the money is once a wallet has found out. */
+    private suspend fun known(kept:Boolean,token:String)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept)}
+    private suspend fun <T> settling(token:String,move:()->T):T {
+        val moved=try {move()} catch(e:Exception){if(WalletWords.gone(marketErrorMessage(e))!=null)known(false,token);throw e}
+        known(true,token);return moved
+    }
+    suspend fun receive(token:String,mint:String){settling(token){requireNotNull(wallet).receive(token,mint)};refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
     /** Collects a payment sent for one order into this wallet. */
-    suspend fun collect(token:String,mint:String){open();try {requireNotNull(wallet).receive(token,mint)} finally {release();state.value=state.value.copy(ready=false)}}
+    suspend fun collect(token:String,mint:String)=once {settling(token){requireNotNull(wallet).receive(token,mint)}}
+    /** Brings back money this person sent for an order, while nobody has collected it. */
+    suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint)}}
+    private suspend fun once(task:suspend ()->Unit){open();try {task()} finally {release();state.value=state.value.copy(ready=false)}}
     fun reviewSend(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewSend(mint,amount,id)))}
+    /** Money for a cancelled order goes back whole, or a little less when fees take the rest. */
+    fun reviewRefund(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewRefund(mint,amount,id)))}
     fun sendReviewed(review:JSONObject):JSONObject {val token=JSONObject(requireNotNull(wallet).sendReviewed(review.getString("mint_url"),review.getLong("amount_sat").toULong(),review.getLong("fee_sat").toULong(),review.getString("request_id")));refresh(false);state.value=state.value.copy(token=token,sendReview=null);return token}
-    suspend fun payOrder(review:JSONObject,orderID:String){val token=sendReviewed(review);withContext(Dispatchers.Main){model.sendOrderPaymentToken(orderID,token.getString("token"),owner)};state.value=state.value.copy(message="Payment queued privately. The seller confirms receipt.")}
+    suspend fun payOrder(review:JSONObject,orderID:String){val token=sendReviewed(review);withContext(Dispatchers.Main){model.sendOrderPaymentToken(orderID,token.getString("token"),owner)};state.value=state.value.copy(message="Sent privately.")}
     fun reviewLightning(mint:String,invoice:String){state.value=state.value.copy(lightningReview=JSONObject(requireNotNull(wallet).previewLightning(mint,invoice)))}
     fun payLightning(review:JSONObject){val result=JSONObject(requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong()));refresh(false);state.value=state.value.copy(lightningReview=null,message=if(result.optString("state")=="paid")"Paid." else "Your payment is on its way. Refresh later to see it arrive.")}
     fun exportBackup(password:String){state.value=state.value.copy(backup=requireNotNull(wallet).exportBackup(password))}
     suspend fun restoreBackup(backup:String,password:String){check(wallet==null);hold();val seed=nativeWalletBackupSeed(backup,password,owner);val material=model.walletMaterial(owner,seed);restoreNativeWalletBackup(material.baseDirectory.absolutePath,material.owner,material.device,backup,password,material.seed);open();state.value=state.value.copy(message="Wallet restored. Don’t use the old one again.")}
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
-    fun reclaim(mint:String,id:String){val reclaimed=requireNotNull(wallet).reclaim(mint,id);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")}
+    suspend fun reclaim(mint:String,id:String){
+        val token=runCatching {JSONObject(requireNotNull(wallet).pendingToken(id)).getString("token")}.getOrDefault("")
+        val reclaimed=requireNotNull(wallet).reclaim(mint,id);known(reclaimed>0uL,token);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")
+    }
     fun topUp(mint:String,amount:ULong){val invoice=JSONObject(requireNotNull(wallet).topUp(mint,amount));state.value=state.value.copy(invoice=invoice,qr=null);runCatching {require(!invoice.optBoolean("test_only")&&!isTestMint(invoice.getString("mint")));JSONObject(lightningInvoiceQr(invoice.getString("invoice")))}.getOrNull()?.let {state.value=state.value.copy(qr=it)};refresh(false)}
     fun close(){closing=true;scope.launch(Dispatchers.IO){mutex.withLock {release()};scope.cancel()}}
 }

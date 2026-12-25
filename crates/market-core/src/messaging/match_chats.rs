@@ -327,6 +327,7 @@ impl Messaging {
             order_id: None,
             escrow: None,
             cashu: None,
+            money: None,
         });
         alias.messages.sort_by_key(message_sort_millis);
         Ok(())
@@ -432,6 +433,7 @@ impl Messaging {
             order_id: None,
             escrow: None,
             cashu: None,
+            money: None,
         });
         self.state.aliases.outbox.insert(
             event.id.to_hex(),

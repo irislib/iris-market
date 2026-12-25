@@ -14,6 +14,7 @@ import {createUnreadTracker, conversationNotifications, readingSurface} from '..
 import {createChatDrafts} from '../chat-drafts.ts'
 import {backupReminder} from '../backup-reminder.ts'
 import {containsCashu, parsePaymentNote} from '../cashu-content.ts'
+import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
 import {createMessaging} from '../messaging/client.ts'
@@ -307,6 +308,11 @@ export class AccountController {
   }
   clearMessages() { this.inboxView = {...this.inboxView, messages: [], empty: false, revision: -1} }
   /** Rendered rows may act only while their render is current. */
+  /** The seller confirms in the order that a payment arrived; the message itself never says so. */
+  collected(message: {mine: boolean; context?: {order_id?: string}}): MoneyFound | undefined {
+    const order = message.mine && message.context?.order_id && this.state.orders?.find(order => order.id === message.context.order_id)
+    return order && order.buyer === this.state.ownerPubkey && order.payment?.status === 'received' ? 'gone' : undefined
+  }
   active(revision: number) { return this.inbox.open && revision === this.inboxRevision && this.state.status === 'ready' }
 
   setSharedAccounts(accounts: readonly SharedLoginAccount[]) {

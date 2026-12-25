@@ -74,7 +74,8 @@
       }
       const fixed=!!(order?.resume || savedOrderId), testMoney=E.isTestCurrency(l.currency);
       const inSats=testMoney || ['SAT','SATS'].includes(l.currency?.toUpperCase());
-      const iris=suggested();
+      // Somebody who said no, or never answered, is not offered for the same order again.
+      const iris=[suggested()].find(p=>p && p.profile!==order?.without);
       if(!draft.provider && !draft.changing && iris && iris.profile!==context.owner && iris.profile!==l.author)draft.provider=iris.profile;
       // Someone who must choose, or asked to, gets the list at once.
       if(!looked && !fixed && (order?.choose||!iris)){
@@ -89,13 +90,14 @@
         ? l.side==='offer' ? [other+' locks the bitcoin.','You pay '+fiat+'.','They release the bitcoin to you.'] : ['You lock the bitcoin.',other+' pays you '+fiat+'.','You release the bitcoin to them.']
         : ['You pay, and the money is locked.',l.trip?'The job is done.':'You get your order.','You release the money to '+other+'.'])how.append(node('li',line));
       form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, the payer can take the money back.'));
+      const cost=E.orderCost(l,order);
       if(order&&order.quantity>1)form.append(row('Quantity',String(order.quantity)));
+      if(!bitcoin&&cost.delivery!==undefined)form.append(row('Delivery',!(Number(cost.delivery)>0)?'Free':inSats?Number(cost.delivery).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(cost.delivery),l.currency)));
       const sats=node('input');sats.type='number';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
       let known=false;
       if(bitcoin){sats.value=String(l.escrow.sats);known=true;}
-      else if(inSats&&Number.isSafeInteger(Number(l.price))&&Number(l.price)>0){sats.value=String(Number(l.price)*(order?.quantity||1));known=true;}
       // Other currencies use the app's rate. Only without one do the two people agree on the amount themselves.
-      else if(order&&Number.isSafeInteger(l.sats_estimate)&&l.sats_estimate>0){sats.value=String(l.sats_estimate*(order.quantity||1));known=true;}
+      else if(cost.sats&&(inSats||order)){sats.value=String(cost.sats);known=true;}
       if(!known && draft.amount)sats.value=draft.amount;
       const mints=E.mintsFor(context,l);
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
@@ -103,9 +105,9 @@
       if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
       else{
         form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
-        if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(Number(l.price)*(order.quantity||1),l.currency)+' is. They check it before they accept.'));
+        if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(cost.price,l.currency)+' is. They check it before they accept.'));
       }
-      if(known&&!inSats&&!bitcoin)form.append(caption(money(Number(l.price)*(order.quantity||1),l.currency)+' at today’s rate.'));
+      if(known&&!inSats&&!bitcoin)form.append(caption(money(cost.price,l.currency)+' at today’s rate.'));
       const chooser=node('section',null,'esc-provider');
       const search=node('input');search.type='search';search.placeholder='Name or profile address';search.value=draft.query;search.autocomplete='off';search.spellcheck=false;
       const matches=node('div',null,'esc-results'), status=caption('');
@@ -129,7 +131,7 @@
           return;
         }
         matches.replaceChildren();
-        const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile);
+        const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile && p.id!==order?.without);
         const shown=[...(iris?[{id:iris.profile,name:iris.name}]:[]),...results];
         if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick(shown[0],['Suggested'],shown));
         for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&'Offers escrow',p.mutual?'You both follow':p.contact&&'In your messages'],shown));
@@ -198,6 +200,8 @@
         // Releasing the money says the order has arrived.
         if(order_ && direction==='release' && me===d.buyer)await call('received',{id:d.order_id}).catch(()=>{});
       };
+      /** The order goes out again with somebody else, and this one is cancelled. */
+      const again='Choose someone else, and '+seller+' gets the order again to accept.', another=secondary=>button('Choose another provider',()=>call('chooseProvider',{trade_id:t.id}),secondary);
       const done=t.settled.release?'release':t.settled.refund?'refund':'';
       /** Both sides read who the provider decided for and why, before anything else. */
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
@@ -207,7 +211,9 @@
         return panel(by?(by===me?'You':person(by))+' cancelled this':'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
       }
       // Only the buyer and the seller know who cancelled an order: a trader’s app then declines by itself.
-      if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';return panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,'No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));}
+      if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';const box=panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,'No money was locked.'+(order_ && t.declined===d.provider?me===d.buyer?' '+again:me===d.seller?' '+buyer+' can choose another provider.':'':''),order_ && me===d.buyer && t.declined===d.provider?'esc-now':'');
+        if(order_ && me===d.buyer && t.declined===d.provider)box.append(another());
+        return box;}
       if(done){
         const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.'):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);
@@ -232,6 +238,10 @@
               :me===d.provider?at+'to decide.':me===d.funder?at+'to release the money.':at+'to collect it when '+buyer+' releases it.','esc-now');
         box.append(row('Locked',total));return lost(box);
       }
+      if(!t.joins[me] && me===d.taker){
+        const box=panel(order_?of('Sending your order','Sending your booking'):'Sending your request','This finishes by itself. No money has moved.','esc-now');
+        if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});return box;
+      }
       if(!t.joins[me]){
         const provider=me===d.provider, selling=me===d.beneficiary, a=selling?t.asked:null, about=a?.worth?' (about '+money(a.worth,a.currency)+')':'';
         const box=provider?panel('Can you help with this trade?','You step in only if '+buyer+' or '+seller+' asks for help. You never hold the money.','esc-now')
@@ -254,6 +264,7 @@
       }
       if(!t.terms){
         const box=panel('Waiting for '+others(p=>t.joins[p])+' to accept','You don’t need to do anything. No money has moved.','esc-now');
+        if(order_ && me===d.buyer && !t.joins[d.provider])box.append(caption('If '+helper+' takes too long, you can ask someone else.'),another(true));
         if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});return box;
       }
       if(t.approved.size<3)return panel('Getting ready',t.approved.has(me)?'Waiting for '+others(p=>t.approved.has(p))+' to come online.':'Checking the order…','esc-now');
@@ -326,6 +337,7 @@
       const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.placeholder='Write it here first';
       const choices=[], ready=()=>{for(const b of choices)b.disabled=pending||!reason.trim();};why.oninput=()=>{reason=why.value;ready();};
       box.append(field('Your reason, shown to both',why));
+      if(!d.fiat)box.append(caption('If something was handed over, say who keeps it or sends it back.'));
       // Both choices look the same, so the screen does not take a side.
       for(const direction of ['release','refund']){
         const to=person(E.recipient(d,direction));

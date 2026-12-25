@@ -4,6 +4,7 @@ import SwiftUI
 struct PaymentMessageView: View {
     @EnvironmentObject private var store: MarketStore
     let payment: CashuPayment
+    let mine: Bool
     private var displayAmount: String {
         guard ["sat", "sats"].contains(payment.unit.lowercased()), let amount = UInt64(payment.amount) else { return payment.formattedAmount }
         let rate = store.snapshot.satsDisplayPrice
@@ -18,10 +19,10 @@ struct PaymentMessageView: View {
             if displayAmount != payment.formattedAmount { Text(payment.formattedAmount).font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
             Text(payment.mintLabel).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
             if payment.isTestMoney { Text("Test money · no bitcoin value").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
-            Text("Not checked").font(.system(size: 12, weight: .medium)).foregroundStyle(MarketTheme.muted)
-            Text("Open it in your wallet to keep the money.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
-            Button { wallet = true } label: { Label("Open in wallet", systemImage: "wallet.pass.fill") }.font(.system(size: 13, weight: .medium))
-            Button { MarketPlatform.copyPaymentToClipboard(payment.token); copied = true } label: { Label(copied ? "Copied" : "Copy payment code", systemImage: "doc.on.doc") }.font(.system(size: 13, weight: .medium))
+            Text(payment.state(mine: mine)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("paymentState")
+            // A used code is history: there is nothing left in it to open or copy.
+            if !payment.used && !mine { Button { wallet = true } label: { Label("Open in wallet", systemImage: "wallet.pass.fill") }.font(.system(size: 13, weight: .medium)) }
+            if !payment.used { Button { MarketPlatform.copyPaymentToClipboard(payment.token); copied = true } label: { Label(copied ? "Copied" : "Copy payment code", systemImage: "doc.on.doc") }.font(.system(size: 13, weight: .medium)) }
         }.frame(maxWidth: 260, alignment: .leading)
             .marketPage(isPresented: $wallet) { WalletView(incomingToken: payment.token).marketSheetScope() }
             .task(id: copied) { if copied { try? await Task.sleep(nanoseconds: 2_500_000_000); if !Task.isCancelled { copied = false } } }

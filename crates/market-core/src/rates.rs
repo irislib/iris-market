@@ -289,12 +289,13 @@ pub fn total<'a>(
         })
 }
 
-/// What these items cost in sats now, when that is known and more than nothing.
+/// What these lines cost in sats now, when that is known and more than nothing.
 /// Prices in test money stay test sats, which only a test payment service gives out.
-pub fn sats(items: &[crate::orders::OrderItem], rates: &RateBook, now: u64) -> Option<u64> {
-    let lines = items
-        .iter()
-        .map(|item| (item.price.as_str(), item.currency.as_str(), item.quantity));
+pub fn sats<'a>(
+    lines: impl IntoIterator<Item = (&'a str, &'a str, u16)>,
+    rates: &RateBook,
+    now: u64,
+) -> Option<u64> {
     let price = total(lines, rates, "SATS", now)
         .filter(|price| ["SATS", "TESTSAT", "TESTSATS"].contains(&price.currency.as_str()))?;
     (price.amount > 0.0 && price.amount < 1e12).then(|| price.amount.round().max(1.0) as u64)
@@ -302,6 +303,10 @@ pub fn sats(items: &[crate::orders::OrderItem], rates: &RateBook, now: u64) -> O
 
 pub fn project(listing: &mut crate::model::Listing, rates: &RateBook, preferred: &str, now: u64) {
     listing.display_price = rates.convert(&listing.price, &listing.currency, preferred, now);
+    listing.display_delivery = listing
+        .delivery_cost
+        .as_ref()
+        .and_then(|cost| rates.convert(&cost.price, &cost.currency, preferred, now));
 }
 
 fn parse_snort(event: &Event, now: u64, expected: &str) -> Option<(String, ExchangeRate)> {
@@ -633,27 +638,18 @@ mod tests {
             )
             .unwrap(),
         };
-        let item = |price: &str, currency: &str, quantity: u16| -> crate::orders::OrderItem {
-            serde_json::from_value(
-                json!({"id":"a","title":"A","price":price,"currency":currency,"quantity":quantity}),
-            )
-            .unwrap()
-        };
-        assert_eq!(sats(&[item("5", "EUR", 2)], &book, 1000), Some(20_000));
+        assert_eq!(sats([("5", "EUR", 2)], &book, 1000), Some(20_000));
         assert_eq!(
-            sats(&[item("5", "EUR", 1), item("1", "EUR", 1)], &book, 1000),
+            sats([("5", "EUR", 1), ("1", "EUR", 1)], &book, 1000),
             Some(12_000)
         );
-        assert_eq!(sats(&[item("0.0001", "EUR", 1)], &book, 1000), Some(1));
-        assert_eq!(sats(&[item("700", "SATS", 3)], &book, 1000), Some(2_100));
-        for unknown in [item("", "EUR", 1), item("0", "EUR", 1), item("5", "XYZ", 1)] {
-            assert_eq!(sats(&[unknown], &book, 1000), None);
+        assert_eq!(sats([("0.0001", "EUR", 1)], &book, 1000), Some(1));
+        assert_eq!(sats([("700", "SATS", 3)], &book, 1000), Some(2_100));
+        for unknown in [("", "EUR", 1), ("0", "EUR", 1), ("5", "XYZ", 1)] {
+            assert_eq!(sats([unknown], &book, 1000), None);
         }
-        assert_eq!(
-            sats(&[item("5", "EUR", 1), item("5", "SATS", 1)], &book, 1000),
-            None
-        );
-        assert_eq!(sats(&[item("8", "TESTSAT", 3)], &book, 1000), Some(24));
-        assert_eq!(sats(&[], &book, 1000), None);
+        assert_eq!(sats([("5", "EUR", 1), ("5", "SATS", 1)], &book, 1000), None);
+        assert_eq!(sats([("8", "TESTSAT", 3)], &book, 1000), Some(24));
+        assert_eq!(sats([], &book, 1000), None);
     }
 }

@@ -84,8 +84,10 @@ struct NativeWalletLightningResult: Decodable, Sendable {
     let state: String
 }
 enum NativeOrderPaymentIdentity {
-    static func request(orderID: String, mint: String, amount: String) -> String {
-        "order-payment:" + SHA256.hash(data: Data((orderID + "\n" + mint + "\n" + amount).utf8)).map { String(format: "%02x", $0) }.joined()
+    /// Trying a payment again reuses the wallet's saved transfer, so it is only paid once. Sending money back is
+    /// another transfer, and so is paying again after taking the money back: that is what `round` counts.
+    static func request(orderID: String, mint: String, amount: String, returning: Bool = false, round: Int = 0) -> String {
+        (returning ? "order-return:" : "order-payment:") + SHA256.hash(data: Data((orderID + "\n" + mint + "\n" + amount + (round > 0 ? "\n\(round)" : "")).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 enum NativeWalletUnits {
@@ -118,6 +120,9 @@ private actor NativeWalletSession {
     func snapshot(refresh: Bool) throws -> NativeWalletSnapshot { try decode(opened().snapshot(refresh: refresh)) }
     func preview(_ token: String) throws -> NativeWalletPreview { try decode(previewCashuToken(token: token)) }
     func receive(_ token: String, mint: String) throws { _ = try opened().receive(token: token, approvedMint: mint) }
+    func takeBack(_ token: String, mint: String) throws { _ = try opened().takeBack(token: token, mint: mint) }
+    /// Money for a cancelled order goes back whole, or a little less when fees take the rest.
+    func previewRefund(mint: String, amount: UInt64, requestID: String) throws -> NativeWalletSendReview { try decode(opened().previewRefund(mint: mint, amount: amount, requestId: requestID)) }
     func previewSend(mint: String, amount: UInt64, requestID: String) throws -> NativeWalletSendReview { try decode(opened().previewSend(mint: mint, amount: amount, requestId: requestID)) }
     func sendReviewed(_ review: NativeWalletSendReview) throws -> NativeWalletToken { try decode(opened().sendReviewed(mint: review.mintUrl, amount: review.amountSat, maxFee: review.feeSat, requestId: review.requestId)) }
     func previewLightning(mint: String, invoice: String) throws -> NativeWalletLightningReview { try decode(opened().previewLightning(mint: mint, invoice: invoice)) }
@@ -186,10 +191,33 @@ private actor NativeWalletSession {
             }
         }
     }
-    func receive(_ value: String, mint: String) { run { let current = self.epoch; try await self.session.receive(value, mint: mint); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.preview = nil; self.notice = "Token received." } }
+    func receive(_ value: String, mint: String) { run { let current = self.epoch; try await self.settling(value) { try await self.session.receive(value, mint: mint) }; let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.preview = nil; self.notice = "Token received." } }
+    /// Orders and messages say where the money is once a wallet has found out: here (true), or used by somebody.
+    var found: (_ token: String, _ kept: Bool) -> Void = { _, _ in }
+    private func settling(_ token: String, _ move: () async throws -> Void) async throws {
+        do { try await move() } catch {
+            if WalletWords.gone(String(describing: error)) != nil { found(token, false) }
+            throw error
+        }
+        found(token, true)
+    }
     /// Collects a payment sent for one order into this wallet.
     func collect(material: WalletCredentials.Material, token: String, mint: String, done: @escaping () -> Void) {
-        run { let current = self.epoch; _ = try await self.session.open(material); try await self.session.receive(token, mint: mint); await self.session.close(); guard current == self.epoch else { return }; done() }
+        once(material, token, done) { try await self.session.receive(token, mint: mint) }
+    }
+    /// Brings back money this person sent for an order, while nobody has collected it.
+    func takeBack(material: WalletCredentials.Material, token: String, mint: String) {
+        once(material, token, {}) { try await self.session.takeBack(token, mint: mint) }
+    }
+    private func once(_ material: WalletCredentials.Material, _ token: String, _ done: @escaping () -> Void, _ move: @escaping () async throws -> Void) {
+        run {
+            let current = self.epoch
+            _ = try await self.session.open(material)
+            do { try await self.settling(token, move) } catch { await self.session.close(); throw error }
+            await self.session.close()
+            guard current == self.epoch else { return }
+            done()
+        }
     }
     func reviewSend(mint: String, amount: UInt64, requestID: String) { run { let current = self.epoch; let review = try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID); guard current == self.epoch else { return }; self.sendReview = review } }
     func send(_ review: NativeWalletSendReview) { run { let current = self.epoch; let token = try await self.session.sendReviewed(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.token = token; self.sendReview = nil; self.snapshot = snapshot } }
@@ -197,11 +225,11 @@ private actor NativeWalletSession {
     func payLightning(_ review: NativeWalletLightningReview) { run { let current = self.epoch; let result = try await self.session.payLightning(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.lightningReview = nil; self.notice = result.state == "paid" ? "Lightning payment confirmed by the mint." : "Lightning payment is pending." } }
     func exportBackup(password: String) { run { let current = self.epoch; let backup = try await self.session.backup(password: password); guard current == self.epoch else { return }; self.encryptedBackup = backup } }
     func restoreBackup(backup: String, password: String, owner: String, material: @escaping (String) throws -> WalletCredentials.Material) { run { let current = self.epoch; let seed = try await self.session.backupSeed(backup: backup, password: password, owner: owner); guard current == self.epoch else { return }; let credentials = try material(seed); let snapshot = try await self.session.restore(material: credentials, backup: backup, password: password); guard current == self.epoch else { return }; self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending." } }
-    func reviewOrder(material: WalletCredentials.Material, mint: String, amount: UInt64, requestID: String) { run { let current = self.epoch; let snapshot = try await self.session.open(material); let review = try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID); guard current == self.epoch else { return }; self.opened = true; self.snapshot = snapshot; self.sendReview = review } }
+    func reviewOrder(material: WalletCredentials.Material, mint: String, amount: UInt64, requestID: String, returning: Bool = false) { run { let current = self.epoch; let snapshot = try await self.session.open(material); let review = returning ? try await self.session.previewRefund(mint: mint, amount: amount, requestID: requestID) : try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID); guard current == self.epoch else { return }; self.opened = true; self.snapshot = snapshot; self.sendReview = review } }
     func payOrder(_ review: NativeWalletSendReview, queueToken: @escaping (String) async throws -> Void) { run { let current = self.epoch; let token = try await self.session.sendReviewed(review); guard current == self.epoch else { return }; self.token = token; try await queueToken(token.token); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot } }
 
     func topUp(mint: String, amount: UInt64) { run { let current = self.epoch; let invoice = try await self.session.invoice(mint: mint, amount: amount); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.invoice = invoice; self.snapshot = snapshot } }
     func showToken(_ id: String) { run { let current = self.epoch; let token = try await self.session.token(id); guard current == self.epoch else { return }; self.token = token } }
-    func reclaim(_ item: NativeWalletActivity) { guard let id = item.operationId else { return }; run { let current = self.epoch; let reclaimed = try await self.session.reclaim(mint: item.mint, id: id); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.token = nil; self.notice = reclaimed > 0 ? NativeWalletUnits.amount(reclaimed, mint: item.mint) + " reclaimed into this wallet." : "No unredeemed funds were returned. Refresh to check this payment." } }
+    func reclaim(_ item: NativeWalletActivity) { guard let id = item.operationId else { return }; run { let current = self.epoch; let code = try? await self.session.token(id).token; let reclaimed = try await self.session.reclaim(mint: item.mint, id: id); if let code { self.found(code, reclaimed > 0) }; let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.token = nil; self.notice = reclaimed > 0 ? NativeWalletUnits.amount(reclaimed, mint: item.mint) + " reclaimed into this wallet." : "No unredeemed funds were returned. Refresh to check this payment." } }
     func clear() { epoch += 1; busy = false; opened = false; token = nil; invoice = nil; preview = nil; sendReview = nil; lightningReview = nil; encryptedBackup = nil; notice = nil; snapshot = NativeWalletSnapshot(); Task { await session.close() } }
 }

@@ -13,7 +13,7 @@ use std::{
 fn tools() -> Value {
     json!([
      {"name":"market_search","description":"Search this user's verified public marketplace listings. This does not publish or contact anyone.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"side":{"type":"string","enum":["all","offer","request"]}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-     {"name":"market_publish","description":"Publish an offer or request publicly and enable private enquiries. Confirm the exact listing with the user before calling.","inputSchema":{"type":"object","properties":{"draft":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"side":{"type":"string","enum":["offer","request"]},"price":{"type":"string"},"currency":{"type":"string"},"location":{"type":"string"},"category":{"type":"string"},"image_url":{"type":["string","null"]},"photos":{"type":"array","maxItems":7,"description":"More photo links, shown after image_url","items":{"type":"string"}},"escrow":{"oneOf":[{"type":"object","properties":{"trade":{"const":"goods"}},"required":["trade"],"additionalProperties":false},{"type":"object","properties":{"trade":{"const":"bitcoin_fiat"},"sats":{"type":"integer","minimum":1,"maximum":1_000_000_000_000u64},"method":{"enum":["cash","bank_transfer"]}},"required":["trade","sats","method"],"additionalProperties":false}]},"expires_at":{"type":"integer"}},"required":["title","description","side"]}},"required":["draft"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
+     {"name":"market_publish","description":"Publish an offer or request publicly and enable private enquiries. Confirm the exact listing with the user before calling.","inputSchema":{"type":"object","properties":{"draft":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"side":{"type":"string","enum":["offer","request"]},"price":{"type":"string"},"currency":{"type":"string"},"delivery_cost":{"type":"string","description":"What the seller charges to deliver an order, in the listing currency. 0 is free. Leave out to agree on it with each buyer"},"location":{"type":"string"},"category":{"type":"string"},"image_url":{"type":["string","null"]},"photos":{"type":"array","maxItems":7,"description":"More photo links, shown after image_url","items":{"type":"string"}},"escrow":{"oneOf":[{"type":"object","properties":{"trade":{"const":"goods"}},"required":["trade"],"additionalProperties":false},{"type":"object","properties":{"trade":{"const":"bitcoin_fiat"},"sats":{"type":"integer","minimum":1,"maximum":1_000_000_000_000u64},"method":{"enum":["cash","bank_transfer"]}},"required":["trade","sats","method"],"additionalProperties":false}]},"expires_at":{"type":"integer"}},"required":["title","description","side"]}},"required":["draft"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_save","description":"Toggle a local bookmark for a listing.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}},
      {"name":"market_contact","description":"Start a private ratcheted conversation with the verified listing author. Requires user authorisation to contact that person.","inputSchema":{"type":"object","properties":{"author":{"type":"string"},"listing_id":{"type":"string"}},"required":["author","listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_send_message","description":"Send a private message in an existing conversation. Obtain user authorisation before contacting someone.","inputSchema":{"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
@@ -83,6 +83,7 @@ fn validate_mcp_call(
                     "side",
                     "price",
                     "currency",
+                    "delivery_cost",
                     "location",
                     "category",
                     "image_url",
@@ -324,6 +325,7 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
                 serde_json::from_str(&input(source, true, stdin)?)
                     .map_err(|_| anyhow::anyhow!("Invalid draft JSON"))?;
             draft.price = iris_market_core::listing::typed_price(&draft.price)?;
+            draft.delivery_cost = iris_market_core::listing::typed_price(&draft.delivery_cost)?;
             iris_market_core::listing::validate(&draft)?;
             json!({"type":"publish","draft":draft})
         }

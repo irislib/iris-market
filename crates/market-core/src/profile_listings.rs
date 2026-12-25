@@ -348,6 +348,7 @@ mod tests {
             side: "offer".into(),
             price: "1".into(),
             currency: "EUR".into(),
+            delivery_cost: String::new(),
             location: String::new(),
             category: "Other".into(),
             tags: Vec::new(),

@@ -310,6 +310,7 @@ fn a_device_that_was_off_catches_up_and_payment_strings_stay_where_they_are() {
             cashu: None,
             update: false,
             read: false,
+            money: None,
         };
         if text == "still going out" {
             message.delivery = "pending".into();

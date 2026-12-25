@@ -407,6 +407,24 @@ test('an order without enough money offers to add exactly what is missing', asyn
   assert.equal(wallet.made[0].amountBits, 212, '1200 less the 1000 already there, with room for fees');
 });
 
+test('money sent back goes out with what the fees leave, and never as a second payment', async (t) => {
+  const tried = [], { ui, field } = sharedFixture(t, { clientOverrides: { sendToken: async ({ amountBits }) => {
+    tried.push(amountBits); if (amountBits > 998) throw new Error('Not enough funds available to send');
+    return { token: 'cashuBreturned', feeBits: 2 };
+  } } });
+  const sent = [], cancelled = { ...order('gone', 'https://mint.coinos.io', '1010'), status: 'cancelled' };
+  await ui.payOrder(cancelled, async (token) => { sent.push(token); if (sent.length === 1) throw new Error('Offline'); }, () => {}, { returning: true, round: 0 }); await settle();
+  assert.equal(field('wallet-order-add'), null, 'nobody has to add money for a small fee');
+  assert.match(field('wallet-order-less').textContent, /Payment fees take the rest/);
+  assert.match(field('wallet-order-pay').textContent, /^Send back /);
+  await click(field('wallet-order-pay')); await click(field('wallet-order-pay'));
+  assert.deepEqual(tried, [1000, 999, 998]);
+  assert.deepEqual(sent, ['cashuBreturned', 'cashuBreturned']);
+  // An ordinary payment is never made smaller.
+  tried.length = 0; await ui.payOrder(order('live', 'https://mint.coinos.io', '1000'), async () => {}, () => {}); await settle();
+  await click(field('wallet-order-pay')); assert.deepEqual(tried, [1000]);
+});
+
 test('a protected payment counts what the shared wallet holds and collects money paid meanwhile', async (t) => {
   const wallet = topUps(), { ui } = sharedFixture(t, wallet);
   const terms = { mint: 'https://mint.coinos.io', sats: 1200 };

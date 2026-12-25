@@ -20,6 +20,7 @@ fn draft() -> Draft {
         side: "offer".into(),
         price: "120".into(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: "Helsinki".into(),
         category: "Photography".into(),
         tags: Vec::new(),

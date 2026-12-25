@@ -32,5 +32,10 @@ test('basket prices show line totals and one order total',()=>{
   assert.equal(linePrice({price:'',currency:'EUR',quantity:3},price),' EUR');
   assert.equal(orderPrice({items:[{price:'1500',currency:'SATS',quantity:1},{price:'2000',currency:'SATS',quantity:2}]},price),'5500 SATS');
   assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:2}]},price),'3 EUR × 2');
+  const deliveryCost={price:'5',currency:'EUR'};
+  assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:2}],deliveryCost},price),'11 EUR','delivery is part of what the order costs');
+  assert.equal(orderPrice({items:[{price:'',currency:'EUR',quantity:1}],deliveryCost},price),price({price:'',currency:'EUR'}),'an open price stays open');
+  assert.deepEqual(orderTotals([order('1',{quantity:2,...{}}),{...order('2'),deliveryCost}]).find(total=>total.currency==='EUR')?.amount,orderTotals([order('1',{quantity:2}),order('2')]).find(total=>total.currency==='EUR').amount+5);
+  assert.match(ordersCsv([{...order('1'),deliveryCost}],'me'),/,Delivery,1,5,EUR,5,/);
   assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:1},{price:'100',currency:'SATS',quantity:1}]},price),'3 EUR + 1 more');
 });

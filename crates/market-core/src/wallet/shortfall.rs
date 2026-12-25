@@ -48,6 +48,15 @@ impl Wallet {
         }
     }
     async fn missing_for(&self, mint: &str, amount: u64) -> Result<u64> {
+        let (balance, coins, fee) = self.coins_at(mint).await?;
+        Ok(missing_sats(amount, balance, coins, fee))
+    }
+    /// The balance at a mint after the fee for spending every saved coin.
+    pub(super) async fn spendable(&self, mint: &str) -> Result<u64> {
+        let (balance, coins, fee) = self.coins_at(mint).await?;
+        Ok(balance.saturating_sub(coins.saturating_mul(fee).div_ceil(1000)))
+    }
+    async fn coins_at(&self, mint: &str) -> Result<(u64, u64, u64)> {
         let wallet = cdk::Wallet::new(
             mint,
             CurrencyUnit::Sat,
@@ -61,7 +70,7 @@ impl Wallet {
             .active_keyset_with_policy(Default::default())
             .await?
             .input_fee_ppk;
-        Ok(missing_sats(amount, balance, coins.len() as u64, fee))
+        Ok((balance, coins.len() as u64, fee))
     }
 }
 

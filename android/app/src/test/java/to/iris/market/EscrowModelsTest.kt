@@ -80,6 +80,9 @@ class EscrowModelsTest {
         val first = orderPaymentRequestId("order", "https://mint.example", "100")
         assertEquals(first, orderPaymentRequestId("order", "https://mint.example", "100"))
         assertNotEquals(first, orderPaymentRequestId("order", "https://mint.example", "101"))
+        assertEquals(first, orderPaymentRequestId("order", "https://mint.example", "100", round = 0))
+        assertNotEquals(first, orderPaymentRequestId("order", "https://mint.example", "100", round = 1))
+        assertTrue(orderPaymentRequestId("order", "https://mint.example", "100", returning = true).startsWith("order-return:"))
     }
     @Test fun everyCourierIsListedAndKnownOnesComeFirst() {
         val tags = NativeTransportType.PARCEL.tags

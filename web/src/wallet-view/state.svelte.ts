@@ -8,7 +8,8 @@ import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
 import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
-import {MONEY_GONE, isMoneyGone} from '../wallet/gone.ts'
+import {MONEY_GONE, isMoneyGone, type MoneyFound} from '../wallet/gone.ts'
+import {leastRefund} from '../order-money.ts'
 import {
   handleSharedWalletEmbedMessage,
   isSharedWalletEnabled,
@@ -35,6 +36,8 @@ export interface WalletOptions {
   formatEstimate?: (amount: string) => string
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
+  /** What became of a payment code: in this wallet now, or already used by somebody. */
+  onMoney?: (token: string, found: MoneyFound) => unknown
   sharedWallet?: SharedWalletAppHelper | null
   hasLegacyLocalVault?: () => Promise<boolean>
 }
@@ -55,11 +58,6 @@ const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
 const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
 export const sats = (value, mint = '') => new Intl.NumberFormat().format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
 export const mintName = url => { try { return new URL(url).hostname } catch { return 'Mint' } }
-
-/** Says plainly that a payment code was already used, which the wallets only name in their own terms. */
-function moneyGone(cause: unknown): never {
-  throw isMoneyGone(cause) ? new Error(MONEY_GONE) : cause
-}
 
 function normalizeMintUrl(value: string): string {
   return value.trim().replace(/\/+$/, '')
@@ -95,6 +93,19 @@ async function detectLegacyLocalVault(): Promise<boolean> {
 export class WalletView {
   readonly dialog: Surface
   readonly options: WalletOptions
+  /** Runs what moves a code's money, and passes on whether it is here now or gone. */
+  private async moving<T>(token: string, task: () => Promise<T>): Promise<T> {
+    try {
+      const result = await task()
+      // `false` means there was nothing of this wallet's to move.
+      if (result !== false) await this.options.onMoney?.(token, 'kept')
+      return result
+    } catch (cause) {
+      if (!isMoneyGone(cause)) throw cause
+      await this.options.onMoney?.(token, 'gone')
+      throw new Error(MONEY_GONE)
+    }
+  }
   readonly developerMint = configuredLocalTestMint()
   readonly supportedMints = this.developerMint ? [...DEFAULT_SUPPORTED_MINTS, this.developerMint] : DEFAULT_SUPPORTED_MINTS
   readonly sharedHelper: SharedWalletAppHelper | null
@@ -155,6 +166,9 @@ export class WalletView {
   private legacyChecked = false
   private loading: Promise<void> | null = null
   private paymentOrder: OrderView | undefined
+  /** This payment sends the money for a cancelled order back. */
+  private returning = false
+  private paymentRound = 0
   private paymentQuote: any
   private paymentSend: ((token: string) => Promise<void>) | undefined
   private paymentDone: (() => void) | undefined
@@ -276,14 +290,17 @@ export class WalletView {
     const ready = !shared && state.status === 'ready', locked = !shared && state.status === 'locked'
     const converted = rendered && !shared && !isTestMint(state.selectedMint || '') ? this.options.formatEstimate?.(state.balance || '0') || '' : ''
     const order = this.paymentOrder, payment = order?.payment
-    const operationId = payment ? 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount : ''
+    const operationId = payment ? this.paymentId(order) : ''
     const existingLocal = !shared && payment && state.history?.find(item => item.id === operationId)
     const existingShared = shared && payment ? this.getPendingOrderToken(operationId) : undefined
     const sharedMintAvail = shared && payment ? this.sharedMintBalance(payment.mint) : null
     // The exact amount to add before this payment goes through; nothing while it already went out.
-    const short = !payment || existingLocal || existingShared ? 0
+    const short = !payment || existingLocal || existingShared || shared && this.returning && sharedMintAvail !== null && sharedMintAvail >= leastRefund(Number(payment.amount)) ? 0
       : shared ? (sharedMintAvail !== null && sharedMintAvail < Number(payment.amount) ? Number(payment.amount) - sharedMintAvail + transferRoom(Number(payment.amount)) : 0)
       : shortfallIn(this.errorText)
+    // Money sent back may be a little less than was paid, and the person sees that first.
+    const settled = !payment ? '' : (existingLocal && existingLocal.amount) || existingShared?.amount || this.paymentQuote?.amount
+      || (shared && this.returning && sharedMintAvail !== null ? String(Math.min(sharedMintAvail, Number(payment.amount))) : payment.amount)
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
     return {
       shared,
@@ -297,7 +314,8 @@ export class WalletView {
         title: order.items[0].title,
         short, missing: short ? this.reviewedAmount(String(short), payment.mint) : '',
         mintUrl: payment.mint,
-        amount: this.preferred(payment.amount, payment.mint),
+        amount: this.preferred(settled, payment.mint),
+        less: Number(settled) < Number(payment.amount) ? 'They paid ' + this.preferred(payment.amount, payment.mint) + '. Payment fees take the rest.' : '',
         mint: mintName(payment.mint) + (isTestMint(payment.mint) ? ' · Test money' : ''),
         fee: shared
           ? (existingShared
@@ -309,8 +327,9 @@ export class WalletView {
             ? 'Fee ' + this.reviewedAmount(existingLocal.fee, payment.mint)
             : this.paymentQuote ? 'Fee up to ' + this.reviewedAmount(this.paymentQuote.fee, payment.mint) : ''),
         action: shared
-          ? (existingShared ? 'Retry sending payment' : 'Pay ' + this.preferred(payment.amount, payment.mint))
-          : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? 'Pay ' + this.preferred(payment.amount, payment.mint) : 'Review payment'),
+          ? (existingShared ? 'Retry sending payment' : (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint))
+          : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint) : 'Review payment'),
+        returning: this.returning,
       } : undefined,
       mints: (state.mints || []).map(mint => ({url: mint.url, label: mintName(mint.url) + (isTestMint(mint.url) ? ' · Test money' : '') + (mint.supported === false ? ' · Unavailable' : '')})),
       selectedMint: state.selectedMint || '',
@@ -325,9 +344,10 @@ export class WalletView {
       history: (state.history || []).slice(0, 40).map(item => ({
         item,
         label: escrowLabels[item.escrow] || (item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
-        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Reclaimed' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
-        amount: amountOf(item),
-        showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !!client?.getToken,
+        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
+        amount: (item.type === 'receive' && item.state === 'cancelled' || item.type === 'send' && item.state === 'cancelled' ? '' : ['send', 'lightning', 'melt'].includes(item.type) ? '−' : '+') + amountOf(item),
+        fee: item.fee && item.fee !== '0' && item.state !== 'cancelled' ? 'Fee ' + this.reviewedAmount(item.fee, item.mint) : '',
+        showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !item.collected && !!client?.getToken,
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
         share: !!onShare && !isTestMint(item.mint || state.selectedMint || '') && ['lightning', 'melt'].includes(item.type) && item.state === 'complete',
       })),
@@ -488,6 +508,8 @@ export class WalletView {
     }
     await this.load(); this.render()
     void this.learnMints()
+    // Payments collected long ago are not offered back any more.
+    if (!add && !this.paymentOrder && this.wallet.status === 'ready') void this.client.checkSent().catch(() => {})
     if (add) await this.addMoney(add)
   }
 
@@ -653,8 +675,10 @@ export class WalletView {
     this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined; this.errorText = ''
   }
 
-  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void) {
-    if (order.escrowTradeId || !order.payment || order.payment.status !== 'requested') return
+  /** Pays for an order, or sends the money for a cancelled one back. `round` tells a new payment from another try at the same one. */
+  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0} = {}) {
+    if (order.escrowTradeId || !order.payment || (returning ? order.status !== 'cancelled' : order.payment.status !== 'requested')) return
+    this.returning = returning; this.paymentRound = round
     this.walletRevision++; this.paymentOrder = order; this.paymentQuote = undefined; this.paymentSend = send; this.paymentDone = onDone; this.receivedDone = undefined
     this.receiveShown = false; this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false
     const revision = this.walletRevision
@@ -663,11 +687,21 @@ export class WalletView {
     void this.quoteOrder()
   }
 
+  /** Whether an amount settles this order. Money sent back may be a little less, because of payment fees. */
+  private settles(amount: string, payment: {amount: string}) {
+    return amount === payment.amount || this.returning && Number(amount) < Number(payment.amount) && Number(amount) >= leastRefund(Number(payment.amount))
+  }
+
+  /** The same payment keeps its name, so trying again never pays twice. */
+  private paymentId(order: OrderView) {
+    return (this.returning ? 'order-return:' : 'order-payment:') + order.id + ':' + order.payment.mint + ':' + order.payment.amount + (this.paymentRound ? ':' + this.paymentRound : '')
+  }
+
   /** Shows the fee straight away, so paying takes one tap. */
   private async quoteOrder() {
     const order = this.paymentOrder, payment = order?.payment
     if (!payment || this.useShared || this.wallet.status !== 'ready' || this.paymentQuote) return
-    if (this.wallet.history?.some(item => item.id === 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount)) return
+    if (this.wallet.history?.some(item => item.id === this.paymentId(order))) return
     await this.payCurrentOrder()
   }
 
@@ -678,10 +712,10 @@ export class WalletView {
     if (!payment || order.escrowTradeId) throw new Error('This order has no payment to collect.')
     const {getTokenMetadata} = await import('@cashu/cashu-ts')
     const info = getTokenMetadata(token), mint = payment.mint.replace(/\/+$/, '')
-    if (info.unit !== 'sat' || info.mint.replace(/\/+$/, '') !== mint || BigInt(info.amount.toString()) < BigInt(payment.amount)) throw new Error('This payment is different from what you asked for. Check it under Payment details.')
+    if (info.unit !== 'sat' || info.mint.replace(/\/+$/, '') !== mint || BigInt(info.amount.toString()) < BigInt(order.status === 'cancelled' ? leastRefund(Number(payment.amount)) : payment.amount)) throw new Error('This payment is different from what you asked for. Check it under Payment details.')
     await this.load()
     if (this.useShared) {
-      await this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()).catch(moneyGone)
+      await this.moving(token, () => this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()))
       void this.refreshSharedSnapshot(); return
     }
     if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
@@ -689,8 +723,20 @@ export class WalletView {
     if (!this.client.state().mints?.some(item => item.url === mint)) await this.client.addMint(mint)
     // One code, one attempt: a payment that was taken back can be followed by another.
     const code = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('')
-    await this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}).catch(moneyGone)
+    await this.moving(token, () => this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}))
     this.wallet = this.client.state()
+  }
+
+  /** Brings back money sent for an order, while nobody has collected it. */
+  async takeBack(token: string, order: OrderView) {
+    await this.load()
+    if (!this.useShared) {
+      if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then take the money back.')
+      const sentHere = await this.moving(token, () => this.client.takeBack(token))
+      if (sentHere) { this.wallet = this.client.state(); return }
+    }
+    // Collecting an own code brings its money back too, also when another wallet of theirs sent it.
+    await this.collect(token, order)
   }
 
   backToOrder() { const done = this.paymentDone; this.dialog.hide(); done?.() }
@@ -702,27 +748,35 @@ export class WalletView {
         const active = () => this.dialog.open && revision === this.walletRevision && this.paymentOrder === order && this.useShared
         if (!shared || !payment || !send || !active()) return
         const mintUrl = validateSharedMintUrl(payment.mint, this.developerMint)
-        const operationId = 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount
+        const operationId = this.paymentId(order)
         let saved = this.getPendingOrderToken(operationId)
         if (saved) {
-          if (normalizeMintUrl(saved.mint) !== mintUrl || saved.amount !== payment.amount) {
+          if (normalizeMintUrl(saved.mint) !== mintUrl || !this.settles(saved.amount, payment)) {
             throw new Error('Saved payment does not match this order.')
           }
         } else {
-          const amountBits = Number(payment.amount)
+          // A refund goes out with what is there: fees may have taken a little of it.
+          const all = Number(payment.amount), available = this.returning ? this.sharedMintBalance(payment.mint) ?? all : all
+          let amountBits = available < all && available >= leastRefund(all) ? available : all
           if (!Number.isSafeInteger(amountBits) || amountBits < 1) {
             throw new Error('Enter a valid amount of sats.')
           }
-          const result = await shared.getClient().sendToken({
+          const pay = () => shared.getClient().sendToken({
             walletId: shared.getSelectedWalletId(),
             mintUrl,
             amountBits,
             memo: order.items[0]?.title ? 'Iris Market: ' + order.items[0].title : undefined,
             purpose: 'interactive',
           })
+          let result
+          for (;;) try { result = await pay(); break } catch (cause) {
+            // The fee has to fit too. Only a refund may shrink for it, and nothing has gone out yet.
+            if (!this.returning || amountBits <= leastRefund(all) || amountBits <= available - 12 || !/insufficient|not enough/i.test(String(cause?.message ?? cause))) throw cause
+            amountBits--
+          }
           saved = {
             mint: mintUrl,
-            amount: payment.amount,
+            amount: String(amountBits),
             fee: String(result.feeBits ?? 0),
             token: result.token,
             createdAt: Date.now(),
@@ -742,19 +796,19 @@ export class WalletView {
       const active = () => this.dialog.open && revision === this.walletRevision && this.paymentOrder === order && this.wallet.status === 'ready'
       if (!payment || !send || !active()) return
       if (!this.supportedMints.includes(payment.mint)) throw new Error('This mint is not supported by this wallet.')
-      const operationId = 'order-payment:' + order.id + ':' + payment.mint + ':' + payment.amount
+      const operationId = this.paymentId(order)
       const previous = this.wallet.history?.find(item => item.id === operationId)
       let result
       if (previous) {
-        if (previous.type !== 'send' || previous.mint !== payment.mint || previous.amount !== payment.amount) throw new Error('Saved payment does not match this order.')
+        if (previous.type !== 'send' || previous.mint !== payment.mint || !this.settles(previous.amount, payment)) throw new Error('Saved payment does not match this order.')
         if (previous.state === 'cancelled') throw new Error('This payment was cancelled.')
         result = previous.state === 'complete' ? {token: await client.getToken(operationId)} : await client.recover(operationId)
         if (!result?.token) throw new Error('This payment is still pending. Check its status before retrying.')
       } else {
         if (!this.wallet.mints.some(mint => mint.url === payment.mint)) await client.addMint(payment.mint)
         if (!active()) return; await client.selectMint(payment.mint); if (!active()) return
-        if (!this.paymentQuote) { const quote = await client.previewSend(payment.amount); if (active()) this.paymentQuote = quote; return }
-        result = await client.send({amount: payment.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId})
+        if (!this.paymentQuote) { const quote = this.returning ? await client.previewRefund(Number(payment.amount), leastRefund(Number(payment.amount))) : await client.previewSend(payment.amount); if (active()) this.paymentQuote = quote; return }
+        result = await client.send({amount: this.paymentQuote.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId})
       }
       if (!active()) return; await send(result.token); if (!active()) return
       this.paymentOrder = undefined; this.paymentQuote = undefined; this.dialog.hide(); done?.()
@@ -767,9 +821,10 @@ export class WalletView {
     return this.run(async () => {
       const quote = this.reclaimQuote, revision = this.walletRevision
       if (!quote || !this.dialog.open || this.wallet.status !== 'ready') return
-      const result = await this.client.reclaimToken(quote.id, {maxFee: quote.fee})
+      const token = await this.client.getToken(quote.id)
+      const result = await this.moving(token, () => this.client.reclaimToken(quote.id, {maxFee: quote.fee}) as Promise<{amount: string}>)
       if (!this.dialog.open || revision !== this.walletRevision || this.reclaimQuote !== quote) return
-      this.reclaimQuote = undefined; this.reclaimShown = false; this.statusNote = this.preferred(result.amount, quote.mint) + ' reclaimed'
+      this.reclaimQuote = undefined; this.reclaimShown = false; this.statusNote = this.preferred(result.amount, quote.mint) + ' is back in your wallet'
     })
   }
 
@@ -836,7 +891,7 @@ export class WalletView {
         const shared = this.sharedHelper, revision = this.walletRevision, token = this.receiveToken, preview = this.sharedReceivePreview, done = this.receivedDone
         const active = () => this.dialog.open && revision === this.walletRevision && this.useShared && this.receiveToken === token
         if (!shared || !preview || !token || !active()) throw new Error('Review a payment code first.')
-        await shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId())
+        await this.moving(token, () => shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId()))
         void this.refreshSharedSnapshot()
         if (!active()) return
         this.receiveToken = ''; this.sharedReceivePreview = null; this.receiveText = ''; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
@@ -857,7 +912,7 @@ export class WalletView {
         this.receiveConfirmLabel = 'Receive'
         return
       }
-      await client.receive(token); if (!active()) return
+      await this.moving(token, () => client.receive(token)); if (!active()) return
       this.receiveToken = ''; this.receiveQuote = null; this.receiveText = ''; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
       if (done) { this.dialog.hide(); done() }
     })

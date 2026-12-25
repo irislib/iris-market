@@ -213,12 +213,12 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
     }
     }
-    if(walletOpen) ModalBottomSheet(onDismissRequest={walletOpen=false;walletToken=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Cream) {
+    if(walletOpen) MarketSheet({walletOpen=false;walletToken=null}) {
         key(state.publicKey,state.demo) { WalletView(model,state,walletToken) {walletOpen=false;walletToken=null} }
     }
     // Listings and jobs open above this page, so closing them returns to it.
     transport?.let { section ->
-        ModalBottomSheet(onDismissRequest = { transport = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        MarketSheet({ transport = null }) {
             CourierWorkspaceView(state, model, section, openListing = { selected = it }, openOrder = { orderId = it }, offerService = { compose(NewListing(transport = it)) }) { transport = null }
         }
     }
@@ -237,22 +237,23 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
             selected = null
         }
         val variations = state.listingVariations?.takeIf { it.groupId == listing.variationGroupId && it.choices.isNotEmpty() }
-        ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        MarketSheet({ selected = null }) {
             ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = { selected = null })
         }
     }
     profileAuthor?.let { author ->
-        ModalBottomSheet(onDismissRequest={profileAuthor=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=Cream) {
+        MarketSheet({profileAuthor=null}) {
             PublicProfileView(author,state,model,openListing={profileAuthor=null;selected=it}, message={ target -> model.openConversation(target) }) { profileAuthor=null }
         }
     }
     reviewListing?.let { listing ->
-        ModalBottomSheet(onDismissRequest = { reviewListing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        // A whole page, so that a stray swipe never throws away what was typed.
+        FullPage({ reviewListing = null }) {
             OrderReview(listing, state, model, busy, openProfile = { profileAuthor = it }) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
         }
     }
     orderId?.let { id ->
-        ModalBottomSheet(onDismissRequest = { orderId = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+        MarketSheet({ orderId = null }) {
             val order = state.orders.firstOrNull { it.id == id }
             if (order != null) OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }) { orderId = null }
             else Column(Modifier.padding(24.dp)) { Text("This order is not available on this device yet."); TextButton(onClick = { orderId = null }) { Text("Done") } }
@@ -262,10 +263,10 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     posting?.let { form -> FullPage({ posting = null }) {
         PostListing(state, model, busy, form, published = { live -> posting = null; liveListing = live?.id; if (live != null) selected = live }) { posting = null }
     } }
-    if (settings) ModalBottomSheet(onDismissRequest = { settings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+    if (settings) MarketSheet({ settings = false }) {
         SettingsView(state, model, busy) { settings = false }
     }
-    if (profileSetupRequested) ModalBottomSheet(onDismissRequest = model::dismissProfileSetup, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+    if (profileSetupRequested) MarketSheet(model::dismissProfileSetup) {
         ProfileSetupView(model, busy, model::dismissProfileSetup)
     }
     val approval by model.signerApproval.collectAsStateWithLifecycle()

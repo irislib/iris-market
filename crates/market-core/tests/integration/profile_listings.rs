@@ -45,6 +45,7 @@ fn author_subscription_streams_signed_winners_before_eose_and_closes_on_navigati
         side: "offer".into(),
         price: "12".into(),
         currency: "EUR".into(),
+        delivery_cost: String::new(),
         location: "Test".into(),
         category: "Other".into(),
         tags: Vec::new(),

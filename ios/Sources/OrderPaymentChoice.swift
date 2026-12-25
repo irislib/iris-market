@@ -27,8 +27,9 @@ struct OrderPaymentChoiceView: View {
     @ObservedObject var choice: OrderPaymentChoice
     let listing: MarketListing
     let quantity: Int
-    /// The total in sats, when the price or today's rate gives one.
-    private var sats: UInt64? { store.sats(listing, quantity: quantity) }
+    let delivery: MarketDeliveryCost?
+    /// The total in sats, when the prices or today's rate give one.
+    private var sats: UInt64? { store.sats(listing, quantity: quantity, delivery: delivery) }
     private var suggested: EscrowDefault? {
         guard let value = store.snapshot.escrowDefault, sats != nil, value.profile != listing.author, value.profile != store.snapshot.publicKey else { return nil }
         return value
@@ -114,16 +115,21 @@ struct OrderPaymentSender: View {
 }
 
 extension MarketStore {
-    /// An order total in whole sats, when the listing's price or today's rate gives one.
-    func sats(_ listing: MarketListing, quantity: Int) -> UInt64? {
-        guard let amount = listing.displayPrice?.amount ?? Double(listing.price), amount > 0, quantity > 0 else { return nil }
-        let currency = (listing.displayPrice?.currency ?? listing.currency).uppercased()
-        var unit = amount
-        if !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(currency) {
+    /// An order total in whole sats, when the prices or today's rate give one.
+    func sats(_ listing: MarketListing, quantity: Int, delivery: MarketDeliveryCost? = nil) -> UInt64? {
+        func whole(_ price: String, _ currency: String, _ shown: (amount: Double, currency: String)?) -> Double? {
+            guard let amount = shown?.amount ?? Double(price), amount.isFinite, amount >= 0 else { return nil }
+            let currency = (shown?.currency ?? currency).uppercased()
+            if ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(currency) { return amount.rounded(.down) }
             guard let rate = snapshot.satsDisplayPrice, rate.currency.uppercased() == currency, rate.amount > 0 else { return nil }
-            unit = (amount / rate.amount).rounded()
+            return (amount / rate.amount).rounded()
         }
-        guard unit >= 1, unit * Double(quantity) <= 1_000_000_000_000 else { return nil }
-        return UInt64(unit) * UInt64(quantity)
+        guard quantity > 0, let each = whole(listing.price, listing.currency, listing.displayPrice.map { ($0.amount, $0.currency) }), each >= 1 else { return nil }
+        var total = each * Double(quantity)
+        if let delivery {
+            guard let extra = whole(delivery.price, delivery.currency, delivery.shown.map { ($0.amount, $0.currency) }) else { return nil }
+            total += extra
+        }
+        return total <= 1_000_000_000_000 ? UInt64(total) : nil
     }
 }

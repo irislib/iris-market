@@ -446,7 +446,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         HorizontalDivider(color=Line)
         OutlinedButton(onClick=switchMode,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(15.dp)) { Text(if(state.demo) "Open live market" else "Open Preview") }
     }
-    if (signIn) ModalBottomSheet(onDismissRequest = { signIn = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Cream) {
+    if (signIn) MarketSheet({ signIn = false }) {
         if (state.profileNameRequired) ProfileSetupView(model, busy) { signIn = false } else AccountSignInView(model, busy) { signIn = false }
     }
 }

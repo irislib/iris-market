@@ -359,8 +359,24 @@ test('lost token reclaim response recovers across restart with exact outputs and
 test('token redeemed before reclaim or winning mint race never becomes spendable again',async()=>{
  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});
  for(const input of getDecodedToken(sent.token,[KEYSET]).proofs)app.service.states.set(input.secret,'SPENT');
- const swaps=app.service.calls.swaps;await assert.rejects(app.wallet.previewReclaimToken(sent.id),/spent or pending/);await assert.rejects(app.wallet.reclaimToken(sent.id),/spent or pending/);assert.equal(app.service.calls.swaps,swaps);assert.equal(app.wallet.state().balance,'48');
+ const swaps=app.service.calls.swaps;await assert.rejects(app.wallet.previewReclaimToken(sent.id),/already spent/);assert.deepEqual(app.wallet.state().history.map(row=>[row.type,row.canReclaim,row.collected]),[['send',false,true],['receive',false,false]]);await assert.rejects(app.wallet.reclaimToken(sent.id),/already spent/);await assert.rejects(app.wallet.takeBack(sent.token),/already spent/);assert.equal(app.service.calls.swaps,swaps);assert.equal(app.wallet.state().balance,'48');
  const race=await app.wallet.send({amount:8,maxFee:0});app.service.meltWinsRace();await assert.rejects(app.wallet.reclaimToken(race.id));await assert.rejects(app.wallet.recover(race.id));assert.equal(app.wallet.state().balance,'40');assert.equal(app.wallet.state().mints[0].reserved,'8');
+});
+test('a payment is taken back from its own code, and collected ones are found without trying',async()=>{
+ const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});
+ assert.equal(await app.wallet.takeBack('cashuBsomebodyelse'),false,'sent by another wallet');
+ assert.equal(await app.wallet.takeBack(sent.token),true);assert.equal(app.wallet.state().balance,'64');
+ assert.equal(await app.wallet.takeBack(sent.token),true,'asking twice brings nothing twice');assert.equal(app.wallet.state().balance,'64');
+ const taken=await app.wallet.send({amount:16,maxFee:0}),waiting=await app.wallet.send({amount:8,maxFee:0});
+ for(const input of getDecodedToken(taken.token,[KEYSET]).proofs)app.service.states.set(input.secret,'SPENT');
+ await app.wallet.checkSent();const row=id=>app.wallet.state().history.find(item=>item.id===id);
+ assert.deepEqual([row(taken.id).collected,row(taken.id).canReclaim],[true,false]);assert.deepEqual([row(waiting.id).collected,row(waiting.id).canReclaim],[false,true]);
+});
+test('money sent back may be less by the payment fee, and never by more',async()=>{
+ const app=make();await app.wallet.enable();await app.wallet.receive(token(32));
+ assert.deepEqual(await app.wallet.previewRefund(32,20),{amount:'32',fee:'0',maxTotal:'32'});
+ assert.deepEqual(await app.wallet.previewRefund(40,28),{amount:'32',fee:'0',maxTotal:'32'});
+ await assert.rejects(app.wallet.previewRefund(60,48),/Not enough money in this wallet\. Add 28 sats/);
 });
 test('reclaim journal persistence failure prevents mint mutation and structured tokens are rejected',async()=>{
  const app=make();await app.wallet.enable();await app.wallet.receive(token(32));const sent=await app.wallet.send({amount:8,maxFee:0}),swaps=app.service.calls.swaps;

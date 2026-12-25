@@ -7,6 +7,7 @@
   import {courierListingType, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import Person from './Person.svelte'
   import {goodsCheckout, offersOrderEscrow, type Fulfillment} from '../orders.ts'
+  import {deliveryCostOf} from '../delivery-cost.ts'
   import {linePrice, orderPrice} from './summary.ts'
   import {profileURL} from '../routes.ts'
   import type {OrdersState} from './state.svelte.ts'
@@ -26,6 +27,9 @@
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
   let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
+  const named = physical ? deliveryCostOf([listing, ...extra.map(item => item.listing)]) : undefined
+  /** What the seller charges to bring it, once that is how the buyer wants it. */
+  const delivery = $derived(fulfillment === 'merchant-delivery' ? named : undefined)
   const imageConfig = readImageSettings()
   let image = $state(listing ? (imageUrl(listing.imageUrl, {width: 160, static: true}, imageConfig) || (imageConfig.useProxy ? null : imageUrl(listing.imageUrl, {width: 160}, imageConfig)) || art(listing)) : '')
   let fellBack = false
@@ -39,7 +43,7 @@
   const counted = $derived(Number.isInteger(quantity) && quantity! > 0)
   // Rates can arrive while checkout is open.
   let looked = $state(0)
-  const total = $derived.by(() => { void looked; return escrowable && counted ? escrow.total(listing, quantity!) : null })
+  const total = $derived.by(() => { void looked; return escrowable && counted ? escrow.total(listing, {quantity, ...(physical && fulfillment ? {fulfillment} : {})}) : null })
   $effect(() => { if (!escrowable || !counted || total) return; const timer = setInterval(() => { looked++ }, 2000); return () => clearInterval(timer) })
   const inOneStep = $derived(!!provider && !otherProvider && !!total)
 
@@ -101,16 +105,19 @@
     {/if}
     {#if physical}
       <label class="order-field"><span>How would you like to receive your order?</span>
-        <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option><option value="">Agree in chat</option></select>
+        <select bind:value={fulfillment}><option value="merchant-delivery">Seller arranges delivery{named ? ` · ${Number(named.price) > 0 ? s.price(named) : 'free'}` : ''}</option><option value="pickup">I’ll pick it up</option><option value="buyer-courier">I’ll arrange my own delivery</option><option value="">Agree in chat</option></select>
       </label>
       <div class="order-address" hidden={fulfillment !== 'merchant-delivery'} oninput={() => { addressMissing = false }}>
         {#if places.length === 1}<span hidden use:editor={places[0]}></span>{/if}
         {#if addressMissing}<p class="error" role="alert">Add your delivery address, or choose another way to get your order.</p>{/if}
-        <p class="small muted">Only the seller, and the courier they book, see your address. Agree on the delivery cost with them in messages.</p>
+        <p class="small muted">Only the seller, and the courier they book, see your address.{delivery ? '' : ' Agree on the delivery cost with them in messages.'}</p>
       </div>
       {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
     {/if}
-    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. For example what you’re sending, or the door code' : 'Optional'} rows="3"></textarea></label>
+    {#if delivery && Number(delivery.price) > 0}
+      <p class="order-basket-row order-basket-total"><span>Total with delivery</span><span>{orderPrice({items: [{...listing, quantity: counted ? quantity! : 1}, ...extra.map(item => ({...item.listing, quantity: item.quantity}))], deliveryCost: delivery}, value => s.price(value))}</span></p>
+    {/if}
+    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}
       <fieldset class="order-protection">
         <legend>Payment</legend>

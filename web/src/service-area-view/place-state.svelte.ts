@@ -19,7 +19,8 @@ export interface DeliveryPlaceInputOptions {
   title?: string
   /** Leaves out the map; the address is what matters. */
   plain?: boolean
-  optional?: boolean; value?: DeliveryPlace; onChange?: (value: DeliveryPlace) => void; onDraftChange?: (value: DeliveryPlace) => void
+  optional?: boolean; value?: DeliveryPlace; onChange?: (value: DeliveryPlace) => void; /** `approximate` when the map did not know the house number. */
+  onDraftChange?: (value: DeliveryPlace, approximate: boolean) => void
   createMap?: typeof createMarketMap
   geolocation?: Pick<Geolocation, 'getCurrentPosition'>
   /** The other end of the trip, to prefer streets around it. */
@@ -56,6 +57,8 @@ export class DeliveryPlaceState {
   private placeLabel: string
   /** What the field said when the map point was chosen. */
   private named = ''
+  /** The map did not know the house number, and nobody has moved the pin to it. */
+  private rough = false
   /** Someone put the pin there, so only they move it. */
   private pinned = false
   private destroyed = false
@@ -95,14 +98,16 @@ export class DeliveryPlaceState {
   private stopLocating() { this.locationTicket++; this.locateBusy = false }
   private changed() {
     this.overlay?.setCenters(this.point ? {pickup: this.point} : {})
-    this.options.onDraftChange?.(this.draft(this.input.value.trim()))
+    this.options.onDraftChange?.(this.draft(this.input.value.trim()), !!this.point && this.rough)
     if (this.input.value.trim()) this.options.onChange?.(this.read())
   }
   cancelSearch() { this.searchTicket++; clearTimeout(this.timer); this.suggestions = [] }
 
-  choose = (next: Coordinates) => {
+  choose = (next: Coordinates) => this.place(next, false)
+  private place(next: Coordinates, rough: boolean) {
     if (this.destroyed || next.length !== 2 || !next.every(Number.isFinite) || Math.abs(next[0]) > 180 || Math.abs(next[1]) > 90) return
     this.point = [...next] as Coordinates
+    this.rough = rough
     this.pinned = true
     this.named = this.input.value.trim()
     this.stopLocating()
@@ -158,7 +163,7 @@ export class DeliveryPlaceState {
 
   private take(place: FoundPlace) {
     this.placeLabel = place.name.slice(0, 120)
-    this.cancelSearch(); this.choose([place.lng, place.lat]); this.pinned = false
+    this.cancelSearch(); this.place([place.lng, place.lat], !!place.approximate); this.pinned = false
     const town = place.context || place.contextParts?.[0], where = town ? ` in ${town}` : ''
     this.status = place.type === 'house' ? place.approximate ? `Placed near this address${where}.${this.plain ? '' : ' Move the pin on the map if needed.'}` : `Found on the map${where}.`
       : place.approximate ? 'The map doesn’t know this number. Move the pin on the map to the door.' : 'Place selected. Add any entrance or meeting details.'

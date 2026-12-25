@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {getEncodedToken} from '@cashu/cashu-ts';
 import assert from 'node:assert/strict';
 import {window,settle} from './support/dom.mjs';
 import {flushSync} from 'svelte';
@@ -29,7 +30,7 @@ function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup)=>{deliveries.push({id,service,destination,pickup});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onPay:order=>payments.push(order),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onReceiveToken(){},onPay:order=>payments.push(order),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -167,8 +168,8 @@ test('ordinary buyer order books a separate courier after reviewing private dest
 });
 test('payment uses the normal order action and keeps test funds visibly distinct',()=>{
   const f=fixture({buyerView:true,payment:{amount:'16',mint:'https://testnut.cashu.space',unit:'sat',status:'requested'}});try{
-    f.ui.open('job');assert(find(f.page,'16 test sats'));assert(find(f.page,'testnut.cashu.space · Test money · no bitcoin value'));find(f.page,'Pay').click();assert.deepEqual(f.payments,[f.job]);
-    f.job.payment.status='received';f.setState({});assert(find(f.page,'Paid'));assert.equal(find(f.page,'Pay'),undefined);
+    f.ui.open('job');assert(find(f.page,'16 test sats'));assert(find(f.page,'testnut.cashu.space · Test money · no bitcoin value'));find(f.page,'Pay 16 test sats').click();assert.deepEqual(f.payments,[f.job]);
+    f.job.payment.status='received';f.setState({});assert(find(f.page,'Paid'));assert.equal(find(f.page,'Pay 16 test sats'),undefined);
     f.setState({ownerPubkey:seller});f.ui.open('job');assert(find(f.page,'Payment received'));
   }finally{f.cleanup();}
 });
@@ -229,7 +230,7 @@ test('orders with a protected payment show it in place, suppress direct payment 
   for(const owner of [buyer,seller]){locked=false;const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},escrow});try{
     f.job.escrowTradeId='d'.repeat(64);f.job.escrowProvider=courier;f.job.fulfillment='merchant-delivery';f.setState({ownerPubkey:owner});f.ui.open('job');
     assert(find(f.page,'Live payment'));
-    for(const label of ['Pay','Confirm payment received','Mark on the way','Mark delivered','Mark received'])assert(!find(f.page,label),label);
+    for(const label of ['Pay 10 test sats','Confirm payment received','Mark on the way','Mark delivered','Mark received'])assert(!find(f.page,label),label);
     // The buyer’s word is not enough: the seller’s own device has to check the money first.
     locked=true;if(owner===seller){checking=true;f.setState({});assert(!find(f.page,'Mark on the way'));assert(!f.page.querySelector('.order-next'));checking=false;}
     f.setState({});
@@ -251,17 +252,41 @@ test('a delivered order stays in the list until its protected money is released 
   }finally{f.cleanup();}}
 });
 
+const token=(sats,mint='https://testnut.cashu.space')=>getEncodedToken({mint,unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:sats,secret:'s'+sats+mint,C:'02'+'11'.repeat(32)}]});
+
 test('a direct payment shows as paid to the buyer and is collected and confirmed in one tap by the seller',async()=>{
-  const collected=[],text='cashuBpayment',f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');}});
-  const thread=mine=>[{pubkey:mine?seller:buyer,messages:[{mine,text,context:{order_id:'job'}},{mine,text:'cashuBother',context:{order_id:'another'}}]}];
+  const collected=[],text=token(10),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async token=>{collected.push(token);if(collected.length===1)throw Error('Offline');}});
+  const thread=mine=>[{pubkey:mine?seller:buyer,messages:[{mine,text,context:{order_id:'job'}},{mine,text:token(99),context:{order_id:'another'}}]}];
+  const hand=()=>['Confirm payment received','I already have this money'].filter(label=>find(f.page,label));
   try{
-    f.ui.open('job');assert(find(f.page,'Pay'));
-    f.setState({conversations:thread(true)});assert(!find(f.page,'Pay'),'never invite paying twice');assert.match(f.page.querySelector('.order-next h3').textContent,/^You’ve paid /);
+    f.ui.open('job');assert(find(f.page,'Pay 10 test sats'));
+    f.setState({conversations:thread(true)});await settle();assert(!find(f.page,'Pay 10 test sats'),'never invite paying twice');assert.match(f.page.querySelector('.order-next h3').textContent,/^You sent .* the money$/);
     f.setState({ownerPubkey:seller,conversations:thread(false)});f.ui.open('job');
     assert.match(f.page.querySelector('.order-next h3').textContent,/ has paid$/);
+    assert.deepEqual(hand(),[],'money that waits is collected, never waved through');
+    assert.equal(f.page.querySelectorAll('.order-next .button.primary').length,1,'collecting comes before setting off');
     find(f.page,'Collect 10 test sats').click();await settle();assert.equal(f.updates.length,0,'only confirmed after the money arrived');assert(find(f.page,'Offline'));
+    // Somebody who collected it in another wallet says so, after a question.
+    assert.deepEqual(hand(),['I already have this money']);find(f.page,'I already have this money').click();await settle();
+    assert.equal(f.updates.length,0);assert(find(f.page,'Is this money already in your wallet?'));find(f.page,'Not yet').click();await settle();assert(!find(f.page,'Yes, I have it'));
     find(f.page,'Collect 10 test sats').click();await settle();
     assert.deepEqual(collected,[text,text]);assert.equal(f.updates.at(-1).patch.payment.status,'received');
+    f.job.payment={...f.job.payment,status:'received'};f.setState({});assert(f.page.querySelector('.order-funds-details'),'the payment itself can still be opened');
+  }finally{f.cleanup();}
+});
+
+test('a payment made in cash or elsewhere is confirmed only after a question, and too little money is no payment',async()=>{
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{}});
+  try{
+    f.setState({ownerPubkey:seller});f.ui.open('job');
+    find(f.page,'Confirm payment received').click();await settle();assert.equal(f.updates.length,0,'one tap must not settle it');assert(find(f.page,'Do you have the money?'));
+    find(f.page,'Yes, I have it').click();await settle();assert.equal(f.updates.at(-1).patch.payment.status,'received');
+    for(const text of [token(9),token(10,'https://other.example'),'cashuBnonsense']){
+      f.setState({conversations:[{pubkey:buyer,messages:[{mine:false,text,context:{order_id:'job'}}]}]});
+      for(let i=0;i<20&&find(f.page,'Collect 10 test sats');i++)await settle();
+      assert(!find(f.page,'Collect 10 test sats'),text.slice(0,20));assert.match(f.page.querySelector('.order-next h3').textContent,/^Waiting for .* to pay$/);
+      assert(f.page.querySelector('.order-funds-details'),'what was sent can still be looked at');
+    }
   }finally{f.cleanup();}
 });
 

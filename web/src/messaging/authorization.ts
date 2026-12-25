@@ -5,6 +5,7 @@ import { generateSecretKey, getEventHash, getPublicKey, verifyEvent } from "nost
 import type { Event, VerifiedEvent } from 'nostr-tools';
 import { signerRelayUrls } from "./remote-signer.ts";
 import { mostAnswered } from "./transport.ts";
+import type { Vault } from "./vault.ts";
 const LOOKUP_TIMEOUT = 10_000;
 const MAX_EVENTS = 1024;
 const HEX_KEY = /^[a-f0-9]{64}$/;
@@ -137,8 +138,25 @@ async function authorizeSignerDevice(options) {
     throw error;
   }
 }
+/**
+ * Gives the chat library this device's approved key. The library makes up a new key when it finds
+ * only half of one, and nobody approves that key: the browser could then never send or receive.
+ * So both halves are saved together, and a browser already left with such a key gets its own back.
+ */
+async function installDeviceKey(vault:Pick<Vault,'get'|'put'|'putMany'|'del'>, prefix:string, {owner,proof,deviceSecret}:{owner:string;proof:VerifiedEvent;deviceSecret:number[]}) {
+  const device = getPublicKey(Uint8Array.from(deviceSecret));
+  const [known, secret] = [await vault.get<string>(`${prefix}identity-public-key`), await vault.get<number[]>(`${prefix}identity-private-key`)];
+  if (known && secret) {
+    const approved = AppKeys.fromEvent(proof);
+    if (known === device || approved.getDevice(known) || !approved.getDevice(device)) return;
+    // Its invitation carries the key nobody approved.
+    await vault.del(`${prefix}invite`);
+  }
+  await vault.putMany([[`${prefix}identity-public-key`, device], [`${prefix}identity-private-key`, deviceSecret], [`${prefix}owner-pubkey`, owner]]);
+}
 export {
   authorizeSignerDevice,
+  installDeviceKey,
   fetchSignerRoster,
   fetchSignerRosterHeads,
   prepareSignerAuthorization,

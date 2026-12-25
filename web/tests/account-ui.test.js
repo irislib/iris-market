@@ -225,3 +225,23 @@ test('disappearing messages editor validates and saves seconds, then removes its
   assert.deepEqual(saved,[7200]);
   assert.equal(document.querySelector('dialog.chat-timer-dialog'),null);
 });
+
+test('somebody who has a profile is asked for the backup key first, and is told when no other device answers',async context=>{
+  const {api,messaging,calls}=setup({...base});await api.restored;await settle();api.showAccount();
+  let options;messaging.loginWithSigner=given=>{options=given;given.onConnectionLink('nostrconnect://one');return new Promise((_,reject)=>given.signal.addEventListener('abort',()=>reject(new DOMException('Stopped','AbortError'))));};
+  const surface=accountSurface();surface.querySelector('#account-existing-toggle').click();
+  const order=['#account-key-form','#account-extension','#account-link-device','#account-remote-option'].map(id=>surface.querySelector(id));
+  for(let i=1;i<order.length;i++)assert(order[i-1].compareDocumentPosition(order[i])&4,'the backup key comes first');
+  context.mock.timers.enable({apis:['setTimeout']});
+  try{
+    surface.querySelector('#account-link-device').click();for(let i=0;i<5;i++)await Promise.resolve();flushSync();
+    const link=()=>surface.querySelector('#account-connect');
+    assert.equal(link().hidden,false);assert.equal(surface.querySelector('#account-connect-link').value,'nostrconnect://one');
+    assert.match(link().textContent,/In Iris Chat on your other device/);assert.equal(link().closest('details'),null,'nothing about signer apps around it');
+    assert.equal(surface.querySelector('#account-connect-late').hidden,true);
+    context.mock.timers.tick(60_000);flushSync();
+    assert.equal(surface.querySelector('#account-connect-late').hidden,false);assert.match(surface.querySelector('#account-connect-late').textContent,/Iris Chat is open and online, or cancel and use your backup key/);
+    surface.querySelector('#account-cancel-connect').click();assert.equal(options.signal.aborted,true);
+  }finally{context.mock.timers.reset();}
+  await settle();assert.equal(surface.querySelector('#account-connect').hidden,true);assert.deepEqual(calls,[]);
+});

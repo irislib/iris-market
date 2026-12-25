@@ -85,6 +85,10 @@ import Foundation
         let delivered = try product(nil, status: "delivered")
         check(collected.isPickup && collected.statusLabel == "Collected" && awaitingCollection.statusLabel == "Awaiting collection", "Current and older pickup orders show collection progress")
         check(!delivered.isPickup && delivered.statusLabel == "Delivered", "Legacy delivery completion stays delivered")
+        let refunded = try product(.merchantDelivery, status: "delivered", extra: ["nextStep": ["key": "refunded", "yours": false, "title": "Refunded", "detail": ""]])
+        check(refunded.statusLabel == "Refunded", "An order whose money came back is not called delivered")
+        let testPriced = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "8", "currency": "TESTSAT", "quantity": 3]]])
+        check(testPriced.testPriced && !delivered.testPriced, "Only something priced in test money is paid with test money")
         let pickupOrder = try product(.pickup, address: "Synthetic meeting point")
         check(!pickupOrder.canBookBuyerCourier("buyer") && !pickupOrder.canBookMerchantCourier("seller"), "Pickup requires no courier")
         for status in ["requested", "cancelled", "delivered"] {

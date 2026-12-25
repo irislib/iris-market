@@ -22,9 +22,9 @@ const encoder = new TextEncoder();
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 function normalizeSettings(input: Partial<ImageSettings> = {}): ImageSettings {
   const config = { ...DEFAULT_IMAGE_SETTINGS, ...input };
-  if (typeof config.useProxy !== 'boolean') throw new Error('Choose whether to use the image proxy.');
-  let url; try { url = new URL(config.url.trim() || DEFAULT_IMAGE_SETTINGS.url); } catch { throw new Error('Enter a valid HTTPS image proxy address.'); }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('Use an HTTPS image proxy address without credentials, a query or a fragment.');
+  if (typeof config.useProxy !== 'boolean') throw new Error('Choose whether to load photos privately.');
+  let url; try { url = new URL(config.url.trim() || DEFAULT_IMAGE_SETTINGS.url); } catch { throw new Error('Enter a valid https:// address.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('Use a plain https:// address without a password, query or fragment.');
   const normalizeHex = (value, fallback) => { const normalized = String(value || fallback).trim(); if (!/^(?:[0-9a-f]{2}){1,128}$/i.test(normalized)) throw new Error('Proxy key and salt must contain hexadecimal pairs.'); return normalized.toLowerCase(); };
   return { useProxy: config.useProxy, url: url.href.replace(/\/+$/, ''), key: normalizeHex(config.key, DEFAULT_IMAGE_SETTINGS.key), salt: normalizeHex(config.salt, DEFAULT_IMAGE_SETTINGS.salt) };
 }

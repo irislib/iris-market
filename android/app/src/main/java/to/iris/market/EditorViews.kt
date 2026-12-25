@@ -169,11 +169,11 @@ import org.json.JSONObject
         HorizontalDivider(color=Line)
         Text("Photos",fontWeight=FontWeight.Medium)
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("Use image proxy",modifier=Modifier.weight(1f))
+            Text("Load photos privately",modifier=Modifier.weight(1f))
             Switch(checked=proxyEnabled,onCheckedChange={proxyEnabled=it})
         }
-        if(proxyEnabled) MarketField(proxyURL,{proxyURL=it},"Image service URL",keyboard=KeyboardType.Uri)
-        Text("Loads smaller photos through the selected service.",color=Muted,style=MaterialTheme.typography.bodySmall)
+        if(proxyEnabled) MarketField(proxyURL,{proxyURL=it},"Go-between address",keyboard=KeyboardType.Uri)
+        Text("Photos come smaller and through a go-between, so the sites that keep them don’t see you.",color=Muted,style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={advanced=!advanced}) { Text(if(advanced) "Hide connection details" else "Connection details");Icon(Icons.Filled.ExpandMore,null) }
         if(advanced) {
             MarketField(servers,{servers=it},"Message servers · one address per line",lines=3)

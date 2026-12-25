@@ -12,6 +12,8 @@ struct OrderDetailView: View {
     @State private var paying = false
     @State private var requestingPayment = false
     @State private var confirmingPayment = false
+    /// Money that waits is collected, not confirmed by hand, unless collecting it has failed.
+    @State private var uncollected = false
     @State private var showingChat = false
     @State private var relatedOrder: OrderSelection?
     @State private var profile: OrderSelection?
@@ -27,7 +29,9 @@ struct OrderDetailView: View {
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
                 .modifier(pages)
-                .confirmationDialog("Confirm payment received?", isPresented: $confirmingPayment, titleVisibility: .visible) { Button("Confirm received") { if let order { received(order) } }; Button("Cancel", role: .cancel) {} } message: { Text("Confirm after checking your wallet. This records your confirmation for the buyer.") }
+                .confirmationDialog(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment, titleVisibility: .visible) { Button("Yes, I have it") { if let order { received(order) } }; Button("Not yet", role: .cancel) {} } message: {
+                    Text(waiting ? "It could not be collected here. Check your wallet first: until you collect it, \(order?.deliveryRequest == nil ? "the buyer" : "the customer") can take it back." : "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.")
+                }
                 .confirmationDialog(paid ? "Cancel this paid order?" : order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?", isPresented: $cancelling, titleVisibility: .visible) {
                     Button(paid ? "Cancel anyway" : order?.status == "requested" && order?.seller == owner ? "Decline request" : "Cancel order", role: .destructive) { store.updateOrder(orderID, patch: ["status": "cancelled"]) }
                     Button("Keep order", role: .cancel) { }
@@ -50,6 +54,7 @@ struct OrderDetailView: View {
         return store.snapshot.conversations.first { $0.id == (buying ? order.seller : order.buyer) }?.messages
             .filter { $0.mine == buying && $0.context?.orderId == order.id }.compactMap(\.cashu).filter { $0.mint == due.mint && $0.unit == due.unit && (UInt64($0.amount) ?? 0) >= amount } ?? []
     }
+    private var waiting: Bool { order.map { !payments($0).isEmpty } ?? false }
     private var paid: Bool { order.map { $0.payment?.status == "received" || !payments($0).isEmpty } ?? false }
     private func received(_ order: MarketOrder) {
         guard let payment = order.payment else { return }
@@ -57,7 +62,8 @@ struct OrderDetailView: View {
     }
     private func collect(_ order: MarketOrder) {
         guard let payment = payments(order).last else { showingChat = true; return }
-        do { wallet.collect(material: try store.walletCredentials(), token: payment.token, mint: payment.mint) { received(order) } }
+        uncollected = true
+        do { wallet.collect(material: try store.walletCredentials(), token: payment.token, mint: payment.mint) { uncollected = false; received(order) } }
         catch { wallet.error = error.localizedDescription }
     }
     private func run(_ action: MarketOrderAction, _ order: MarketOrder) {
@@ -70,7 +76,7 @@ struct OrderDetailView: View {
         case "pickup-address": addingPickup = true
         case "request-payment": requestingPayment = true
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
-        case "confirm-payment": confirmingPayment = true
+        case "confirm-payment", "confirm-collected": confirmingPayment = true
         case "collect": collect(order)
         case "pay": paying = true
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
@@ -81,13 +87,14 @@ struct OrderDetailView: View {
         }
     }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment", "collect", "pay", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "collected", "confirm-handover", "open-delivery", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
-        if action.id == "collect", let payment = payments(order).last { return "Collect " + payment.formattedAmount }
+        if action.id == "collect", let payment = payments(order).last { return "Collect " + (UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount) }
+        if action.id == "pay", let due = order.payment { return "Pay " + CashuPayment(testOnly: nil, token: "", amount: due.amount, mint: due.mint, unit: due.unit, status: "").formattedAmount }
         return action.label
     }
     @ViewBuilder private func buttons(_ order: MarketOrder, other: Bool) -> some View {
-        ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) }) { action in
+        ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) && ($0.id != "confirm-collected" || uncollected && !wallet.busy) }) { action in
             if other {
                 Button(label(action, order), role: action.id == "cancel" ? .destructive : nil) { run(action, order) }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("order.\(action.id)")
             } else {
@@ -258,9 +265,10 @@ struct OrderDetailView: View {
     private func orderPayment(_ payment: MarketOrderPayment, order: MarketOrder) -> some View {
         let amount = UInt64(payment.amount) ?? 0, rate = store.snapshot.satsDisplayPrice
         let display = NativeMoney.display(sats: amount, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(payment.mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
+        let exact = NativeWalletUnits.amount(amount, mint: payment.mint)
         return VStack(alignment: .leading, spacing: 9) {
             Text(payment.status != "received" ? "Payment requested" : order.buyer == owner ? "Paid" : "Payment received").font(.headline)
-            Text(display).font(.title2.weight(.semibold)); Text(NativeWalletUnits.amount(amount, mint: payment.mint) + " · " + NativeWalletUnits.mintName(payment.mint)).font(.caption).foregroundStyle(MarketTheme.muted)
+            Text(display).font(.title2.weight(.semibold)); Text((exact == display ? "" : exact + " · ") + NativeWalletUnits.mintName(payment.mint)).font(.caption).foregroundStyle(MarketTheme.muted)
             if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption).foregroundStyle(MarketTheme.muted) }
         }
     }

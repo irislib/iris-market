@@ -15,7 +15,7 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { nothingLeft, orderNextStep } from '../order-next-step.ts';
-import { containsCashu } from '../cashu-content.ts';
+import { cashuParts, containsCashu } from '../cashu-content.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
 
@@ -140,12 +140,30 @@ export class OrdersState {
   ownStop(order) { return nextTransportStop(order, this.owner()); }
   price(item) { return this.formatPrice(item); }
   courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
-  /** Payments the buyer has sent in messages for an order that still waits for one. */
-  payments(order:OrderView) {
+  /** Whether each payment code read so far covers what was asked for. */
+  private whole = new Map<string, boolean>();
+  /** Messages in which the buyer sent money for this order, whatever it is worth. */
+  moneyMessages(order:OrderView) {
     const role = this.role(order);
-    if (order.escrowTradeId || order.payment?.status !== 'requested' || role === 'courier') return [];
+    if (order.escrowTradeId || !order.payment || role === 'courier') return [];
     const peer = role === 'buyer' ? order.seller : order.buyer;
     return (this.data.conversations?.find(thread => thread.pubkey === peer)?.messages || []).filter(message => message.mine === (role === 'buyer') && message.context?.order_id === order.id && containsCashu(message.text));
+  }
+  /** Payments of the whole amount asked for, for an order that still waits for one. */
+  payments(order:OrderView) {
+    const due = order.payment;
+    return due?.status === 'requested' ? this.moneyMessages(order).filter(message => this.pays(message.text, due)) : [];
+  }
+  /** Reading a payment code takes a moment; until then it counts, so nobody is invited to pay twice. */
+  private pays(text:string, due:{mint:string;amount:string}) {
+    const mint = due.mint.replace(/\/+$/, ''), key = [mint, due.amount, text].join(' '), known = this.whole.get(key);
+    if (known !== undefined) return known;
+    this.whole.set(key, true);
+    void cashuParts(text).then(parts => {
+      if (parts.some(part => part.type === 'cashu' && part.mint === mint && part.unit === 'sat' && BigInt(part.amount) >= BigInt(due.amount))) return;
+      this.whole.set(key, false); this.syncUnread(); if (this.dialog.open) this.render();
+    }).catch(() => {});
+    return true;
   }
   /** What this person does or waits for next. */
   nextStep(order:OrderView) {

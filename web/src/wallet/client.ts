@@ -4,6 +4,7 @@ import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint, PAYMENT_MINTS, TEST_MINT} from './mints.ts';
 import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
+import { MONEY_GONE, isMoneyGone } from './gone.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
 import type { Wallet, SerializedProof, SerializedSwapPreview, SerializedOutputData } from '@cashu/cashu-ts';
 import type { Vault } from '../messaging/vault.ts';
@@ -125,7 +126,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if (destroyed) fail('Wallet is closed.');
       busy = true; error = ''; emit();
       try { return await alone(async () => { await catchUp(); return fn(); }); }
-      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : unreachable(cause) ? 'Could not reach this money’s mint. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
+      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : isMoneyGone(cause) ? MONEY_GONE : unreachable(cause) ? 'Could not reach this money’s mint. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
       finally { busy = false; emit(); }
     });
     queue = result.catch(() => {}); return result;
@@ -238,6 +239,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     const previous = activeOperationId; activeOperationId = entry.id;
     try { return await attemptInner(entry, recovering, allowSwap); } finally { activeOperationId = previous; }
   };
+  /** Taking in somebody's payment code, not returning our own money. */
+  const receiving = (entry:WalletOperation) => entry.type === 'receive' && !entry.escrow && !entry.parentPaymentId && !entry.parentTokenId;
   const attemptInner = async (entry, recovering = false, allowSwap = true) => {
     if(entry.type==='send'&&entry.reclaimId){const result=await attempt(operation(entry.reclaimId),true);return {...result,id:entry.id,...(operation(entry.id).state==='cancelled'?{state:'cancelled'}:{})};}
     if(entry.state==='cancelled')return {id:entry.id,amount:entry.amount,fee:entry.fee,state:'cancelled'};
@@ -276,6 +279,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           else if (restored.some(Boolean)) fail('The mint has only returned part of this transfer. Keep the pending recovery record.');
           else {
             const states = await wallet.checkProofsStates(preview.inputs);
+            // Nothing was issued to us and all of it is spent: somebody else has this money, so there is nothing left to wait for.
+            if (receiving(entry) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
+              await commit(next => { next.ops.find(item => item.id === entry.id).state = 'cancelled'; }); fail(MONEY_GONE);
+            }
             if (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT')) fail('The mint has not resolved this transfer. Its funds remain reserved.');
           }
         }
@@ -305,6 +312,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       }
       return finishMelt(entry, await wallet.completeMelt(preview));
     } catch (cause) {
+      if (!recovering && receiving(entry) && isMoneyGone(cause)) return attemptInner(entry, true);
       await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The mint response was interrupted. Check this operation to recover it.'; });
       throw cause;
     }
@@ -487,7 +495,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     }),
     receive: (token, { operationId }: {operationId?:string} = {}) => serial(async () => {
       assertReady(); const info = tokenInfo(token), wallet = await sdk(info.mint), decoded = wallet.decodeToken(token);
-      if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'receive' || previous.mint !== info.mint || JSON.stringify(previous.swap?.inputs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort()) !== JSON.stringify(decoded.proofs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort())) fail('Operation identifier belongs to a different payment.'); return attempt(previous, true); } }
+      if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'receive' || previous.mint !== info.mint || JSON.stringify(previous.swap?.inputs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort()) !== JSON.stringify(decoded.proofs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort())) fail('Operation identifier belongs to a different payment.'); if (previous.state === 'cancelled') fail(MONEY_GONE); return attempt(previous, true); } }
       if (decoded.proofs.length > 2048) fail('This token has too many proofs.');
       if (new Set(decoded.proofs.map(proof => proof.secret)).size !== decoded.proofs.length) fail('This token contains repeated proofs.');
       for (const proof of decoded.proofs) {

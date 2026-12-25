@@ -1,5 +1,6 @@
 import * as maplibre from 'maplibre-gl'
 import { createMarketMap } from './index.ts'
+import { LOCATION_TTL, isCurrent } from '../live-delivery.ts'
 
 type Point = [number, number]
 export interface ShipmentStop { id?: string; label?: string; coordinates?: readonly number[]; status?: string }
@@ -8,7 +9,6 @@ export interface ShipmentMapOptions { dark?: boolean; onError?: (error: Error) =
 
 const SOURCE = 'shipment-route'
 const MAX_STOPS = 12
-export const COURIER_LOCATION_MAX_AGE_SECONDS = 120
 /** Phones share every 15 seconds, so a longer gap means the courier may be somewhere else by now. */
 const QUIET_AFTER_SECONDS = 45
 const FARTHEST_GLIDE_METERS = 20_000
@@ -45,8 +45,7 @@ export function shipmentStops(shipment: Shipment | null | undefined) {
 function freshLocation(shipment: Shipment | null | undefined, now: number) {
   const location = shipment?.location
   if (!location || !valid(location.coordinates) || !Number.isFinite(now) || !Number.isSafeInteger(location.at) || location.at < 0) return null
-  const age = now - location.at
-  return age >= 0 && age < COURIER_LOCATION_MAX_AGE_SECONDS ? { coordinates: [...location.coordinates] as Point, at: location.at } : null
+  return isCurrent(location.at, now) ? { coordinates: [...location.coordinates] as Point, at: location.at } : null
 }
 
 /** A soft arc: it shows what comes next without pretending to know the streets. */
@@ -216,7 +215,7 @@ export function createShipmentOverlay(map, {
     clearTimer(timer); timer = undefined
     const location = freshLocation(shipment, now())
     if (!location) return
-    const age = now() - location.at, next = age < QUIET_AFTER_SECONDS ? QUIET_AFTER_SECONDS : COURIER_LOCATION_MAX_AGE_SECONDS
+    const age = now() - location.at, next = age < QUIET_AFTER_SECONDS ? QUIET_AFTER_SECONDS : LOCATION_TTL
     timer = setTimer(() => { timer = undefined; moveCourier(); show(); watchAge() }, Math.max(1, Math.ceil((next - age) * 1000)))
   }
   const loaded = () => { ready = true; drawRoute(); show() }

@@ -19,6 +19,21 @@ test('private place bridge isolates draft data and clears native coordinates aft
     win.dispatchEvent(new Event('pagehide'));assert.equal(destroyed,1);api.setValue(place);assert.equal(values.length,1);
   }finally{delete globalThis.window;delete globalThis.document;}
 });
+test('a place that is only near the address says so without troubling installed apps',()=>{
+  const ios=[],android=[];let change;
+  const mount=win=>{globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};
+    mountNativePlace({createPicker:settings=>{change=settings.onDraftChange;return{element:{},showMap(){},searchAddress(){},setValue(){},destroy(){}}}});};
+  const place={label:'Door',address:'Street 999',coordinates:[24,60]};
+  try{
+    const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage:v=>ios.push(v)}}};mount(win);
+    change(place,true);assert.deepEqual(ios.at(-1),{type:'place',place:{...place,approximate:true}},'no unknown field beside the place');
+    change(place,false);assert.deepEqual(ios.at(-1),{type:'place',place});
+    const older=new EventTarget();older.MarketMapBridge={placeReady(){},placeChanged:raw=>android.push(JSON.parse(raw))};mount(older);
+    change(place,true);assert.deepEqual(android,[place],'no unknown field inside the place');
+    const newer=new EventTarget(),heard=[];newer.MarketMapBridge={placeReady(){},placeApproximate:v=>heard.push(v),placeChanged:raw=>heard.push(JSON.parse(raw))};mount(newer);
+    change(place,true);change(place,false);assert.deepEqual(heard,[true,place,false,place]);
+  }finally{delete globalThis.window;delete globalThis.document;}
+});
 test('private point projections reject unrelated fields, oversized addresses and invalid coordinates',()=>{
   assert.throws(()=>cleanNativePlace({label:'x',address:'x',token:'secret'}));
   assert.throws(()=>cleanNativePlace({label:'x',address:'x'.repeat(501)}));

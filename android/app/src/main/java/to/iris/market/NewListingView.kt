@@ -129,7 +129,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
             }
         }
         if (state.demo) Text("Preview mode: publishing is turned off.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        else if (!state.canSign) Text("Sign in with your signer or secret key to publish listings.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        else if (!state.canSign) Text("Sign in with your backup key or a signer app to publish listings.", color = Muted, style = MaterialTheme.typography.bodySmall)
         MarketButton("Review listing", Modifier.testTag("reviewListing"), enabled = !state.demo && state.canSign && !busy && !preparing && draft.ready(state), onClick = review)
         if (draft.servesArea && draft.serviceAreas == null) Text("Choose the areas you serve first.", Modifier.align(Alignment.CenterHorizontally), color = Muted, style = MaterialTheme.typography.bodySmall)
     }

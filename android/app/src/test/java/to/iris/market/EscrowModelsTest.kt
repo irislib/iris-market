@@ -3,6 +3,7 @@ package to.iris.market
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +88,25 @@ class EscrowModelsTest {
             listings = listOf(listing("new", "new", tags), listing("far", "far", tags), listing("friend", "friend", tags), listing("used", "used", tags),
                 listing("ride", "driver", NativeTransportType.PASSENGER.tags), listing("own", "seller", tags), listing("buyer", "buyer", tags), listing("chair", "shop"), listing("gone", "late", tags).copy(expiresAt = 10)))
         assertEquals(listOf("used", "friend", "far", "new"), couriersFor(order("one"), state, now = 100).map { it.id })
+    }
+    @Test fun anOrderWhoseMoneyCameBackIsNotCalledDelivered() {
+        assertEquals("Delivered", order("one", status = "delivered").statusLabel)
+        assertEquals("Refunded", order("one", status = "delivered", step = OrderNextStep("refunded", false, "Refunded", "")).statusLabel)
+    }
+    @Test fun onlySomethingPricedInTestMoneyIsPaidWithTestMoney() {
+        val eur = order("one"); assertFalse(eur.testPriced)
+        val test = OrderItem("lamp", "Lamp", "8", "TESTSAT", 3)
+        assertTrue(eur.copy(items = listOf(test)).testPriced)
+        assertFalse(eur.copy(items = eur.items + test).testPriced); assertFalse(eur.copy(items = emptyList()).testPriced)
+    }
+    @Test fun moneyThatWasAlreadyTakenIsSaidPlainly() {
+        assertNotNull(WalletWords.gone("This money was already spent")); assertNull(WalletWords.gone("The mint is away"))
+    }
+    /** The same expectations as in the web app's people tests. */
+    @Test fun peopleWithoutAPhotoLookTheSameAsOnTheWeb() {
+        assertEquals(NativeDefaultPicture(240, setOf(0 to 0, 0 to 4, 1 to 3, 2 to 1, 2 to 4, 4 to 0, 4 to 4, 3 to 3)), NativeDefaultPicture.of("11".repeat(32)))
+        assertEquals(NativeDefaultPicture(0, setOf(0 to 0, 0 to 4, 1 to 1, 1 to 4, 2 to 0, 4 to 0, 4 to 4, 3 to 1, 3 to 4)), NativeDefaultPicture.of("ab".repeat(32)))
+        assertEquals(emptySet<Pair<Int, Int>>(), NativeDefaultPicture.of("").cells)
     }
     @Test fun peopleWithoutAProfileKeepOneName() {
         val name = PublicPerson.unnamed("abc").name

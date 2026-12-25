@@ -64,6 +64,8 @@ const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, guest: fals
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
   passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, postingSignerHidden: true, canSign: false, sharedAccounts: [], devices: [],
   retentionDisabled: false, retentionText: 'Message history', receipts: {delivered: true, seen: true}, receiptsDisabled: false}
+/** How long an approval on another device may take before people hear what else they can do. */
+const CONNECT_LATE_MS = 60_000
 const profileCopy = (value: unknown) => String(value).replace(/\baccounts\b/gi, 'profiles').replace(/\baccount\b/gi, 'profile')
 
 /** Owns the profile dialog and Messages state; components render the snapshots taken at each render point. */
@@ -75,7 +77,7 @@ export class AccountController {
   accountError = $state('')
   accountStatus = $state('')
   sharedAccounts = $state.raw<SharedLoginAccount[]>([])
-  connect = $state({hidden: true, link: '', href: undefined as string | undefined, label: 'Open signer'})
+  connect = $state({hidden: true, link: '', href: undefined as string | undefined, label: 'Open signer', forChat: false, late: false})
   receiptError = $state('')
   chatError = $state('')
   chatText = $state('')
@@ -433,15 +435,19 @@ export class AccountController {
     })
   }
   unlock(input: HTMLInputElement) { const password = input.value; input.value = ''; return this.login(() => this.messaging.unlock(password)) }
-  connectRemote(bunker: string) {
+  connectRemote(bunker: string, forChat = false) {
     this.controller?.abort(); this.controller = new AbortController()
     const signal = this.controller.signal
+    Object.assign(this.connect, {forChat, late: false})
+    // Nothing tells us that nobody is there, so say what else works instead of waiting in silence.
+    const late = setTimeout(() => { this.connect.late = true }, CONNECT_LATE_MS)
+    signal.addEventListener('abort', () => clearTimeout(late))
     return this.login(async () => {
       await this.messaging[this.signingOnly ? 'connectPostingSigner' : 'loginWithSigner']({bunkerLink: bunker.trim() || undefined, signal,
         onConnectionLink: link => { this.connect.hidden = false; this.connect.link = link; this.connect.href = link },
         onAuthUrl: url => { if (new URL(url).protocol === 'https:') { this.connect.hidden = false; this.connect.href = url; this.connect.label = 'Approve connection' } }})
       this.controller = undefined; this.connect.hidden = true
-    })
+    }).finally(() => { clearTimeout(late); if (!this.controller || this.controller.signal === signal) this.connect.hidden = true })
   }
   usePostingRemote() { this.signingOnly = true; this.loginView = 'existing'; this.renderAccount(); flushNow(); if (this.remoteOption) this.remoteOption.open = true }
   editDefaults() { const person = personFor(this.state.ownerPubkey); return {name: this.state.displayName || person.name || '', picture: person.pictureUrl || ''} }
@@ -472,7 +478,7 @@ export class AccountController {
   removeSharedAccount(pubkey: string, label?: string) {
     const name = label?.trim() || profileLabel(pubkey)
     const confirmFn = globalThis.confirm
-    if (typeof confirmFn === 'function' && !confirmFn(`Remove ${name} from Iris Login? Make sure you have backed up your secret key first.`)) {
+    if (typeof confirmFn === 'function' && !confirmFn(`Remove ${name} from Iris Login? Copy your backup key first, or you can’t get back in.`)) {
       return Promise.resolve()
     }
     return this.withBusy(async () => {

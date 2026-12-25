@@ -17,6 +17,9 @@ import Foundation
         precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
         precondition(entry("token_receive", "something_new") == .init(title: "Payment"))
 
+        precondition(WalletWords.gone("Operation(reason: \"This money was already spent\")") != nil && WalletWords.gone("The mint is away") == nil)
+        precondition(NativeDefaultPicture(seed: String(repeating: "11", count: 32)).hue == 240 && Set(NativeDefaultPicture(seed: String(repeating: "11", count: 32)).cells.map { "\($0.x)\($0.y)" }) == Set("00 04 13 21 24 40 44 33".split(separator: " ").map(String.init)))
+        precondition(NativeDefaultPicture(seed: String(repeating: "ab", count: 32)).hue == 0 && Set(NativeDefaultPicture(seed: String(repeating: "ab", count: 32)).cells.map { "\($0.x)\($0.y)" }) == Set("00 04 11 14 20 40 44 31 34".split(separator: " ").map(String.init)))
         let coinos = WalletWords.Money(mint: "https://mint.coinos.io", sats: 200, test: false)
         let other = WalletWords.Money(mint: "https://other.example", sats: 900, test: false)
         let test = WalletWords.Money(mint: "https://testnut.cashu.space", sats: 5000, test: true)

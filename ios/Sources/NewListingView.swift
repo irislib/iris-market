@@ -168,7 +168,7 @@ struct NewListingView: View {
                 }.onChange(of: bitcoinTrade) { value in if value && expiry == .never { expiry = .week } }
                 Section {
                     if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
-                    else if !store.snapshot.canSign { Text("Sign in with your signer or secret key to publish listings.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
+                    else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
                     Button("Review listing") { problem = nil; reviewPublish = true }.buttonStyle(PrimaryButton(fullWidth: true))
                         .disabled(!validBitcoin || store.demo || store.busy || filesPreparing || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || servesArea && serviceAreas == nil).accessibilityIdentifier("publishListing")
                     if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }

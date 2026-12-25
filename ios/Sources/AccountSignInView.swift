@@ -7,6 +7,8 @@ struct AccountSignInView: View {
     @State private var signerLink = ""
     @State private var showsSigner = false
     @State private var initialOwner = ""
+    /// Approval on the other device has taken a while.
+    @State private var late = false
     @FocusState private var fieldFocused: Bool
     private func submitSecret() {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,15 +27,18 @@ struct AccountSignInView: View {
                 VStack(spacing: 18) {
                     if let invitation = store.deviceLinkURL {
                         Image(systemName: "iphone.and.arrow.forward").font(.system(size: 40)).foregroundStyle(MarketTheme.green).padding(.top, 12)
-                        Text("Link this device").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
-                        Text("Open this link on a device signed in to Iris Chat.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center)
+                        Text("Approve in Iris Chat").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+                        Text("In Iris Chat on your other device, choose “Link device” and paste this link.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center)
                         ShareLink(item: invitation) { Label("Share link", systemImage: "square.and.arrow.up") }.buttonStyle(PrimaryButton(fullWidth: true))
                         Button { MarketPlatform.copyToClipboard(invitation) } label: { Label("Copy link", systemImage: "doc.on.doc") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true))
-                        Text("Waiting for approval on your other device.").font(.footnote).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center)
+                        // Nothing tells us that nobody is there, so say what else works instead of waiting in silence.
+                        Text(late ? "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." : "Waiting for approval on your other device.").font(.footnote).foregroundStyle(late ? MarketTheme.ink : MarketTheme.muted).multilineTextAlignment(.center)
+                            .task(id: invitation) { late = false; try? await Task.sleep(nanoseconds: 60_000_000_000); if !Task.isCancelled { late = true } }
+                        Button("Back") { store.closeDeviceLink() }.font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity)
                     } else if showsSigner {
                         IrisMark().frame(width: 48, height: 48)
-                        Text("Connect remote signer").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
-                        SecureField("Signer connection link", text: $signerLink)
+                        Text("Connect your signer app").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+                        SecureField("Link from your signer app", text: $signerLink)
                             .marketNoAutocapitalization().autocorrectionDisabled().textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSigner() }
                             .padding(.horizontal, 16).padding(.vertical, 14)
@@ -47,23 +52,24 @@ struct AccountSignInView: View {
                     } else {
                         IrisMark().frame(width: 48, height: 48)
                         Text("Existing profile").font(.system(size: 26, weight: .semibold)).multilineTextAlignment(.center)
-                        Button { store.beginDeviceLink() } label: { Label("Link this device", systemImage: "link") }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(store.busy || store.demo)
-                        Button { showsSigner = true } label: { Label("Remote signer", systemImage: "signature") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy || store.demo)
-                        HStack(spacing: 12) {
-                            Rectangle().fill(MarketTheme.line).frame(height: 1)
-                            Text("or sign in with your secret key").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize()
-                            Rectangle().fill(MarketTheme.line).frame(height: 1)
-                        }.padding(.vertical, 4)
-                        SecureField("Secret key", text: $secret)
+                        SecureField("Backup key", text: $secret)
                             .marketNoAutocapitalization().autocorrectionDisabled().textContentType(.password).textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSecret() }
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
                             .accessibilityIdentifier("accountSecret")
+                        Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button { submitSecret() } label: {
                             Text("Sign in")
-                        }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(secret.isEmpty || store.busy || store.demo).accessibilityIdentifier("accountSignIn")
+                        }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(secret.isEmpty || store.busy || store.demo).accessibilityIdentifier("accountSignIn")
+                        HStack(spacing: 12) {
+                            Rectangle().fill(MarketTheme.line).frame(height: 1)
+                            Text("Other ways to sign in").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize()
+                            Rectangle().fill(MarketTheme.line).frame(height: 1)
+                        }.padding(.vertical, 4)
+                        Button { store.beginDeviceLink() } label: { Label("Approve in Iris Chat", systemImage: "link") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy || store.demo)
+                        Button { showsSigner = true } label: { Label("Signer app", systemImage: "signature") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy || store.demo)
                     }
                     MarketInlineError()
                 }

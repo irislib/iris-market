@@ -42,6 +42,10 @@ enum WalletWords {
         sources.first { $0.mint == chosen }?.mint ?? sources.first?.mint ?? chosen
     }
 
+    /// A payment code that was already used, which the wallet only names in its own terms.
+    static func gone(_ reason: String) -> String? {
+        reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : "This money is gone: it was already collected, or the sender took it back. Check your wallet."
+    }
     static let received = "Token received."
     /// The wallet session's messages in the words of this page.
     static func plain(_ message: String) -> String {

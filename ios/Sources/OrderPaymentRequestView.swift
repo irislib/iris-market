@@ -9,7 +9,7 @@ struct OrderPaymentRequestView: View {
     @State private var chosen: String?
     @State private var more = false
     @ObservedObject private var mints = PaymentMints.shared
-    private var mint: String { chosen ?? mints.preferred }
+    private var mint: String { chosen ?? (order.testPriced ? mints.play : mints.preferred) }
     init(order: MarketOrder) {
         self.order = order
         _amount = State(initialValue: order.askSats.map(String.init) ?? "")

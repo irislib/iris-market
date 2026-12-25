@@ -41,7 +41,7 @@ struct NativeOrderPaymentView: View {
                             else if wallet.error != nil { Button("Try again") { review(payment, amount) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
                             else { HStack { ProgressView().controlSize(.small); Text("Checking your wallet…").foregroundStyle(MarketTheme.muted) } }
                         }
-                        Text("The money goes straight to \(payee.name). You can’t take it back yourself.").font(.caption).foregroundStyle(MarketTheme.muted)
+                        Text("The money goes straight to \(payee.name). Once they collect it, you can’t take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
                     } else { Text("This order has no payment awaiting confirmation.") }
                     if let error = wallet.error { Text(error).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)

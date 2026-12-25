@@ -52,7 +52,7 @@ test('invalid proxy settings fail closed and only an explicit disable permits di
 test('settings persist with validation and malformed stored configuration returns secure defaults', () => {
   const storage = memory(); assert.deepEqual(readImageSettings(storage), DEFAULT_IMAGE_SETTINGS);
   const saved = saveImageSettings({ useProxy: false, url: 'https://images.example/proxy/' }, storage); assert.equal(saved.url, 'https://images.example/proxy'); assert.deepEqual(readImageSettings(storage), saved);
-  for (const url of ['http://proxy.example', 'https://user:secret@proxy.example', 'https://proxy.example/?token=x']) assert.throws(() => saveImageSettings({ url }, storage), /HTTPS/);
+  for (const url of ['http://proxy.example', 'https://user:secret@proxy.example', 'https://proxy.example/?token=x']) assert.throws(() => saveImageSettings({ url }, storage), /https:/);
   assert.throws(() => saveImageSettings({ key: 'a' }, storage), /hexadecimal/);
   storage.setItem('', '{broken'); assert.deepEqual(readImageSettings(storage), DEFAULT_IMAGE_SETTINGS);
 });

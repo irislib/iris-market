@@ -1027,7 +1027,7 @@ fn apply_with_mint(
                         order.shipment.location = None;
                     }
                 } else {
-                    if event.at > now || now - event.at >= LOCATION_TTL {
+                    if !crate::live_delivery::current(event.at, now) {
                         return Ok((record, false));
                     }
                     require(
@@ -1278,7 +1278,7 @@ impl OrderBook {
                         .shipment
                         .location
                         .as_ref()
-                        .is_some_and(|p| now >= p.at && now - p.at < LOCATION_TTL);
+                        .is_some_and(|p| crate::live_delivery::current(p.at, now));
                     let mut order = r.order.clone();
                     if !fresh {
                         order.shipment.location = None;
@@ -1839,7 +1839,7 @@ impl OrderBook {
             return Ok(());
         };
         let (order, job) = (&record.order, &job.order);
-        let fresh = |p: &&ShipmentLocation| now >= p.at && now - p.at < LOCATION_TTL;
+        let fresh = |p: &&ShipmentLocation| crate::live_delivery::current(p.at, now);
         let shown = order.shipment.location.as_ref().filter(fresh);
         let found = job
             .shipment

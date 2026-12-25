@@ -20,7 +20,7 @@ import { AppKeys, Invite, NdrRuntime, hasExistingSessionWithRecipient, CHAT_SETT
 import { createVault } from './vault.ts';
 import { createPrivateTransport, verifiedPrivateEvent } from './transport.ts';
 import { RemoteSigner } from './remote-signer.ts';
-import { authorizeSignerDevice, fetchSignerRoster, prepareSignerAuthorization, selectSignerRoster, validateSignerAuthorization } from './authorization.ts';
+import { authorizeSignerDevice, fetchSignerRoster, installDeviceKey, prepareSignerAuthorization, selectSignerRoster, validateSignerAuthorization } from './authorization.ts';
 import {createChatControls,applyChatControl,messageReactions,deliveryRank,type ReceiptPreferences,type ReactionSummary,type ChatControlMeta} from './chat-controls.ts';
 import { marketplaceToolEnabled } from '../marketplace-flags.ts';
 import { createOrderBook, isOrderMessage, isPickupMessage } from '../orders.ts';
@@ -72,7 +72,7 @@ function secretBytes(value) {
     if (decoded.type === 'nsec') return new Uint8Array(decoded.data);
   }
   if (HEX.test(text)) return Uint8Array.from(text.match(/../g), byte => parseInt(byte, 16));
-  throw new Error('Enter a valid private key.');
+  throw new Error('That is not a backup key. It starts with nsec1.');
 }
 
 /** Bind an outgoing ratchet signer to its device while NDR hands off the envelope.
@@ -374,11 +374,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     if (!account || !HEX.test(account.owner) || !account.proof || !account.deviceSecret) throw new Error('Chat is waiting for device approval.');
     authorizationChecked = justAuthorized;
     // Only the delegate's stable key is installed into NDR storage, never the account key.
-    if (!await vault.get(`${DEVICE_PREFIX}identity-public-key`)) {
-      await vault.put(`${DEVICE_PREFIX}identity-public-key`, getPublicKey(Uint8Array.from(account.deviceSecret)));
-      await vault.put(`${DEVICE_PREFIX}identity-private-key`, account.deviceSecret);
-      await vault.put(`${DEVICE_PREFIX}owner-pubkey`, account.owner);
-    }
+    await installDeviceKey(vault, DEVICE_PREFIX, {owner: account.owner, proof: account.proof, deviceSecret: account.deviceSecret});
     check(attempt);
     await pruneOrderQueues();check(attempt);
     // Older NDR versions sealed replies with a public recipient tag. Only re-seal

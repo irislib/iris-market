@@ -38,13 +38,15 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     val last = named.lastOrNull(); val next = typed.getOrNull(named.length)
     return last == null || next == null || !(last.isDigit() && next.isDigit() || last.isLetter() && next.isLetter())
 }
-data class OrderDeliveryPlace(val label:String,val address:String="",val coordinates:List<Double>?=null) {
+data class OrderDeliveryPlace(val label:String,val address:String="",val coordinates:List<Double>?=null,
+    /** The map did not know the house number, so the point is only near it. Stays on this screen. */
+    val approximate:Boolean=false) {
     /** The same place under the name other people see, or nothing when no address was given. */
     fun named(label: String): OrderDeliveryPlace? = copy(label = label).takeIf { address.isNotBlank() }
     /** Starts from an address used before, unless something was typed already. */
     fun startingFrom(used: OrderDeliveryPlace?): OrderDeliveryPlace = if (address.isBlank() && used != null) copy(address = used.address, coordinates = used.coordinates) else this
     fun json():JSONObject { require(address.trim().isNotEmpty()&&address.length<=500&&label.length<=120){"Enter an address or meeting point."};return JSONObject().put("label",label).put("address",address.trim()).apply {coordinates?.let {require(it.size==2&&it.all(Double::isFinite)&&kotlin.math.abs(it[0])<=180&&kotlin.math.abs(it[1])<=90){"Choose a valid map point."};put("coordinates",JSONArray(it))}} }
-    companion object {fun parse(value:JSONObject)=OrderDeliveryPlace(value.optString("label"),value.optString("address"),value.optJSONArray("coordinates")?.let {if(it.length()==2)listOf(it.optDouble(0),it.optDouble(1))else null})}
+    companion object {fun parse(value:JSONObject)=OrderDeliveryPlace(value.optString("label"),value.optString("address"),value.optJSONArray("coordinates")?.let {if(it.length()==2)listOf(it.optDouble(0),it.optDouble(1))else null},value.optBoolean("approximate"))}
 }
 data class OrderDeliveryCollection(val merchant:String,val reference:String)
 data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null) {
@@ -197,6 +199,7 @@ data class MarketOrder(
         items.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
         return itemsTotal ?: if (displayPrice == null) "See item prices" else formattedPrice
     }
+    val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
     /** A basket's sum in its items' own currency, when they share one and have numeric prices. */
     val itemsTotal: String? get() {
         val first = items.firstOrNull() ?: return null
@@ -206,7 +209,7 @@ data class MarketOrder(
     }
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
-    val statusLabel: String get() = when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    val statusLabel: String get() = if (nextStep?.key?.startsWith("refunded") == true) "Refunded" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
     /** A courier's job in one line: how far, from where and to where. */
     val trip: String? get() {
         val request = deliveryRequest ?: return null

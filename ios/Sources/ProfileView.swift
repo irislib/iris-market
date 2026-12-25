@@ -251,11 +251,11 @@ struct ConnectionSettingsView: View {
                     }
                 }
                 Section("Photos") {
-                    Toggle("Use image proxy", isOn: $settings.imageProxy.enabled)
+                    Toggle("Load photos privately", isOn: $settings.imageProxy.enabled)
                     if settings.imageProxy.enabled {
-                        TextField("Image service URL", text: $settings.imageProxy.url).marketNoAutocapitalization().autocorrectionDisabled().marketURLKeyboard()
+                        TextField("Go-between address", text: $settings.imageProxy.url).marketNoAutocapitalization().autocorrectionDisabled().marketURLKeyboard()
                     }
-                    Text("Loads smaller photos through the selected service.").font(.caption).foregroundStyle(MarketTheme.muted)
+                    Text("Photos come smaller and through a go-between, so the sites that keep them don’t see you.").font(.caption).foregroundStyle(MarketTheme.muted)
                 }
                 Section("Connection details") {
                     Text(store.snapshot.status).font(.caption).foregroundStyle(MarketTheme.muted)

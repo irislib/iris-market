@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,10 +53,13 @@ private class PrivatePlaceBridge {
     var closed=false
     var navigation=0
     @JavascriptInterface fun placeReady(){web?.post {if(!closed&&trustedPrivatePlace(web?.url)){ready=true;send()}}}
+    private var near=false
+    /** Comes before the place it is about. */
+    @JavascriptInterface fun placeApproximate(value:Boolean){web?.post {near=value}}
     @JavascriptInterface fun placeChanged(raw:String){if(raw.toByteArray(Charsets.UTF_8).size>4096)return;web?.post {
         if(!closed&&trustedPrivatePlace(web?.url))runCatching {
             val value=if(raw=="null")null else JSONObject(raw).also { require(it.keys().asSequence().all {key->key in setOf("label","address","coordinates")});val place=OrderDeliveryPlace.parse(it);require(place.label.length<=120&&place.address.length<=500);place.coordinates?.let {point->require(point.size==2&&point.all(Double::isFinite)&&kotlin.math.abs(point[0])<=180&&kotlin.math.abs(point[1])<=90)} }.toString()
-            current=value;changed(value)
+            current=value;changed(if(near&&value!=null)JSONObject(value).put("approximate",true).toString() else value)
         }
     }}
     @JavascriptInterface fun requestLocation(id:String){if(id.isEmpty()||id.length>20||!id.all(Char::isDigit))return;web?.post {if(!closed&&ready&&trustedPrivatePlace(web?.url))locate.invoke(id)}}
@@ -155,7 +159,11 @@ private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Local
         }, Modifier.fillMaxWidth().testTag("deliveryPlaceAddress." + value.label.lowercase()), label = { Text("Address or meeting point") }, maxLines = 4,
             shape = RoundedCornerShape(14.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }))
         val found = value.coordinates != null; val missing = !found && value.address.isNotBlank()
-        if (found) Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.CheckCircle, null, Modifier.size(16.dp), tint = Muted); Spacer(Modifier.width(6.dp)); Text("On the map", color = Muted, style = MaterialTheme.typography.bodySmall) }
+        if (found) Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (value.approximate) Icons.Filled.Info else Icons.Filled.CheckCircle, null, Modifier.size(16.dp), tint = if (value.approximate) LocalContentColor.current else Muted); Spacer(Modifier.width(6.dp))
+            if (value.approximate) Text("Near this address. The map doesn’t know the number, so move the pin to the door.", style = MaterialTheme.typography.bodySmall)
+            else Text("On the map", color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
         PlaceSearchButton(value, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") {
             // The field keeps its own name; the map only fills in where it is.
             named = it.address; change(it.copy(label = value.label))

@@ -89,7 +89,14 @@ enum NativeOrderPaymentIdentity {
     }
 }
 enum NativeWalletUnits {
-    static func isTest(_ mint: String) -> Bool { URL(string: mint)?.host == "testnut.cashu.space" || URL(string: mint)?.host == "nofees.testnut.cashu.space" }
+    static func isTest(_ mint: String) -> Bool { ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host) || mint == local }
+    /// A developer's own test service, only in development builds.
+    static var local: String? {
+        #if DEBUG
+        if let mint = ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_MINT"], mint.hasPrefix("http://127.0.0.1:") { return mint }
+        #endif
+        return nil
+    }
     static func amount(_ value: UInt64, mint: String) -> String { value.formatted() + (isTest(mint) ? " test sats" : " sats") }
     static func mintName(_ mint: String) -> String { URL(string: mint)?.host ?? mint }
 }
@@ -152,7 +159,7 @@ private actor NativeWalletSession {
     private func run(_ body: @escaping () async throws -> Void) {
         guard !busy else { return }; busy = true; error = nil; missing = nil; let current = epoch
         Task {
-            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.error = (error as? NativePaymentNotSent)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.") } }
+            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.error = (error as? NativePaymentNotSent)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.gone(String(describing: error)) ?? "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.") } }
             if current == epoch { busy = false }
         }
     }

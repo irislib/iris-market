@@ -334,6 +334,22 @@ test('ordinary sent Cashu token is reclaimed by a fresh swap and cannot be shown
  await assert.rejects(app.wallet.send({amount:16,maxFee:0,idempotencyKey:'order-payment:reclaim'}),/reclaimed/);
  const swaps=app.service.calls.swaps;await app.wallet.reclaimToken(sent.id);assert.equal(app.service.calls.swaps,swaps);
 });
+test('money that somebody else already took ends the attempt and leaves nothing pending',async()=>{
+  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const gone=token(16);
+  for(const input of getDecodedToken(gone,[KEYSET]).proofs)app.service.states.set(input.secret,'SPENT');
+  await assert.rejects(app.wallet.receive(gone,{operationId:'order-collect:one:a'}),/This money is gone/);
+  assert.deepEqual(app.wallet.state().pending,[]);assert.equal(app.wallet.state().balance,'64');
+  assert.equal(app.wallet.state().history.find(item=>item.id==='order-collect:one:a').state,'cancelled');
+  await assert.rejects(app.wallet.receive(gone,{operationId:'order-collect:one:a'}),/This money is gone/,'trying again never counts as received');
+  await app.wallet.receive(token(16),{operationId:'order-collect:one:b'});assert.equal(app.wallet.state().balance,'80','another payment for the same order still arrives');
+});
+test('actual SDK names money that was taken first, on the first try',async t=>{
+ const {createTestMint,TEST_MINT}=await import('./fixtures/cashu-mint.mjs'),mint=createTestMint(),previousFetch=globalThis.fetch;
+ globalThis.fetch=mint.fetch;t.after(()=>{globalThis.fetch=previousFetch;});
+ const [first,second]=[0,1].map(()=>createCashuWallet({vault:createVault({backend:memoryBackend()})})),code=mint.issueToken(32);
+ await first.enable({mintUrl:TEST_MINT});await second.enable({mintUrl:TEST_MINT});await first.receive(code);
+ await assert.rejects(second.receive(code),/This money is gone/);assert.deepEqual(second.state().pending,[]);assert.equal(second.state().history[0].state,'cancelled');
+});
 test('lost token reclaim response recovers across restart with exact outputs and never revives sent proofs',async()=>{
  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});
  app.service.interruptSwap();await assert.rejects(app.wallet.reclaimToken(sent.id));assert.equal(app.wallet.state().balance,'48');assert.equal(app.wallet.state().mints[0].reserved,'16');assert.equal(app.wallet.state().pending[0].id,sent.id);

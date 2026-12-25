@@ -24,6 +24,8 @@ internal object PaymentMints {
     val closed: List<String> get() = all.filter(::isClosed)
     /** Where new money goes unless the person chooses something else. */
     val preferred: String get() = local ?: offered.firstOrNull { !isClosed(it) } ?: offered.firstOrNull() ?: TEST
+    /** Something priced in test money is paid with test money. */
+    val play: String get() = local ?: TEST
     fun isClosed(mint: String) = seen[mint]?.open == false
     /** Why no money can be added there now. */
     fun refusal(mint: String): String? = seen[mint]?.takeIf { !it.open }?.let { "You can’t add money here right now. " + it.notice.ifBlank { "Try again later." } }

@@ -8,6 +8,7 @@ import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
 import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
+import {MONEY_GONE, isMoneyGone} from '../wallet/gone.ts'
 import {
   handleSharedWalletEmbedMessage,
   isSharedWalletEnabled,
@@ -54,6 +55,11 @@ const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
 const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
 export const sats = (value, mint = '') => new Intl.NumberFormat().format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
 export const mintName = url => { try { return new URL(url).hostname } catch { return 'Mint' } }
+
+/** Says plainly that a payment code was already used, which the wallets only name in their own terms. */
+function moneyGone(cause: unknown): never {
+  throw isMoneyGone(cause) ? new Error(MONEY_GONE) : cause
+}
 
 function normalizeMintUrl(value: string): string {
   return value.trim().replace(/\/+$/, '')
@@ -318,8 +324,8 @@ export class WalletView {
       })),
       history: (state.history || []).slice(0, 40).map(item => ({
         item,
-        label: escrowLabels[item.escrow] || typeLabels[item.type] || 'Transfer',
-        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Reclaimed' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
+        label: escrowLabels[item.escrow] || (item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
+        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Reclaimed' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
         amount: amountOf(item),
         showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !!client?.getToken,
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
@@ -675,13 +681,15 @@ export class WalletView {
     if (info.unit !== 'sat' || info.mint.replace(/\/+$/, '') !== mint || BigInt(info.amount.toString()) < BigInt(payment.amount)) throw new Error('This payment is different from what you asked for. Check it under Payment details.')
     await this.load()
     if (this.useShared) {
-      await this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId())
+      await this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()).catch(moneyGone)
       void this.refreshSharedSnapshot(); return
     }
     if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
     if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then collect the payment.')
     if (!this.client.state().mints?.some(item => item.url === mint)) await this.client.addMint(mint)
-    await this.client.receive(token, {operationId: 'order-collect:' + order.id})
+    // One code, one attempt: a payment that was taken back can be followed by another.
+    const code = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('')
+    await this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}).catch(moneyGone)
     this.wallet = this.client.state()
   }
 

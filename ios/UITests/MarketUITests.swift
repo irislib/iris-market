@@ -379,9 +379,9 @@ final class MarketUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 15)); create.tap()
         let existing = app.buttons["I already have a profile"]
         XCTAssertTrue(existing.waitForExistence(timeout: 12))
-        XCTAssertFalse(app.buttons["Remote signer"].exists)
+        XCTAssertFalse(app.buttons["Signer app"].exists)
         existing.tap()
-        let remote = app.buttons["Remote signer"]
+        let remote = app.buttons["Signer app"]
         XCTAssertTrue(remote.waitForExistence(timeout: 10))
         capture("market-existing-profile"); remote.tap()
         let connection = app.secureTextFields["Signer connection link"]

@@ -30,6 +30,8 @@
 
   /** The paid order someone is about to cancel. */
   let cancelling = $state('')
+  /** The order whose payment someone is about to confirm by hand, and the one whose money could not be collected. */
+  let confirming = $state(''), uncollected = $state('')
   /** Everything the page shows, re-read from account data on each render. */
   const d = $derived.by(() => {
     void s.renders
@@ -46,6 +48,7 @@
     const held = !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.checking?.(order) || !!escrow.stopped?.(order))
     const paying = !order.escrowTradeId && order.payment?.status === 'requested', payments = s.payments(order)
     const token = role === 'seller' ? cashuTokens(payments.at(-1)?.text ?? '')[0] : undefined
+    const due = order.payment ? new Intl.NumberFormat().format(BigInt(order.payment.amount)) + ' ' + mintUnitLabel(order.payment.mint) : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
     const next = s.nextStep(order)
@@ -58,19 +61,26 @@
     const also = (label: string, run: () => void) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier')
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
-    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && !payments.length) add('Pay', () => { void onPay(source) }, true)
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && !payments.length) add('Pay ' + due, () => { void onPay(source) }, true)
     if (!order.escrowTradeId && role === 'seller' && !['requested', 'cancelled'].includes(order.status) && !order.payment) add('Request payment', () => { s.changeView('payment'); s.render() }, ['ask-payment', 'ask-late-payment'].includes(step?.key))
     // Paid in cash or elsewhere: puts the finished job away.
     if (step?.key === 'ask-late-payment') add('Already paid', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, true); s.announce('Moved to Archived'); s.showHistory() }) })
-    if (token && onCollect) add('Collect ' + new Intl.NumberFormat().format(BigInt(order.payment!.amount)) + ' ' + mintUnitLabel(order.payment!.mint), () => { void s.perform(async () => {
-      await onCollect(token, source)
+    const collects = !!token && !!onCollect
+    if (collects) add('Collect ' + due, () => { void s.perform(async () => {
+      uncollected = order.id
+      await onCollect!(token!, source)
+      uncollected = ''
       await account.messaging.updateOrder(order.id, {payment: {...order.payment!, status: 'received'}})
       s.announce('Payment received')
     }) }, true)
-    if (paying && role === 'seller') add('Confirm payment received', () => s.update(order, {payment: {...order.payment, status: 'received'}}, 'Payment confirmed'))
+    // Confirming never takes the place of collecting: money that still waits can be taken back.
+    if (paying && role === 'seller' && !collects) add('Confirm payment received', () => { confirming = order.id })
+    if (paying && collects && uncollected === order.id && !s.busy) also('I already have this money', () => { confirming = order.id })
     if (!order.escrowTradeId && order.status === 'requested' && role === 'seller') add('Accept order', () => s.update(order, {status: 'accepted'}, 'Order accepted'), true)
     const wantsAddress = role === 'seller' && !stops.length && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && ['accepted', 'in-transit'].includes(order.status)
-    if (wantsAddress) add('Add pickup address', () => { s.changeView('pickup-place'); s.render() }, true)
+    // Asked for once it is the next thing to do; until then it is only possible.
+    const addAddress = () => { s.changeView('pickup-place'); s.render() }
+    if (wantsAddress) { if (['pickup-ready', 'add-pickup-address'].includes(next?.key ?? '')) add('Add pickup address', addAddress, true); else also('Add pickup address', addAddress) }
     if (!held && order.status === 'accepted' && role === 'seller' && order.fulfillment !== 'pickup') {
       const send = () => s.update(order, {status: 'in-transit'}, 'Delivery started')
       if (!driving) { if (['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || next.key === 'send') }
@@ -88,14 +98,15 @@
     if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (order.payment?.status === 'received' || payments.length) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
     if (archivable) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
-    const funds = role === 'seller' && onReceiveToken ? payments.slice(-2) : []
+    const funds = role === 'seller' && onReceiveToken ? s.moneyMessages(order).slice(-2) : []
     return {
-      order, source, owner, role, done, archivable, stops, place, funds, step, held, wantsAddress, payments, driving,
+      order, source, owner, role, done, nextKey: next?.key, due, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, payments, driving,
       receipt: !held && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
       courier: job?.seller ?? order.pickupAuthorization?.courierPubkey,
-      actions: actions.filter(item => !item.other).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),
+      // Collecting comes before setting off, so it is the one button that stands out.
+      actions: actions.filter(item => !item.other).map(item => collects ? {...item, primary: item.label.startsWith('Collect ')} : item).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),
       // A drop-off code means something once the order is on its way to that person.
       handoffs: held ? [] : (order.handoffs ?? []).filter(item => item.kind === 'pickup' ? !(item.action === 'scan' && order.pickupReceiptRole === 'merchant') && !(order.deliveryRequest && order.status !== 'accepted') : order.status === 'in-transit'),
       codeHint: held ? '' : codeHint(order, owner),
@@ -138,7 +149,7 @@
 {#if d}
   {@const order = d.order}
   <div class="order-detail-heading">
-    <span class="order-status order-status-{order.status}">{orderStatusLabel(order)}</span>
+    <span class="order-status order-status-{order.status}">{orderStatusLabel(order, d.nextKey)}</span>
     <span class="small muted">{dateTime(order.createdAt)}</span>
   </div>
   {#if d.next}
@@ -184,6 +195,17 @@
     {#if d.receipt}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
     {@render actions(d.actions)}{@render handoffs()}
   {/if}
+  {#if confirming === order.id && d.paying && d.role === 'seller'}
+    {@const from = order.deliveryRequest ? 'the customer' : 'the buyer'}
+    <section class="order-next yours" role="alert">
+      <h3>{d.collects ? 'Is this money already in your wallet?' : 'Do you have the money?'}</h3>
+      <p class="small muted">{d.collects ? `It could not be collected here. Check your wallet first: until you collect it, ${from} can take it back.` : `Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.`}</p>
+      <div class="order-actions">
+        {@render action('Not yet', () => { confirming = '' }, true)}
+        {@render action('Yes, I have it', () => { confirming = ''; s.update(order, {payment: {...order.payment, status: 'received'}}, 'Payment confirmed') })}
+      </div>
+    </section>
+  {/if}
   {#if d.codeHint}<p class="small muted">{d.codeHint}</p>{/if}
   {#if d.reviewPeople.length}
     <section class="order-reviews">
@@ -199,7 +221,7 @@
   {#if !order.escrowTradeId && order.payment}
     <section class="order-payment">
       <h3>{order.payment.status !== 'received' ? 'Payment requested' : d.role === 'buyer' ? 'Paid' : 'Payment received'}</h3>
-      <strong>{new Intl.NumberFormat().format(BigInt(order.payment.amount)) + ' ' + mintUnitLabel(order.payment.mint)}</strong>
+      <strong>{d.due}</strong>
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}

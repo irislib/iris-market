@@ -148,5 +148,5 @@ test('collecting an order payment needs the agreed mint and at least the agreed 
  await assert.rejects(ui.collect(token('https://other.example'),paid('128')),/different from what you asked for/);
  assert.equal(calls.enable.length,0);
  await assert.rejects(ui.collect(token(TEST_MINT),paid('128')),/offline/);await ui.collect(token(TEST_MINT),paid('128'));
- assert.deepEqual(received,['order-collect:one','order-collect:one']);assert.deepEqual(calls.enable,[TEST_MINT]);
+ assert.equal(received.length,2);assert.match(received[0],/^order-collect:one:[0-9a-f]{16}$/);assert.equal(received[0],received[1],'trying again finishes the same payment');assert.deepEqual(calls.enable,[TEST_MINT]);
 });

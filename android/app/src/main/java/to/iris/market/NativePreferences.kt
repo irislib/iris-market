@@ -37,6 +37,18 @@ object NativeProfileNames {
     }
 }
 
+/** The picture of somebody without one. The web app draws the same, so a person looks the same everywhere. */
+data class NativeDefaultPicture(val hue: Int, val cells: Set<Pair<Int, Int>>) {
+    companion object {
+        fun of(seed: String): NativeDefaultPicture {
+            var hash = 5L
+            for (code in seed) hash = (hash.toInt() xor code.code).toLong() * -5
+            val value = hash.toInt() ushr 2
+            return NativeDefaultPicture(value % 9 * 40, if (seed.isEmpty()) emptySet() else (0 until 25).filter { value shr it % 15 and 1 == 1 }.map { (if (it > 14) 7 - it / 5 else it / 5) to it % 5 }.toSet())
+        }
+    }
+}
+
 data class NativeAIProvider(val id: String, val label: String, val provider: String, val endpoint: String,
     val models: List<Pair<String,String>>, val keyURL: String? = null, val infoURL: String? = null)
 object NativePreferences {

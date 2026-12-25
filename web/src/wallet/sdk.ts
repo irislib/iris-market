@@ -13,12 +13,17 @@ export function createSdk(mintUrl:string, { seed, counterSource }:{seed:Uint8Arr
     if (!endpoint.startsWith(`${mintUrl}/`)) throw new Error('Unexpected mint endpoint.');
     const response = await fetch(endpoint, { method: method || (requestBody ? 'POST' : 'GET'), headers: { ...headers, ...(requestBody ? { 'Content-Type': 'application/json' } : {}) }, body: requestBody ? JSONInt.stringify(requestBody) : undefined,
       credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) throw new Error('The mint did not complete this request.');
     const reader = response.body.getReader(), chunks = []; let length = 0;
     try { while (true) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > 2 * 1024 * 1024) throw new Error('Mint response is too large.'); chunks.push(part.value); } }
     finally { await reader.cancel().catch(() => {}); }
     const body = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
-    return JSONInt.parse(new TextDecoder().decode(body)) as T;
+    const text = new TextDecoder().decode(body);
+    if (!response.ok) {
+      // Only the mint's reason code is kept; its own words never reach the page.
+      let code; try { code = JSON.parse(text)?.code; } catch { /* not every mint explains itself */ }
+      throw Object.assign(new Error('The mint did not complete this request.'), Number.isSafeInteger(code) ? { code } : {});
+    }
+    return JSONInt.parse(text) as T;
   } });
   return new Wallet(mint, { unit: 'sat', bip39seed: seed, counterSource });
 }

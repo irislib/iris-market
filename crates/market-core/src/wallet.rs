@@ -370,7 +370,18 @@ impl Wallet {
         let received = self
             .service
             .receive_payment_token(normalize_token(encoded))
-            .await?;
+            .await
+            .map_err(|error| {
+                // Only the innermost reason tells money that is gone from a mint that is away.
+                let gone = |cause: &dyn std::fmt::Display| {
+                    cause.to_string().to_lowercase().contains("already spent")
+                };
+                if error.chain().any(|cause| gone(&cause)) {
+                    anyhow::anyhow!("This money was already spent")
+                } else {
+                    error
+                }
+            })?;
         Ok(TokenPreview {
             test_only: test_mint(&received.mint_url),
             mint: received.mint_url,
@@ -997,7 +1008,8 @@ mod wallet_acceptance {
             before + returned
         );
         assert!(sender.pending_token(&unclaimed.operation_id).await.is_err());
-        assert!(receiver.receive(&unclaimed.token, &mint).await.is_err());
+        let gone = receiver.receive(&unclaimed.token, &mint).await;
+        assert!(gone.err().unwrap().to_string().contains("already spent"));
         drop(sender);
         let mut sender = Wallet::open(source.path(), &seed).await.unwrap();
         sender.developer_mint = Some(mint.clone());

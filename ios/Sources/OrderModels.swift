@@ -85,10 +85,12 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
         if items.count == 1, let item = items.first { return item.quantity > 1 ? item.lineFormattedPrice : formattedPrice }
         return itemsTotal ?? (displayPrice == nil ? "See item prices" : formattedPrice)
     }
+    var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
     var title: String { items.map(\.title).filter { !$0.isEmpty }.joined(separator: ", ") }
     var statusLabel: String {
+        if nextStep?.key.hasPrefix("refunded") == true { return "Refunded" }
         switch status {
         case "requested": return "Requested"
         case "accepted": return "Accepted"
@@ -208,6 +210,8 @@ struct MarketDeliveryPlace: Codable, Hashable {
     var label: String
     var address: String
     var coordinates: [Double]?
+    /// The map did not know the house number, so the point is only near it. Stays on this screen.
+    var approximate: Bool?
     init(label: String, address: String = "", coordinates: [Double]? = nil) { self.label = label; self.address = address; self.coordinates = coordinates }
     /// A flat number or a door code describes the same place. “Street 12” is not “Street 1”.
     static func address(_ typed: String, continues named: String) -> Bool {

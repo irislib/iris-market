@@ -54,6 +54,6 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     } else if (missing != null) MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
     else if (wallet.error.isNotBlank()) MarketButton("Try again", primary = false, enabled = !wallet.busy, onClick = ::review)
     else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Checking your wallet…", color = Muted) }
-    Text("The money goes straight to ${payee.displayName}. You can’t take it back yourself.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    Text("The money goes straight to ${payee.displayName}. Once they collect it, you can’t take it back.", color = Muted, style = MaterialTheme.typography.bodySmall)
     if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
 }

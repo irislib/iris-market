@@ -290,11 +290,13 @@ pub fn total<'a>(
 }
 
 /// What these items cost in sats now, when that is known and more than nothing.
+/// Prices in test money stay test sats, which only a test payment service gives out.
 pub fn sats(items: &[crate::orders::OrderItem], rates: &RateBook, now: u64) -> Option<u64> {
     let lines = items
         .iter()
         .map(|item| (item.price.as_str(), item.currency.as_str(), item.quantity));
-    let price = total(lines, rates, "SATS", now).filter(|price| price.currency == "SATS")?;
+    let price = total(lines, rates, "SATS", now)
+        .filter(|price| ["SATS", "TESTSAT", "TESTSATS"].contains(&price.currency.as_str()))?;
     (price.amount > 0.0 && price.amount < 1e12).then(|| price.amount.round().max(1.0) as u64)
 }
 
@@ -651,6 +653,7 @@ mod tests {
             sats(&[item("5", "EUR", 1), item("5", "SATS", 1)], &book, 1000),
             None
         );
+        assert_eq!(sats(&[item("8", "TESTSAT", 3)], &book, 1000), Some(24));
         assert_eq!(sats(&[], &book, 1000), None);
     }
 }

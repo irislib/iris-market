@@ -1,7 +1,5 @@
-import { listingURL } from './routes.ts';
-/** A draft enquiry, never a payment, order or automatic message. */
-export function listingEnquiry(listing, href) {
-  const url=new URL(listingURL(listing.id,href));
+/** A draft enquiry, never a payment, order or automatic message. The conversation itself carries which listing it is about. */
+export function listingEnquiry(listing) {
   const buying=listing.side==='request';
-  return {label:buying?'Respond':'Buy',draft:`${buying?'I can help with':'I’d like to buy'} “${listing.title}”.\n${url.href}`};
+  return {label:buying?'Respond':'Buy',draft:`${buying?'I can help with':'I’d like to buy'} “${listing.title}”.`};
 }

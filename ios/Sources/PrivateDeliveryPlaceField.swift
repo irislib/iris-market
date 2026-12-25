@@ -23,11 +23,15 @@ struct PrivateDeliveryPlaceField: View {
             Text(place.label).font(.headline)
             TextField("Address or meeting point", text: Binding(get: { place.address }, set: type), axis: .vertical).focused($typing).submitLabel(.done).lineLimit(1...4).textContentType(.fullStreetAddress).autocorrectionDisabled().marketField()
                 .accessibilityIdentifier("deliveryPlaceAddress." + place.label.lowercased())
-            if place.coordinates != nil { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
+            if place.coordinates != nil {
+                if place.approximate == true { Label("Near this address. The map doesn’t know the number, so move the pin to the door.", systemImage: "exclamationmark.circle.fill").font(.caption).fixedSize(horizontal: false, vertical: true) }
+                else { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
+            }
             let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             PlaceSearchButton(value: place, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
                 // The field keeps its own name; the map only fills in where it is.
-                place = MarketDeliveryPlace(label: place.label, address: found.address, coordinates: found.coordinates); named = found.address
+                let label = place.label
+                place = found; place.label = label; named = found.address
             }
             if missing { Text("Then everyone in the order can follow the delivery.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         }
@@ -139,7 +143,8 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
         private func send() {
             guard ready, !closed, trusted(web?.url) else { return }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-            guard let raw = try? encoder.encode(place), let json = String(data: raw, encoding: .utf8) else { return }
+            var sent = place; sent?.approximate = nil
+            guard let raw = try? encoder.encode(sent), let json = String(data: raw, encoding: .utf8) else { return }
             web?.evaluateJavaScript("window.marketPlace?.setValue(\(json));window.marketPlace?.setDark(\(dark));", completionHandler: nil)
         }
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

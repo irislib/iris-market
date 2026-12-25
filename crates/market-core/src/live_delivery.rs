@@ -38,6 +38,12 @@ pub struct LiveLocation {
     pub at: u64,
 }
 
+/// Two phones rarely agree on the second, so a position may seem to come from a little ahead.
+const CLOCK_DIFFERENCE: u64 = 120;
+/// Whether a position sent at `at` is recent enough to show.
+pub(crate) fn current(at: u64, now: u64) -> bool {
+    at <= now.saturating_add(CLOCK_DIFFERENCE) && now.saturating_sub(at) < LOCATION_TTL
+}
 fn under_way(order: &Order) -> bool {
     matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit)
 }
@@ -45,7 +51,7 @@ fn shared(shipment: &Shipment, now: u64) -> Option<LiveLocation> {
     shipment
         .location
         .as_ref()
-        .filter(|p| now >= p.at && now - p.at < LOCATION_TTL)
+        .filter(|p| current(p.at, now))
         .map(|p| LiveLocation {
             coordinates: p.coordinates,
             at: p.at,

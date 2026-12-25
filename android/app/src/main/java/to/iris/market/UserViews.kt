@@ -10,9 +10,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -30,17 +32,14 @@ val PublicPerson.displayName: String
     val photo by produceState<android.graphics.Bitmap?>(null, person.pictureUrl) {
         value = person.pictureUrl?.let { withContext(Dispatchers.IO) { loadPhoto(it) } }
     }
-    val accent=Forest
+    val picture=remember(person.author) {NativeDefaultPicture.of(person.author)}
     Box(Modifier.size(size).clip(CircleShape).background(Mint)) {
         if(photo!=null) Image(photo!!.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         else Canvas(Modifier.fillMaxSize()) {
-            val bytes=person.author.toByteArray(); val cell=this.size.width/7f
-            for(row in 0..4) for(column in 0..2) {
-                val value=if(bytes.isEmpty()) row+column else bytes[(row*3+column)%bytes.size].toInt()
-                if(value and 1 == 1) for(x in setOf(column,4-column)) {
-                    drawRoundRect(accent,Offset((x+1)*cell,(row+1)*cell),Size(cell,cell),CornerRadius(cell*.2f))
-                }
-            }
+            val cell=this.size.width/8f
+            // One shape, so no thin lines show between neighbours.
+            val shape=Path().apply {for((x,y) in picture.cells) addRect(Rect(Offset((x+1.5f)*cell,(y+1.5f)*cell),Size(cell,cell)))}
+            drawPath(shape,Color.hsl(picture.hue.toFloat(),.65f,.55f))
         }
     }
 }

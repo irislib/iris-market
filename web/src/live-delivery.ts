@@ -9,10 +9,14 @@ export interface LiveMap {stops:LiveStop[];location?:{coordinates:Coordinates;at
 export interface Live {map:LiveMap;title?:string;detail?:string}
 type LiveOrder=Pick<Order,'status'|'seller'|'shipment'|'deliverTo'|'deliveryRequest'>
 
+/** Two devices rarely agree on the second, so a position may seem to come from a little ahead. */
+const CLOCK_DIFFERENCE=120;
+/** Whether a position sent at `at` is recent enough to show. */
+export const isCurrent=(at:number,now:number)=>at<=now+CLOCK_DIFFERENCE&&now-at<LOCATION_TTL;
 const underWay=(order:LiveOrder)=>order.status==='accepted'||order.status==='in-transit';
 const shared=(shipment:Shipment|undefined,now:number)=>{
   const here=shipment?.location;
-  return here&&now>=here.at&&now-here.at<LOCATION_TTL?{coordinates:here.coordinates,at:here.at}:undefined;
+  return here&&isCurrent(here.at,now)?{coordinates:here.coordinates,at:here.at}:undefined;
 };
 
 /**

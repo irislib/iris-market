@@ -460,7 +460,7 @@ test('another device of the same person says where to continue, and never pays, 
 
 test('everyone reads who really turned an order down, not whose app tidied up after it',async()=>{
   for(const [by,joined,texts] of [
-    [seller,false,{[buyer]:/^Sam Seller declined/,[seller]:/^You declined/,[provider]:/^Cancelled/}],
+    [seller,false,{[buyer]:/^Sam Seller cancelled this/,[seller]:/^You cancelled this/,[provider]:/^Cancelled/}],
     [seller,true,{[buyer]:/^Sam Seller cancelled/,[seller]:/^You cancelled/,[provider]:/^Cancelled/}],
     [buyer,true,{[buyer]:/^You cancelled/,[seller]:/^Bea Buyer cancelled/,[provider]:/^Cancelled/}],
   ]){
@@ -556,4 +556,18 @@ test('a payment service that refuses is asked less and less, and people read wha
   const first=asked;for(let i=0;i<40;i++){t.mock.timers.tick(15000);for(let j=0;j<4;j++)await v.settle();}
   assert.ok(asked-first>=3&&asked-first<=7,`${asked-first} more tries in ten minutes`);
   asked=0;await v.press(/^Try again$/);assert.ok(asked>=1,'a person can always ask at once');v.page.close();
+});
+
+test('a provider writes the reason first, and both sides are told what locking means',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();
+  let view=await screenOf(p,buyer);await view.until(/The money is locked, not sent/);
+  assert.match(view.host.textContent,/If you two disagree, Iris Escrow decides/);view.page.close();
+  await p.pay();await E.say(p.api(seller),seller,await p.view(seller),'dispute');await p.settle();
+  view=await screenOf(p,provider);await view.until(/Write|reason/i);
+  const box=[...view.host.querySelectorAll('textarea')].find(node=>node.placeholder==='Write it here first');assert.ok(box);
+  const choices=()=>[...view.host.querySelectorAll('button')].filter(b=>/^(Refund|Pay|Release|Give)/.test(b.textContent));
+  assert.ok(choices().length>=2,view.buttons().join());assert.ok(choices().every(b=>b.disabled),'no decision without a reason');
+  box.value='The photo shows a broken leg.';box.dispatchEvent(new window.Event('input'));assert.ok(choices().every(b=>!b.disabled));
+  box.value='  ';box.dispatchEvent(new window.Event('input'));assert.ok(choices().every(b=>b.disabled));
+  view.page.close();
 });

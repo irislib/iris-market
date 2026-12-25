@@ -33,7 +33,7 @@ interface IdTags {
   'account-invite': 'button';
   'account-key': 'input';
   'account-key-form': 'form';
-  'account-key-option': 'details';
+  'account-backup-option': 'details';
   'account-link-device': 'button';
   'account-lock': 'button';
   'account-login': 'div';

@@ -835,16 +835,7 @@ impl Market {
         settings.relays = vec![relay.into()];
         store.save_settings(&settings)?;
         drop(store);
-        let market = Self::open_fresh(data_dir, secret)?;
-        // Its orders may use the same loopback mint as its protected payments.
-        if let Some(mint) = escrow::local_test_mint()
-            && let Some(messaging) = market.state.lock().unwrap().messaging.as_mut()
-        {
-            messaging
-                .set_developer_mint(Some(&mint))
-                .map_err(anyhow::Error::msg)?;
-        }
-        Ok(market)
+        Self::open_fresh(data_dir, secret)
     }
     /// Give a profile folder that has never been opened its message servers, so its first
     /// connection uses them instead of the defaults. An existing profile keeps its own
@@ -1055,6 +1046,12 @@ impl Market {
             )
         };
         if let Some(messaging) = messaging.as_mut() {
+            // A debug build's orders may use the same loopback mint as its wallet.
+            if let Some(mint) = escrow::local_test_mint() {
+                messaging
+                    .set_developer_mint(Some(&mint))
+                    .map_err(anyhow::Error::msg)?;
+            }
             messaging
                 .finish_basket_checkout(&mut store)
                 .map_err(anyhow::Error::msg)?;

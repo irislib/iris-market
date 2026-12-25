@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @Composable fun AccountSignInView(model: MarketModel, busy: Boolean, close: () -> Unit) {
     var showsSigner by remember { mutableStateOf(false) }
@@ -65,19 +66,23 @@ import androidx.compose.ui.unit.dp
         ) {
             if (invitation != null) {
                 Icon(Icons.Filled.Link, null, Modifier.size(44.dp), tint = Forest)
-                Text("Open this link on a device signed in to Iris Chat.", color = Muted, textAlign = TextAlign.Center)
+                Text("In Iris Chat on your other device, choose “Link device” and paste this link.", color = Muted, textAlign = TextAlign.Center)
                 Button(
                     onClick = { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, invitation) }, "Share link")) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) { Icon(Icons.Filled.Share, null); Spacer(Modifier.width(8.dp)); Text("Share link") }
                 TextButton(onClick = { clipboard.setText(AnnotatedString(invitation!!)) }, modifier = Modifier.fillMaxWidth()) { Text("Copy link") }
-                Text("Waiting for approval on your other device.", color = Muted, textAlign = TextAlign.Center)
+                // Nothing tells us that nobody is there, so say what else works instead of waiting in silence.
+                var late by remember { mutableStateOf(false) }
+                LaunchedEffect(invitation) { late = false; delay(60_000); late = true }
+                Text(if (late) "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." else "Waiting for approval on your other device.", color = if (late) LocalContentColor.current else Muted, textAlign = TextAlign.Center)
+                TextButton(onClick = { model.closeDeviceLink() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
             } else if (showsSigner) {
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
                     value = signerLink,
                     onValueChange = { signerLink = it },
-                    label = { Text("Signer connection link") },
+                    label = { Text("Link from your signer app") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -89,19 +94,11 @@ import androidx.compose.ui.unit.dp
                 TextButton(onClick = { dismissKeyboard(); model.cancelSignerPairing(); showsSigner = false; signerLink = "" }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
             } else {
                 IrisMark(Modifier.size(48.dp))
-                Button(onClick = { dismissKeyboard(); model.beginDeviceLink() }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(Icons.Filled.Link, null); Spacer(Modifier.width(8.dp)); Text("Link this device")
-                }
-                OutlinedButton(onClick = { dismissKeyboard(); showsSigner = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Remote signer") }
-                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HorizontalDivider(Modifier.weight(1f), color = Line)
-                    Text("Or sign in with your secret key", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider(Modifier.weight(1f), color = Line)
-                }
                 OutlinedTextField(
                     value = secret,
                     onValueChange = { secret = it },
-                    label = { Text("Secret key") },
+                    label = { Text("Backup key") },
+                    placeholder = { Text("nsec1…") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -109,7 +106,17 @@ import androidx.compose.ui.unit.dp
                     keyboardActions = KeyboardActions(onDone = { submitSecret() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(onClick = ::submitSecret, enabled = secret.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
+                Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = ::submitSecret, enabled = secret.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HorizontalDivider(Modifier.weight(1f), color = Line)
+                    Text("Other ways to sign in", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider(Modifier.weight(1f), color = Line)
+                }
+                OutlinedButton(onClick = { dismissKeyboard(); model.beginDeviceLink() }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Filled.Link, null); Spacer(Modifier.width(8.dp)); Text("Approve in Iris Chat")
+                }
+                OutlinedButton(onClick = { dismissKeyboard(); showsSigner = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Signer app") }
             }
         }
     }

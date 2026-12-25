@@ -108,7 +108,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             catch(e:CancellationException){throw e}
             catch(e:Exception){
                 val missing=missingSats(marketErrorMessage(e))
-                state.value=state.value.copy(missing=missing,error=(e as? PaymentNotSent)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.")
+                state.value=state.value.copy(missing=missing,error=(e as? PaymentNotSent)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.")
             }
             finally {state.value=state.value.copy(busy=false)}
         }

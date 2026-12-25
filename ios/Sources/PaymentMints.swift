@@ -7,18 +7,14 @@ import Foundation
     @Published private(set) var seen: [String: PaymentMint] = [:]
     private static let test = "https://testnut.cashu.space"
     private let offered = paymentMints()
-    /// A developer's own test service, only in development builds.
-    static var local: String? {
-        #if DEBUG
-        if let mint = ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_MINT"], mint.hasPrefix("http://127.0.0.1:") { return mint }
-        #endif
-        return nil
-    }
+    static var local: String? { NativeWalletUnits.local }
 
     var all: [String] { [Self.local].compactMap { $0 } + offered + [Self.test] }
     var closed: [String] { all.filter { seen[$0]?.open == false } }
     /// Where new money goes unless the person chooses something else.
     var preferred: String { Self.local ?? offered.first { seen[$0]?.open != false } ?? offered.first ?? Self.test }
+    /// Something priced in test money is paid with test money.
+    var play: String { Self.local ?? Self.test }
     func isClosed(_ mint: String) -> Bool { seen[mint]?.open == false }
     /// Why no money can be added there now.
     func refusal(_ mint: String) -> String? {

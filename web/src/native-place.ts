@@ -15,13 +15,15 @@ export function mountNativePlace({createPicker=createDeliveryPlaceInput}:{create
   const pending=new Map<string,{success:PositionCallback;failure?:PositionErrorCallback;timer:ReturnType<typeof setTimeout>}>();
   const post=(value:Record<string,unknown>)=>{
     const host=window as any;
-    if(host.webkit?.messageHandlers?.marketMap)host.webkit.messageHandlers.marketMap.postMessage(value);
+    // Installed apps refuse fields they do not know where these two are kept apart, so each hears it its own way.
+    const {approximate,...plain}=value,near=approximate===true;
+    if(host.webkit?.messageHandlers?.marketMap)host.webkit.messageHandlers.marketMap.postMessage(near?{...plain,place:{...value.place as object,approximate:true}}:plain);
     else if(value.type==='ready')host.MarketMapBridge?.placeReady();
-    else if(value.type==='place')host.MarketMapBridge?.placeChanged(JSON.stringify(value.place));
+    else if(value.type==='place'){host.MarketMapBridge?.placeApproximate?.(near);host.MarketMapBridge?.placeChanged(JSON.stringify(value.place));}
     else if(value.type==='locate')host.MarketMapBridge?.requestLocation(value.id);
   };
   const fail=(id:string)=>{const entry=pending.get(id);if(!entry)return;pending.delete(id);clearTimeout(entry.timer);entry.failure?.({code:2,message:'Location unavailable'} as GeolocationPositionError);};
-  const picker=createPicker({label:'Meeting point',onDraftChange:place=>{projection=JSON.stringify(place);post({type:'place',place});},geolocation:{getCurrentPosition(success,failure){if(closed)return;const id=String(++serial),timer=setTimeout(()=>fail(id),12000);pending.set(id,{success,failure,timer});post({type:'locate',id});}}});
+  const picker=createPicker({label:'Meeting point',onDraftChange:(place,approximate)=>{projection=JSON.stringify(place);post({type:'place',place,approximate});},geolocation:{getCurrentPosition(success,failure){if(closed)return;const id=String(++serial),timer=setTimeout(()=>fail(id),12000);pending.set(id,{success,failure,timer});post({type:'locate',id});}}});
   document.getElementById('map-canvas')?.replaceWith(picker.element);
   for(const node of document.querySelectorAll<HTMLElement>('.map-storage,#map-status'))node.hidden=true;
   document.title='Meeting point';

@@ -8,7 +8,7 @@
   "wait-payment-request": {"yours": false, "protected": true, "title": "{other} is getting your order ready", "detail": "Pay when they ask here, or as you agreed in messages."},
   "ask-payment": {"yours": true, "protected": true, "title": "Ask for payment", "detail": "Send a payment request, or agree in messages how {other} pays."},
   "pay": {"yours": true, "protected": true, "title": "Pay {other}", "detail": "The money goes straight to them. Only pay someone you trust."},
-  "wait-collect": {"yours": false, "protected": true, "title": "You’ve paid {other}", "detail": "Waiting for them to collect it. Until they do, you can take the money back in Wallet."},
+  "wait-collect": {"yours": false, "protected": true, "title": "You sent {other} the money", "detail": "Waiting for them to collect it. Until they do, you can take it back in Wallet."},
   "collect-payment": {"yours": true, "protected": true, "title": "{other} has paid", "detail": "Collect the money into your wallet to confirm it."},
   "wait-payment": {"yours": false, "protected": true, "title": "Waiting for {other} to pay", "detail": "Send the order after the money arrives."},
   "ask-late-payment": {"yours": true, "title": "Done. Now get paid", "detail": "Ask {other} for payment here, unless they already paid you."},

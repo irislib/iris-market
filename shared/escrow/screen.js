@@ -203,11 +203,11 @@
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
       if(t.cancelled){
-        const by=t.cancelled.by, verb=by===d.beneficiary && !t.joins[by]?' declined':' cancelled';
-        return panel(by?(by===me?'You':person(by))+verb:'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
+        const by=t.cancelled.by;
+        return panel(by?(by===me?'You':person(by))+' cancelled this':'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
       }
       // Only the buyer and the seller know who cancelled an order: a trader’s app then declines by itself.
-      if(t.declined)return panel(t.declined===me?'You declined':order_ && me===d.provider?'Cancelled':person(t.declined)+' declined','No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));
+      if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';return panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,'No money was locked.'+(order_ && me===d.buyer?' Cancel the request in Orders to try again.':''));}
       if(done){
         const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.'):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);
@@ -259,7 +259,7 @@
       if(t.approved.size<3)return panel('Getting ready',t.approved.has(me)?'Waiting for '+others(p=>t.approved.has(p))+' to come online.':'Checking the order…','esc-now');
       if(!t.token){
         if(me!==d.funder)return panel('Waiting for '+buyer+' to pay',me===d.beneficiary?of('Don’t hand anything over yet.','Don’t start yet.')+' We’ll tell you when the money is locked.':'You don’t need to do anything.','esc-now');
-        const box=panel('Pay '+total,'The money is locked, not sent. '+seller+' gets it only when you release it.','esc-now');
+        const box=panel('Pay '+total,'The money is locked, not sent. '+seller+' gets it when you release it. If you two disagree, '+helper+' decides.','esc-now');
         if(context.allowFunding===false){box.append(caption('Turn on escrow in Settings to pay.'));return box;}
         if(fee){
           if(fee.fee)box.append(row('Payment service fee',amount(fee.fee,d.mint)));
@@ -323,7 +323,8 @@
       const {d}=t;
       if(!t.disputed)return panel('Nothing to do right now','The money is locked. If '+buyer+' or '+seller+' asks for help, it shows up here.','esc-now');
       const box=panel('Your help is needed','Read the messages, ask questions, then decide who gets '+amount(d.sats,d.mint)+'.','esc-now');
-      const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.oninput=()=>{reason=why.value;};
+      const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.placeholder='Write it here first';
+      const choices=[], ready=()=>{for(const b of choices)b.disabled=pending||!reason.trim();};why.oninput=()=>{reason=why.value;ready();};
       box.append(field('Your reason, shown to both',why));
       // Both choices look the same, so the screen does not take a side.
       for(const direction of ['release','refund']){
@@ -332,7 +333,9 @@
         ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',secondary:true,
           action:async()=>{const text=reason.trim();if(!text)throw Error('Write a short reason first.');
             await say('comment',{message_id:await E.hash([t.id,direction,text]),text});await sign(direction)();reason='';}});
+        choices.push(...box.lastElementChild.matches('button')?[box.lastElementChild]:box.lastElementChild.querySelectorAll('button'));
       }
+      ready();
       return box;
     }
     function trouble(t){
@@ -388,8 +391,8 @@
       box.append(row(t.trip?'Customer':'Buyer',who(d.buyer)),row(t.trip?'Driver or courier':'Seller',who(d.seller)),row('Escrow provider',who(d.provider)));
       const about=notice(d.provider);if(about)box.append(about);
       if(d.refund_at)box.append(row('Refund date',day(d.refund_at)));
-      box.append(row('Mint',new URL(d.mint).host),caption('Two of these three people must sign to move the money.'));
-      const identities=node('div',null,'esc-identities');for(const [role,key] of [['Buyer',d.buyer],['Seller',d.seller],['Provider',d.provider]])identities.append(row(role,key));box.append(identities);
+      box.append(row('Payment service',new URL(d.mint).host),caption('Two of these three people must sign to move the money.'));
+      const identities=fold('ids','Profile IDs');identities.classList.add('esc-identities');for(const [role,key] of [['Buyer',d.buyer],['Seller',d.seller],['Provider',d.provider]])identities.append(row(role,key));box.append(identities);
       return box;
     }
     async function render(force=false){

@@ -48,6 +48,25 @@ test('new profile, name, listing and conversation persist while every relay stay
   assert.equal(network.calls.some(call=>call.kind==='publish'&&[1059,1060].includes(call.value.kind)),false);
 });
 
+test('a browser closed halfway through its first sign-up can still send', {timeout:8000}, async t=>{
+  const prefix='v1/device-manager/',own=async vault=>getPublicKey(Uint8Array.from((await vault.get('market/account')).deviceSecret));
+  const ready=async()=>{const vault=createVault({backend:memoryBackend()}),app=make(vault,silentNetwork());await app.createAccount();await waitFor(()=>app.state().canSend);return {vault,app};};
+  // Both halves of the key reach storage in one write, so there is no halfway.
+  const vault=createVault({backend:memoryBackend()}),seen=[],putMany=vault.putMany,put=vault.put;
+  vault.putMany=rows=>{seen.push(rows.map(([name])=>name).filter(name=>name.startsWith(prefix+'identity')));return putMany(rows);};
+  vault.put=(name,value)=>{if(name.startsWith(prefix+'identity'))seen.push([name]);return put(name,value);};
+  const app=make(vault,silentNetwork());t.after(()=>app.destroy());await app.createAccount();await waitFor(()=>app.state().canSend);
+  assert.deepEqual(seen.filter(names=>names.length),[[prefix+'identity-public-key',prefix+'identity-private-key']]);
+  // Half a key, or a whole one nobody approved, is what earlier versions could leave behind.
+  for(const damage of [vault=>vault.del(prefix+'identity-private-key'),async vault=>{const other=generateSecretKey();await vault.putMany([[prefix+'identity-public-key',getPublicKey(other)],[prefix+'identity-private-key',Array.from(other)]]);}]){
+    const before=await ready();await before.app.lock();await before.vault.unlock();await damage(before.vault);const invite=await before.vault.get(prefix+'invite');before.vault.lock();
+    const after=make(before.vault,silentNetwork());t.after(()=>after.destroy());await after.restore();
+    await waitFor(()=>after.state().chatStatus!==undefined&&!!after.state().devicePubkey);await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(after.state().devicePubkey,await own(before.vault));
+    assert.equal(await before.vault.get(prefix+'identity-public-key'),await own(before.vault));assert.ok(invite);
+  }
+});
+
 for(const hasPreparedProof of [false,true])test(`legacy incomplete local profile restores without discovery (${hasPreparedProof?'saved proof':'no proof'})`,{timeout:2000},async t=>{
   const key=generateSecretKey(),owner=getPublicKey(key),device=generateSecretKey(),network=silentNetwork(),vault=createVault({backend:memoryBackend()});
   const proof=hasPreparedProof?finalizeEvent(prepareSignerAuthorization(owner,getPublicKey(device),null),key):undefined;

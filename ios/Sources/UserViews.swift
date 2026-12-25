@@ -15,18 +15,13 @@ struct UserAvatar: View {
     var size: CGFloat = 40
     private var identicon: some View {
         Canvas { context, bounds in
-            let bytes = Array(person.author.utf8)
-            let cell = bounds.width / 7
-            for row in 0..<5 {
-                for column in 0..<3 {
-                    let value = bytes.isEmpty ? UInt8(row + column) : bytes[(row * 3 + column) % bytes.count]
-                    if value & 1 == 1 {
-                        for x in Set([column, 4 - column]) {
-                            context.fill(Path(roundedRect: CGRect(x: CGFloat(x + 1) * cell, y: CGFloat(row + 1) * cell, width: cell, height: cell), cornerRadius: cell * 0.2), with: .color(MarketTheme.green))
-                        }
-                    }
-                }
-            }
+            let picture = NativeDefaultPicture(seed: person.author), cell = bounds.width / 8
+            // The same colour as on the web: 65 % saturation, 55 % lightness.
+            let color = Color(hue: Double(picture.hue) / 360, saturation: 0.6944, brightness: 0.8425)
+            // One shape, so no thin lines show between neighbours.
+            var shape = Path()
+            for at in picture.cells { shape.addRect(CGRect(x: (CGFloat(at.x) + 1.5) * cell, y: (CGFloat(at.y) + 1.5) * cell, width: cell, height: cell)) }
+            context.fill(shape, with: .color(color))
         }
     }
     var body: some View {

@@ -23,7 +23,7 @@ import org.json.JSONObject
     LaunchedEffect(Unit) { PaymentMints.check() }
     var amount by remember(order.id) { mutableStateOf(order.askSats?.toString().orEmpty()) }
     var chosen by remember { mutableStateOf<String?>(null) }
-    val mint = chosen ?: PaymentMints.preferred
+    val mint = chosen ?: if (order.testPriced) PaymentMints.play else PaymentMints.preferred
     var error by remember { mutableStateOf<String?>(null) }
     val value = amount.toLongOrNull()?.takeIf { it in 1L..1_000_000_000_000L }
     val payer = state.people[order.buyer]?.displayName ?: if (order.deliveryRequest == null) "The buyer" else "The customer"

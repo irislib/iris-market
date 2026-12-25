@@ -2,7 +2,7 @@ import { getEventHash } from 'nostr-tools';
 import type { UnsignedEvent } from 'nostr-tools';
 import {courierListingType,isTransportService} from './transport-type.ts';
 import {localTestMint} from './wallet/mints.ts';
-import {DELIVER_TO,LOCATION_TTL} from './live-delivery.ts';
+import {DELIVER_TO,LOCATION_TTL,isCurrent} from './live-delivery.ts';
 import {mergeOrderCopy,orderKey,readOrderCopy,shareOrder} from './order-copies.ts';
 import type {Copies} from './messaging/device-sync.ts';
 import type { Vault } from './messaging/vault.ts';
@@ -260,7 +260,7 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
         if(!stopValues.includes(next)||stopValues.indexOf(next)<stopValues.indexOf(stop.status))fail('Invalid delivery stop change.');
         stop.status=next;if(next==='completed'&&order.shipment.location?.stopId===stop.id)delete order.shipment.location;
       }else{
-        if(event.at>at||at-event.at>=LOCATION_TTL)return {record,changed:false};
+        if(!isCurrent(event.at,at))return {record,changed:false};
         if(stop?.status==='completed')fail('This delivery stop is complete.');
         order.shipment.location={coordinates:coordinates(event.payload.coordinates),at:event.at,courierPubkey:sender,stopId:event.payload.stopId,...(toBuyer&&event.payload.destination?{destination:coordinates(event.payload.destination)}:{})};
       }
@@ -411,7 +411,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(!next.jobs.some(job=>job.id===rumor.id))next.jobs.push({id:rumor.id,orderId:record.order.id,recipient,rumor,action,at:unsigned.created_at,handed:false});
     }
   }
-  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&now()-order.shipment.location.at>=0&&now()-order.shipment.location.at<LOCATION_TTL};};
+  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
   const enqueue=(next:OrderData,record:OrderRecord,event:OrderEnvelope)=>{
     if(event.action==='location')next.jobs=next.jobs.filter(job=>job.orderId!==record.order.id||job.action!=='location');
     const peers=recipients(record.order).filter(peer=>peer!==owner);
@@ -511,7 +511,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
   async function passOnLocation(id:string,job:Order):Promise<boolean> {
     const order=find(id)?.order;
     if(order?.status!=='in-transit'||!order.deliverTo||order.shipment.stops.length)return false;
-    const fresh=(here:Order['shipment']['location'])=>here&&now()>=here.at&&now()-here.at<LOCATION_TTL?here:undefined;
+    const fresh=(here:Order['shipment']['location'])=>here&&isCurrent(here.at,now())?here:undefined;
     const shown=fresh(order.shipment.location),shared=fresh(job.shipment.location),found=shared?.courierPubkey===job.seller?shared:undefined;
     // The buyer may have typed an address without a map point; the seller found it to book the courier.
     const home=order.deliverTo.coordinates?undefined:job.shipment.stops.at(-1)?.coordinates;

@@ -13,7 +13,7 @@ export function createTestMint({ saved, persist = () => {}, feePpk = 0 } = {}) {
   const sum = values => values.reduce((total, value) => total + amount(value.amount), 0n);
   const y = secret => hashToCurve(new TextEncoder().encode(secret)).toHex(true);
   const fee = inputs => BigInt(Math.ceil(inputs.length * feePpk / 1000));
-  const spend = inputs => { if (inputs.some(input => ledger.spent.includes(y(input.secret)))) throw new Error('Synthetic proof already spent'); ledger.spent.push(...inputs.map(input => y(input.secret))); };
+  const spend = inputs => { if (inputs.some(input => ledger.spent.includes(y(input.secret)))) throw Object.assign(new Error('Synthetic proof already spent'), { refusal: { code: 11001, detail: 'Token Already Spent' } }); ledger.spent.push(...inputs.map(input => y(input.secret))); };
   const privateKey = value => BigInt(Math.log2(Number(value)) + 1);
   const sign = output => { const result = { amount: output.amount, id: keysetId, C_: pointFromHex(output.B_).multiply(privateKey(output.amount)).toHex(true) }; ledger.signatures[output.B_] = result; return result; };
   const invoice = sats => `lnbc${BigInt(sats) * 10n}n1marketfixture`;
@@ -41,7 +41,9 @@ export function createTestMint({ saved, persist = () => {}, feePpk = 0 } = {}) {
     async fetch(url, options = {}) {
       if (!url.startsWith(TEST_MINT + '/')) throw new Error('Public network forbidden by local wallet fixture');
       calls.reads++; const path = new URL(url).pathname, body = options.body ? JSONInt.parse(options.body) : undefined;
-      const response = handler(path, body); save();
+      let response;
+      try { response = handler(path, body); } catch (cause) { if (cause.refusal) return new Response(JSON.stringify(cause.refusal), { status: 400 }); throw cause; }
+      save();
       if (interrupt && path === `/v1/${interrupt}` || interrupt === 'mint' && path === '/v1/mint/bolt11' || interrupt === 'melt' && path === '/v1/melt/bolt11') { interrupt = ''; throw new Error('Synthetic lost response'); }
       return new Response(JSONInt.stringify(response), { status: 200, headers: { 'Content-Type': 'application/json' } });
     },

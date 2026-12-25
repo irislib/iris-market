@@ -120,7 +120,8 @@ test('a silent courier fades and then leaves the map without another update', ()
   view.advance(1); assert(view.courier().element.className.includes('is-quiet'))
   view.advance(75); assert.equal(view.courier(), undefined); assert.equal(view.timers.size, 0)
   assert.deepEqual(legs(view.route()), [['leg-1', 'now'], ['leg-2', 'next']])
-  for (const at of [1121, 1120.5, NaN, Infinity, -1]) { view.overlay.setShipment({ ...shipment(), location: { coordinates: [0, 0], at } }); assert.equal(view.courier(), undefined) }
+  // Two devices rarely agree on the second; far ahead is no position.
+  for (const at of [1241, 1120.5, NaN, Infinity, -1]) { view.overlay.setShipment({ ...shipment(), location: { coordinates: [0, 0], at } }); assert.equal(view.courier(), undefined) }
   view.overlay.destroy()
 })
 

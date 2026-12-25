@@ -25,6 +25,9 @@ internal object WalletWords {
         }
     }
 
+    /** A payment code that was already used, which the wallet only names in its own terms. */
+    fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) "This money is gone: it was already collected, or the sender took it back. Check your wallet." else null
+
     data class Money(val mint: String, val sats: Long, val test: Boolean)
     data class Totals(val real: Long, val test: Long)
     /** Test money is never part of what somebody has. */

@@ -332,13 +332,16 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         } else if payment == Some(&PaymentStatus::Requested) {
             if facts.payment_sent {
                 add("collect", "Collect payment", true, false);
+                // Only for money that reached another wallet: apps offer it once collecting has failed.
+                add(
+                    "confirm-collected",
+                    "I already have this money",
+                    false,
+                    true,
+                );
+            } else {
+                add("confirm-payment", "Confirm payment received", false, false);
             }
-            add(
-                "confirm-payment",
-                "Confirm payment received",
-                false,
-                facts.payment_sent,
-            );
         }
     }
     if !escrow
@@ -353,7 +356,9 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         add("accept", "Accept order", true, false);
     }
     if seller && moving && stops.is_empty() && (pickup || own_courier) {
-        add("pickup-address", "Add pickup address", true, false);
+        // Asked for once it is the next thing to do; until then it is only possible.
+        let now = matches!(step, "pickup-ready" | "add-pickup-address");
+        add("pickup-address", "Add pickup address", now, !now);
     }
     if !held && accepted && seller && !pickup {
         if !driving {
@@ -409,6 +414,12 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             false,
             !(decline && !escrow),
         );
+    }
+    // Money that waits comes before setting off: until it is collected, the sender can take it back.
+    if list.iter().any(|action| action.id == "collect") {
+        for action in &mut list {
+            action.primary = action.id == "collect";
+        }
     }
     list.sort_by_key(|action| (action.other, !action.primary));
     list
@@ -535,6 +546,26 @@ mod tests {
             view("seller", json!({"payment":paid("requested")}), &sent, false).0,
             ["collect"]
         );
+        // Waiting money is collected, never waved through, and comes before setting off.
+        let ids = |role, change, facts: &Facts| {
+            let mut full = json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,"updatedAt":1,
+                "shipment":{"stops":[]},"status":"accepted","fulfillment":"merchant-delivery",
+                "archived":false,"role":role,"sync":"sent","locationFresh":false});
+            for (name, value) in Value::as_object(&change).unwrap() {
+                full[name] = value.clone();
+            }
+            let view: OrderView = serde_json::from_value(full).unwrap();
+            actions(&view, facts, false)
+                .into_iter()
+                .map(|a| (a.id, a.primary, a.other))
+                .collect::<Vec<_>>()
+        };
+        let waiting = ids("seller", json!({"payment":paid("requested")}), &sent);
+        assert_eq!(waiting.iter().filter(|a| a.1).count(), 1);
+        assert!(!waiting.iter().any(|a| a.0 == "confirm-payment"));
+        assert!(waiting.contains(&("confirm-collected".into(), false, true)));
+        let cash = ids("seller", json!({"payment":paid("requested")}), &none);
+        assert!(cash.contains(&("confirm-payment".into(), false, false)));
         assert!(
             view("buyer", json!({"payment":paid("requested")}), &sent, false)
                 .0

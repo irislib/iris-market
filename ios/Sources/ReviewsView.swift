@@ -20,7 +20,7 @@ struct ReviewsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button { expanded.toggle() } label: {
-                    HStack { Text("\(reviews.count) reviews"); if !reviews.isEmpty { Image(systemName: expanded ? "chevron.up" : "chevron.down") } }
+                    HStack { Text(product && reviews.isEmpty ? "No reviews of this item yet" : reviews.count == 1 ? "1 review" : "\(reviews.count) reviews"); if !reviews.isEmpty { Image(systemName: expanded ? "chevron.up" : "chevron.down") } }
                 }.buttonStyle(.plain).font(.headline)
                 Spacer()
                 if !product && target != store.snapshot.publicKey && store.snapshot.canSign && !store.demo {

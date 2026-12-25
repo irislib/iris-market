@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,16 +101,43 @@ private val DarkColors = darkColorScheme(
     else FilledTonalButton(onClick, modifier.fillMaxWidth().heightIn(min = 50.dp), enabled, shape) { Text(text) }
 }
 
+/** Whether this device has a connection at all. */
+@Composable internal fun rememberOffline(): Boolean {
+    val network = LocalContext.current.getSystemService(android.net.ConnectivityManager::class.java)
+    var connected by remember { mutableStateOf(network?.activeNetwork != null) }
+    var offline by remember { mutableStateOf(false) }
+    DisposableEffect(network) {
+        val seen = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(value: android.net.Network) { connected = true }
+            override fun onLost(value: android.net.Network) { connected = false }
+        }
+        val listening = runCatching { network?.registerDefaultNetworkCallback(seen) }.isSuccess
+        onDispose { if (listening) runCatching { network?.unregisterNetworkCallback(seen) } }
+    }
+    // Going from Wi-Fi to mobile data takes a moment and is no news.
+    LaunchedEffect(connected) { if (!connected) kotlinx.coroutines.delay(2_000); offline = !connected }
+    return offline
+}
+@Composable internal fun OfflineNote() {
+    if (rememberOffline()) Row(Modifier.fillMaxWidth().background(Sand).padding(horizontal = 20.dp, vertical = 9.dp).testTag("offlineNote"), Arrangement.Center, Alignment.CenterVertically) {
+        Icon(Icons.Filled.CloudOff, null, Modifier.size(17.dp)); Spacer(Modifier.width(9.dp))
+        Text("You’re offline. What you send goes out later.", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 /** Whatever a tap opens slides up over the page. It closes by itself only when somebody sends it away. */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun MarketSheet(close: () -> Unit, whole: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+@Composable internal fun MarketSheet(close: () -> Unit, whole: Boolean = true, tall: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = whole)
     val scope = rememberCoroutineScope()
     ModalBottomSheet(onDismissRequest = {
         // A swipe before the sheet has come to rest reports it as sent away, wherever it goes.
         if (sheet.targetValue == SheetValue.Hidden) close() else scope.launch { sheet.show() }
         // Under the status bar an almost whole sheet would grow with every step up, and take seconds to come to rest.
-    }, modifier = Modifier.statusBarsPadding(), sheetState = sheet, containerColor = Cream, content = content)
+    }, modifier = Modifier.statusBarsPadding(), sheetState = sheet, containerColor = Cream) {
+        // A page that is still loading would open as a thin strip and stay that way.
+        if (tall) Column(Modifier.fillMaxHeight(), content = content) else content()
+    }
 }
 
 /** A page's title and its way back. */

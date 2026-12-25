@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -51,6 +52,8 @@ enum MarketTheme {
     static let peach = adaptive(rgb(0xf3f3f5), rgb(0x292d36))
     static let action = adaptive(rgb(0x252525), rgb(0xc2b5f5))
     static let onAction = adaptive(rgb(0xffffff), rgb(0x252036))
+    /// The system writes white on its paste button, and ignores it when that is hard to read.
+    static let paste = adaptive(rgb(0x252525), rgb(0x5b5280))
     // Controls over listing photos retain a neutral, readable foreground.
     static let artworkInk = Color(white: 34.0 / 255)
 }
@@ -205,6 +208,45 @@ struct IrisMark: View {
                 .frame(width: 64 * scale, height: 64 * scale)
                 .mask(both.applying(CGAffineTransform(scaleX: scale, y: scale)).fill())
         }.accessibilityHidden(true)
+    }
+}
+
+/// Whether this device has a connection at all.
+@MainActor final class DeviceOnline: ObservableObject {
+    static let shared = DeviceOnline()
+    @Published private(set) var offline = false
+    private let monitor = NWPathMonitor()
+    private var change: Task<Void, Never>?
+    private init() {
+        monitor.pathUpdateHandler = { path in
+            let offline = path.status == .unsatisfied
+            Task { @MainActor in DeviceOnline.shared.changed(offline) }
+        }
+        monitor.start(queue: DispatchQueue(label: "to.iris.market.connection"))
+    }
+    /// Going from Wi-Fi to mobile data takes a moment and is no news.
+    private func changed(_ value: Bool) {
+        change?.cancel()
+        change = Task { if value { try? await Task.sleep(nanoseconds: 2_000_000_000) }; if !Task.isCancelled, offline != value { offline = value } }
+    }
+}
+/// The system's own paste button needs no permission. Reading the clipboard ourselves asks every time, and after a no it silently does nothing.
+struct MarketPasteButton: View {
+    let paste: (String) -> Void
+    var body: some View {
+        PasteButton(payloadType: String.self) { values in
+            if let value = values.first { Task { @MainActor in paste(value) } }
+        }.buttonBorderShape(.capsule).tint(MarketTheme.paste).accessibilityIdentifier("paste")
+    }
+}
+struct MarketOfflineNote: View {
+    @ObservedObject private var connection = DeviceOnline.shared
+    var body: some View {
+        if connection.offline {
+            Label("You’re offline. What you send goes out later.", systemImage: "wifi.slash")
+                .marketFont(size: 13, weight: .medium).foregroundStyle(MarketTheme.ink).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity)
+                .background(MarketTheme.peach).accessibilityElement(children: .combine).accessibilityIdentifier("offlineNote")
+        }
     }
 }
 

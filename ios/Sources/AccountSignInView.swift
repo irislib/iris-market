@@ -70,7 +70,7 @@ struct AccountSignInView: View {
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
                             .accessibilityIdentifier("accountSecret")
                         if let current { Text("The wallet and orders of \(current) stay on this device. Sign in as \(current) again to open them.").font(.footnote).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("profileStays") }
-                        Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        Text("On the device you already use, open the menu, then Settings, and choose “Back up your profile”. In a browser, open your profile and choose “Copy backup key”. Other apps call it a secret or private key.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button { submitSecret() } label: {
                             Text("Sign in")
                         }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(secret.isEmpty || store.busy || store.demo).accessibilityIdentifier("accountSignIn")

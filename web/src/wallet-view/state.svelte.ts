@@ -1023,6 +1023,8 @@ export class WalletView {
     return this.run(async () => {
       if (!file || file.size > 64 * 1024 * 1024) throw new Error('Choose a wallet backup under 64 MB.')
       await this.client.importEncryptedBackup(await file.text(), password, {}); done()
+      // Some of it may have been spent since. Without a connection the wallet still asks for this check.
+      try { await this.client.refresh() } catch { /* Refresh stays there to try again. */ }
     })
   }
 

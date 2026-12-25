@@ -108,6 +108,11 @@
         : ['You pay, and the money is locked.',l.trip?'The job is done.':'You get your order.','You release the money to '+other+'.'])how.append(node('li',line));
       form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, the payer can take the money back.'));
       const cost=E.orderCost(l,order);
+      // Nobody sends an order at a price they have not seen, so every change since this form opened is named.
+      const price=x=>x.price+' '+x.currency, costs=x=>[price(x),x.delivery?.price,x.delivery?.currency].join(' ');
+      const named=x=>!(Number(x.price)>0)?price(x):inSats?Number(x.price).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(x.price),x.currency);
+      draft.opened??=l;
+      const changed=costs(draft.opened)===costs(l)?'':other+(price(draft.opened)!==price(l)?' changed the price from '+named(draft.opened)+' to '+named(l):' changed the delivery cost')+'. Check it before you send.';
       if(order&&order.quantity>1)form.append(row('Quantity',String(order.quantity)));
       if(!bitcoin&&cost.delivery!==undefined)form.append(row('Delivery',!(Number(cost.delivery)>0)?'Free':inSats?Number(cost.delivery).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(cost.delivery),l.currency)));
       const sats=node('input');sats.type='number';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
@@ -126,7 +131,7 @@
       }
       if(known&&!inSats&&!bitcoin)form.append(caption(money(cost.price,l.currency)+' at today’s rate.'));
       const chooser=node('section',null,'esc-provider');
-      const search=node('input');search.type='search';search.placeholder='Name or profile address';search.value=draft.query;search.autocomplete='off';search.spellcheck=false;
+      const search=node('input');search.type='search';search.placeholder='Name or profile address';search.value=draft.query;search.autocomplete='off';search.autocapitalize='none';search.spellcheck=false;
       const matches=node('div',null,'esc-results'), status=caption('');
       const submit=node('button',order?'Send order request':'Send invitation','esc-primary');submit.type='submit';
       const choose=key=>{draft.provider=key;draft.changing=!key;refresh();};
@@ -157,7 +162,7 @@
         for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&['Offers escrow',asks(p.asks)].filter(Boolean).join(' · '),p.mutual?'You both follow':p.contact&&'In your messages'],shown));
         if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
-          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
+          use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'').toLowerCase()});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
         }
         status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value||directoryChecked?'No provider found. Try another name or paste a profile address.':'Search by name, or look up people who offer escrow.';
         status.hidden=!status.textContent;
@@ -169,12 +174,15 @@
       form.append(chooser);
       if(!mints.length)form.append(caption(testMoney?'Your wallet can’t pay in this currency yet.':E.NO_MINT));
       const more=fold('details','Payment details');more.append(field('Where the money is locked (mint)',mint));form.append(more);
+      if(changed){const note=node('p',changed,'esc-changed');note.setAttribute('role','status');form.append(note);}
       form.append(submit,caption(bitcoin||wanted?'No money moves until everyone has accepted.':'You pay only after '+other+' accepts.'));
       refresh();
       form.onsubmit=e=>{e.preventDefault();void run(async()=>{
         const third=await call('profileKey',{value:draft.provider});
         const current=await call('listing',{id:listingId});
-        if(current.event_id!==l.event_id)throw Error('The listing changed. Reopen the listing to review it.');
+        // The form is drawn again with what the listing says now, so sending once more accepts that.
+        if(costs(current)!==costs(l))return;
+        if(current.event_id!==l.event_id)throw Error(other+' just changed this listing. Check it before you send.');
         const sent=await E.propose(call,context.owner,{id:pendingTradeId,listing:current,provider:third,mint:mint.value,sats:Number(sats.value),order,onOrder:saved=>{savedOrderId=saved;}});
         id=sent.id;
         // The order page shows the rest, so an app may close this one.
@@ -342,8 +350,8 @@
           :panel('Paid and locked, go ahead',of('Hand over the order. '+buyer+' releases the money when they have it.','You can start. '+buyer+' releases the money when the job is done.'),'esc-now');
         if(safe)box.append(row('Locked for you',total+(t.asked?.worth?' (about '+money(t.asked.worth,t.asked.currency)+')':'')));
         // Why they want it back belongs next to the question, not only in the chat.
-        const reason=t.returnAsked && t.messages.filter(m=>m.author===d.funder).at(-1);
-        if(safe && reason)box.append(node('p','“'+reason.text+'”'));
+        const reason=(t.returnAsked||t.disputed) && t.messages.filter(m=>m.author===d.funder).at(-1);
+        if(safe && reason){const {text,photos}=withPhotos(reason.text);box.append(node('p',buyer+': '+(text?'“'+text+'”':'')+(photos.length?(text?' · ':'')+(photos.length===1?'1 photo':photos.length+' photos')+' in the shared chat':'')));}
         if(safe && t.returnAsked)ask(box,'giveback',{label:'Give the money back',question:'Send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Give it back',action:sign('refund')});
       }
       if(me===d.funder && t.returnAsked && t.disputed)box.append(caption('You asked '+seller+' for the money back.'));
@@ -484,7 +492,8 @@
         const t=await state();if(stale())return;
         if(!t){if(!force&&host.childElementCount)return;const form=await start();if(stale())return;problem(form,error);
           const searching=host.contains(document.activeElement)&&document.activeElement.type==='search';
-          host.replaceChildren(form);if(searching)form.querySelector('input[type=search]')?.focus();return;}
+          host.replaceChildren(form);if(searching)form.querySelector('input[type=search]')?.focus();
+          const note=form.querySelector('.esc-error')||form.querySelector('.esc-changed'), news=note?.textContent||'';if(news&&news!==shown)reveal(note);shown=news;return;}
         // How far the goods are decides whose turn it is.
         const linked=t.d.order_id && context.owner!==t.d.provider?await call('order',{id:t.d.order_id}).catch(()=>null):null;
         t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;

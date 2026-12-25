@@ -17,7 +17,7 @@
   const totals = $derived(orderTotals(rows.filter(order => s.counts(order))))
   const tab = $derived(s.tab)
   const history = $derived.by(() => { void s.renders; return s.data.deviceHistory })
-  const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basket?.groups() ?? [] : [] })
+  const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGroups() : [] })
   // A handful of orders needs no filters or export.
   const filterable = $derived(['purchases', 'sales', 'archived'].includes(tab) && all.length > 5)
 

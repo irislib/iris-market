@@ -102,6 +102,8 @@ pub struct Facts {
     pub declined: bool,
     /// It was on its way when it was cancelled.
     pub left: bool,
+    /// Somebody else than the buyer said that it has arrived.
+    pub reported: bool,
     /// The collector says they have the order. An expired acknowledgment does not count.
     pub acknowledged: bool,
     pub confirmed: bool,
@@ -217,6 +219,9 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             pick("wait-late-request", "ask-late-payment")
         } else if job && !buyer && (!escrow || facts.released) {
             "job-paid"
+        } else if buyer && facts.reported && !escrow && !facts.acknowledged && !facts.confirmed {
+            // Nobody asked the buyer yet, and nothing holds the money any more.
+            "done-check"
         } else {
             pick("done-buyer", "done-seller")
         });
@@ -650,7 +655,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         "cancelled-return" | "cancelled-return-other" | "cancelled-return-left" => {
             add("send-back", "Send the money back", true, false)
         }
-        "cancelled-owed" | "cancelled-back-elsewhere" | "declined" if buyer => {
+        "cancelled-owed" | "cancelled-back-elsewhere" | "declined" | "done-check" if buyer => {
             add("message", "Message", false, false);
         }
         "pay-more" => add("message", "Message", true, false),
@@ -819,6 +824,7 @@ mod tests {
                 asks_more: given["asksMore"] == true,
                 declined: given["declined"] == true,
                 left: given["left"] == true,
+                reported: given["reported"] == true,
                 checking: given["checking"] == true,
                 released: given["released"] == true,
                 money: serde_json::from_value(given["money"].clone()).unwrap(),

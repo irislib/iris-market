@@ -622,8 +622,43 @@ test('the seller reads why the buyer wants the money back next to the question',
   await E.say(p.api(buyer),buyer,await p.view(buyer),'comment',{message_id:'c'.repeat(64),text:'It arrived broken.'});
   let v=await screenOf(p,seller);await v.until(/asks for the money back/);
   assert.match(v.host.querySelector('.esc-now').textContent,/“It arrived broken\.”/);v.page.close();
+  await E.say(p.api(buyer),buyer,await p.view(buyer),'comment',{message_id:'d'.repeat(64),text:'See the crack.\nnhash1'+'q'.repeat(60)+'/photo.jpg'});
+  v=await screenOf(p,seller);await v.until(/See the crack/);
+  assert.match(v.host.querySelector('.esc-now').textContent,/“See the crack\.” · 1 photo in the shared chat/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/nhash1/);v.page.close();
   p.order.status='delivered';
   v=await screenOf(p,buyer);await v.until(/You asked for your money back/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/Your order has arrived/);v.page.close();
+});
+
+test('a price that changed while choosing a provider is named before anything is sent',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div'),provider='e'.repeat(64),sent=[];let now={...listing,event_id:'1'.repeat(64),price:'50',currency:'SATS'};
+  const page=E.mount(host,async(method,args)=>{
+    if(method==='context')return {owner:buyer,names:{[seller]:'Sam Seller',[provider]:'Erin'},contacts:[{id:provider,name:'Erin'}],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'};
+    if(method==='listing')return now;
+    if(method==='createOrder'||method==='send'){sent.push([method,args]);return {};}
+    return [];
+  },{listing_id:listing.id,order:{quantity:1,note:'',provider}});
+  for(let i=0;i<10;i++)await settle();
+  now={...now,event_id:'2'.repeat(64),price:'75'};
+  host.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));for(let i=0;i<20;i++)await settle();
+  assert.match(host.querySelector('.esc-changed').textContent,/Sam Seller changed the price from 50 sats to 75 sats\. Check it before you send\./);assert.equal(host.querySelector('.esc-error'),null);
+  assert.match(host.textContent,/You pay75 sats/);assert.deepEqual(sent,[]);page.close();
+});
+
+test('a profile address typed with a capital letter still finds the provider',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div'),provider='e'.repeat(64),asked=[];
+  const page=E.mount(host,async(method,args)=>{
+    if(method==='context')return {owner:buyer,names:{[seller]:'Sam Seller',[provider]:'Erin'},contacts:[],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'};
+    if(method==='listing')return listing;
+    if(method==='profileKey'){asked.push(args.value);if(args.value!=='npub1example')throw Error('Enter a profile address.');return provider;}
+    return [];
+  },{listing_id:listing.id,order:{quantity:1,note:'',choose:true}});
+  for(let i=0;i<10;i++)await settle();
+  const search=host.querySelector('input[type=search]');assert.equal(search.autocapitalize,'none');
+  search.value='Npub1example';search.oninput();
+  [...host.querySelectorAll('button')].find(b=>b.textContent==='Use this profile address').click();for(let i=0;i<20;i++)await settle();
+  assert.deepEqual(asked,['npub1example']);assert.match(host.querySelector('.esc-chosen').textContent,/Erin/);page.close();
 });
 
 test('a price in another currency is not for the buyer to change',async()=>{

@@ -10,16 +10,17 @@
   import {deliveryCostOf} from '../delivery-cost.ts'
   import {linePrice, orderPrice} from './summary.ts'
   import {profileURL} from '../routes.ts'
+  import {asks} from '../basket.ts'
   import type {OrdersState} from './state.svelte.ts'
 
   let {orders: s}: {orders: OrdersState} = $props()
   const {account, escrow} = s
   // A fresh form per render; later listing changes never reset what was typed.
-  const listing = s.listing
+  let listing = $state.raw(s.listing)
   const selection = s.basketSelection
-  const lines = selection?.items ?? []
+  let lines = $state.raw(selection?.items ?? [])
   const firstQuantity = lines[0]?.quantity ?? 1
-  const extra = lines.slice(1)
+  const extra = $derived(lines.slice(1))
   const places = [...s.editors]
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersOrderEscrow(listing))
   const service = !!listing && isTransportService(listing)
@@ -27,7 +28,17 @@
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
   let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
-  const named = physical ? deliveryCostOf([listing, ...extra.map(item => item.listing)]) : undefined
+  const named = $derived(physical ? deliveryCostOf([listing, ...extra.map(item => item.listing)]) : undefined)
+  /** What the seller changed since this page opened. */
+  let changed = $state.raw<string[]>([])
+  /** Nobody orders at a price they have not seen: a change shows here first, and sending again accepts it. */
+  function moved() {
+    const before = lines.length ? lines.map(item => item.listing) : [listing], now = before.map(value => s.latest(value))
+    changed = now.flatMap((value, index) => asks(value) === asks(before[index]) ? [] : [value.price === before[index].price && value.currency === before[index].currency ? 'The seller just changed the delivery cost. Check it before you send.' : `The seller just changed the price${lines.length > 1 ? ` of ${value.title}` : ''}. It’s now ${s.price(value)}.`])
+    if (!changed.length) return false
+    listing = now[0]; lines = lines.map((item, index) => ({...item, listing: now[index]}))
+    return true
+  }
   /** What the seller charges to bring it, once that is how the buyer wants it. */
   const delivery = $derived(fulfillment === 'merchant-delivery' ? named : undefined)
   const imageConfig = readImageSettings()
@@ -65,6 +76,7 @@
     if (undecided) (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('[name=protection]')?.focus()
     if (undecided && !addressMissing) return
     if (addressMissing) { places[0]?.element.querySelector('input')?.focus(); return }
+    if (moved()) return
     void s.perform(async () => {
       const draft = {quantity: count, note: message, ...(physical && fulfillment ? {fulfillment} : {}), ...(address ? {deliverTo: address} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
       const saved = order => {
@@ -143,6 +155,8 @@
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
     {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">Today’s exchange rate isn’t available right now. Next, you set the amount in sats.</p>{/if}
     {#if protect !== undefined}<p class="small muted">{protect ? `You pay only after ${service ? 'they accept' : 'the seller accepts'}.` : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>{/if}
+    {#if !escrowable}<p class="small muted">You pay {service ? 'them' : 'the seller'} directly{extra.length ? ' for several items in one order' : ''}. Order only if you trust them: nobody can help you get the money back.</p>{/if}
+    {#each changed as text (text)}<p role="alert"><strong>{text}</strong></p>{/each}
     {#if s.error}<p class="error" role="alert">{s.error}</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? (provider && !otherProvider ? 'Continue' : 'Choose escrow provider') : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>

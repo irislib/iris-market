@@ -273,6 +273,21 @@ private actor NativeWalletSession {
 
     func topUp(mint: String, amount: UInt64) { run { let current = self.epoch; let invoice = try await self.session.invoice(mint: mint, amount: amount); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.invoice = invoice; self.snapshot = snapshot } }
     func showToken(_ id: String) { run { let current = self.epoch; let token = try await self.session.token(id); guard current == self.epoch else { return }; self.token = token } }
-    func reclaim(_ item: NativeWalletActivity) { guard let id = item.operationId else { return }; run { let current = self.epoch; let code = try? await self.session.token(id).token; let reclaimed = try await self.session.reclaim(mint: item.mint, id: id); if let code { self.found(code, reclaimed > 0) }; let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.token = nil; self.notice = reclaimed > 0 ? NativeWalletUnits.amount(reclaimed, mint: item.mint) + " reclaimed into this wallet." : "No unredeemed funds were returned. Refresh to check this payment." } }
+    func reclaim(_ item: NativeWalletActivity) {
+        guard let id = item.operationId else { return }
+        run {
+            let current = self.epoch, code = try? await self.session.token(id).token
+            var notice = WalletWords.used, kept = false
+            do {
+                let reclaimed = try await self.session.reclaim(mint: item.mint, id: id)
+                kept = reclaimed > 0
+                notice = kept ? NativeWalletUnits.amount(reclaimed, mint: item.mint) + " reclaimed into this wallet." : "No unredeemed funds were returned. Refresh to check this payment."
+            } catch { if WalletWords.gone(String(describing: error)) == nil { throw error } }
+            if let code { self.found(code, kept) }
+            let snapshot = try await self.session.snapshot(refresh: false)
+            guard current == self.epoch else { return }
+            self.snapshot = snapshot; self.token = nil; self.notice = notice
+        }
+    }
     func clear() { epoch += 1; busy = false; opened = false; token = nil; invoice = nil; preview = nil; sendReview = nil; lightningReview = nil; encryptedBackup = nil; notice = nil; snapshot = NativeWalletSnapshot(); Task { await session.close() } }
 }

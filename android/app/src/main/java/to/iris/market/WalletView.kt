@@ -191,7 +191,11 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
     suspend fun reclaim(mint:String,id:String){
         val token=runCatching {JSONObject(requireNotNull(wallet).pendingToken(id)).getString("token")}.getOrDefault("")
-        val reclaimed=requireNotNull(wallet).reclaim(mint,id);known(reclaimed>0uL,token);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")
+        val reclaimed=try {requireNotNull(wallet).reclaim(mint,id)} catch(e:Exception){
+            if(WalletWords.gone(marketErrorMessage(e))==null)throw e
+            known(false,token);refresh(false);state.value=state.value.copy(token=null,message=WalletWords.USED);return
+        }
+        known(reclaimed>0uL,token);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")
     }
     fun topUp(mint:String,amount:ULong){val invoice=JSONObject(requireNotNull(wallet).topUp(mint,amount));state.value=state.value.copy(invoice=invoice,qr=null);runCatching {require(!invoice.optBoolean("test_only")&&!isTestMint(invoice.getString("mint")));JSONObject(lightningInvoiceQr(invoice.getString("invoice")))}.getOrNull()?.let {state.value=state.value.copy(qr=it)};refresh(false)}
     fun close(){closing=true;scope.launch(Dispatchers.IO){mutex.withLock {release()};scope.cancel()}}

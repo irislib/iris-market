@@ -31,7 +31,7 @@ internal data class MarketReview(val id:String,val author:String,val body:String
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(onClick={expanded=!expanded}) {Text("${reviews.size} reviews")}
+            TextButton(onClick={expanded=!expanded}) {Text(if (product&&reviews.isEmpty()) "No reviews of this item yet" else if (reviews.size==1) "1 review" else "${reviews.size} reviews")}
             if(!product&&target!=state.publicKey&&state.canSign&&!state.demo) TextButton(onClick={writing=!writing;expanded=true}) {Text(if(writing) "Cancel" else "Write a review")}
         }
         if(writing) {

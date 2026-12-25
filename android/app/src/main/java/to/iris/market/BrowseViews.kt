@@ -146,7 +146,7 @@ private fun BrowseViewModeControl(
     }
     val visibleListings = remember(state.listings, shown, onlyMatches, wantsPhotos) {
         val eligible = if (!onlyMatches && !wantsPhotos) state.listings else state.listings.filter { listing ->
-            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer)
+            (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer || listing.isTransport)
         }
         if (shown.value.isEmpty()) eligible else {
             val remaining = eligible.associateByTo(LinkedHashMap()) { it.id }

@@ -509,8 +509,13 @@ async fn run_private_inner(
                     Arc::new(move |q| {
                         let mut s = receiver.lock().unwrap();
                         if q.event.as_event().kind == Kind::Metadata {
-                            if s.profiles.ingest(q.event.as_event().clone()).is_ok() {
+                            let event = q.event.as_event();
+                            if s.profiles.ingest(event.clone()).is_ok() {
                                 s.revision += 1;
+                                // Without a connection the last known name still shows.
+                                if let Some(messaging) = s.messaging.as_mut() {
+                                    let _ = messaging.remember_name(event);
+                                }
                             }
                         } else if s.receive_private(q.event.as_event()) {
                             s.revision += 1;

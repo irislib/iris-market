@@ -340,6 +340,9 @@ pub struct OrderView {
     /// It was on its way when it was cancelled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// Somebody else than the buyer said that it has arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reported: bool,
     /// What the order comes to in sats, when the seller asks for more than that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed_sats: Option<u64>,
@@ -405,6 +408,9 @@ struct Record {
     /// Cancelled when it was already on its way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    /// Delivered, as somebody else than the buyer said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reported: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previous_pickups: Vec<pickup_receipt::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -556,6 +562,26 @@ fn transport_modes(tags: &[String]) -> (bool, bool) {
         }
     }
     (parcel || (courier && !passenger), passenger)
+}
+
+const RIDE_WORDS: &str = "ride rides taxi lift driver";
+const DELIVERY_WORDS: &str = "courier couriers delivery deliveries parcel";
+
+/// What people type when they look for a ride or a courier, whatever the listing calls itself.
+pub(crate) fn transport_words(tags: &[String]) -> String {
+    let (parcel, passenger) = transport_modes(tags);
+    [(passenger, RIDE_WORDS), (parcel, DELIVERY_WORDS)]
+        .into_iter()
+        .filter_map(|(offered, words)| offered.then_some(words))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The tag to ask servers for when somebody types one of those words.
+pub(crate) fn transport_search_tag(word: &str) -> Option<&'static str> {
+    [("passenger", RIDE_WORDS), ("parcel", DELIVERY_WORDS)]
+        .into_iter()
+        .find_map(|(tag, words)| words.split(' ').any(|known| known == word).then_some(tag))
 }
 
 /// Someone offers rides or deliveries here, not goods.
@@ -895,6 +921,7 @@ fn apply_with_mint(
             cancelled_by: None,
             declined: false,
             left: false,
+            reported: false,
             previous_pickups: Vec::new(),
             pickup_receipt: None,
             checked_handoffs: BTreeSet::new(),
@@ -1041,6 +1068,7 @@ fn apply_with_mint(
                 record.declined = declined;
                 record.left = left;
             }
+            record.reported = order.status == OrderStatus::Delivered && sender_role != "buyer";
             if order.status.terminal() {
                 order.shipment.location = None;
             }
@@ -1436,6 +1464,7 @@ impl OrderBook {
                         cancelled_by: r.cancelled_by.clone(),
                         declined: r.declined,
                         left: r.left,
+                        reported: r.reported,
                         agreed_sats: None,
                         display_price: None,
                         display_delivery: None,
@@ -2978,6 +3007,23 @@ mod tests {
         let restored: OrderBook = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored.views(&buyer, &buyer, 1000)[0].sync, "queued");
     }
+    #[test]
+    fn rides_and_couriers_are_found_by_the_words_people_type() {
+        let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        let found = |list: &[&str], query: &str| {
+            crate::literal_search::matches_literal_search(&transport_words(&tags(list)), query)
+        };
+        assert!(found(&["courier", "passenger"], "ride"));
+        assert!(found(&["courier", "passenger"], "taxi"));
+        assert!(!found(&["courier", "passenger"], "delivery"));
+        assert!(found(&["courier", "parcel"], "courier"));
+        assert!(!found(&["courier", "parcel"], "ride"));
+        assert!(!found(&["bicycle"], "ride"));
+        assert_eq!(transport_search_tag("taxi"), Some("passenger"));
+        assert_eq!(transport_search_tag("delivery"), Some("parcel"));
+        assert_eq!(transport_search_tag("bicycle"), None);
+    }
+
     #[test]
     fn delivery_costs_what_the_listing_says_and_only_when_the_seller_delivers() {
         let [buyer, seller] = ["1", "2"].map(|c| c.repeat(64));

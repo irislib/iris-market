@@ -8,8 +8,8 @@
         }
         precondition(NativePhotoFilter.includes(imageURL: nil, choice: false, query: "", side: "offer", map: false))
         precondition(NativePhotoFilter.wantsPhotos(choice: nil, query: "  \n", side: "offer", map: false))
-        precondition(NativePhotoFilter.includes(imageURL: nil, choice: nil, query: "", side: "offer", map: false, bitcoin: true))
-        precondition(!NativePhotoFilter.includes(imageURL: nil, choice: true, query: "", side: "offer", map: false, bitcoin: true))
+        precondition(NativePhotoFilter.includes(imageURL: nil, choice: nil, query: "", side: "offer", map: false, photoless: true))
+        precondition(!NativePhotoFilter.includes(imageURL: nil, choice: true, query: "", side: "offer", map: false, photoless: true))
         precondition(NativePhotoFilter.resolved(choice: nil, loading: false, anyPhotos: false) == false)
         precondition(NativePhotoFilter.resolved(choice: nil, loading: false, anyPhotos: true) == nil)
         precondition(NativePhotoFilter.resolved(choice: nil, loading: true, anyPhotos: false) == nil)

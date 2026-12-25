@@ -199,7 +199,7 @@ data class MarketOrder(
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-seller", "job-paid", "wait-late-request", "cancelled") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
     val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */

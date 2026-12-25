@@ -263,7 +263,8 @@ fn normalize_mint(value: &str, developer_mint: Option<&str>) -> Result<String> {
     mint_url(value)
 }
 pub fn preview_token(encoded: &str) -> Result<TokenPreview> {
-    preview_token_with_mint(encoded, None)
+    // Only a development build knows a local test mint; a release always asks for a secure address.
+    preview_token_with_mint(encoded, crate::escrow::local_test_mint().as_deref())
 }
 fn preview_token_with_mint(encoded: &str, developer_mint: Option<&str>) -> Result<TokenPreview> {
     ensure!(encoded.len() <= MAX_TOKEN_BYTES, "Ecash token is too large");
@@ -400,17 +401,7 @@ impl Wallet {
             .service
             .receive_payment_token(normalize_token(encoded))
             .await
-            .map_err(|error| {
-                // Only the innermost reason tells money that is gone from a mint that is away.
-                let gone = |cause: &dyn std::fmt::Display| {
-                    cause.to_string().to_lowercase().contains("already spent")
-                };
-                if error.chain().any(|cause| gone(&cause)) {
-                    anyhow::anyhow!("This money was already spent")
-                } else {
-                    error
-                }
-            })?;
+            .map_err(used)?;
         Ok(TokenPreview {
             test_only: test_mint(&received.mint_url),
             mint: received.mint_url,
@@ -608,14 +599,7 @@ impl Wallet {
             Some(cashu_service::CashuWalletActivityEntry {
                 operation_id: Some(id),
                 ..
-            }) => match self.reclaim(mint, &id).await {
-                Ok(amount) => amount,
-                // The wallet has already closed this payment. Only the mint can say why.
-                Err(error) if format!("{error:#}").contains("Saga not found") => {
-                    self.receive(encoded, mint).await?.amount
-                }
-                Err(error) => return Err(error),
-            },
+            }) => self.reclaim(mint, &id).await?,
             // Sent from another wallet of theirs: collecting it brings it here.
             _ => self.receive(encoded, mint).await?.amount,
         };
@@ -623,23 +607,47 @@ impl Wallet {
         Ok(amount)
     }
     pub async fn reclaim(&self, mint: &str, operation_id: &str) -> Result<u64> {
-        let _guard = self.operation.lock().await;
+        let guard = self.operation.lock().await;
         // Only an ordinary token issued through the wallet's Activity can be reclaimed here.
         // Escrow CDK send operations must go through the agreed settlement.
-        let entries = self.service.load_wallet_activity().await?;
-        ensure!(
-            entries
-                .iter()
-                .any(|entry| entry.operation_id.as_deref() == Some(operation_id)
-                    && entry.kind == cashu_service::CashuWalletActivityKind::TokenSend),
-            "This wallet token cannot be reclaimed"
-        );
-        self.service
+        let sent = self
+            .service
+            .load_wallet_activity()
+            .await?
+            .into_iter()
+            .find(|entry| {
+                entry.operation_id.as_deref() == Some(operation_id)
+                    && entry.kind == cashu_service::CashuWalletActivityKind::TokenSend
+            })
+            .context("This wallet token cannot be reclaimed")?;
+        let back = self
+            .service
             .revoke_pending_payment(
                 &normalize_mint(mint, self.developer_mint.as_deref())?,
                 operation_id,
             )
-            .await
+            .await;
+        drop(guard);
+        match (back, sent.token) {
+            // The wallet has already closed this payment. Only the mint can say why.
+            (Err(error), Some(token)) if format!("{error:#}").contains("Saga not found") => {
+                Ok(self.receive(&token, mint).await?.amount)
+            }
+            (back, _) => back.map_err(used),
+        }
+    }
+}
+
+/// Says in one way that somebody has used this money. Only the innermost reason tells that from a mint that is away.
+fn used(error: anyhow::Error) -> anyhow::Error {
+    let gone = error.chain().any(|cause| {
+        let cause = cause.to_string().to_lowercase();
+        cause.contains("already spent") || cause.contains("already claimed")
+    });
+    if gone {
+        anyhow::anyhow!("This money was already spent")
+    } else {
+        error
     }
 }
 
@@ -1259,7 +1267,17 @@ mod wallet_acceptance {
             .err()
             .unwrap();
         assert!(short.to_string().contains("Not enough money"), "{short:#}");
-        assert!(sender.reclaim(&mint, &sent.operation_id).await.is_err());
+        // Every try says that it was used, and the list doesn't call it waiting any more.
+        for _ in 0..2 {
+            let gone = sender.reclaim(&mint, &sent.operation_id).await;
+            let gone = gone.err().unwrap();
+            assert!(gone.to_string().contains("already spent"), "{gone:#}");
+        }
+        let listed = sender.snapshot(false).await.unwrap().activity;
+        let listed = listed
+            .iter()
+            .find(|entry| entry.operation_id.as_deref() == Some(&sent.operation_id));
+        assert_eq!(listed.unwrap().status, "complete");
         // From an order, the sender only has the code in their own message.
         let gone = sender.take_back(&sent.token, &mint).await.err().unwrap();
         assert!(gone.to_string().contains("already spent"), "{gone:#}");

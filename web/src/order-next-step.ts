@@ -43,6 +43,8 @@ interface OrderFacts {
   declined?:boolean;
   /** It was on its way when it was cancelled. */
   left?:boolean;
+  /** Somebody else than the buyer said that it has arrived. */
+  reported?:boolean;
   /** Left out when an acknowledgment has expired. */
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
@@ -90,6 +92,8 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     // Finished is not the same as paid: a courier is often paid at the end.
     if (!escrow && payment?.status === 'requested') return collect ?? (buyer ? 'pay' : 'wait-late-payment');
     if (job && !escrow && !payment) return buyer ? 'wait-late-request' : 'ask-late-payment';
+    // Nobody asked the buyer yet, and nothing holds the money any more.
+    if (buyer && order.reported && !escrow && !order.pickupReceipt) return 'done-check';
     return buyer ? 'done-buyer' : job && (!escrow || order.released) ? 'job-paid' : 'done-seller';
   }
   if (order.deliveryRequest) {
@@ -121,7 +125,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
 }
 
 /** Nothing is left to do or wait for. */
-export const nothingLeft = (key?:string) => ['done-buyer', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled'].includes(key ?? '');
+export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
 export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');

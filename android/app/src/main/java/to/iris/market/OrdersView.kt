@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -57,14 +59,22 @@ import org.json.JSONObject
     }
     fun waits(list: OrderList) = if (list == OrderList.ESCROW) state.escrowJobs.any { it.needsProvider } else list != OrderList.ARCHIVED && state.orders.any { it.waitsForMe && list.contains(it, owner) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
-        Text("Orders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 15.dp, bottom = 10.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OrderList.entries.filter { it != OrderList.ESCROW || showJobs }.forEach { list ->
-                FilterChip(selected = tab == list, onClick = { tab = list }, label = { Text(list.label) }, shape = CircleShape,
-                    trailingIcon = if (tab != list && waits(list)) ({ Box(Modifier.size(7.dp).clip(CircleShape).background(Action).semantics { contentDescription = "Waiting for you" }) }) else null)
+        val head = @Composable {
+            Text("Orders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 15.dp, bottom = 10.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OrderList.entries.filter { it != OrderList.ESCROW || showJobs }.forEach { list ->
+                    FilterChip(selected = tab == list, onClick = { tab = list }, label = { Text(list.label) }, shape = CircleShape,
+                        trailingIcon = if (tab != list && waits(list)) ({ Box(Modifier.size(7.dp).clip(CircleShape).background(Action).semantics { contentDescription = "Waiting for you" }) }) else null)
+                }
             }
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
+        // A phone on its side has no room for a fixed heading above the orders.
+        val sideways = LocalConfiguration.current.screenHeightDp < 480
+        if (!sideways) head()
+        // Its own position, so turning the phone doesn't leave the heading scrolled away.
+        val position = key(sideways) { rememberLazyListState() }
+        LazyColumn(Modifier.weight(1f), position, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(top = if (sideways) 0.dp else 12.dp, bottom = 24.dp)) {
+            if (sideways) item(key = "head") { Column { head() } }
             if (tab == OrderList.TRANSPORT && !state.demo) item(key = "transport") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { openTransport(CourierSection.WORK) }, modifier = Modifier.testTag("findTransportWork")) { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Find work") }

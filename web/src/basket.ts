@@ -6,8 +6,11 @@ export interface BasketGroup {seller: string; items: BasketItem[]}
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const key = (owner: string) => `market-basket-v1/${owner || 'guest'}`;
-const keep = ({id, eventId, author, title, price, currency, side, status, expiration, imageUrl, category, tags, escrow, deliveryCost}: OrderListing): OrderListing =>
+export const keep = ({id, eventId, author, title, price, currency, side, status, expiration, imageUrl, category, tags, escrow, deliveryCost}: OrderListing): OrderListing =>
   ({id, eventId, author, title, price, currency, side, status, expiration, imageUrl, category, tags, escrow, deliveryCost});
+
+/** What the seller asks for, to notice when that changes under somebody who is about to order. */
+export const asks = (listing: OrderListing) => [listing.price, listing.currency, listing.deliveryCost?.price, listing.deliveryCost?.currency].map(value => value ?? '').join(' ');
 
 /**
  * A local, per-profile basket grouped by seller: each group becomes one order request.

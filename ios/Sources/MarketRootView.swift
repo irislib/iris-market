@@ -47,9 +47,9 @@ struct MarketRootView: View {
     }
     var body: some View {
         #if os(macOS)
-        desktopBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }.background { EscrowBackground() }
+        desktopBody.safeAreaInset(edge: .top) { VStack(spacing: 0) { MarketOfflineNote(); MarketSignerApprovalLink() } }.background { EscrowBackground() }
         #else
-        mobileBody.safeAreaInset(edge: .top) { MarketSignerApprovalLink() }.background { EscrowBackground() }
+        mobileBody.safeAreaInset(edge: .top) { VStack(spacing: 0) { MarketOfflineNote(); MarketSignerApprovalLink() } }.background { EscrowBackground() }
         #endif
     }
     private var mobileBody: some View {
@@ -364,7 +364,7 @@ struct BrowseView: View {
         let activeFilters = [wantsPhotos, requireMatch, !store.demo && networkOnly].filter { $0 }.count
         let photoChoice = photoChoice
         let visibleListings = store.snapshot.listings.filter { listing in
-            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, bitcoin: listing.isBitcoinOffer)
+            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, photoless: listing.isBitcoinOffer || listing.isTransportService)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {

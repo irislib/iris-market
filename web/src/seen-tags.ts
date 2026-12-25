@@ -1,4 +1,5 @@
 import {keywordSearches} from './lexical-search.ts'
+import {transportSearchTags} from './transport-type.ts'
 import {BITCOIN_KIND,readEscrowOffer} from './escrow-offer.ts';
 import type { Event } from 'nostr-tools/pure'
 import { verifyCleanEvent } from './verified-event.ts'
@@ -17,7 +18,7 @@ export function literalSearchTags(query:string):string[]{
   if(typeof query!=='string'||query.length>TAG_LIMITS.queryChars)return[]
   const words=tokens(query),text=words.join(' ')
   const valid=(tag:string)=>!!tag&&Array.from(tag).length<=60
-  return [...new Set([...(valid(text)?[text]:[]),...words.filter(word=>valid(word)&&word.length>1&&!/^\d+$/.test(word)&&!stopWords.has(word))])].slice(0,TAG_LIMITS.literalTags)
+  return [...new Set([...(valid(text)?[text]:[]),...words.filter(word=>valid(word)&&word.length>1&&!/^\d+$/.test(word)&&!stopWords.has(word)),...transportSearchTags(words)])].slice(0,TAG_LIMITS.literalTags)
 }
 interface Tag {spellings:Map<string,Set<string>>;authors:Set<string>}
 

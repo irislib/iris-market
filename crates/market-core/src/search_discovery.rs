@@ -130,6 +130,16 @@ fn literal_tags(query: &str) -> Vec<String> {
             break;
         }
     }
+    let services: Vec<_> = tags
+        .iter()
+        .filter_map(|word| crate::orders::transport_search_tag(word))
+        .map(str::to_owned)
+        .collect();
+    for tag in services {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
     tags
 }
 

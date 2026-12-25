@@ -9,6 +9,16 @@ export function courierListingType(listing:{tags?:readonly string[]}):CourierTyp
   const parcel=['parcel','parcels','delivery','deliveries'].some(tag=>tags.has(tag))||!passenger&&tags.has('courier');
   return passenger&&parcel?'both':passenger?'passenger':parcel?'parcel':null;
 }
+/** What people type when they look for one of these, whatever the listing calls itself. */
+export const TRANSPORT_WORDS={passenger:'ride rides taxi lift driver',parcel:'courier couriers delivery deliveries parcel'} as const;
+export function transportWords(listing:{tags?:readonly string[]}):string {
+  const type=courierListingType(listing);
+  return type==='both'?`${TRANSPORT_WORDS.passenger} ${TRANSPORT_WORDS.parcel}`:type?TRANSPORT_WORDS[type]:'';
+}
+/** The tags to ask servers for when somebody types one of those words. */
+export function transportSearchTags(words:readonly string[]):string[] {
+  return (['passenger','parcel'] as const).filter(type=>TRANSPORT_WORDS[type].split(' ').some(word=>words.includes(word)));
+}
 /** Phone apps post the category as "Transport", the web as "transport". */
 export const isTransportCategory=(listing:{category?:string})=>clean(String(listing.category??''))==='transport';
 /** A delivery or ride to book, rather than something to buy. */

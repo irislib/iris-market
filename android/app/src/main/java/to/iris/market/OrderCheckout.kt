@@ -102,13 +102,18 @@ private class Receiving(state: MarketSnapshot) {
         if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)
         delivery?.takeUnless { it.free }?.let { TotalWithDelivery(listing.totalWith(it, quantity)) }
         if (offersEscrow) OrderPaymentChoiceView(payment, listing, quantity, delivery, state, openProfile)
-        if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport)
-        if (listing.asks != asked) Text(if (listing.asks.take(2) != asked.take(2)) "The seller just changed the price. It’s now ${listing.displayPrice}." else "The seller just changed the delivery cost. Check it before you send.", Modifier.testTag("priceChanged"), style = MaterialTheme.typography.titleMedium)
+        if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport, direct = !offersEscrow && !state.demo)
+        PriceChanged(listing, asked)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)
         OrderPaymentSender(payment, model) { done(it) }
     }
+}
+
+/** Nobody orders at a price they have not seen, so a change says so above the button. */
+@Composable private fun PriceChanged(listing: Listing, asked: List<String?>, named: Boolean = false) {
+    if (listing.asks != asked) Text(if (listing.asks.take(2) != asked.take(2)) "The seller just changed the price${if (named) " of ${listing.title}" else ""}. It’s now ${listing.displayPrice}." else "The seller just changed the delivery cost. Check it before you send.", Modifier.testTag("priceChanged"), style = MaterialTheme.typography.titleMedium)
 }
 
 @Composable private fun QuantityStepper(quantity: Int, change: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -129,6 +134,8 @@ private class Receiving(state: MarketSnapshot) {
     // Ordering empties the basket before the provider is invited, so these stay until that is done.
     review?.let { (listing, checkout) -> EscrowDialog(model, listing, null, checkout, orderCreated = { created = it }) { review = null; created?.let(done) } }
     val group = state.basket.firstOrNull { it.seller == seller }
+    // What the seller asked for when this page opened.
+    val asked = remember(seller) { group?.items.orEmpty().associate { it.listing.id to it.listing.asks } }
     val goods = group?.items?.all { it.listing.isGoodsOffer } == true
     val delivery = group?.deliveryCost.takeIf { goods && receiving.fulfillment == OrderFulfillment.MERCHANT_DELIVERY }
     fun checkout(line: BasketLine) = EscrowCheckout(line.quantity, note.trim(), fulfillment = receiving.fulfillment.takeIf { goods }, deliverTo = receiving.deliverTo.takeIf { goods }, consumeBasket = true, choosesProvider = payment.otherProvider)
@@ -157,7 +164,8 @@ private class Receiving(state: MarketSnapshot) {
             }
             val single = group.items.singleOrNull()?.takeIf { !state.demo && it.offersEscrowCheckout }
             if (single != null) OrderPaymentChoiceView(payment, single.listing, single.quantity, delivery, state, openProfile)
-            if (single == null || !payment.undecided) OrderPaymentTiming(single != null && payment.protected)
+            if (single == null || !payment.undecided) OrderPaymentTiming(single != null && payment.protected, direct = single == null && !state.demo, several = several)
+            group.items.forEach { line -> asked[line.listing.id]?.let { PriceChanged(line.listing, it, named = group.items.size > 1) } }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             MarketButton(if (single != null && payment.choosesProvider) "Choose escrow provider" else "Send order request", Modifier.testTag("requestBasketOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null) {
                 error = null

@@ -193,6 +193,8 @@ struct BasketCheckoutView: View {
     @StateObject private var payment = OrderPaymentChoice()
     @State private var escrowReview: BasketEscrowReview?
     @State private var createdOrderID: String?
+    /// What each seller asked for when this page opened.
+    @State private var asked: [String: [String?]] = [:]
     private struct BasketEscrowReview: Identifiable { let id: String; let checkout: EscrowCheckout }
     private func checkout(_ line: MarketBasketLine, goods: Bool) -> EscrowCheckout {
         EscrowCheckout(quantity: line.quantity, note: note.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -234,7 +236,8 @@ struct BasketCheckoutView: View {
                         }
                         let single = !store.demo && group.items.count == 1 && group.items[0].offersEscrowCheckout ? group.items.first : nil
                         if let line = single { OrderPaymentChoiceView(choice: payment, listing: line.listing, quantity: line.quantity, delivery: delivery) }
-                        if single == nil || !payment.undecided { OrderPaymentTiming(protected: single != nil && payment.protected) }
+                        if single == nil || !payment.undecided { OrderPaymentTiming(protected: single != nil && payment.protected, direct: single == nil && !store.demo, several: group.items.count > 1) }
+                        ForEach(group.items) { line in if let before = asked[line.listing.id] { PriceChanged(listing: line.listing, asked: before, named: group.items.count > 1) } }
                         MarketInlineError()
                         Button(single != nil && payment.choosesProvider ? "Choose escrow provider" : "Send order request") {
                             addressMissing = goods && fulfillment == .merchantDelivery && address(goods) == nil
@@ -257,6 +260,7 @@ struct BasketCheckoutView: View {
                     OrderPaymentSender(choice: payment) { requested = $0; dismiss() }
                 }.padding(24)
             }.onChange(of: tries) { _ in withAnimation { page.scrollTo("receiving", anchor: .top) } } }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
+                .onAppear { if asked.isEmpty { asked = Dictionary((group?.items ?? []).map { ($0.listing.id, $0.listing.asks) }) { first, _ in first } } }
                 .escrowProviderPage(payment)
                 .marketPage(item: $escrowReview, onDismiss: {
                     if let createdOrderID { requested = createdOrderID; dismiss() }
@@ -264,6 +268,19 @@ struct BasketCheckoutView: View {
                     MarketplaceEscrowView(listingID: review.id, checkout: review.checkout, created: $createdOrderID).marketSheetScope()
                 }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
+        }
+    }
+}
+
+/// Nobody orders at a price they have not seen, so a change says so above the button.
+private struct PriceChanged: View {
+    let listing: MarketListing
+    let asked: [String?]
+    var named = false
+    var body: some View {
+        if asked != listing.asks {
+            Text(listing.asks.prefix(2) != asked.prefix(2) ? "The seller just changed the price\(named ? " of \(listing.title)" : ""). It’s now \(listing.formattedPrice)." : "The seller just changed the delivery cost. Check it before you send.")
+                .marketFont(size: 16, weight: .semibold).accessibilityIdentifier("priceChanged")
         }
     }
 }
@@ -391,8 +408,8 @@ struct OrderReviewView: View {
                     if let delivery, !delivery.free { TotalWithDelivery(total: delivery.total(MarketOrderItem(id: listing.id, title: listing.title, price: listing.price, currency: listing.currency, quantity: quantity), each: listing.displayPrice.map { MarketOrderDisplayPrice(amount: $0.amount, currency: $0.currency, stale: $0.stale) })) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
                     if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity, delivery: delivery) }
-                    if !canUseEscrow || !payment.undecided { OrderPaymentTiming(protected: protected, trip: listing.isTransportService) }
-                    if let asked, asked != listing.asks { Text(listing.asks.prefix(2) != asked.prefix(2) ? "The seller just changed the price. It’s now \(listing.formattedPrice)." : "The seller just changed the delivery cost. Check it before you send.").marketFont(size: 16, weight: .semibold).accessibilityIdentifier("priceChanged") }
+                    if !canUseEscrow || !payment.undecided { OrderPaymentTiming(protected: protected, trip: listing.isTransportService, direct: !canUseEscrow && !store.demo) }
+                    if let asked { PriceChanged(listing: listing, asked: asked) }
                     MarketInlineError()
                     Button {
                         do {

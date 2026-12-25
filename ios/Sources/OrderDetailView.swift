@@ -3,7 +3,11 @@ import SwiftUI
 struct OrderDetailView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
-    let orderID: String
+    private let opened: String
+    /// The order that took this one's place, when it was sent again with another provider.
+    @State private var sentAgain: String?
+    private var orderID: String { sentAgain ?? opened }
+    init(orderID: String) { opened = orderID }
     @StateObject private var wallet = NativeWalletModel()
     @State private var editingRoute = false
     @State private var addingPickup = false
@@ -139,7 +143,7 @@ struct OrderDetailView: View {
             if mapFirst(order) { live(order) }
             let step = step(order, held: held)
             if let step { stepCard(step, order: order) }
-            if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) { relatedOrder = OrderSelection(id: $0) } }
+            if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) { sentAgain = $0 }.id(order.id) }
             if step == nil { stepBody(order) }
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }

@@ -96,7 +96,12 @@ extension View {
 struct OrderPaymentTiming: View {
     let protected: Bool
     var trip = false
+    /// The order offers no protection, so the page has not said yet who holds the money.
+    var direct = false
+    /// More than one item, which no payment protection covers together.
+    var several = false
     var body: some View {
+        if direct { Text("You pay \(trip ? "them" : "the seller") directly\(several ? " for several items in one order" : ""). Order only if you trust them: nobody can help you get the money back.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("paidDirectly") }
         Text(protected ? "You pay only after \(trip ? "they accept" : "the seller accepts")." : "\(trip ? "They confirm" : "The seller confirms") your request first. No payment is taken here.").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
 }

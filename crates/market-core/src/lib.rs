@@ -295,12 +295,13 @@ impl State {
                         let specs: Vec<&str> = l.specs.iter().map(|s| s.value.as_str()).collect();
                         literal_search::matches_normalized(
                             &literal_search::normalize(&format!(
-                                "{} {} {} {} {} {}",
+                                "{} {} {} {} {} {} {}",
                                 l.title,
                                 l.description,
                                 l.location,
                                 l.category,
                                 l.tags.join(" "),
+                                orders::transport_words(&l.tags),
                                 specs.join(" ")
                             )),
                             &phrase,
@@ -785,6 +786,7 @@ impl State {
             asks_more: view.agreed_sats.is_some(),
             declined: view.declined,
             left: view.left,
+            reported: view.reported,
             courier_booked: view.delivery_order_id.is_some(),
             courier: view
                 .delivery_order_id
@@ -1148,6 +1150,9 @@ impl Market {
         profiles.set_viewer(owner.to_hex());
         if let Some(event) = local_profile {
             let _ = profiles.ingest_public(event);
+        }
+        for event in messaging.iter().flat_map(messaging::Messaging::names) {
+            let _ = profiles.ingest(event.clone());
         }
         let home_linear_scope = if demo {
             "preview".to_owned()

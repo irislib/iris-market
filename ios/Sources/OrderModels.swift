@@ -145,7 +145,7 @@ extension MarketOrder {
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-seller", "job-paid", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {

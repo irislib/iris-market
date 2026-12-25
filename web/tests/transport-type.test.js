@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateSecretKey,finalizeEvent} from 'nostr-tools';
-import {courierListingType,transportTypeTags} from '../src/transport-type.ts';
+import {courierListingType,transportSearchTags,transportTypeTags,transportWords} from '../src/transport-type.ts';
 import {listingDraft,revisedListingDraft} from '../src/composer.ts';
 import {parseEvent} from '../src/market.ts';
 const values={title:'Transport',side:'offer',category:'transport',currency:'EUR'},tags=draft=>draft.tags.filter(tag=>tag[0]==='t').map(tag=>tag[1]);
@@ -17,4 +17,11 @@ test('transport aliases and unknown extras survive unchanged edits; explicit mod
   assert.deepEqual(tags(next),['transport','fragile','local','courier','passenger']);
   const clear=revisedListingDraft({...values,transportType:'none',tags:['deliveries','fragile']},previous);assert.deepEqual(tags(clear),['transport','fragile']);
   assert.equal(courierListingType({tags:['ride','parcels']}),'both');assert.equal(courierListingType({tags:['car']}),null);
+});
+test('the words people type for a ride or a courier find those services',()=>{
+  const ride={category:'transport',tags:['courier','passenger']},parcel={category:'Transport',tags:['courier','parcel']};
+  for(const word of ['ride','taxi','lift'])assert(transportWords(ride).split(' ').includes(word),word);
+  assert(!transportWords(parcel).split(' ').includes('taxi'));assert(transportWords(parcel).split(' ').includes('delivery'));
+  assert.equal(transportWords({category:'home',tags:[]}),'');
+  assert.deepEqual(transportSearchTags(['taxi']),['passenger']);assert.deepEqual(transportSearchTags(['delivery','ride']),['passenger','parcel']);assert.deepEqual(transportSearchTags(['chair']),[]);
 });

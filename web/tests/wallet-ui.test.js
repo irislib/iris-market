@@ -177,3 +177,14 @@ test('collecting an order payment needs the agreed mint and at least the agreed 
  await assert.rejects(ui.collect(token(TEST_MINT),paid('128')),/offline/);await ui.collect(token(TEST_MINT),paid('128'));
  assert.equal(received.length,2);assert.match(received[0],/^order-collect:one:[0-9a-f]{16}$/);assert.equal(received[0],received[1],'trying again finishes the same payment');assert.deepEqual(calls.enable,[TEST_MINT]);
 });
+test('a restored wallet checks by itself what was spent since the backup, and keeps the money when that fails',async t=>{
+ for(const offline of [false,true]){
+  const seen=[];const {ui,field,client}=fixture(t,{status:'absent',overrides:{
+   importEncryptedBackup:async(text,password)=>{seen.push(['restore',text,password]);},
+   refresh:async()=>{seen.push(['refresh']);if(offline)throw Error('No connection');}}});
+  ui.open();await settle();
+  const form=field('wallet-import');Object.defineProperty(form.querySelector('[name=backup]'),'files',{value:[{size:10,text:async()=>'saved'}]});
+  form.querySelector('[name=password]').value='a long password';await submit(form);
+  assert.deepEqual(seen,[['restore','saved','a long password'],['refresh']]);assert.equal(field('wallet-error').textContent,'');assert(client);
+ }
+});

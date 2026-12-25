@@ -24,6 +24,8 @@ struct Shared {
     declined: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reported: bool,
 }
 
 /// Every step gives an order a new identity, so two devices see which orders differ.
@@ -87,6 +89,7 @@ impl OrderBook {
             archived: record.archived,
             declined: record.declined,
             left: record.left,
+            reported: record.reported,
         })
         .ok()
     }
@@ -148,6 +151,7 @@ impl OrderBook {
                 cancelled_by: None,
                 declined: false,
                 left: false,
+                reported: false,
                 previous_pickups: Vec::new(),
                 pickup_receipt: None,
                 checked_handoffs: BTreeSet::new(),
@@ -159,6 +163,7 @@ impl OrderBook {
             }
         };
         let cancelled = record.order.status == OrderStatus::Cancelled;
+        let delivered = record.order.status == OrderStatus::Delivered;
         let record = Record {
             cancelled_by: record
                 .cancelled_by
@@ -167,6 +172,7 @@ impl OrderBook {
                 .filter(|_| cancelled),
             declined: cancelled && (record.declined || shared.declined),
             left: cancelled && (record.left || shared.left),
+            reported: delivered && (record.reported || shared.reported),
             closed_at: record.closed_at.or(shared.closed_at),
             source_order_id: record.source_order_id.clone().or(shared.source_order_id),
             delivery_order_id: record

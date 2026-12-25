@@ -9,7 +9,8 @@ enum NativePhotoFilter {
     static func wantsPhotos(choice: Bool?, query: String, side: String, map: Bool) -> Bool {
         choice ?? (!map && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && side == "offer")
     }
-    static func includes(imageURL: String?, choice: Bool?, query: String, side: String, map: Bool, bitcoin: Bool = false) -> Bool {
-        (bitcoin && choice == nil) || !wantsPhotos(choice: choice, query: query, side: side, map: map) || !(imageURL ?? "").isEmpty
+    static func includes(imageURL: String?, choice: Bool?, query: String, side: String, map: Bool, photoless: Bool = false) -> Bool {
+        // Bitcoin, rides and deliveries are offered without a photo.
+        (photoless && choice == nil) || !wantsPhotos(choice: choice, query: query, side: side, map: map) || !(imageURL ?? "").isEmpty
     }
 }

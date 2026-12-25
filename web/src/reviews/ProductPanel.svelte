@@ -27,7 +27,7 @@
     <button type="button" class="button secondary" disabled={r.busy} onclick={() => { r.writing = false }}>Cancel</button>
   </form>
 {/if}
-<p class="review-summary">{count ? `${count} ${count === 1 ? 'review' : 'reviews'} · Purchases not verified` : '0 reviews'}</p>
+<p class="review-summary">{count ? `${count} ${count === 1 ? 'review' : 'reviews'} · Purchases not verified` : 'No reviews of this item yet'}</p>
 <p class="small muted" role="status">{r.notice}</p>
 <button type="button" class="text-button" hidden={r.retryHidden} onclick={() => void r.read()}>Refresh</button>
 <div class="review-list">

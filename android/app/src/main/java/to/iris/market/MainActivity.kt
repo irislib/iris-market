@@ -156,6 +156,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     ) { inset ->
         // What the keyboard covers starts below the tab bar, so only the rest is taken off.
         Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
+            OfflineNote()
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 IrisMark(Modifier.size(27.dp)); Spacer(Modifier.width(9.dp))
                 Text("iris market", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -213,12 +214,12 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
     }
     }
-    if(walletOpen) MarketSheet({walletOpen=false;walletToken=null}) {
+    if(walletOpen) MarketSheet({walletOpen=false;walletToken=null}, tall = true) {
         key(state.publicKey,state.demo) { WalletView(model,state,walletToken) {walletOpen=false;walletToken=null} }
     }
     // Listings and jobs open above this page, so closing them returns to it.
     transport?.let { section ->
-        MarketSheet({ transport = null }) {
+        MarketSheet({ transport = null }, tall = true) {
             CourierWorkspaceView(state, model, section, openListing = { selected = it }, openOrder = { orderId = it }, offerService = { compose(NewListing(transport = it)) }) { transport = null }
         }
     }
@@ -249,7 +250,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
     }
     orderId?.let { id ->
-        MarketSheet({ orderId = null }) {
+        MarketSheet({ orderId = null }, tall = true) {
             val order = state.orders.firstOrNull { it.id == id }
             if (order != null) OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }) { orderId = null }
             else Column(Modifier.padding(24.dp)) { Text("This order is not available on this device yet."); TextButton(onClick = { orderId = null }) { Text("Done") } }

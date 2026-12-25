@@ -13,6 +13,7 @@ pub use retention::Retention;
 mod escrow;
 pub mod friend_posts;
 mod match_chats;
+mod names;
 /// Private-match alias chats are keyed by match, never by a person.
 pub(crate) fn is_match_chat(id: &str) -> bool {
     id.starts_with(match_chats::PREFIX)
@@ -260,6 +261,8 @@ struct PrivateState {
     pending_invites: BTreeMap<String, Invite>,
     #[serde(default)]
     pending_contact_messages: BTreeMap<String, PendingContactMessage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    names: BTreeMap<String, Event>,
 }
 
 /// All protocol keys, plaintext messages and queued ciphertext are encrypted at

@@ -129,7 +129,7 @@ import kotlinx.coroutines.withContext
                     modifier = Modifier.fillMaxWidth(),
                 )
                 current?.let { Text("The wallet and orders of $it stay on this device. Sign in as $it again to open them.", Modifier.testTag("profileStays"), color = Muted, style = MaterialTheme.typography.bodySmall) }
-                Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("On the device you already use, open the menu, then Settings, and choose “Back up your profile”. In a browser, open your profile and choose “Copy backup key”. Other apps call it a secret or private key.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = ::submitSecret, enabled = secret.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HorizontalDivider(Modifier.weight(1f), color = Line)

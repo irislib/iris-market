@@ -530,17 +530,6 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     fun cancelLocalAI() { cancelSearch(); localCurationJob?.cancel() }
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                mutex.withLock { openSavedAccount() }
-                var turn = 0
-                // Someone sharing the way behind another app still hears, more slowly, when the order is done.
-                while (isActive) { delay(2_000); turn += 1; if (active || turn % 5 == 0 && locationShare.state.value.order != null) pollSnapshot() }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { alert.value = "Your market could not open. Close and reopen the app to try again." }
-        }
-    }
     /** Called only after an explicit wallet action; returns a separate secure wallet seed. */
     suspend fun walletMaterial(expectedOwner:String,importedSeed:String?=null): WalletCredentials.Material = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -1371,6 +1360,18 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 NativePushRoute(thread.id,message.context?.threadId,message.orderId ?: message.context?.orderId)
             }}?.let {mutablePushRoute.value=it}
         }}
+    }
+    // Last on purpose: this starts on another thread at once and uses everything declared above.
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                mutex.withLock { openSavedAccount() }
+                var turn = 0
+                // Someone sharing the way behind another app still hears, more slowly, when the order is done.
+                while (isActive) { delay(2_000); turn += 1; if (active || turn % 5 == 0 && locationShare.state.value.order != null) pollSnapshot() }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { alert.value = "Your market could not open. Close and reopen the app to try again." }
+        }
     }
     override fun onCleared() {
         locationShare.end()

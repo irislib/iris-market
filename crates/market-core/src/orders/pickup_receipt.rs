@@ -723,6 +723,7 @@ mod tests {
             cancelled_by: None,
             declined: false,
             left: false,
+            reported: false,
             clocks: BTreeMap::new(),
             archived: false,
             checked_handoffs: BTreeSet::new(),

@@ -50,7 +50,7 @@ class OrderModelsTest {
         assertTrue(order.waitsForMe)
         assertFalse(order.copy(archived = true).waitsForMe)
         assertFalse(order.copy(nextStep = step(yours = false)).waitsForMe)
-        for (key in listOf("done-buyer", "done-seller", "cancelled")) assertNull(order.copy(nextStep = step(key)).openStep)
+        for (key in listOf("done-buyer", "done-check", "done-seller", "cancelled")) assertNull(order.copy(nextStep = step(key)).openStep)
         assertNull(order().openStep)
     }
     @Test fun aProtectedPaymentShowsItsOwnStep() {

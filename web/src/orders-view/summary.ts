@@ -36,20 +36,22 @@ export function orderTotals(orders: SummaryOrder[]) {
       totals.set(item.currency, (totals.get(item.currency) ?? 0) + price * item.quantity);
     }
   }
-  return [...totals].map(([currency, amount]) => ({currency, amount})).sort((a, b) => a.currency.localeCompare(b.currency));
+  return [...totals].map(([currency, amount]) => ({currency, amount: Number(exact(amount))})).sort((a, b) => a.currency.localeCompare(b.currency));
 }
 
+/** Adding 0.1 and 0.2 must not show 0.30000000000000004. */
+const exact = (amount: number) => String(Number(amount.toFixed(8)));
 type PricedItem = {price: string | number; currency: string; quantity: number};
 /** One line's price: the unit price times its count when the price is a number. */
 export function linePrice<T extends PricedItem>(item: T, price: (item: T) => string): string {
   const unit = Number(item.price);
-  return item.quantity > 1 && item.price !== '' && Number.isFinite(unit) ? price({...item, price: String(unit * item.quantity)}) : price(item);
+  return item.quantity > 1 && item.price !== '' && Number.isFinite(unit) ? price({...item, price: exact(unit * item.quantity)}) : price(item);
 }
 
 /** The order total, delivery included, when every price is a number in one currency; otherwise the first item with a count. */
 export function orderPrice<T extends PricedItem>(order: {items?: T[]; deliveryCost?: DeliveryCost}, price: (item: T) => string): string {
   const items = orderLines(order), first = items[0] ?? ({price: '', currency: '', quantity: 1} as T);
-  if (items.length > 1 && items.every(item => item.currency === first.currency && item.price !== '' && Number.isFinite(Number(item.price)))) return price({...first, price: String(items.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0))});
+  if (items.length > 1 && items.every(item => item.currency === first.currency && item.price !== '' && Number.isFinite(Number(item.price)))) return price({...first, price: exact(items.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0))});
   return `${price(first)}${first.quantity > 1 ? ` × ${first.quantity}` : ''}${(order.items?.length ?? 0) > 1 ? ` + ${order.items!.length - 1} more` : ''}`;
 }
 
@@ -60,7 +62,7 @@ export function ordersCsv(orders: SummaryOrder[], owner: string, nameFor: (pubke
   for (const order of orders) {
     const sale = order.seller === owner, other = sale ? order.buyer : order.seller;
     for (const item of orderLines(order)) {
-      const price = Number(item.price), total = item.price !== '' && Number.isFinite(price) ? String(price * item.quantity) : '';
+      const price = Number(item.price), total = item.price !== '' && Number.isFinite(price) ? exact(price * item.quantity) : '';
       let otherId = other; try { otherId = npubEncode(other); } catch {}
       rows.push([new Date(order.createdAt * 1000).toISOString().slice(0, 10), order.id, sale ? 'Sale' : 'Purchase', item.title, item.quantity, item.price, item.currency, total, order.status, nameFor(other), otherId, item.id ?? '', item.eventId ?? '']);
     }

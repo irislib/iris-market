@@ -382,7 +382,7 @@ private struct WalletPage: View {
                 TextField("Lightning invoice", text: $invoice, axis: .vertical).lineLimit(2...4).marketFont(size: 14, design: .monospaced).marketField()
                     .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Lightning invoice").accessibilityIdentifier("walletInvoice")
                 HStack(spacing: 22) {
-                    quiet("Paste", symbol: "doc.on.clipboard.fill") { if let value = MarketPlatform.paymentFromClipboard() { invoice = WalletQRInput.invoice(value) ?? value } }
+                    MarketPasteButton { invoice = WalletQRInput.invoice($0) ?? $0 }
                     quiet("Scan", symbol: "qrcode.viewfinder") { scanning = .invoice }
                 }.disabled(wallet.busy)
                 if !invoice.isEmpty && WalletQRInput.invoice(invoice) == nil { small("This is not a Lightning invoice. Those start with “lnbc”.") }
@@ -496,7 +496,7 @@ private struct WalletPage: View {
                 TextField("Payment code", text: Binding(get: { incoming }, set: setIncoming), axis: .vertical).lineLimit(3...5).marketFont(size: 14, design: .monospaced).marketField()
                     .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Payment code").accessibilityIdentifier("walletCode")
                 HStack(spacing: 22) {
-                    quiet("Paste", symbol: "doc.on.clipboard.fill") { if let value = MarketPlatform.paymentFromClipboard() { setIncoming(value) } }
+                    MarketPasteButton { setIncoming($0) }
                     quiet("Scan", symbol: "qrcode.viewfinder") { scanning = .code }
                 }.disabled(wallet.busy)
             }

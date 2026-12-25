@@ -26,6 +26,14 @@ test('CSV export is spreadsheet-safe and names the listing revision',()=>{
   assert.match(lines[2],/,Purchase,"Pie, blueberry",/);assert.ok(lines[1].endsWith(','+'c'.repeat(64)));
 });
 
+test('sums of decimal prices show no leftovers',()=>{
+  const price=item=>`${item.price} ${item.currency}`,dime={price:'0.1',currency:'EUR',quantity:1},two={price:'0.02',currency:'EUR',quantity:3};
+  assert.equal(linePrice(two,price),'0.06 EUR');
+  assert.equal(orderPrice({items:[dime,{...dime,price:'0.2'}]},price),'0.3 EUR');
+  assert.deepEqual(orderTotals([order('1',{price:'0.1'}),order('2',{price:'0.2'})]),[{currency:'EUR',amount:0.3}]);
+  assert.match(ordersCsv([order('1',{price:'0.02',quantity:3})],me),/,3,0\.02,EUR,0\.06,/);
+});
+
 test('basket prices show line totals and one order total',()=>{
   const price=item=>`${item.price} ${item.currency}`;
   assert.equal(linePrice({price:'2000',currency:'SATS',quantity:2},price),'4000 SATS');

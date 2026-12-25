@@ -46,6 +46,8 @@ enum WalletWords {
     static func gone(_ reason: String) -> String? {
         reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : "This money is gone: it was already collected, or the sender took it back. Check your wallet."
     }
+    /// A payment code of this person that somebody else used before they took it back.
+    static let used = "Somebody has already used this code, so the money is theirs now. It can’t come back."
     /// Tells backups apart by person and day. Only letters and digits of the name go into it.
     static func backupName(_ person: String, _ day: Date = Date(), zone: TimeZone = .current) -> String {
         let name = person.split { !$0.isLetter && !$0.isNumber }.joined(separator: "-").prefix(40)

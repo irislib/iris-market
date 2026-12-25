@@ -62,6 +62,7 @@
   "job-wait-release": {"yours": false, "protected": true, "title": "Done. Waiting for {other} to release the money", "detail": "They check that everything is fine first."},
   "job-paid": {"yours": false, "protected": true, "title": "Done and paid", "detail": "Ask {other} for a review."},
   "done-buyer": {"yours": false, "protected": true, "title": "All done", "detail": "Leave a review to help others choose."},
+  "done-check": {"yours": false, "title": "{other} says it’s done", "detail": "Is something missing or wrong? Message them here. If all is well, leave a review to help others choose."},
   "done-seller": {"yours": false, "protected": true, "title": "Delivered", "detail": "Ask {other} for a review."},
   "declined": {"yours": false, "protected": true, "title": "{other} can’t take this order", "detail": "Nothing was paid. Look for something similar, or ask them in messages."},
   "cancelled-other": {"yours": false, "protected": true, "title": "{other} cancelled this", "detail": "Nothing more happens here."},

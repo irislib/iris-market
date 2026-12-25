@@ -23,14 +23,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onSale,onTakeDown,backup}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onSale,onTakeDown,backup,current}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup,note)=>{deliveries.push({id,service,destination,pickup,note});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onSale,onTakeDown,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onSale,onTakeDown,current,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -638,5 +638,27 @@ test('order totals leave out what nobody accepted',async()=>{
     f.setState({orders:['accepted','delivered','delivered','accepted','requested','cancelled'].map((status,i)=>row('o'+i,status))});
     f.ui.open();await settle();
     assert.match(f.page.textContent,/6 orders · €?40/);
+  }finally{f.cleanup();}
+});
+
+test('a basket shows what sellers ask now, and a price that changes on the open page is shown before the order goes',async()=>{
+  const rows=new Map(),basket=createBasket({getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),removeItem:k=>rows.delete(k)},()=>buyer);
+  const item=(id,price,eventId)=>({id:`${seller}:${id}`,eventId,author:seller,title:id,price,currency:'EUR',side:'offer',status:'active',category:'food',tags:[]});
+  const known=new Map([['Pie',item('Pie','20','1'.repeat(64))],['Jam',item('Jam','5','2'.repeat(64))]].map(([,value])=>[value.id,value]));
+  basket.add(known.get(`${seller}:Pie`));basket.add(known.get(`${seller}:Jam`));
+  known.set(`${seller}:Pie`,item('Pie','25','3'.repeat(64)));
+  const ordered=[];const f=fixture({buyerView:true,basket,current:id=>known.get(id),requestOrder:async(...args)=>{ordered.push(args);return f.job;}});
+  try{
+    f.setState({orders:[]});f.ui.open();await settle();
+    assert.match(f.page.querySelector('.order-basket').textContent,/25/,'the saved price is old');
+    find(f.page.querySelector('.order-basket'),'Request order').click();await settle();
+    const form=f.page.querySelector('form')??document.querySelector('form');
+    assert.match(form.textContent,/You pay the seller directly for several items in one order\. Order only if you trust them: nobody can help you get the money back\./);
+    enter(addressField(form),'Home street 1');
+    known.set(`${seller}:Jam`,item('Jam','9','4'.repeat(64)));
+    submit(form);await settle();
+    assert.match(form.textContent,/The seller just changed the price of Jam\. It’s now .*9/);assert.equal(ordered.length,0);
+    submit(form);await settle();assert.equal(ordered.length,1);
+    assert.match(JSON.stringify(ordered[0]),/"price":"25"/);assert.match(JSON.stringify(ordered[0]),/"price":"9"/);
   }finally{f.cleanup();}
 });

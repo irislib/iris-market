@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import type {Basket, BasketItem} from '../basket.ts';
+import {keep, type Basket, type BasketItem} from '../basket.ts';
 import {filterOrders, ordersCsv, type OrderPeriod, type OrderStatusFilter} from './summary.ts';
 import {nameFor} from '../people.ts';
 import { createSurface, type Surface } from '../surface.ts';
@@ -10,7 +10,7 @@ import { nextTransportStop } from '../transport-job.ts';
 import { isTransportService } from '../transport-type.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
 import type { DeliveryPlaceInputOptions } from '../service-area-view/place-state.svelte.ts';
-import type { Coordinates, DeliveryPlace, OrderView } from '../orders.ts';
+import type { Coordinates, DeliveryPlace, OrderListing, OrderView } from '../orders.ts';
 import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
@@ -44,6 +44,8 @@ export interface OrdersOptions {
   formatPrice?:(item:any)=>string;
   /** The order total in whole sats, when the listing price can be converted. */
   satsFor?:(item:any)=>number|null;
+  /** The listing as its seller has it now, when this device knows it. */
+  current?:(id:string)=>OrderListing|undefined;
   /** People can still order this listing. */
   onSale?:(id:string)=>boolean;
   /** Marks this person's own listing as no longer for sale. */
@@ -313,8 +315,11 @@ export class OrdersState {
     return sections;
   }
   /** Opens the order review for one seller's basket group. */
+  /** A basket can be days old, so it shows what the sellers ask now. */
+  basketGroups() { return (this.basket?.groups() ?? []).map(group => ({...group, items: group.items.map(item => ({...item, listing: this.latest(item.listing)}))})) }
+  latest<T extends OrderListing>(listing: T): T { const now = this.options.current?.(listing.id); return now && now.eventId !== listing.eventId ? {...listing, ...keep(now)} : listing }
   checkoutBasket(seller: string) {
-    const group = this.basket?.groups().find(value => value.seller === seller); if (!group?.items.length) return
+    const group = this.basketGroups().find(value => value.seller === seller); if (!group?.items.length) return
     this.buy(group.items[0].listing, {items: group.items, owner: this.owner() || ''})
   }
   basketChanged() { this.basketVersion++ }

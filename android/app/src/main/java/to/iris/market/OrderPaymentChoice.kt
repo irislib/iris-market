@@ -68,8 +68,11 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int, d
     }
 
 /** When money moves, said before the button that sends the order. */
-@Composable internal fun OrderPaymentTiming(protected: Boolean, trip: Boolean = false) =
+/** [direct]: the order offers no protection, so the page has not said yet who holds the money. */
+@Composable internal fun OrderPaymentTiming(protected: Boolean, trip: Boolean = false, direct: Boolean = false, several: Boolean = false) {
+    if (direct) Text("You pay ${if (trip) "them" else "the seller"} directly${if (several) " for several items in one order" else ""}. Order only if you trust them: nobody can help you get the money back.", Modifier.testTag("paidDirectly"), color = Muted, style = MaterialTheme.typography.bodyMedium)
     Text(if (protected) "You pay only after ${if (trip) "they accept" else "the seller accepts"}." else "${if (trip) "They confirm" else "The seller confirms"} your request first. No payment is taken here.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+}
 
 /** Sends the reviewed order with the suggested provider, then opens it. */
 @Composable internal fun OrderPaymentSender(choice: OrderPaymentChoice, model: MarketModel, onOrder: (String) -> Unit) {

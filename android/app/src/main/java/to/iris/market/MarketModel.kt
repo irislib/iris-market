@@ -592,6 +592,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private val activeFlow = MutableStateFlow(true)
     private val active: Boolean get() = activeFlow.value
     @Volatile private var lastSnapshot: Pair<String, MarketSnapshot>? = null
+    @Volatile private var lastSnapshotRevision: ULong? = null
     private fun snapshotIsCurrent(raw: String): Boolean {
         val cached = lastSnapshot ?: return false
         return cached.second === state.value && cached.first == raw
@@ -710,6 +711,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         mutablePushRoute.value=null;activePushPeerID=null;activePushThreadID=null
         accountGeneration += 1; privatePhotos.evictAll(); keptListings.clear(); lastPublishedPushFilters = null
         lastSnapshot = null
+        lastSnapshotRevision = null
         viewModelScope.launch(Dispatchers.IO) { EscrowWalletPool.close() }
         aiIntentGate.advance()
         core?.shutdown();core?.close();core=null
@@ -921,7 +923,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             if (previous.publicKey == next.publicKey && next.revision < previous.revision) previous else next
         }
         val current = state.value
-        if (current === next) lastSnapshot = raw?.let { it to current }
+        if (current === next) {
+            lastSnapshot = raw?.let { it to current }
+            lastSnapshotRevision = current.revision.toULong()
+        }
         if (!state.value.profileNameRequired || state.value.demo) dismissProfileSetup()
         viewModelScope.launch { continueLocalSearch(); syncPush() }
     }
@@ -931,8 +936,12 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         // The command holds the lifecycle mutex; UniFFI also retains each concurrent call.
         // A completed/closed lease is harmless: discard its snapshot or closed-object error.
         runCatching {
-            // SNAPSHOT_IF_CHANGED_HOOK: swap lease.first.snapshot() -> lease.first.snapshotIfChanged(state.value.revision.toULong()) ?: return@runCatching null
-            val raw = lease.first.snapshot()
+            val sinceRevision = lastSnapshotRevision
+            val raw = if (sinceRevision != null) {
+                lease.first.snapshotIfChanged(sinceRevision) ?: return@runCatching null
+            } else {
+                lease.first.snapshot()
+            }
             if (snapshotIsCurrent(raw)) return@runCatching null
             raw to MarketSnapshot.parse(raw)
         }.getOrNull()?.let { (raw, next) ->
@@ -942,14 +951,21 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     private fun refreshSnapshot(reset: Boolean = false) { core?.let { app ->
-        // SNAPSHOT_IF_CHANGED_HOOK: when !reset, swap app.snapshot() -> app.snapshotIfChanged(state.value.revision.toULong()) ?: return
-        val raw = app.snapshot()
+        val sinceRevision = if (reset) null else lastSnapshotRevision
+        val raw = if (sinceRevision != null) {
+            app.snapshotIfChanged(sinceRevision) ?: return
+        } else {
+            app.snapshot()
+        }
         if (!reset && snapshotIsCurrent(raw)) return
         val next = MarketSnapshot.parse(raw)
         if (reset) {
             mutable.value = next
             val current = state.value
-            if (current === next) lastSnapshot = raw to current
+            if (current === next) {
+                lastSnapshot = raw to current
+                lastSnapshotRevision = current.revision.toULong()
+            }
         } else publishSnapshot(next, raw)
     } }
     fun dismissNotice() { alert.value = null }

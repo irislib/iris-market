@@ -82,8 +82,9 @@ final class MarketStore: ObservableObject {
     private var resting = false
     private var aiAvailabilityChecked = Date.distantPast
     private var snapshotRefreshInFlight = false
-    // Updated on MainActor to skip decoding and SwiftUI re-renders when 2s polls return identical JSON.
+    // Updated on MainActor to skip FFI copies, decoding, and SwiftUI re-renders when 2s polls are unchanged.
     private var lastSnapshotJSON: String?
+    private var lastSnapshotRevision: UInt64?
     @Published private(set) var pushEnabled = false
     @Published var pushRoute: NativePushRoute?
     var activePushPeerID: String?
@@ -160,13 +161,14 @@ final class MarketStore: ObservableObject {
     private func applySnapshot(_ next: MarketSnapshot) {
         unreadThreads = next.unreadThreads
         waitingForMe = next.waitingForMe
+        lastSnapshotRevision = next.revision
         snapshot = next
     }
     var aiSearchEnabled: Bool {
         let ai = snapshot.settings.ai
         return NativeAIReadiness.isOn(enabled: ai.enabled, provider: ai.provider, model: ai.model, endpoint: ai.baseUrl, localAvailable: appleAIUnavailableReason == nil, preview: demo)
     }
-    private func acceptSnapshot(_ next: MarketSnapshot) {
+    private func acceptSnapshot(_ next: MarketSnapshot, raw: String? = nil) {
         #if DEBUG
         let next = messageFixture.project(next)
         #endif
@@ -175,6 +177,7 @@ final class MarketStore: ObservableObject {
             if snapshot.approvingChatDevice == true, next.approvingChatDevice != true, let issue = next.error {
                 alert = issue
             }
+            lastSnapshotJSON = raw
             applySnapshot(next)
             syncPush()
             if next.profileNameRequired != true || demo {
@@ -231,7 +234,7 @@ final class MarketStore: ObservableObject {
         let previous = app
         pushRoute = nil; activePushPeerID = nil; activePushThreadID = nil
         invalidateAITest()
-        app = nil; ready = false; hasBackupKey = false; activeOrderID = nil; lastSnapshotJSON = nil; dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; busy = false; privatePhotos.removeAllObjects()
+        app = nil; ready = false; hasBackupKey = false; activeOrderID = nil; lastSnapshotJSON = nil; lastSnapshotRevision = nil; dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; busy = false; privatePhotos.removeAllObjects()
         if previous != nil { ListingDraftCache.clear() }
         Task { await EscrowWalletRegistry.shared.closeAll() }
         _ = aiIntentGate.advance()
@@ -401,14 +404,16 @@ final class MarketStore: ObservableObject {
         let generation = accountGeneration
         let hadProblem = refreshProblem != nil
         let forceFull = onOpen || hadProblem
-        let sinceRevision = forceFull ? nil : snapshot.revision
+        let sinceRevision = forceFull ? nil : lastSnapshotRevision
         let previousJSON = forceFull ? nil : lastSnapshotJSON
         queue.async { [weak self] in
             do {
-                // SNAPSHOT_IF_CHANGED_HOOK: swap `app.snapshot()` below to
-                // `if let sinceRevision { try app.snapshotIfChanged(sinceRevision: sinceRevision) } else { try app.snapshot() }`
-                _ = sinceRevision
-                let rawOptional: String? = try app.snapshot()
+                let rawOptional: String?
+                if let sinceRevision {
+                    rawOptional = try app.snapshotIfChanged(sinceRevision: sinceRevision)
+                } else {
+                    rawOptional = try app.snapshot()
+                }
                 guard let raw = rawOptional, previousJSON == nil || raw != previousJSON else {
                     Task { @MainActor in
                         self?.snapshotRefreshInFlight = false
@@ -422,9 +427,8 @@ final class MarketStore: ObservableObject {
                 Task { @MainActor in
                     self?.snapshotRefreshInFlight = false
                     if let self, self.accountGeneration == generation, (onOpen || self.timer != nil) {
-                        self.lastSnapshotJSON = raw
                         if self.refreshProblem != nil { self.refreshProblem = nil }
-                        self.acceptSnapshot(next); self.continueForegroundWork()
+                        self.acceptSnapshot(next, raw: raw); self.continueForegroundWork()
                     }
                 }
             } catch { Task { @MainActor in
@@ -539,8 +543,7 @@ final class MarketStore: ObservableObject {
                     let published = try onPublished == nil ? nil : MarketJSON.decoder().decode(PublishReply.self, from: data).published
                     Task { @MainActor in
                         guard self?.accountGeneration == generation else { completion?(false); return }
-                        if onHandoffPass == nil { self?.lastSnapshotJSON = response }
-                        self?.acceptSnapshot(next)
+                        self?.acceptSnapshot(next, raw: onHandoffPass == nil ? response : nil)
                         if let published { onPublished?(published) }
                         if showsBusy { self?.operationCount -= 1; self?.busy = (self?.operationCount ?? 0) > 0 }
                         if let error = next.error, !error.isEmpty { if !backgroundReview { self?.alert = error }; completion?(false) }

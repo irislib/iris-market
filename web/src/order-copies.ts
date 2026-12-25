@@ -26,6 +26,7 @@ export function shareOrder(record:OrderRecord) {
     ...(record.cancelledBy ? {cancelledBy:record.cancelledBy} : {}),
     ...(record.declined ? {declined:true} : {}),
     ...(record.left ? {left:true} : {}),
+    ...(record.stranded ? {stranded:true} : {}),
     ...(record.reported ? {reported:true} : {}),
     ...(record.terminalAt != null ? {closedAt:record.terminalAt} : {}),
     ...(record.sourceOrderId ? {sourceOrderId:record.sourceOrderId} : {}),
@@ -37,7 +38,7 @@ export type SharedOrder = ReturnType<typeof shareOrder>;
 /** Reads a copy; `snapshot` checks the order itself. */
 export function readOrderCopy(value:unknown, snapshot:(raw:unknown) => Order):OrderRecord | undefined {
   try {
-    const raw = value as {order:unknown; clocks:Clocks; cancelledBy?:string; declined?:boolean; left?:boolean; reported?:boolean; closedAt?:number; sourceOrderId?:string; deliveryOrderId?:string; archived?:boolean};
+    const raw = value as {order:unknown; clocks:Clocks; cancelledBy?:string; declined?:boolean; left?:boolean; stranded?:boolean; reported?:boolean; closedAt?:number; sourceOrderId?:string; deliveryOrderId?:string; archived?:boolean};
     const order = snapshot(raw.order), clocks = Object.entries(raw.clocks);
     if (!clocks.length || clocks.length > MAX_CLOCKS || clocks.some(([key, seq]) => !CLOCK.test(key) || !Number.isSafeInteger(seq) || seq < 1 || seq > 1e9)) return;
     if (raw.cancelledBy !== undefined && !HEX.test(raw.cancelledBy)) return;
@@ -46,6 +47,7 @@ export function readOrderCopy(value:unknown, snapshot:(raw:unknown) => Order):Or
       ...(raw.cancelledBy ? {cancelledBy:raw.cancelledBy} : {}),
       ...(raw.declined === true ? {declined:true as const} : {}),
       ...(raw.left === true ? {left:true as const} : {}),
+      ...(raw.stranded === true ? {stranded:true as const} : {}),
       ...(raw.reported === true ? {reported:true as const} : {}),
       ...(Number.isSafeInteger(raw.closedAt) ? {terminalAt:raw.closedAt} : {}),
       ...(typeof raw.sourceOrderId === 'string' ? {sourceOrderId:raw.sourceOrderId} : {}),
@@ -57,17 +59,18 @@ export function readOrderCopy(value:unknown, snapshot:(raw:unknown) => Order):Or
  * Both devices took steps the other has not seen. They must agree afterwards, a phone and
  * a browser too, so nothing here may depend on which of the two is asking.
  */
-function join(a:OrderRecord, b:OrderRecord):Order {
+function join(a:OrderRecord, b:OrderRecord):{order:Order; stranded?:true} {
   const newer = a.order.updatedAt - b.order.updatedAt
     || (orderKey(a.order.id, a.clocks) >= orderKey(b.order.id, b.clocks) ? 1 : -1);
-  const [first, second] = newer > 0 ? [a.order, b.order] : [b.order, a.order];
+  const [first, second, stranded] = newer > 0 ? [a.order, b.order, a.stranded] : [b.order, a.order, b.stranded];
   const order = structuredClone(first);
-  if (RANK.indexOf(second.status) > RANK.indexOf(order.status)) order.status = second.status;
+  // A parcel whose courier dropped out since is not on its way any more.
+  if (RANK.indexOf(second.status) > RANK.indexOf(order.status) && !(stranded && second.status === 'in-transit')) order.status = second.status;
   if (!order.payment || second.payment?.status === 'received' && order.payment.status !== 'received') {
     if (second.payment) order.payment = structuredClone(second.payment);
   }
   if (!order.routeId) { order.routeId = second.routeId; order.shipment = structuredClone(second.shipment); }
-  return order;
+  return {order, stranded};
 }
 
 /** What this device keeps after another sent its copy, or nothing when that was no news. */
@@ -76,14 +79,15 @@ export function mergeOrderCopy(known:OrderRecord | undefined, copy:OrderRecord):
   if (!behind(known.clocks, copy.clocks)) return;
   const {location, ...shipment} = known.order.shipment;
   const mine = {...known, order:{...known.order, shipment}};
-  const order = behind(copy.clocks, known.clocks) ? join(mine, copy) : structuredClone(copy.order);
+  const {order, stranded} = behind(copy.clocks, known.clocks) ? join(mine, copy) : {order:structuredClone(copy.order), stranded:copy.stranded};
   if (location) order.shipment.location = location;
   const {cancelledBy = copy.cancelledBy, declined = copy.declined, left = copy.left, reported = copy.reported, terminalAt = copy.terminalAt,
-    sourceOrderId = copy.sourceOrderId, deliveryOrderId = copy.deliveryOrderId, ...rest} = known;
+    sourceOrderId = copy.sourceOrderId, deliveryOrderId = copy.deliveryOrderId, stranded:_, ...rest} = known;
   return {...rest, order, clocks:later(known.clocks, copy.clocks),
     ...(cancelledBy && order.status === 'cancelled' ? {cancelledBy} : {}),
     ...(declined && order.status === 'cancelled' ? {declined} : {}),
     ...(left && order.status === 'cancelled' ? {left} : {}),
+    ...(stranded && order.status === 'accepted' ? {stranded} : {}),
     ...(reported && order.status === 'delivered' ? {reported} : {}),
     ...(terminalAt != null ? {terminalAt} : {}),
     ...(sourceOrderId ? {sourceOrderId} : {}), ...(deliveryOrderId ? {deliveryOrderId} : {})};

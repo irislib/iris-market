@@ -780,6 +780,29 @@ test('a payment service that refuses is asked less and less, and people read wha
   asked=0;await v.press(/^Try again$/);assert.ok(asked>=1,'a person can always ask at once');v.page.close();
 });
 
+test('a press that failed says to try again, and the message goes away once the connection is back',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();
+  let down=true;const v=await screenOf(p,buyer,{answers:{preview_fund:()=>({fee:0,max_total:50}),fund:()=>{if(down)throw Error('Failed to fetch');return {token:'locked'};}}});
+  await v.until(/The money is locked, not sent/);
+  const problem=()=>v.host.querySelector('.esc-error')?.textContent??'';
+  await v.until(/Pay 50/);await v.press(/^Pay 50/);
+  assert.match(problem(),/isn’t answering you right now\. Try again in a moment\. You only pay once\./);assert.doesNotMatch(problem(),/by itself|fetch/);
+  down=false;window.dispatchEvent(new window.Event('online'));for(let i=0;i<20 && problem();i++)await v.settle();
+  assert.equal(problem(),'');v.page.close();
+});
+
+test('ordering something without a price, and with nobody else to turn to, says what to do instead',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div'),order={quantity:1,listing:{...listing,price:'',currency:'EUR'},provider:'',choose:true};
+  const page=E.mount(host,async method=>method==='context'?{owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'}
+    :method==='listing'?order.listing:method==='records'?[]:method==='discoverProviders'?[]:null,{listing_id:listing.id,order},{inline:true});
+  try{
+    for(let i=0;i<30 && !/Nobody else offers/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/This has no fixed price\. Agree on one with Sam Seller in messages first, then enter it here\./);
+    assert.match(host.textContent,/Nobody else offers escrow right now\. Paste the profile address of somebody you both trust, or go back and choose to pay Sam Seller directly\./);
+  }finally{page.close();}
+});
+
 test('a provider writes the reason first, and both sides are told what locking means',async()=>{
   const p=threePeople({refund_at:soon()});await p.agree();
   let view=await screenOf(p,buyer);await view.until(/The money is locked, not sent/);

@@ -203,6 +203,8 @@ struct MarketListing: Decodable, Identifiable, Hashable {
         return "\(id)|\(createdAt)|\(revision.finalize())"
     }
     /// Location words, or a note that the listing has a map area without words.
+    /// The kind of thing it is, as the listing page names it.
+    var kindLabel: String { categoryKey == "transport" ? NativeTransportType.classify(tags ?? [])?.offer ?? category : category }
     var placeLabel: String { location.isEmpty ? (coordinates != nil || serviceAreas != nil ? "On the map" : "Anywhere") : location }
     var formattedPrice: String {
         if let order = externalOrder { return order.amounts.joined(separator: "–") + " " + currency }

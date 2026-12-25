@@ -52,7 +52,7 @@ type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:strin
 export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
 type PickupMatch={record:OrderRecord;ctx:PickupContext};
-export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;/** Turned down before it was accepted. */declined?:true;/** Cancelled when it was already on its way. */left?:true;/** Delivered, as somebody else than the buyer said. */reported?:true;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
+export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;/** Turned down before it was accepted. */declined?:true;/** Cancelled when it was already on its way. */left?:true;/** It had left with a courier who then cancelled, and nobody else has it since. */stranded?:true;/** Delivered, as somebody else than the buyer said. */reported?:true;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
 type OrderRumor=UnsignedEvent&{id:string};
 interface OrderJob {id:string;orderId:string;recipient:string;rumor:OrderRumor;action:OrderEnvelope['action']|'pickup-ack'|'pickup-receipt';at:number;handed:boolean}
 interface PendingPickup {proof:PickupProof;sender:string;receivedAt:number}
@@ -179,6 +179,27 @@ export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   return `Order ${event.payload.status==='in-transit'?'on the way':event.payload.status}: ${title}.`;
 };
 
+/** The order moves on, so a parcel that was left behind is on its way again or no longer needed. */
+function setMoving(record:OrderRecord,status:OrderStatus) {
+  record.order.status=status;
+  if(status!=='accepted')delete record.stranded;
+}
+/**
+ * Books a courier, or nobody. A parcel is not on its way while the one who carried it has dropped out,
+ * so everybody goes back to handing it over; `stranded` keeps in mind that it may still be out there.
+ */
+function assignCourier(record:OrderRecord,next?:PickupAuthorization) {
+  const {order}=record,had=order.pickupAuthorization;
+  if(had&&had.reference!==next?.reference){
+    const left=order.status==='in-transit'||record.pickup?.proof.ref===had.reference;
+    if(order.status==='in-transit'){order.status='accepted';delete order.shipment.location;}
+    if(left&&!next)record.stranded=true;
+  }
+  if(next){order.pickupAuthorization=next;delete record.stranded;}else delete order.pickupAuthorization;
+}
+/** The seller handed it to a courier whom the buyer no longer has, before they heard that. */
+const leftWithFormer=(order:Order,seen:Order)=>order.fulfillment==='buyer-courier'&&!!seen.pickupAuthorization&&seen.pickupAuthorization.reference!==order.pickupAuthorization?.reference;
+
 /** Pure role/ordering gate. Only authenticated NDR owner metadata may be sender. */
 export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEnvelope, sender:string, owner:string, at = time(), senderDevice = sender, options:OrderValidationOptions={}):{record:OrderRecord;changed:boolean} {
   const policy={developerMint:options.developerMint===undefined?undefined:localTestMint(options.developerMint)};
@@ -209,16 +230,20 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     if((current.recipientHandoff && (current.recipientHandoff.id!==order.recipientHandoff?.id || current.recipientHandoff.key!==order.recipientHandoff?.key)) || (current.fulfillment && current.fulfillment!==order.fulfillment) || immutable(current)!==immutable(order))fail('Delivery update changed the order.');
     // A later message advances this device's clock past earlier messages. Recover
     // each party's owned fields from its snapshot, never from the other party.
+    const further=()=>{
+      if(['requested','accepted','in-transit'].includes(current.status)&&statusValues.indexOf(current.status)>statusValues.indexOf(order.status)&&!leftWithFormer(order,current))setMoving(record,current.status);
+    };
     if(role==='seller'){
       if(current.payment&&order.payment?.status!=='received')order.payment=current.payment;
       if(!terminal(order)){
         if(current.routeId){order.shipment=current.shipment;order.routeId=current.routeId;}
-        if(['requested','accepted','in-transit'].includes(current.status)&&statusValues.indexOf(current.status)>statusValues.indexOf(order.status))order.status=current.status;
+        further();
       }
     }
     if(sender===deliveryOrganizer(order) && ['accepted','in-transit'].includes(order.status) && (!order.fulfillment || current.fulfillment===order.fulfillment)){
-      if(current.pickupAuthorization)order.pickupAuthorization=current.pickupAuthorization;
-      else delete order.pickupAuthorization;
+      assignCourier(record,current.pickupAuthorization);
+      // It has left again since, with the next courier or the seller.
+      if(role==='seller')further();
     }
   }
   if(event.action==='request'){
@@ -232,7 +257,7 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
   }else if(event.action==='pickup'){
     if(sender!==deliveryOrganizer(order)||!['accepted','in-transit'].includes(order.status))fail('Only the designated delivery organizer can authorize pickup on an accepted order.');
     if(event.payload && [order.buyer,order.seller].includes(event.payload.courierPubkey))fail('Choose an independent delivery service.');
-    if(event.payload===null)delete order.pickupAuthorization;else order.pickupAuthorization=pickupAuthorization(event.payload);
+    assignCourier(record,event.payload===null?undefined:pickupAuthorization(event.payload));
   }else if(event.action==='status'){
     const next=event.payload?.status;
     if(terminal(order)){if(next===order.status)return {record,changed:false};fail('This order is finished.');}
@@ -241,8 +266,9 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     else if(next==='in-transit'&&role==='seller'&&['accepted','in-transit'].includes(order.status)){}
     else if(next==='delivered'&&(['accepted','in-transit'].includes(order.status)||(role==='seller'&&event.snapshot?.status==='delivered'))){}
     else fail('Invalid order status change.');
-    const declined=order.status==='requested'&&role==='seller',left=order.status==='in-transit';
-    order.status=next;if(next==='cancelled'){record.cancelledBy=sender;if(declined)record.declined=true;if(left)record.left=true;}if(next==='delivered'&&role!=='buyer')record.reported=true;if(terminal(order))delete order.shipment.location;
+    const declined=order.status==='requested'&&role==='seller',left=order.status==='in-transit'||!!record.stranded;
+    if(next!=='in-transit'||!event.snapshot||!leftWithFormer(order,snapshot(event.snapshot)))setMoving(record,next);
+    if(next==='cancelled'){record.cancelledBy=sender;if(declined)record.declined=true;if(left)record.left=true;}if(next==='delivered'&&role!=='buyer')record.reported=true;if(terminal(order))delete order.shipment.location;
   }else if(event.action==='route'){
     if(role!=='seller'||terminal(order)||order.status==='requested')fail('Only an accepted order can have delivery details.');
     const source=snapshot(event.snapshot);
@@ -414,7 +440,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(!next.jobs.some(job=>job.id===rumor.id))next.jobs.push({id:rumor.id,orderId:record.order.id,recipient,rumor,action,at:unsigned.created_at,handed:false});
     }
   }
-  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),...(record.declined?{declined:true as const}:{}),...(record.left?{left:true as const}:{}),...(record.reported?{reported:true as const}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
+  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),...(record.declined?{declined:true as const}:{}),...(record.left?{left:true as const}:{}),...(record.stranded?{stranded:true as const}:{}),...(record.reported?{reported:true as const}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
   const enqueue=(next:OrderData,record:OrderRecord,event:OrderEnvelope)=>{
     if(event.action==='location')next.jobs=next.jobs.filter(job=>job.orderId!==record.order.id||job.action!=='location');
     const peers=recipients(record.order).filter(peer=>peer!==owner);
@@ -501,8 +527,8 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
   /**
    * The person who booked a courier has both the goods order and the courier's job.
    * Their app passes the courier's progress on to the goods order, and frees the
-   * order for another courier when one turns the job down before collecting.
-   * A cancelled order also calls off its courier, unless they already have it.
+   * order for another courier when one drops out. A cancelled order also calls off
+   * its courier, unless they already have it.
    */
   async function followDeliveries():Promise<boolean> {
     let changed=await followHandoffs();
@@ -513,7 +539,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         await setStatus(job.id,'cancelled');changed=true;continue;
       }
       if(terminal(order))continue;
-      if(job.status==='cancelled'&&find(job.id).pickup?.proof.confirmedAt==null){
+      if(job.status==='cancelled'){
         if(order.pickupAuthorization)await local(id,'pickup',null);
         await serial(async()=>{const next=copy(data);delete next.records.find(record=>record.order.id===id).deliveryOrderId;await persist(next);});
         changed=true;continue;

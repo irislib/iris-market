@@ -45,7 +45,7 @@ import Foundation
         precondition(WalletWords.collected(nil, left: nil, unfinished: false) == WalletWords.emptyBackup && WalletWords.collected(nil, left: "8 sats", unfinished: false) == WalletWords.unreachedBackup)
         precondition(WalletWords.collected("90 sats", left: "8 sats", unfinished: true).contains("8 sats could not be reached yet"))
         precondition(WalletWords.plain("12 sats reclaimed into this wallet.") == "You took back 12 sats.")
-        precondition(WalletWords.plain(WalletWords.received) == "Money received.")
+        precondition(WalletWords.gone("Proof already spent") == WalletWords.goneText && WalletWords.gone("Offline") == nil)
         precondition(WalletWords.plain("Something else.") == "Something else.")
         print("Wallet wording checks passed.")
     }

@@ -162,7 +162,7 @@
       </fieldset>
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
-    {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">Today’s exchange rate isn’t available right now. Next, you set the amount in sats.</p>{/if}
+    {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">{Number(listing.price) > 0 ? 'Today’s exchange rate isn’t available right now.' : 'This has no fixed price.'} Next, you set the amount in sats.</p>{/if}
     {#if protect !== undefined}<p class="small muted">{protect ? `You pay only after ${service ? 'they accept' : 'the seller accepts'}.` : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>{/if}
     {#if !escrowable}<p class="small muted">You pay {service ? 'them' : 'the seller'} directly{extra.length ? ' for several items in one order' : ''}. Order only if you trust them: nobody can help you get the money back.</p>{/if}
     {#each changed as text (text)}<p role="alert"><strong>{text}</strong></p>{/each}

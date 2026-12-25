@@ -163,7 +163,8 @@ extension View {
         #if os(macOS)
         self
         #else
-        marketSheetFrame().modifier(MarketSheetScope())
+        // A sheet covers the note of the page below it.
+        VStack(spacing: 0) { MarketOfflineNote(); self }.marketSheetFrame().modifier(MarketSheetScope())
         #endif
     }
 }

@@ -153,6 +153,12 @@ test('two devices that both moved an order on end up with the same one', () => {
   assert.equal(one.cancelledBy, ME);
   assert.equal(orderKey(one.order.id, one.clocks), orderKey(two.order.id, two.clocks));
   assert.equal(mergeOrderCopy(one, a), undefined, 'nothing new');
+  // A device that has not heard yet that the courier dropped out does not send the parcel off again.
+  const gone = {...record({status:'accepted', updatedAt:300}, {[`${ME}:${MY_PHONE}`]:2}), stranded:true}, off = record({status:'in-transit', updatedAt:200}, {[`${ME}:${MY_PHONE}`]:1, [`${ME}:${MY_LAPTOP}`]:1});
+  for (const both of [mergeOrderCopy(gone, structuredClone(off)), mergeOrderCopy(off, structuredClone(gone))]) assert.deepEqual([both.order.status, both.stranded], ['accepted', true]);
+  const copied = readOrderCopy(shareOrder(gone), x => x); assert.equal(copied.stranded, true);
+  const sent = record({status:'in-transit', updatedAt:400}, {[`${ME}:${MY_PHONE}`]:3});
+  assert.equal(mergeOrderCopy(copied, sent).stranded, undefined);
   // Where somebody is right now stays out of the copy, and stays put when a copy comes in.
   const live = record({status:'in-transit', shipment:{stops:[], location:{coordinates:[24, 60], at:1, courierPubkey:OTHER, stopId:'x'}}}, {[`${ME}:${MY_PHONE}`]:1});
   assert.equal(shareOrder(live).order.shipment.location, undefined);

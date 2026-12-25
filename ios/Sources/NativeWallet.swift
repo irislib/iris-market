@@ -173,7 +173,7 @@ private actor NativeWalletSession {
     private let session = NativeWalletSession()
     private var epoch = 0
     private var tokenReviewGeneration = 0
-    private static let tokenReviewError = "Could not read this Cashu token. Check that you copied the whole token."
+    static let tokenReviewError = "Could not read this Cashu token. Check that you copied the whole token."
     private static func missing(_ text: String) -> UInt64? {
         text.range(of: "Add [0-9]+ sats", options: .regularExpression).flatMap { UInt64(text[$0].dropFirst(4).dropLast(5)) }
     }
@@ -191,23 +191,36 @@ private actor NativeWalletSession {
         if error == Self.tokenReviewError { error = nil }
     }
     func clearActionFeedback() { clearTokenReview(); notice = nil }
-    func review(_ value: String) {
+    /// Reads a payment code. Money kept by a service this person already uses goes straight in; for any other, `preview` asks first.
+    func take(_ value: String, uses: @escaping (String) -> Bool, material: @escaping () throws -> WalletCredentials.Material) {
         guard !busy else { return }
         clearTokenReview()
         let generation = tokenReviewGeneration
         run {
-            let current = self.epoch
-            do {
-                let preview = try await self.session.preview(value)
-                guard current == self.epoch, generation == self.tokenReviewGeneration else { return }
-                self.preview = preview
-            } catch {
-                guard current == self.epoch, generation == self.tokenReviewGeneration else { return }
-                self.error = Self.tokenReviewError
+            let current = self.epoch, preview: NativeWalletPreview
+            do { preview = try await self.session.preview(value) } catch {
+                if current == self.epoch, generation == self.tokenReviewGeneration { self.error = Self.tokenReviewError }
+                return
             }
+            guard current == self.epoch, generation == self.tokenReviewGeneration else { return }
+            if uses(preview.mint) { try await self.putIn(value, preview.mint, material) } else { self.preview = preview }
         }
     }
-    func receive(_ value: String, mint: String) { run { let current = self.epoch; try await self.settling(value) { try await self.session.receive(value, mint: mint) }; let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.preview = nil; self.notice = "Token received." } }
+    func accept(_ value: String, mint: String, material: @escaping () throws -> WalletCredentials.Material) { run { try await self.putIn(value, mint, material) } }
+    /// The wallet is made when money first comes in.
+    private func putIn(_ value: String, _ mint: String, _ material: () throws -> WalletCredentials.Material) async throws {
+        let current = epoch
+        if !opened {
+            let first = try await session.open(try material())
+            guard current == epoch else { return }
+            snapshot = first; opened = true
+        }
+        var came: UInt64 = 0
+        try await settling(value) { came = try await session.receive(value, mint: mint); return came }
+        let after = try await session.snapshot(refresh: false)
+        guard current == epoch else { return }
+        snapshot = after; preview = nil; notice = came > 0 ? "You got \(NativeWalletUnits.amount(came, mint: mint))." : "The money is in your wallet."
+    }
     /// Orders and messages say where the money is once a wallet has found out: how much of it is here, or nil when somebody used it.
     var found: (_ token: String, _ came: UInt64?) -> Void = { _, _ in }
     private func settling(_ token: String, _ move: () async throws -> UInt64) async throws {
@@ -235,7 +248,20 @@ private actor NativeWalletSession {
         }
     }
     func reviewSend(mint: String, amount: UInt64, requestID: String) { run { let current = self.epoch; let review = try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID); guard current == self.epoch else { return }; self.sendReview = review } }
-    func send(_ review: NativeWalletSendReview) { run { let current = self.epoch; let token = try await self.session.sendReviewed(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.token = token; self.sendReview = nil; self.snapshot = snapshot } }
+    /// Makes a payment code. A fee is shown first.
+    func createCode(mint: String, amount: UInt64, requestID: String) {
+        run {
+            let current = self.epoch, review = try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID)
+            guard current == self.epoch else { return }
+            if review.feeSat > 0 { self.sendReview = review } else { try await self.make(review) }
+        }
+    }
+    func send(_ review: NativeWalletSendReview) { run { try await self.make(review) } }
+    private func make(_ review: NativeWalletSendReview) async throws {
+        let current = epoch, token = try await session.sendReviewed(review), after = try await session.snapshot(refresh: false)
+        guard current == epoch else { return }
+        self.token = token; sendReview = nil; snapshot = after
+    }
     func reviewLightning(mint: String, invoice: String) { run { let current = self.epoch; let review = try await self.session.previewLightning(mint: mint, invoice: invoice); guard current == self.epoch else { return }; self.lightningReview = review } }
     func payLightning(_ review: NativeWalletLightningReview) { run { let current = self.epoch; let result = try await self.session.payLightning(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.lightningReview = nil; self.notice = result.state == "paid" ? "Lightning payment confirmed by the mint." : "Lightning payment is pending." } }
     func exportBackup(password: String) { run { let current = self.epoch; let backup = try await self.session.backup(password: password); guard current == self.epoch else { return }; self.encryptedBackup = backup } }

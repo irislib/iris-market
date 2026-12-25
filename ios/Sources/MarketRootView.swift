@@ -129,6 +129,7 @@ struct MarketRootView: View {
             .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders).marketSheetScope() }
             .onAppear { openPushRoute() }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
+            .onChange(of: store.lookFor) { _ in openSearch() }
             .onChange(of: toOrders) { value in leaveListing(value) }
             .onChange(of: scenePhase) { _ in openPushRoute() }
             .onChange(of: store.snapshot.revision) { _ in openPushRoute() }
@@ -213,6 +214,7 @@ struct MarketRootView: View {
                 openPushRoute()
             }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
+            .onChange(of: store.lookFor) { _ in openSearch() }
             .onChange(of: toOrders) { value in leaveListing(value) }
     }
     private var desktopSearchBar: DesktopMarketSearchBar {
@@ -267,6 +269,17 @@ struct MarketRootView: View {
         browseQuery = ""
         browseSide = "offer"
         store.filter(query: "", side: "offer")
+    }
+    /// Closes what is open and searches for something, for example another driver.
+    private func openSearch() {
+        guard let words = store.lookFor else { return }
+        store.lookFor = nil
+        #if os(macOS)
+        desktopNavigation.reset()
+        #endif
+        compose = false; transport = false; wallet = false; aiSettings = false; selected = nil
+        tab = .browse; browseQuery = words; browseSide = "offer"
+        store.filter(query: words, side: "offer")
     }
     private func openPushRoute() {
         guard scenePhase == .active, store.ready, !store.demo, store.snapshot.profileNameRequired != true, let route = store.pushRoute else { return }

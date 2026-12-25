@@ -135,6 +135,7 @@ interface IdTags {
   'post-files': 'input';
   'post-form': 'form';
   'post-progress': 'p';
+  'post-look': 'button';
   'post-submit': 'button';
   'posting-extension': 'button';
   'posting-remote': 'button';

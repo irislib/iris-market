@@ -36,7 +36,7 @@ internal data class MarketReview(val id:String,val author:String,val body:String
             TextButton(onClick={expanded=!expanded}) {Text(if (product&&reviews.isEmpty()) "No reviews of this item yet" else if (reviews.size==1) "1 review" else "${reviews.size} reviews")}
             if(!product&&target!=state.publicKey&&state.canSign&&!state.demo) TextButton(onClick={writing=!writing;expanded=true}) {Text(if(writing) "Cancel" else "Write a review")}
         }
-        if(writing) {
+        if(writing) Column(Modifier.staysAboveKeyboard(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row { (1..5).forEach {value->IconButton(onClick={rating=value}) {Icon(if(value<=rating)Icons.Filled.Star else Icons.Filled.StarBorder,if(value==1)"1 star" else "$value stars")}} }
             if(rating==0)Text("Tap the stars to rate.",style=MaterialTheme.typography.bodySmall,color=Muted)
             OutlinedTextField(body,{body=it},label={Text("Your experience · optional")},modifier=Modifier.fillMaxWidth(),minLines=3)

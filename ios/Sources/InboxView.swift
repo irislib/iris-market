@@ -161,6 +161,11 @@ struct InvitationView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    private func join() {
+        let link = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !link.isEmpty, !store.busy, !store.demo else { return }
+        store.command(["type": "accept_invite", "invite": link]) { if $0 { dismiss() } }
+    }
     var body: some View {
         MarketNavigationContainer {
             ScrollView {
@@ -184,7 +189,8 @@ struct InvitationView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Have an invitation?").marketFont(size: 17, weight: .semibold)
                         TextField("Paste invitation link", text: $input, prompt: Text("Paste invitation link").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...4).marketFont(size: 14).marketNoAutocapitalization().autocorrectionDisabled().padding(12).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 12)).accessibilityIdentifier("inviteInput")
-                        Button { store.command(["type": "accept_invite", "invite": input.trimmingCharacters(in: .whitespacesAndNewlines)]) { if $0 { dismiss() } } } label: { Text("Join chat").frame(maxWidth: .infinity) }.buttonStyle(PrimaryButton()).disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo)
+                            .onChange(of: input) { [input] in if PastedText.isInvitation(input, $0) { join() } }
+                        Button { join() } label: { Text("Join chat").frame(maxWidth: .infinity) }.buttonStyle(PrimaryButton()).disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo)
                     }
                     MarketInlineError()
                 }.padding(25)

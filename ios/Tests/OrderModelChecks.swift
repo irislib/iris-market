@@ -125,6 +125,14 @@ import Foundation
             let job = try product(.merchantDelivery, status: status, extra: ["nextStep": ["key": key, "yours": yours, "title": "", "detail": ""]])
             check(job.isOpenJob == open, "A job that was cancelled or paid back is history: \(status) \(key)")
         }
+        let open: [String: Any] = ["items": [["id": "a", "title": "Fix a bike", "price": "", "currency": "EUR", "quantity": 1]]]
+        let isTest: (String) -> Bool = { $0.contains("testnut") }
+        let withAmount = open.merging(["payment": ["mint": "https://testnut.cashu.space", "amount": "1500", "unit": "sat", "status": "requested"]]) { $1 }
+        let unpriced = try product(.merchantDelivery, extra: open), agreed = try product(.merchantDelivery, extra: withAmount)
+        let guarded = try product(.merchantDelivery, extra: open.merging(["escrowTradeId": "t"]) { $1 })
+        check(unpriced.headline(isTest) == "Negotiable", "An open price says so until they agree")
+        check(agreed.headline(isTest) == 1500.formatted() + " test sats", "An agreed amount replaces an open price")
+        check(guarded.headline(isTest).isEmpty, "The payment card tells the amount of a protected order")
         var cheaper = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "35", "currency": "TESTSAT", "quantity": 1]]])
         cheaper.askSats = 35
         check(cheaper.isLessThanAgreed(20) && !cheaper.isLessThanAgreed(35) && !cheaper.isMoreThanAgreed(35), "Asking for less than agreed is noticed")

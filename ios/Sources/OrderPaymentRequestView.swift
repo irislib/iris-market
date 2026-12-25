@@ -26,7 +26,7 @@ struct OrderPaymentRequestView: View {
         MarketNavigationContainer {
             Form {
                 Section {
-                    if !order.items.isEmpty { LabeledContent("Agreed price", value: order.formattedTotal) }
+                    if !order.items.isEmpty, order.items.allSatisfy({ !$0.price.isEmpty }) { LabeledContent("Agreed price", value: order.formattedTotal) }
                     HStack {
                         TextField("Amount", text: $amount).marketDecimalKeyboard().marketFont(size: 28, weight: .semibold).accessibilityIdentifier("paymentRequestAmount")
                             .onChange(of: amount) { text in let digits = String(text.filter(\.isNumber).prefix(13)); if digits != text { amount = digits } }
@@ -52,11 +52,12 @@ struct OrderPaymentRequestView: View {
                 .navigationTitle(changing ? "Change the amount" : "Request payment").marketInlineTitle().task { await mints.check() }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
+    static func patch(_ mint: String, _ sats: UInt64) -> [String: Any] { ["payment": ["mint": mint, "amount": String(sats), "unit": "sat", "status": "requested"]] }
     private func name(_ mint: String) -> String {
         NativeWalletUnits.isTest(mint) ? "Testnut · test money" : NativeWalletUnits.mintName(mint)
     }
     private func request() {
         guard let value else { return }
-        store.updateOrder(order.id, patch: ["payment": ["mint": mint, "amount": String(value), "unit": "sat", "status": "requested"]]) { if $0 { dismiss() } }
+        store.updateOrder(order.id, patch: Self.patch(mint, value)) { if $0 { dismiss() } }
     }
 }

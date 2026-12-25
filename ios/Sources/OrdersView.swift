@@ -246,7 +246,7 @@ struct BasketCheckoutView: View {
                         if single == nil || !payment.undecided { OrderPaymentTiming(protected: single != nil && payment.protected, direct: single == nil && !store.demo, several: group.items.count > 1) }
                         ForEach(group.items) { line in if let before = asked[line.listing.id] { PriceChanged(listing: line.listing, asked: before, named: group.items.count > 1) } }
                         MarketInlineError()
-                        Button(single != nil && payment.choosesProvider ? "Choose escrow provider" : "Send order request") {
+                        Button(single != nil && payment.choosesProvider ? payment.nextTitle : "Send order request") {
                             addressMissing = goods && fulfillment == .merchantDelivery && address(goods) == nil
                             if addressMissing { tries += 1 }
                             guard !addressMissing, single == nil || payment.ready() else { return }
@@ -306,7 +306,7 @@ struct OrderRow: View {
                 }
                 Text(order.title.isEmpty ? "Order" : order.title).marketFont(size: 17, weight: .semibold).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if !order.items.isEmpty { Text(order.formattedTotal).marketFont(size: 16, weight: .medium) }
+                if !order.items.isEmpty { Text(order.headline(NativeWalletUnits.isTest)).marketFont(size: 16, weight: .medium) }
             }
             HStack {
                 Text([person, Date(timeIntervalSince1970: Double(order.createdAt)).formatted(.dateTime.day().month().hour().minute())].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
@@ -410,7 +410,7 @@ struct OrderReviewView: View {
     /// Somebody who takes both has to know what to come with.
     private var either: Bool { NativeTransportType.classify(listing.tags ?? []) == .both }
     private var submitLabel: String {
-        if protected && payment.choosesProvider { return "Choose escrow provider" }
+        if protected && payment.choosesProvider { return payment.nextTitle }
         return NativeTransportType.classify(listing.tags ?? [])?.requestLabel ?? "Send order request"
     }
     var body: some View {

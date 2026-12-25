@@ -190,7 +190,7 @@ class OrderHandoffTest {
         }
     }
 
-    @Test fun collectorCanCancelBeforeAcknowledgingAndReadTheReceiptAfterClosure() {
+    @Test fun collectorSaysOnceThatTheyHaveItAndReadsTheReceiptAfterClosure() {
         val fixtureOrder = JSONObject("""{"id":"item","buyer":"buyer","seller":"merchant","items":[],
             "status":"accepted","createdAt":100,"updatedAt":100,"pickupReceiptRole":"collector","escrowTradeId":"trade",
             "shipment":{"stops":[]},"handoffs":[{"kind":"pickup","action":"show"}]}""")
@@ -211,10 +211,6 @@ class OrderHandoffTest {
         compose.onNodeWithText("Pickup receipt").performClick()
         compose.onNodeWithText("Show authorization code").assertIsEnabled()
         compose.onNodeWithText("I’ve picked it up").performClick()
-        compose.onNodeWithText("Cancel").performClick()
-        assertEquals(0, count.get())
-        compose.onNodeWithText("I’ve picked it up").performClick()
-        compose.onNodeWithText("I collected the item").performClick()
         compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
         compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
         compose.onNodeWithText("Scan receipt QR").assertIsEnabled()

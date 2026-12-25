@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,15 +35,17 @@ import org.json.JSONObject
 /** The pages an order opens on top of itself. */
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
-private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
-    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source")
+private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
+    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-source")
 
-@Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, close: () -> Unit) {
+@Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
     val seller = order.seller == owner
     val participant = seller || order.buyer == owner
     val other = if (seller) order.buyer else order.seller
     var page by remember(order.id) { mutableStateOf<OrderPage?>(null) }
+    /** The order that a chat is open about: this one, or its courier's job. */
+    var chatAbout by remember(order.id) { mutableStateOf(order.id) }
     var cancelling by remember(order.id) { mutableStateOf(false) }
     var takingDown by remember(order.id) { mutableStateOf(false) }
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
@@ -59,7 +62,9 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
         val ids = state.conversations.flatMap { it.messages }.filter { it.unread && it.update && it.orderId == order.id && it.id !in read }.map { it.id }.take(256)
         if (ids.isNotEmpty() && !state.demo) { read += ids; model.markMessagesRead(ids) { if (!it) read -= ids.toSet() } }
     }
-    val blocked = busy || state.demo || wallet.busy
+    val scope = rememberCoroutineScope()
+    var asking by remember(order.id) { mutableStateOf(false) }
+    val blocked = busy || state.demo || wallet.busy || asking
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
     // The buyer may have taken the money back since.
@@ -73,10 +78,25 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
     // What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
     fun received(paid: CashuPayment?) = order.payment?.let { update(JSONObject().put("payment", JSONObject().put("mint", it.mint).put("amount", paid?.amount ?: it.amount).put("unit", it.unit).put("status", "received"))) }
-    fun chat() { error = null; model.orderCommand(JSONObject().put("type", "contact").put("author", other), { page = OrderPage.Chat }) { error = it } }
+    fun chat(about: MarketOrder = order) { error = null; model.orderCommand(JSONObject().put("type", "contact").put("author", about.other(owner)), { chatAbout = about.id; page = OrderPage.Chat }) { error = it } }
+    /** Asks for the agreed price at the usual service, unless that takes no new money now: then the seller chooses. */
+    fun ask(sats: Long, accept: Boolean) {
+        error = null; asking = true
+        val failed = { text: String -> asking = false; error = text }
+        fun request() {
+            val mint = if (order.testPriced) PaymentMints.play else PaymentMints.preferred
+            asking = false
+            if (PaymentMints.isClosed(mint)) page = OrderPage.Request else model.updateOrder(order.id, paymentRequest(mint, sats), {}, failed)
+        }
+        scope.launch {
+            PaymentMints.check()
+            if (accept) model.updateOrder(order.id, JSONObject().put("status", "accepted"), ::request, failed) else request()
+        }
+    }
     fun perform(action: OrderAction) {
         when (action.id) {
             "accept" -> update(JSONObject().put("status", "accepted"))
+            "accept-ask", "ask" -> order.askSats?.let { ask(it, accept = action.id == "accept-ask") }
             "send" -> update(JSONObject().put("status", "in-transit"))
             "finish" -> update(JSONObject().put("status", "delivered"))
             "cancel" -> cancelling = true
@@ -88,13 +108,15 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
             "confirm-payment", "confirm-collected" -> confirmingPayment = true
             "collect" -> {
                 error = null
-                if (money == null) page = OrderPage.Chat
+                if (money == null) { chatAbout = order.id; page = OrderPage.Chat }
                 // Only the seller says that an order is paid. A buyer collects what came back.
                 else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
             "send-back" -> page = OrderPage.Pay
             "message" -> chat()
+            "find-other" -> findOther((order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } ?: NativeTransportType.BOTH).searchWord)
+            "message-courier" -> state.orders.formerCourier(order)?.let(::chat)
             "pay" -> page = OrderPage.Pay
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
@@ -105,9 +127,10 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     val back = { page = null }
     BackHandler(page != null, back)
     when (page) {
-        OrderPage.Chat -> { val c = state.conversations.firstOrNull { it.id == other } ?: Conversation(other, "Conversation", emptyList())
-            ConversationView(c.copy(messages = c.messages.filter { it.threadKey == "order:" + order.id }), state.person(other), model, busy, openOrder,
-                context = MessageContext.order(order.id), accountID = owner, threadKey = "order:" + order.id, back = back); return }
+        OrderPage.Chat -> { val about = state.orders.firstOrNull { it.id == chatAbout } ?: order; val person = about.other(owner)
+            val c = state.conversations.firstOrNull { it.id == person } ?: Conversation(person, "Conversation", emptyList())
+            ConversationView(c.copy(messages = c.messages.filter { it.threadKey == "order:" + about.id }), state.person(person), model, busy, openOrder,
+                context = MessageContext.order(about.id), accountID = owner, threadKey = "order:" + about.id, back = back); return }
         OrderPage.Request -> { OrderPaymentRequestView(order, state, model, busy, back); return }
         OrderPage.Courier -> { OrderArrangeDeliveryView(order, state, model, busy, booked = { back(); openOrder(it) }, close = back); return }
         OrderPage.Pay -> { OrderPaymentView(order, state, model, back); return }
@@ -149,6 +172,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
             "take-back" -> money?.let { "Take back " + it.displayAmount }
             "send-back" -> due?.let { "Send back $it" }
             "pay" -> due?.let { "Pay $it" }
+            "accept-ask" -> order.askSats?.let { "Accept and ask for " + MarketMoney.whole(it, order.testPriced) }
+            "ask" -> order.askSats?.let { "Ask for " + MarketMoney.whole(it, order.testPriced) }
             else -> null
         } ?: action.label
     }
@@ -243,7 +268,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
 @Composable private fun OrderPrices(order: MarketOrder) {
     val single = order.lines.singleOrNull()
     if (single != null) Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(order.formattedTotal, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        if (order.headline.isNotEmpty()) Text(order.headline, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         val detail = if (single.quantity > 1) "${single.quantity} × ${order.formattedPrice} each" else single.displayPrice.takeIf { order.displayPrice != null }
         detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
     } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

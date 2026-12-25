@@ -86,7 +86,7 @@ struct AddMoneyView: View {
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
         // Some mints take a while to answer.
         if wallet.busy && before != nil { working("Getting your payment code…") }
-        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "\(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
+        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "No bitcoin yet? People sell it here: search for “bitcoin” on Home. \(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
     @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {
         Text(money(invoice.amount)).marketFont(size: 34, weight: .semibold)

@@ -276,6 +276,35 @@ pub fn short_token(encoded: &str) -> Result<String> {
     }
     Ok(token.to_string())
 }
+/// The whole payment code in what somebody pasted or scanned, also from inside a message. One that was cut off does not count.
+pub fn payment_code_in(text: &str) -> Option<String> {
+    if text.len() > MAX_TOKEN_BYTES {
+        return None;
+    }
+    text.match_indices("cashu").find_map(|(at, _)| {
+        let rest = &text[at..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=')))
+            .unwrap_or(rest.len());
+        Token::from_str(&rest[..end]).ok()?;
+        Some(rest[..end].to_owned())
+    })
+}
+/// The same for a Lightning invoice, whose own check digits tell whether it is whole.
+pub fn invoice_in(text: &str) -> Option<String> {
+    if text.len() > 16 * 1024 {
+        return None;
+    }
+    let text = text.to_ascii_lowercase();
+    text.match_indices("lnbc").find_map(|(at, _)| {
+        let rest = &text[at..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        let invoice = cashu::Bolt11Invoice::from_str(&rest[..end]).ok()?;
+        Some(invoice.to_string())
+    })
+}
 pub fn preview_token(encoded: &str) -> Result<TokenPreview> {
     // Only a development build knows a local test mint; a release always asks for a secure address.
     preview_token_with_mint(encoded, crate::escrow::local_test_mint().as_deref())
@@ -1175,6 +1204,22 @@ mod wallet_acceptance {
         assert!(qr.modules.len() > 20);
         assert!(qr.modules.iter().all(|row| row.len() == qr.modules.len()));
         assert!(lightning_invoice_qr("lightning:https://wallet.example").is_err());
+        for text in [
+            INVOICE.into(),
+            format!("  LIGHTNING:{}\n", INVOICE.to_uppercase()),
+            format!("bitcoin:bc1q?amount=1&lightning={INVOICE}&x=1"),
+            format!("Please pay {INVOICE}, thanks"),
+        ] {
+            assert_eq!(invoice_in(&text).as_deref(), Some(INVOICE), "{text}");
+        }
+        for text in [
+            "",
+            "lnbc",
+            &INVOICE[..INVOICE.len() - 1],
+            "https://wallet.example",
+        ] {
+            assert_eq!(invoice_in(text), None, "{text}");
+        }
         let secret = serde_json::json!(["P2PK",{"nonce":"fixture","data":"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}]);
         let token = serde_json::json!({"token":[{"mint":TEST_MINT,"proofs":[{"id":"009a1f293253e41e","amount":8,"secret":secret.to_string(),"C":"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}]}],"unit":"sat"});
         let encoded = format!("cashuA{}", URL_SAFE_NO_PAD.encode(token.to_string()));
@@ -1186,6 +1231,16 @@ mod wallet_acceptance {
                 .contains("Locked ecash")
         );
         assert_eq!(normalize_token(&format!("cashu://{encoded}")), encoded);
+        for text in [
+            encoded.clone(),
+            format!(" cashu:{encoded}\n"),
+            format!("Here you go: {encoded}, enjoy"),
+        ] {
+            assert_eq!(payment_code_in(&text).as_ref(), Some(&encoded), "{text}");
+        }
+        for text in ["", "cashu", &encoded[..encoded.len() / 2], INVOICE] {
+            assert_eq!(payment_code_in(text), None, "{text}");
+        }
         assert!(mint_url("http://127.0.0.1:3338").is_err());
         assert!(test_mint(TEST_MINT));
         for mint in crate::mints::offered() {

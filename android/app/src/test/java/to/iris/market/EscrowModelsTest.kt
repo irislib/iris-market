@@ -51,19 +51,28 @@ class EscrowModelsTest {
         assertFalse(me.copy(listings = listOf(listing("service", "other", listOf("escrow-provider")))).offersEscrow)
         assertTrue(me.copy(listings = listOf(listing("service", "me", listOf("escrow-provider"), mine = true))).offersEscrow)
     }
-    @Test fun aProviderIsSuggestedOnlyWhenItCanHoldThisOrder() {
+    @Test fun aProviderIsSuggestedUnlessItIsPartOfTheOrder() {
         val chosen = EscrowDefault("helper", "Helper", "Run by software")
         val state = me.copy(escrowDefault = chosen)
-        assertEquals(chosen, state.suggestedProvider(listing("chair", "seller"), 2))
-        assertNull(me.suggestedProvider(listing("chair", "seller"), 1))
-        assertNull(state.suggestedProvider(listing("chair", "helper"), 1))
-        assertNull(state.copy(publicKey = "helper").suggestedProvider(listing("chair", "seller"), 1))
-        // A price without today's rate cannot be locked in one step.
-        assertNull(state.suggestedProvider(listing("chair", "seller", price = "10", currency = "EUR"), 1))
+        assertEquals(chosen, state.suggestedProvider(listing("chair", "seller")))
+        assertNull(me.suggestedProvider(listing("chair", "seller")))
+        assertNull(state.suggestedProvider(listing("chair", "helper")))
+        assertNull(state.copy(publicKey = "helper").suggestedProvider(listing("chair", "seller")))
         val rated = state.copy(satsDisplayPrice = PriceDisplay(0.001, "EUR", true, false))
         assertEquals(20_000L, rated.sats(listing("chair", "seller", price = "10", currency = "EUR"), 2))
-        assertEquals(chosen, rated.suggestedProvider(listing("chair", "seller", price = "10", currency = "EUR"), 2))
         assertNull(rated.sats(listing("chair", "seller", price = ""), 1))
+    }
+    @Test fun anOrderWithoutATotalAsksForTheAmountNext() {
+        val choice = OrderPaymentChoice(protected = true)
+        choice.provider = EscrowDefault("helper", "Helper", "Run by software")
+        assertFalse(choice.choosesProvider)
+        choice.needsAmount = true
+        assertTrue(choice.choosesProvider)
+        assertEquals("Continue", choice.nextTitle)
+        choice.otherProvider = true
+        assertEquals("Choose escrow provider", choice.nextTitle)
+        choice.choose(false)
+        assertFalse(choice.choosesProvider)
     }
     @Test fun theBuyerChoosesWhenNothingCanBeSuggested() {
         val choice = OrderPaymentChoice(protected = true)

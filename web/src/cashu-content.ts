@@ -8,6 +8,14 @@ export const containsCashu = text => typeof text === 'string' && /cashu[AB][A-Za
 /** The payment tokens written in a message, unchecked. */
 export const cashuTokens = (text:string) => typeof text === 'string' && text.length <= MAX_TEXT ? [...text.matchAll(TOKEN_PATTERN)].map(match => match[1]) : [];
 
+/** The whole payment code in what somebody pasted, also from inside a message. One that was cut off does not count. */
+export async function wholeCode(text:string): Promise<string|undefined> {
+  const bare = text.trim().replace(/^cashu:/i,''), token = /^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(bare) ? bare : cashuTokens(text)[0];
+  if (!token || token.length > 256 * 1024) return;
+  const { getTokenMetadata } = await import('@cashu/cashu-ts');
+  try { getTokenMetadata(token); return token; } catch { return; }
+}
+
 /** Local parsing only. Metadata does not prove a token is valid or unspent. */
 export async function cashuParts(text) {
   if (typeof text !== 'string' || text.length > MAX_TEXT || !containsCashu(text)) return [{type:'text',text:String(text ?? '')}];

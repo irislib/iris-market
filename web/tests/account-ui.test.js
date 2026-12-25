@@ -72,6 +72,14 @@ test('signed-out profile shows onboarding; existing profile options and key logi
   assert.equal(surface.querySelector('#account-create').hidden,false);
 });
 
+test('a pasted backup key signs in, and one that was cut off waits in the field',async()=>{
+  const {generateSecretKey,nip19}=await import('nostr-tools');const whole=nip19.nsecEncode(generateSecretKey());
+  const {api,calls}=setup(base);await api.restored;await settle();api.showAccount();const surface=accountSurface();surface.querySelector('#account-existing-toggle').click();
+  const key=surface.querySelector('#account-key'),paste=async text=>{const event=new Event('paste',{bubbles:true,cancelable:true});event.clipboardData={getData:()=>text};key.dispatchEvent(event);await settle();return event.defaultPrevented;};
+  assert.equal(await paste(whole.slice(0,40)),false);assert.equal(calls.length,0);
+  assert.equal(await paste(whole),true);assert.deepEqual(calls.at(-1),['loginWithKey',whole]);assert.equal(key.value,'');assert.equal(page().innerHTML.includes(whole),false);
+});
+
 test('locked and ready profiles show unlock, devices and receipt settings',async()=>{
   const {api,calls,emit}=setup({...base,status:'locked',password:true,ownerPubkey:owner});await api.restored;await settle();
   api.showAccount();const surface=accountSurface();

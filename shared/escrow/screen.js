@@ -139,6 +139,7 @@
       else{
         form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
         if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(cost.price,l.currency)+' is. They check it before they accept.'));
+        else if(order)form.append(caption('This has no fixed price. Agree on one with '+other+' in messages first, then enter it here.'));
       }
       if(known&&!inSats&&!bitcoin)form.append(caption(money(cost.price,l.currency)+' at today’s rate.'));
       const chooser=node('section',null,'esc-provider');
@@ -175,7 +176,7 @@
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'').toLowerCase()});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
         }
-        status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value||directoryChecked?'No provider found. Try another name or paste a profile address.':'Search by name, or look up people who offer escrow.';
+        status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value?'No provider found. Try another name or paste a profile address.':directoryChecked?'Nobody else offers escrow right now. Paste the profile address of somebody you both trust'+(order&&!order.without?', or go back and choose to pay '+other+' directly.':'.'):'Search by name, or look up people who offer escrow.';
         status.hidden=!status.textContent;
         chooser.append(field('Search',search),status,matches);
         if(!looking)chooser.append(button(directoryChecked?'Look again':'Find people who offer escrow',findProviders,true));
@@ -210,13 +211,14 @@
         if(!moved && !t.elsewhere && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
           fee=await E.wallet(call,t.id,'preview_fund',{terms:t.terms});moved='fee';
         }
-        if(auto.error)moved||='recovered';auto.error='';auto.tries=0;
+        if(auto.error){moved||='recovered';if(unanswered(error))error='';}auto.error='';auto.tries=0;
       }catch(e){moved=auto.error!==e?.message;auto.error=e?.message||'Could not continue. Check your connection.';auto.at=Date.now();auto.tries=(auto.tries||0)+1;}
       finally{auto.busy=false;}
       if(moved&&!disposed&&!pending)await render(true);
     }
     const retry=(label='Try again')=>button(label,async()=>{auto.error='';auto.at=0;auto.tries=0;},true);
-    const plain=(text,t)=>!unanswered(text)?text:globalThis.navigator?.onLine===false?'You’re offline. '+(t.token?'The money stays locked, and this':'This')+' continues when you’re back.'
+    /** A press does nothing more by itself after it failed; the steps in between do. */
+    const plain=(text,t,pressed)=>!unanswered(text)?text:pressed?(globalThis.navigator?.onLine===false?'You’re offline. Try again when you’re back.':'The payment service isn’t answering you right now. Try again in a moment.')+(t.token?'':' You only pay once.'):globalThis.navigator?.onLine===false?'You’re offline. '+(t.token?'The money stays locked, and this':'This')+' continues when you’re back.'
       :'The payment service isn’t answering you right now. '+(t.token?'The money stays locked there':'No money has moved')+', and this tries again by itself.';
     /** Too little money is a step for the buyer, not a fault. */
     const short=text=>/insufficient|not enough/i.test(text||'');
@@ -547,7 +549,7 @@
           [now?'Accepted':'Accepting','Money locked',t.settled.refund||t.cosigners.refund?.length&&!t.cosigners.release?.length?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.max(0,now-1))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
           const topUp=!t.token&&short(auto.error);
-          problem(card,plain(error,t)||(!t.settled.release&&!t.settled.refund&&!topUp?plain(auto.error,t):''));if(auto.error&&!error&&!topUp)card.append(retry());
+          problem(card,plain(error,t,true)||(!t.settled.release&&!t.settled.refund&&!topUp?plain(auto.error,t):''));if(auto.error&&!topUp)card.append(retry());
           view.append(card,rail);
           const folds=node('div',null,'esc-folds');for(const part of [trouble(t),talk(t),details(t)])if(part)folds.append(part);
           view.append(folds);
@@ -563,7 +565,7 @@
     void render(true);
     // Dates pass and connections return without any new message arriving.
     const timer=setInterval(()=>{if(!pending&&!disposed&&id&&!document.hidden)void render();},RETRY);
-    const back=()=>{auto.at=0;auto.tries=0;if(!pending&&!disposed&&id)void render(true);};
+    const back=()=>{auto.at=0;auto.tries=0;if(unanswered(error))error='';if(!pending&&!disposed&&id)void render(true);};
     globalThis.window?.addEventListener('online',back);
     // reload also redraws checkout, while the reader is not typing in it, so names that arrive later replace placeholders.
     return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;forget();clearInterval(timer);globalThis.window?.removeEventListener('online',back);host.replaceChildren();}};

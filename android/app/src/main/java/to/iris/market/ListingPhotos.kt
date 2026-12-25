@@ -64,8 +64,8 @@ internal class CameraPhoto(private val context: Context) {
     fun delete() { file.delete() }
 }
 
-/** Adds photos from the library, the camera or files. The first photo is the cover. */
-@Composable internal fun ListingPhotosField(files: SnapshotStateList<ListingDraftFile>, preparing: Boolean, onHome: Boolean, setPreparing: (Boolean) -> Unit) {
+/** Adds photos from the library, the camera or files. The first photo is the cover. While they are being sent they stay as they are. */
+@Composable internal fun ListingPhotosField(files: SnapshotStateList<ListingDraftFile>, preparing: Boolean, sending: Boolean, onHome: Boolean, setPreparing: (Boolean) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val camera = remember { CameraPhoto(context) }
@@ -90,7 +90,7 @@ internal class CameraPhoto(private val context: Context) {
     val allowCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) runCatching { takePhoto.launch(camera.uri) }.onFailure { failed = true } }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // The last tile adds more, as long as there is room.
-        val room = files.size < ListingDraftFile.LIMIT
+        val room = files.size < ListingDraftFile.LIMIT && !sending
         (files.toList() + if (room) listOf<ListingDraftFile?>(null) else emptyList()).chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { item ->
@@ -102,7 +102,7 @@ internal class CameraPhoto(private val context: Context) {
                             }) else null) { documents.launch(arrayOf("*/*")) }
                         else {
                             DraftTile(item, Modifier.fillMaxSize())
-                            IconButton({ files.remove(item) }, Modifier.align(Alignment.TopEnd)) { Icon(Icons.Filled.Cancel, "Remove ${item.file.name}", Modifier.background(Cream, CircleShape), tint = Ink) }
+                            if (!sending) IconButton({ files.remove(item) }, Modifier.align(Alignment.TopEnd)) { Icon(Icons.Filled.Cancel, "Remove ${item.file.name}", Modifier.background(Cream, CircleShape), tint = Ink) }
                         }
                     }
                 }

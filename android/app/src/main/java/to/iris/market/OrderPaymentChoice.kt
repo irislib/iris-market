@@ -25,11 +25,15 @@ internal class OrderPaymentChoice(protected: Boolean) {
     var otherProvider by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var sending by mutableStateOf<Request?>(null)
-    /** The suggested provider, when it can be used for this order in one step. */
+    /** The suggested provider. */
     var provider by mutableStateOf<EscrowDefault?>(null)
+    /** The order has no total in sats yet, so the next page asks for it. */
+    var needsAmount by mutableStateOf(false)
     /** Stays the same for this checkout, so trying again never creates a second order. */
     val tradeId: String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")
-    val choosesProvider: Boolean get() = protected && (otherProvider || provider == null)
+    /** The payment page comes first, instead of sending the order in one step. */
+    val choosesProvider: Boolean get() = protected && (otherProvider || provider == null || needsAmount)
+    val nextTitle: String get() = if (otherProvider || provider == null) "Choose escrow provider" else "Continue"
     fun send(listing: String, checkout: EscrowCheckout) {
         val chosen = provider ?: return
         if (sending != null) return
@@ -37,13 +41,13 @@ internal class OrderPaymentChoice(protected: Boolean) {
     }
 }
 
-/** The provider to suggest: configured, not part of this order, and with a total that can be locked. */
-internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int, delivery: DeliveryCost? = null): EscrowDefault? =
-    escrowDefault?.takeIf { sats(listing, quantity, delivery) != null && it.profile != listing.author && it.profile != publicKey }
+/** The provider to suggest: configured and not part of this order. */
+internal fun MarketSnapshot.suggestedProvider(listing: Listing): EscrowDefault? =
+    escrowDefault?.takeIf { it.profile != listing.author && it.profile != publicKey }
 
 @Composable internal fun OrderPaymentChoiceView(choice: OrderPaymentChoice, listing: Listing, quantity: Int, delivery: DeliveryCost?, state: MarketSnapshot, openProfile: (String) -> Unit) {
-    val suggested = state.suggestedProvider(listing, quantity, delivery)
-    SideEffect { choice.provider = suggested }
+    val suggested = state.suggestedProvider(listing); val sats = state.sats(listing, quantity, delivery)
+    SideEffect { choice.provider = suggested; choice.needsAmount = sats == null }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Payment", style = MaterialTheme.typography.titleMedium)
         val helper = suggested?.name?.takeUnless { choice.otherProvider } ?: "An escrow provider"
@@ -52,7 +56,8 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int, d
             Text(if (choice.otherProvider) "You choose the provider next." else suggested.notice, color = Muted, style = MaterialTheme.typography.bodySmall)
             if (!choice.otherProvider) TextButton(onClick = { openProfile(suggested.profile) }, contentPadding = PaddingValues(0.dp)) { Text("About ${suggested.name}") }
             TextButton(onClick = { choice.otherProvider = !choice.otherProvider }, contentPadding = PaddingValues(0.dp)) { Text(if (choice.otherProvider) "Use ${suggested.name}" else "Use another escrow provider") }
-            if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) state.sats(listing, quantity, delivery)?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
+            if (!choice.otherProvider && sats == null) Text("${if ((listing.price.toDoubleOrNull() ?: 0.0) > 0) "Today’s exchange rate isn’t available right now." else "This has no fixed price."} Next, you set the amount in sats.", Modifier.testTag("amountNext"), color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) sats?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
         }
         PaymentOption(!choice.protected && !choice.undecided, if (listing.isTransport) "Pay them directly" else "Pay the seller directly", "Choose this only if you trust ${if (listing.isTransport) "them" else "the seller"}. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.choose(false) }
         choice.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }

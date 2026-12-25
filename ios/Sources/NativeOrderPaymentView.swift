@@ -10,6 +10,8 @@ struct NativeOrderPaymentView: View {
     @State private var approvedMint = ""
     @State private var approvedAmount = ""
     @State private var needed: MoneyNeeded?
+    /// The amount that stood here before they changed it.
+    @State private var changedFrom: UInt64?
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
     private var returning: Bool { order?.returnsMoney(store.snapshot.publicKey) ?? false }
     /// What this person pays or sends back now, if anything.
@@ -31,6 +33,7 @@ struct NativeOrderPaymentView: View {
                         let amount = wallet.sendReview?.amountSat ?? paid
                         UserRow(person: payee, subtitle: order.items.first?.title, size: 44)
                         Text(display(amount, mint: payment.mint)).font(.title.weight(.semibold))
+                        if let changedFrom, changedFrom != paid { Text("They just changed the amount from \(display(changedFrom, mint: payment.mint)) to \(display(paid, mint: payment.mint)).").foregroundStyle(MarketTheme.ink).accessibilityIdentifier("payChanged") }
                         if let agreed = order.agreedSats { Text("This order comes to \(display(agreed, mint: payment.mint)). You are asked for more than that.").foregroundStyle(.red).accessibilityIdentifier("payAgreed") }
                         if amount < paid { Text("They paid \(display(paid, mint: payment.mint)). Payment fees take the rest.").foregroundStyle(MarketTheme.muted).accessibilityIdentifier("refundLess") }
                         if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption) }
@@ -62,7 +65,7 @@ struct NativeOrderPaymentView: View {
         .marketPage(item: $needed, onDismiss: { reviewNow() }) { AddMoneyView(needed: $0).marketSheetScope() }
         .onDisappear { wallet.clear() }
         .onChange(of: order?.payment?.mint) { _ in wallet.clear(); reviewNow() }
-        .onChange(of: order?.payment?.amount) { _ in wallet.clear(); reviewNow() }
+        .onChange(of: order?.payment?.amount) { _ in changedFrom = UInt64(approvedAmount); wallet.clear(); reviewNow() }
         .onChange(of: store.snapshot.publicKey) { _ in wallet.clear(); dismiss() }
         .marketSheetFrame()
     }

@@ -7,6 +7,10 @@ enum NativeTransportType: String, CaseIterable, Identifiable {
     var label: String { switch self { case .parcel: return "Deliveries"; case .passenger: return "Rides"; case .both: return "Both" } }
     var requestLabel: String { self == .parcel ? "Request delivery" : self == .passenger ? "Request ride" : "Request transport" }
     var serviceTitle: String { self == .both ? "Deliveries and rides" : label }
+    /// What a listing of theirs offers.
+    var offer: String { switch self { case .parcel: return "Delivery"; case .passenger: return "Passenger ride"; case .both: return "Delivery and passenger rides" } }
+    /// A word that finds others who do the same work.
+    var searchWord: String { switch self { case .parcel: return "courier"; case .passenger: return "ride"; case .both: return "transport" } }
     var tags: [String] { ["courier"] + (self == .passenger ? [] : ["parcel"]) + (self == .parcel ? [] : ["passenger"]) }
     static func classify(_ values: [String]) -> Self? {
         let tags = Set(values.prefix(64).map { $0.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })

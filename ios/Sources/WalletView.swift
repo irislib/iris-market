@@ -52,17 +52,18 @@ private struct WalletPage: View {
     private var keeper: String { chosenKeeper ?? mints.preferred }
     @State private var payFrom: String?
     @State private var invoice = ""
-    @State private var payConfirmation = false
+    /// The whole invoice in what was pasted, and the last one whose fee was looked up, with where it is paid from.
+    @State private var bill: String?
+    @State private var priced = ""
     @State private var amount = ""
-    @State private var sendConfirmation = false
     @State private var sendRequestID = UUID().uuidString
     @State private var sendReviewedFrom = ""
     @State private var copied = false
 
     @State private var incoming: String
-    @State private var reviewedToken = ""
-    /// An accepted code that waits for its new wallet.
-    @State private var accepted: (token: String, mint: String)?
+    /// The whole code in what was pasted, and the last one that was tried by itself.
+    @State private var whole: String?
+    @State private var taken = ""
     @State private var scanning: Scan?
 
     @State private var takingBack: NativeWalletActivity?
@@ -83,6 +84,7 @@ private struct WalletPage: View {
     init(incomingToken: String?) {
         self.incomingToken = incomingToken
         _incoming = State(initialValue: incomingToken ?? "")
+        _whole = State(initialValue: incomingToken.flatMap { paymentCodeIn(text: $0) })
         _step = State(initialValue: incomingToken == nil ? .home : .receive)
     }
 
@@ -103,7 +105,7 @@ private struct WalletPage: View {
             ScrollViewReader { scroll in ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if store.demo { Text("Switch to your live profile to use a wallet.").foregroundStyle(MarketTheme.muted) }
-                    else if step == .receive { checkFirst; receive; problem }
+                    else if step == .receive { checkFirst; receive }
                     else if !wallet.opened, !untouched, let error = wallet.error { failed(error) }
                     else if !wallet.opened && !untouched && kept == nil { if slow { Text("Opening your wallet…").foregroundStyle(MarketTheme.muted) } }
                     else {
@@ -136,16 +138,18 @@ private struct WalletPage: View {
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
-            .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
+            .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
+            .task(id: waiting) { goOn() }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
-            .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; accepted = nil; if adding == nil { kept = nil }; wallet.clear() }
+            .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; if adding == nil { kept = nil }; wallet.clear() }
             .onChange(of: store.ready) { if $0 { start() } }
             .onChange(of: scenePhase) { phase in
                 if phase != .active { wallet.token = nil; forget() }
-                else if let incomingToken, step == .receive, incoming.isEmpty, accepted == nil, !wallet.busy { incoming = incomingToken; reviewCode() }
+                else if let incomingToken, step == .receive, incoming.isEmpty, !wallet.busy { setIncoming(incomingToken) }
             }
             .onChange(of: ready) { if $0 { settled() } }
-            .onChange(of: wallet.error) { if $0 != nil { accepted = nil } }
+            // Nothing is left in a code that was already used.
+            .onChange(of: wallet.error) { if step == .receive, $0 == WalletWords.goneText { incoming = ""; whole = nil } }
             .onChange(of: wallet.notice) { value in
                 // Something was finished, so the wallet shows what it changed.
                 guard value != nil else { return }
@@ -157,7 +161,7 @@ private struct WalletPage: View {
                 if id != nil { amount = ""; step = .code } else if step == .code { step = .home }
             }
             .onChange(of: wallet.encryptedBackup) { value in if value != nil { exportBackup = true } }
-            .onChange(of: invoice) { _ in wallet.lightningReview = nil }
+            .onChange(of: invoice) { bill = invoiceIn(text: $0); wallet.lightningReview = nil }
             .onChange(of: amount) { _ in wallet.sendReview = nil; sendRequestID = UUID().uuidString }
             .onChange(of: saving) { _ in backupPassword = ""; backupRepeat = "" }
             .onChange(of: restoring) { _ in restorePassword = "" }
@@ -165,14 +169,6 @@ private struct WalletPage: View {
     }
     private var prompts: some View {
         session
-            .alert("Pay this invoice?", isPresented: $payConfirmation) {
-                Button("Pay") { if let review = wallet.lightningReview { wallet.payLightning(review) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { if let review = wallet.lightningReview { Text("You pay \(text(review.amountSat, review.mintUrl)). The fee is at most \(text(review.feeSat, review.mintUrl)).") } }
-            .alert("Create this payment code?", isPresented: $sendConfirmation) {
-                Button("Create code") { if let review = wallet.sendReview { wallet.send(review) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { if let review = wallet.sendReview { Text("\(text(review.amountSat, review.mintUrl)) leaves your wallet, plus a fee of \(text(review.feeSat, review.mintUrl)). Keep the code until it has been used.") } }
             .alert("Take this money back?", isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } })) {
                 Button("Take back") { if let item = takingBack { wallet.reclaim(item) }; takingBack = nil }
                 Button("Cancel", role: .cancel) { takingBack = nil }
@@ -211,29 +207,31 @@ private struct WalletPage: View {
         untouched = false; kept = nil
         // After a wrong password the chosen file is still there for another try.
         if wallet.error == nil { restoreEnvelope = "" }
-        if let code = accepted { accepted = nil; checked = true; wallet.receive(code.token, mint: code.mint) }
-        else if !checked {
-            checked = true
-            if step == .receive && !incoming.isEmpty { reviewCode() }
-            // A restored wallet waits until its owner says the old one is no longer used.
-            else if !wallet.snapshot.reviewRequired { wallet.refresh() }
+        guard !checked else { return }
+        checked = true
+        // A code that waits goes first, and a restored wallet waits until its owner says the old one is no longer used.
+        if !(step == .receive && whole != nil), !wallet.snapshot.reviewRequired { wallet.refresh() }
+    }
+    /// Everything that a pasted code or invoice waits for.
+    private var waiting: [String] { ["\(step)", whole ?? "", taken, bill ?? "", priced, payer, "\(wallet.busy) \(wallet.opened) \(untouched) \(wallet.error == nil)"] }
+    /// Whoever pastes or scans a whole code wants the money, not another button. An invoice shows its fee at once. Each is tried once by itself.
+    private func goOn() {
+        guard !store.demo, !wallet.busy, adding == nil else { return }
+        if step == .receive, let whole, taken != whole, wallet.opened || untouched || wallet.error != nil {
+            taken = whole; checked = true
+            let mine = Set(mints.all + wallet.snapshot.balances.map(\.mint)), store = store
+            wallet.take(whole, uses: mine.contains) { try store.walletCredentials() }
+        } else if step == .send, let bill, wallet.opened, !snapshot.reviewRequired, !sources.isEmpty, !isTest(payer) || payer == mints.all.first, priced != payer + bill {
+            priced = payer + bill; wallet.lightningReview = nil; wallet.reviewLightning(mint: payer, invoice: bill)
         }
     }
     private func go(_ next: Step) {
         wallet.clearActionFeedback(); wallet.error = nil; wallet.missing = nil
         wallet.sendReview = nil; wallet.lightningReview = nil; wallet.token = nil
-        forget(); step = next
+        forget(); priced = ""; step = next
     }
     private func forget() { setIncoming("") }
-    private func setIncoming(_ value: String) { guard value != incoming else { return }; incoming = value; reviewedToken = ""; wallet.clearTokenReview() }
-    private func reviewCode() {
-        guard step == .receive, !incoming.isEmpty else { return }
-        reviewedToken = incoming.trimmingCharacters(in: .whitespacesAndNewlines); wallet.review(reviewedToken)
-    }
-    private func accept(_ preview: NativeWalletPreview) {
-        if wallet.opened { wallet.receive(reviewedToken, mint: preview.mint); return }
-        do { let material = try store.walletCredentials(); accepted = (reviewedToken, preview.mint); wallet.open(material) } catch { wallet.error = error.localizedDescription }
-    }
+    private func setIncoming(_ value: String) { whole = paymentCodeIn(text: value); incoming = whole ?? value; taken = ""; wallet.clearTokenReview() }
     /// Only one page can hold the wallet, so it is handed over and taken back.
     private func add(_ needed: MoneyNeeded) { kept = wallet.opened ? wallet.snapshot : kept; wallet.error = nil; wallet.missing = nil; wallet.clear(); adding = needed }
 
@@ -379,15 +377,17 @@ private struct WalletPage: View {
         if sources.isEmpty && snapshot.activity.isEmpty { nothingToSend }
         else {
             checkFirst
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Paste or scan a Lightning invoice").marketFont(size: 17, weight: .semibold)
-                TextField("Lightning invoice", text: $invoice, axis: .vertical).lineLimit(2...4).marketFont(size: 14, design: .monospaced).marketField()
-                    .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Lightning invoice").accessibilityIdentifier("walletInvoice")
-                HStack(spacing: 22) {
-                    MarketPasteButton { invoice = WalletQRInput.invoice($0) ?? $0 }
-                    quiet("Scan", symbol: "qrcode.viewfinder") { scanning = .invoice }
-                }.disabled(wallet.busy)
-                if !invoice.isEmpty && WalletQRInput.invoice(invoice) == nil { small("This is not a Lightning invoice. Those start with “lnbc”.") }
+            if bill == nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Paste or scan a Lightning invoice").marketFont(size: 17, weight: .semibold)
+                    TextField("Lightning invoice", text: $invoice, axis: .vertical).lineLimit(2...4).marketFont(size: 14, design: .monospaced).marketField()
+                        .marketNoAutocapitalization().autocorrectionDisabled().accessibilityLabel("Lightning invoice").accessibilityIdentifier("walletInvoice")
+                    HStack(spacing: 22) {
+                        MarketPasteButton { invoice = $0 }
+                        quiet("Scan", symbol: "qrcode.viewfinder") { scanning = .invoice }
+                    }
+                    small(invoice.isEmpty ? "You see the amount and the fee before you pay." : "This is not a whole Lightning invoice. Those start with “lnbc”. Check that you copied all of it.")
+                }
             }
             if let review = wallet.lightningReview {
                 card {
@@ -398,14 +398,15 @@ private struct WalletPage: View {
                 if review.state == "paid" { Text("This invoice was already paid.").marketFont(size: 15, weight: .medium) }
                 else {
                     if review.state == "pending" { small("You already started this payment. Checking it never pays twice.") }
-                    Button(review.state == "pending" ? "Check this payment" : "Pay") { payConfirmation = true }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired).accessibilityIdentifier("walletPay")
+                    Button(review.state == "pending" ? "Check this payment" : "Pay") { wallet.payLightning(review) }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired).accessibilityIdentifier("walletPay")
                 }
-            } else {
-                from
-                Button("Review") { if let value = WalletQRInput.invoice(invoice) { wallet.reviewLightning(mint: payer, invoice: value) } }.buttonStyle(PrimaryButton())
-                    .disabled(!ready || WalletQRInput.invoice(invoice) == nil || isTest(payer) || snapshot.reviewRequired).accessibilityIdentifier("walletReviewInvoice")
+            }
+            from
+            if wallet.lightningReview == nil {
+                if bill != nil && wallet.error != nil { Button("Try again") { priced = "" }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired || sources.isEmpty).accessibilityIdentifier("walletReviewInvoice") }
                 if sources.isEmpty { small(WalletWords.totals(money).test > 0 ? "You only have test money, which can’t pay a real invoice." : "There is no money to send right now.") }
             }
+            if bill != nil { quiet("Use another invoice") { wallet.error = nil; wallet.missing = nil; invoice = "" }.disabled(wallet.busy).accessibilityIdentifier("walletOtherInvoice") }
             quiet("Send as a payment code instead") { go(.code) }.accessibilityIdentifier("walletSendCode")
         }
     }
@@ -425,10 +426,10 @@ private struct WalletPage: View {
                     line("Fee", review.feeSat, review.mintUrl)
                     line("Total", review.maxTotalSat, review.mintUrl, total: true)
                 }
-                Button("Create code") { sendConfirmation = true }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired).accessibilityIdentifier("walletCreateCode")
+                Button("Create code") { wallet.send(review) }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired).accessibilityIdentifier("walletCreateCode")
             } else {
                 from
-                Button("Review") { reviewSend() }.buttonStyle(PrimaryButton()).disabled(!ready || amountValue == nil || snapshot.reviewRequired).accessibilityIdentifier("walletReviewCode")
+                Button("Create code") { create() }.buttonStyle(PrimaryButton()).disabled(!ready || amountValue == nil || snapshot.reviewRequired).accessibilityIdentifier("walletReviewCode")
             }
             small("You get a code to share. Anyone with this code can take the money. You can take it back until someone uses it.")
         }
@@ -454,10 +455,10 @@ private struct WalletPage: View {
         }
     }
     /// The same request asked twice is one payment, but only from the same place.
-    private func reviewSend() {
+    private func create() {
         guard let value = amountValue else { return }
         if sendReviewedFrom != payer { sendReviewedFrom = payer; sendRequestID = UUID().uuidString }
-        wallet.reviewSend(mint: payer, amount: value, requestID: sendRequestID)
+        wallet.createCode(mint: payer, amount: value, requestID: sendRequestID)
     }
     private var nothingToSend: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -498,21 +499,33 @@ private struct WalletPage: View {
                 Text(preview.mint).marketFont(size: 13).foregroundStyle(MarketTheme.muted).textSelection(.enabled)
                 small("This service holds the money until you spend it. Accept it only if you trust them. They may take a small fee.")
             }
-            Button("Accept and receive") { accept(preview) }.buttonStyle(PrimaryButton()).disabled(wallet.busy).accessibilityIdentifier("walletAccept")
+            receiveProblem
+            Button(wallet.busy ? "Adding the money…" : "Accept") { if let whole { let store = store; wallet.accept(whole, mint: preview.mint) { try store.walletCredentials() } } }.buttonStyle(PrimaryButton()).disabled(wallet.busy).accessibilityIdentifier("walletAccept")
+            anotherCode
+        } else if let whole, wallet.error != NativeWalletModel.tokenReviewError {
+            if wallet.busy || wallet.error == nil { Text("Adding the money to your wallet…").foregroundStyle(MarketTheme.muted) }
+            else {
+                receiveProblem
+                Button("Try again") { setIncoming(whole) }.buttonStyle(PrimaryButton()).accessibilityIdentifier("walletReceiveAgain")
+                anotherCode
+            }
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Paste or scan a payment code").marketFont(size: 17, weight: .semibold)
                 TextField("Payment code", text: Binding(get: { incoming }, set: setIncoming), axis: .vertical).lineLimit(3...5).marketFont(size: 14, design: .monospaced).marketField()
-                    .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Payment code").accessibilityIdentifier("walletCode")
+                    .marketNoAutocapitalization().autocorrectionDisabled().accessibilityLabel("Payment code").accessibilityIdentifier("walletCode")
                 HStack(spacing: 22) {
                     MarketPasteButton { setIncoming($0) }
                     quiet("Scan", symbol: "qrcode.viewfinder") { scanning = .code }
-                }.disabled(wallet.busy)
+                }
+                if wallet.error != nil { receiveProblem } else { small(incoming.isEmpty ? "The money goes straight into your wallet." : WalletWords.plain(NativeWalletModel.tokenReviewError)) }
             }
-            Button("Review") { reviewCode() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || incoming.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("walletReviewReceive")
-            small("You see how much it is before you accept it.")
         }
     }
+    @ViewBuilder private var receiveProblem: some View {
+        if let error = wallet.error { Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+    }
+    private var anotherCode: some View { quiet("Use another code") { wallet.error = nil; setIncoming("") }.disabled(wallet.busy).accessibilityIdentifier("walletOtherCode") }
 
     // MARK: Backup and details
 

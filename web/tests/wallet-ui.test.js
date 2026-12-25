@@ -88,33 +88,62 @@ test('a payment code comes with a picture the other person can scan, unless it i
 test('unsupported order and token mints cannot be enabled or redeemed',async t=>{
  const {ui,calls,field}=fixture(t,{overrides:{previewReceive:async()=>({mint:'https://untrusted.example',unknownMint:true,amount:'128'})}});
  await ui.payOrder(order('bad','https://untrusted.example'),async()=>{},()=>{});await click(field('wallet-order-pay'));assert.equal(calls.add.length,0);assert.equal(calls.send.length,0);
- await ui.openToken(token('https://untrusted.example'));await submit(field('wallet-receive-form'));assert.equal(field('wallet-receive-confirm').hidden,true);await click(field('wallet-receive-confirm'));assert.equal(calls.add.length,0);assert.equal(calls.receive.length,0);
+ await ui.openToken(token('https://untrusted.example'));await settle();assert.match(field('wallet-error').textContent,/untrusted\.example keeps this money, and this wallet can’t use it/);assert.equal(field('wallet-receive-confirm'),null);assert.equal(calls.add.length,0);assert.equal(calls.receive.length,0);
 });
-test('incoming test token selects test mint during onboarding then returns to order after receive',async t=>{
+test('money from a message goes into a new wallet by itself and then back to the order',async t=>{
  const {ui,field,calls}=fixture(t,{status:'disabled'});let returned=0;const value=token(TEST_MINT);
- await ui.openToken(value,()=>returned++);assert.equal(field('wallet-enable').elements.mint.value,TEST_MINT);assert.equal(field('wallet-enable-intro').textContent,'Receive test money with Cashu. No bitcoin value.');
- await submit(field('wallet-enable'));assert.deepEqual(calls.enable,[TEST_MINT]);assert.equal(field('wallet-receive-form').elements.token.value,value);
- await submit(field('wallet-receive-form'));assert.match(field('wallet-receive-summary').textContent,/127 test sats.*Fee 1 test sats/);
- await click(field('wallet-receive-confirm'));assert.deepEqual(calls.receive,[value]);assert.equal(returned,1);
+ await ui.openToken(value,()=>returned++);await settle();
+ assert.deepEqual(calls.enable,[TEST_MINT]);assert.deepEqual(calls.receive,[value]);assert.equal(returned,1);
 });
-test('editing or closing during token preview rejects late quote and receive callback',async t=>{
- const wait=defer();const {ui,field,calls}=fixture(t,{overrides:{previewReceive:()=>wait.promise}});let returned=0;
- await ui.openToken(token(TEST_MINT),()=>returned++);send(field('wallet-receive-form'));await settle();ui.hide();wait.resolve({mint:TEST_MINT,received:'127',fee:'1'});await settle();assert.equal(field('wallet-receive-preview').hidden,true);assert.equal(calls.receive.length,0);assert.equal(returned,0);
+test('a pasted payment code goes into the wallet by itself, and its text leaves the page',async t=>{
+ const wait=defer();const {ui,field,calls}=fixture(t,{overrides:{receive:async value=>{calls.receive.push(value);await wait.promise;return{amount:'127',fee:'1'};}}});
+ await ui.open();await click(field('wallet-receive-tab'));buttons(field('wallet-receive')).find(button=>button.dataset.receive==='cashu').click();await settle();
+ const paste=async text=>{type(field('wallet-receive-form').elements.token,text);await settle();},value=token(TEST_MINT);
+ await paste(value.slice(0,-9));assert.match(field('wallet-receive-hint').textContent,/not a whole payment code/);assert.equal(calls.receive.length,0);
+ await paste('Here you go: '+value+' Thanks!');
+ assert.deepEqual(calls.receive,[value]);assert.equal(field('wallet-receive-form').querySelector('textarea'),null);assert.doesNotMatch(document.body.innerHTML,/cashu[AB]/);
+ wait.resolve();await settle();
+ assert.equal(field('wallet-status').textContent,'You got 127 test sats. Fee 1 test sats');assert.equal(field('wallet-receive').hidden,true);
+});
+test('a code that could not be collected can be tried again without pasting it, unless its money is gone',async t=>{
+ let failure='Could not reach the payment service.';const {ui,field,calls}=fixture(t,{overrides:{receive:async value=>{calls.receive.push(value);if(failure)throw Error(failure);return{amount:'127',fee:'0'};}}});
+ await ui.open();type(field('wallet-receive-form').elements.token,token(TEST_MINT));await settle();
+ assert.match(field('wallet-error').textContent,/Could not reach/);assert.doesNotMatch(document.body.innerHTML,/cashu[AB]/);
+ failure='Token already spent';await click(field('wallet-receive-confirm'));
+ assert.match(field('wallet-error').textContent,/This money is gone/);assert(field('wallet-receive-form').elements.token);
+ failure='';type(field('wallet-receive-form').elements.token,token(TEST_MINT));await settle();assert.equal(field('wallet-status').textContent,'You got 127 test sats');
+});
+test('closing while money comes in keeps it without invoking a newer order return callback',async t=>{
+ const wait=defer(),later=defer(),waits=[wait,later];const {ui}=fixture(t,{overrides:{receive:()=>waits.shift().promise}});let previous=0,next=0;
+ await ui.openToken(token(TEST_MINT),()=>previous++);await settle();ui.hide();
+ await ui.openToken(token(TEST_MINT),()=>next++);wait.resolve({amount:'127'});await settle();assert.equal(previous,0);assert.equal(next,0);
+ later.resolve({amount:'127'});await settle();assert.equal(previous,0);assert.equal(next,1,'the second one returns to its own order');
 });
 test('real sats retain exchange estimate and are never labeled test money',async t=>{
  const {ui,field,calls}=fixture(t,{mint:'https://mint.coinos.io'});await ui.open();assert.equal(field('wallet-balance').textContent,'€0.01');assert.equal(field('wallet-test-money').hidden,true);assert.equal(field('wallet-estimate').textContent,'128 sats');assert.ok(calls.estimates.length>0);
 });
-test('closing after receive starts preserves result without invoking a newer order return callback',async t=>{
- const wait=defer();const {ui,field}=fixture(t,{overrides:{receive:()=>wait.promise}});let previous=0,next=0;
- await ui.openToken(token(TEST_MINT),()=>previous++);await submit(field('wallet-receive-form'));field('wallet-receive-confirm').click();await settle();ui.hide();
- await ui.openToken(token(TEST_MINT),()=>next++);wait.resolve({amount:'127'});await settle();assert.equal(previous,0);assert.equal(next,0);
-});
 test('late ordinary send quote after closing cannot reappear on reopening',async t=>{
  const wait=defer();const {ui,field}=fixture(t,{overrides:{previewSend:()=>wait.promise}});await ui.open();type(field('wallet-send-form').elements.amount,'16');send(field('wallet-send-form'));await settle();ui.hide();await ui.open();wait.resolve({amount:'16',fee:'2'});await settle();assert.equal(field('wallet-send-preview').hidden,true);
 });
-test('adding known test mint requires a second fee review before redeeming',async t=>{
- let previews=0;const {ui,field,calls}=fixture(t,{mint:'https://mint.coinos.io',overrides:{previewReceive:async()=>++previews===1?{mint:TEST_MINT,unknownMint:true,amount:'128'}:{mint:TEST_MINT,unknownMint:false,received:'127',fee:'1'}}});
- await ui.openToken(token(TEST_MINT));await submit(field('wallet-receive-form'));assert.equal(field('wallet-receive-confirm').textContent,'Add mint and review');await click(field('wallet-receive-confirm'));assert.deepEqual(calls.add,[TEST_MINT]);assert.equal(calls.receive.length,0);assert.match(field('wallet-receive-summary').textContent,/127 test sats.*Fee 1 test sats/);await click(field('wallet-receive-confirm'));assert.equal(calls.receive.length,1);
+test('money kept by another service we know adds that service without asking',async t=>{
+ const {ui,calls}=fixture(t,{mint:'https://mint.coinos.io'});
+ await ui.openToken(token(TEST_MINT));await settle();assert.deepEqual(calls.add,[TEST_MINT]);assert.equal(calls.receive.length,1);
+});
+test('a pasted invoice shows what it costs at once, and only the tap on Pay pays it',async t=>{
+ const {bech32}=await import('@scure/base'),invoice=bech32.encode('lnbc20u',Array.from({length:180},(_,index)=>index%32),false);
+ const paid=[];const {ui,field}=fixture(t,{overrides:{previewLightning:async value=>{assert.equal(value,invoice);return{quoteId:'q',amount:'2000',fee:'3'};},payLightning:async value=>paid.push(value)}});
+ await ui.open();await click(field('wallet-send-tab'));buttons(field('wallet-send')).find(button=>button.dataset.send==='lightning').click();await settle();
+ const paste=async text=>{type(field('wallet-pay-form').elements.invoice,text);await settle();};
+ await paste(invoice.slice(0,-1));assert.match(field('wallet-pay-hint').textContent,/not a whole Lightning invoice/);
+ await paste(' LIGHTNING:'+invoice.toUpperCase());assert.match(field('wallet-send-summary').textContent,/2,000 test sats · Fee up to 3 test sats/);assert.equal(field('wallet-pay-form').querySelector('textarea'),null);assert.deepEqual(paid,[]);
+ await click(field('wallet-send-confirm'));assert.deepEqual(paid,[{quoteId:'q',maxFee:'3'}]);assert(field('wallet-pay-form').elements.invoice);
+});
+test('a code without a fee is made at once; a fee is shown first',async t=>{
+ let fee='0';const {ui,field,calls}=fixture(t,{overrides:{previewSend:async amount=>({amount,fee})}});
+ await ui.open();type(field('wallet-send-form').elements.amount,'16');await submit(field('wallet-send-form'));
+ assert.equal(calls.send.length,1);assert.equal(field('wallet-token').hidden,false);assert.equal(field('wallet-token-text'),null,'copied, not read');
+ fee='2';type(field('wallet-send-form').elements.amount,'17');await submit(field('wallet-send-form'));
+ assert.equal(calls.send.length,1);assert.match(field('wallet-send-summary').textContent,/Fee up to 2 test sats/);await click(field('wallet-send-confirm'));assert.equal(calls.send.length,2);
 });
 test('reopening an order with zero remaining balance resends the durable token without another quote or spend',async t=>{
  let walletState,spends=0,previews=0,tokenReads=0;const exactToken='cashuBpersistedfixture',id='order-payment:one:'+TEST_MINT+':16';

@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -14,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -125,6 +128,16 @@ private val DarkColors = darkColorScheme(
     }
 }
 
+/** Keeps a field together with what belongs to it, such as its button, above the keyboard while somebody types. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable internal fun Modifier.staysAboveKeyboard(): Modifier {
+    val reveal = remember { BringIntoViewRequester() }
+    var typing by remember { mutableStateOf(false) }
+    val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+    LaunchedEffect(typing, keyboard) { if (typing && keyboard > 0) reveal.bringIntoView() }
+    return onFocusChanged { typing = it.hasFocus }.bringIntoViewRequester(reveal)
+}
+
 /** Whatever a tap opens slides up over the page. It closes by itself only when somebody sends it away. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun MarketSheet(close: () -> Unit, whole: Boolean = true, tall: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -135,6 +148,7 @@ private val DarkColors = darkColorScheme(
         if (sheet.targetValue == SheetValue.Hidden) close() else scope.launch { sheet.show() }
         // Under the status bar an almost whole sheet would grow with every step up, and take seconds to come to rest.
     }, modifier = Modifier.statusBarsPadding(), sheetState = sheet, containerColor = Cream) {
+        OfflineNote()
         // A page that is still loading would open as a thin strip and stay that way.
         if (tall) Column(Modifier.fillMaxHeight(), content = content) else content()
     }

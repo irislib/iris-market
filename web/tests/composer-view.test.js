@@ -27,8 +27,9 @@ function fixture({canSign=true,preview=false,drafts=null,who=()=>owner}={}){
   const root=page.lastElementChild,$=selector=>root.querySelector(selector),field=name=>root.querySelector(`[name=${name}]`);
   const type=(name,value)=>{field(name).value=value;fire(field(name),'input');};
   // happy-dom misjudges the area picker's decimal step as invalid, so submit the form as the browser would after validation.
-  const review=()=>{root.querySelector('form').dispatchEvent(new window.SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:root.querySelector('#post-submit')}));flushSync();};
-  return {composer,root,$,field,type,review,signed,published,shown,ready:()=>ready?.(),enableSigning(){canSign=true;}};
+  const form=root.querySelector('form'),publish=()=>{form.dispatchEvent(new window.SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:root.querySelector('#post-submit')}));flushSync();};
+  form.reportValidity=()=>true;const review=()=>$('#post-look').click();
+  return {composer,root,$,field,type,review,publish,signed,published,shown,ready:()=>ready?.(),enableSigning(){canSign=true;}};
 }
 
 test('composer renders the editor in its original structure and opens from the post button',()=>{
@@ -104,6 +105,20 @@ test('preview never publishes; only the explicit Publish control signs and queue
   const [event,{receipt,showSaved}]=f.published;assert.equal(event.id,f.signed[0].id);assert.equal(receipt.queued,true);assert.equal(showSaved,true);
   assert.equal(f.root.hidden,true);assert.equal(f.field('title').value,'');assert.equal(f.field('title').disabled,false);
   assert.equal(f.$('#post-form').hidden,false);assert.equal(f.$('#post-publish').textContent,'Publish listing');
+});
+
+test('one tap publishes from the form, Enter does not, and an unreadable price stops it there',async()=>{
+  const f=fixture();f.composer.open();f.type('title','Oak desk');f.type('price','abc12');f.publish();await settle();
+  assert.match(f.$('#post-error').textContent,/price/i);assert.equal(f.signed.length,0);assert.equal(f.$('#post-form').hidden,false);
+  f.type('price','95');const enter=new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});f.field('title').dispatchEvent(enter);assert.equal(enter.defaultPrevented,true);
+  f.publish();assert.equal(f.$('#post-submit').textContent,'Saving…');await settle();flushSync();
+  assert.equal(f.signed.length,1);assert.equal(f.published[1].showSaved,true);assert.equal(f.root.hidden,true);
+});
+
+test('publishing from the form without a signer comes back to the form, with everything still there',()=>{
+  const f=fixture({canSign:false});f.composer.open();f.type('title','Lamp');f.publish();
+  assert.deepEqual(f.shown,[{posting:true}]);f.composer.hide({preservePending:true});f.ready();
+  assert.equal(f.$('#post-form').hidden,false);assert.equal(f.field('title').value,'Lamp');assert.equal(f.signed.length,0);
 });
 
 test('publishing without a signer asks for an account and resumes the composer when ready',()=>{

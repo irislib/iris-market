@@ -126,6 +126,11 @@ pub fn typed_price(text: &str) -> Result<String> {
     Ok(format!("{whole}.{rest}"))
 }
 
+/// Nothing is smaller than a sat, so a price in them has no decimals.
+fn in_sats(currency: &str) -> bool {
+    ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(&currency.to_ascii_uppercase().as_str())
+}
+
 pub fn validate(d: &Draft) -> Result<()> {
     if let Some(offer) = &d.escrow {
         offer.validate(d)?;
@@ -160,6 +165,16 @@ pub fn validate(d: &Draft) -> Result<()> {
         if !price.is_finite() || price < 0.0 || d.price.len() > 24 {
             bail!("Enter a non-negative price");
         }
+        if in_sats(&d.currency) && price.fract() != 0.0 {
+            bail!("Sats are whole numbers. Leave out the decimals.");
+        }
+    }
+    if in_sats(&d.currency)
+        && d.delivery_cost
+            .parse::<f64>()
+            .is_ok_and(|cost| cost.fract() != 0.0)
+    {
+        bail!("Sats are whole numbers. Leave out the decimals.");
     }
     if !d.delivery_cost.is_empty() && !crate::delivery_cost::valid_price(&d.delivery_cost) {
         bail!("Enter what delivery costs, or 0 when it is free");
@@ -677,6 +692,7 @@ mod link_tests {
         // Another currency is the currency of both amounts.
         let sats = edit(ListingChange {
             currency: Some("sats".into()),
+            delivery_cost: Some("5".into()),
             ..Default::default()
         })
         .unwrap();
@@ -688,7 +704,7 @@ mod link_tests {
         );
         assert_eq!(
             (delivery.price.as_str(), delivery.currency.as_str()),
-            ("4.90", "SATS")
+            ("5", "SATS")
         );
         let free = ListingChange {
             delivery_cost: Some("0".into()),
@@ -759,6 +775,23 @@ mod price_tests {
         for unclear in ["1,200", "1,200.50", "1.200,50", "1,2,3"] {
             assert!(super::typed_price(unclear).is_err(), "{unclear}");
         }
+    }
+
+    #[test]
+    fn a_price_or_delivery_cost_in_sats_has_no_decimals() {
+        let of = |currency: &str, price: &str, delivery: &str| {
+            let draft = serde_json::json!({"title":"Lamp","description":"","side":"offer","category":"home",
+                "currency":currency,"price":price,"delivery_cost":delivery});
+            super::validate(&serde_json::from_value(draft).unwrap())
+                .map_err(|error| error.to_string())
+        };
+        for currency in ["SATS", "SAT", "TESTSAT"] {
+            for (price, delivery) in [("12.50", ""), ("12", "0.5")] {
+                assert!(of(currency, price, delivery).unwrap_err().contains("whole"));
+            }
+            of(currency, "12", "3").unwrap();
+        }
+        of("EUR", "12.50", "0.5").unwrap();
     }
 }
 #[cfg(test)]

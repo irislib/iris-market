@@ -34,13 +34,6 @@ import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal fun normalizeWalletQR(value:String,invoice:Boolean):String? {
-    val text=value.trim()
-    if(invoice){val raw=text.removePrefix("lightning:").removePrefix("LIGHTNING:").lowercase();return raw.takeIf{it.length<=16384&&it.startsWith("lnbc")&&it.all{c->c in 'a'..'z'||c in '0'..'9'}}}
-    val raw=if(text.startsWith("cashu:",true))text.drop(6) else text
-    return raw.takeIf{it.length<=2*1024*1024&&(it.startsWith("cashuA")||it.startsWith("cashuB"))&&it.none(Char::isWhitespace)}
-}
-
 /** Decode a single luminance frame using the same reader for successive camera frames. */
 internal class CameraQRDecoder {
     private val reader = MultiFormatReader().apply {
@@ -111,12 +104,6 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
     override fun onSurfaceTextureDestroyed(texture:SurfaceTexture):Boolean{close();return true}
     override fun onSurfaceTextureSizeChanged(texture:SurfaceTexture,width:Int,height:Int){}
     override fun onSurfaceTextureUpdated(texture:SurfaceTexture){}
-}
-
-@Composable internal fun WalletQRScannerDialog(invoice:Boolean,onValue:(String)->Unit,close:()->Unit) {
-    val type = if (invoice) "Lightning invoice" else "Cashu token"
-    LocalQRScannerDialog(if (invoice) "Scan invoice" else "Scan payment code", "This code is not a supported $type.",
-        "You can paste instead.", { normalizeWalletQR(it, invoice) }, onValue, close)
 }
 
 @Composable internal fun LocalQRScannerDialog(title: String, invalid: String, cameraHint: String,

@@ -81,21 +81,48 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     }
 }
 
-/** Writes, reviews and publishes a listing. `published` opens the live one, so its seller can look at it and share it. */
+/** What is happening while the photos go up and the listing is published, and how to start that. */
+private class Publishing(val progress: String?, val problem: String?, val start: () -> Unit, val stop: () -> Unit)
+
+/** Writes and publishes a listing, with a look at it first for whoever wants one. `published` opens the live one, so its seller can look at it and share it. */
 @Composable fun PostListing(state: MarketSnapshot, model: MarketModel, busy: Boolean, kind: NewListing = NewListing(), published: (Listing?) -> Unit, close: () -> Unit) {
     val key = state.publicKey to kind
     var draft by remember(key) { mutableStateOf(keptListings[key]?.takeIf { it.written } ?: ListingDraft(kind, state)) }
     var resumed by remember(key) { mutableStateOf(draft.written) }
     var reviewing by remember(key) { mutableStateOf(false) }
     SideEffect { keptListings[key] = draft }
-    if (reviewing) ListingReview(draft, state, model, busy, { live -> draft = ListingDraft(kind, state); keptListings.remove(key); published(live) }) { reviewing = false }
-    else ListingForm(draft, state, busy, { reviewing = true }, close, if (!resumed) null else ({ draft = ListingDraft(kind, state); resumed = false }))
+    val scope = rememberCoroutineScope()
+    var progress by remember(key) { mutableStateOf<String?>(null) }
+    var problem by remember(key) { mutableStateOf<String?>(null) }
+    var uploading by remember(key) { mutableStateOf<Job?>(null) }
+    // Nothing leaves this device before this: photos go up first, then the listing that shows them.
+    fun publish() {
+        if (progress != null) return
+        problem = null; progress = "Publishing…"
+        val owner = state.publicKey; val sent = draft; val files = sent.files.toList()
+        uploading = scope.launch {
+            try {
+                files.forEachIndexed { index, item ->
+                    if (item.upload == null) {
+                        progress = if (files.size == 1) "Uploading…" else "Uploading ${index + 1} of ${files.size}…"
+                        item.upload = model.uploadMedia(item.file, owner)
+                    }
+                }
+            } catch (e: CancellationException) { progress = null; throw e }
+            catch (_: Exception) { progress = null; problem = "Your photos didn’t go through. Check your connection and try again, or publish without them. Your draft is still here."; return@launch }
+            progress = "Publishing…"
+            model.publishListing(sent.json(state), sent.expiry, { progress = null; problem = it }) { live -> progress = null; draft = ListingDraft(kind, state); keptListings.remove(key); published(live) }
+        }
+    }
+    val publishing = Publishing(progress, problem, ::publish) { uploading?.cancel(); progress = null }
+    if (reviewing) ListingReview(draft, state, busy, publishing) { publishing.stop(); reviewing = false }
+    else ListingForm(draft, state, busy, publishing, { problem = null; reviewing = true }, close, if (!resumed || progress != null) null else ({ draft = ListingDraft(kind, state); resumed = false }))
 }
 
 /** What people wrote and have not published yet. Kept while the app is open, so closing the form to look something up loses nothing. */
 private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>()
 
-@Composable private fun ListingForm(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, review: () -> Unit, close: () -> Unit, startOver: (() -> Unit)?) {
+@Composable private fun ListingForm(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, publishing: Publishing, review: () -> Unit, close: () -> Unit, startOver: (() -> Unit)?) {
     var preparing by remember { mutableStateOf(false) }
     var choosingAreas by remember { mutableStateOf(false) }
     if (choosingAreas) ServiceAreaEditor(draft.serviceAreas, { draft.serviceAreas = it }, { choosingAreas = false }) { draft.location = it }
@@ -110,7 +137,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         if (!draft.kind.knownService) Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             listOf("offer" to "Selling", "request" to "Buying").forEach { (value, label) -> FilterChip(draft.side == value, { draft.side = value }, label = { Text(label) }, shape = CircleShape) }
         }
-        ListingPhotosField(draft.files, preparing, onHome = draft.offer && !draft.kind.knownService) { preparing = it }
+        ListingPhotosField(draft.files, preparing, publishing.progress != null, onHome = draft.offer && !draft.kind.knownService) { preparing = it }
         MarketField(draft.title, { draft.title = it }, "Title")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) { MarketField(draft.price, { draft.price = it }, if (draft.offer) "Price · optional" else "Budget · optional", keyboard = KeyboardType.Decimal) }
@@ -140,9 +167,21 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         }
         if (state.demo) Text("Preview mode: publishing is turned off.", color = Muted, style = MaterialTheme.typography.bodySmall)
         else if (!state.canSign) Text("Sign in with your backup key or a signer app to publish listings.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        MarketButton("Review listing", Modifier.testTag("reviewListing"), enabled = !state.demo && state.canSign && !busy && !preparing && draft.ready(state), onClick = review)
+        PublishListing(draft, state, busy || preparing, publishing)
+        TextButton(review, Modifier.align(Alignment.CenterHorizontally).testTag("reviewListing"), enabled = !preparing && publishing.progress == null && draft.ready(state)) { Text("Preview") }
         if (draft.servesArea && draft.serviceAreas == null) Text("Choose the areas you serve first.", Modifier.align(Alignment.CenterHorizontally), color = Muted, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+/** Who will see the listing, what goes on while it is sent, and the one button that sends it. */
+@Composable private fun PublishListing(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, publishing: Publishing) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text("Your listing and its photos will be public. Conversations stay private.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    // Feeds only show followed accounts, so tell a new poster how people will find them.
+    if (!state.demo && state.canSign && state.people[state.publicKey]?.connection?.distance == null)
+        Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.", color = Muted, style = MaterialTheme.typography.bodySmall)
+    publishing.problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    publishing.progress?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(it) } }
+    MarketButton("Publish listing", Modifier.testTag("publishListing"), enabled = !state.demo && state.canSign && !busy && publishing.progress == null && draft.ready(state), onClick = publishing.start)
 }
 
 /** The same prices the market itself reads: `18,50` and `1 200` are fine, but `1,200` is a thousand to some and one to others. */
@@ -209,37 +248,12 @@ internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhite
     }
 }
 
-@Composable private fun ListingReview(draft: ListingDraft, state: MarketSnapshot, model: MarketModel, busy: Boolean, published: (Listing?) -> Unit, edit: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    /** What is happening while the photos go up and the listing is published. */
-    var progress by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var uploading by remember { mutableStateOf<Job?>(null) }
-    val back = { uploading?.cancel(); edit() }
+@Composable private fun ListingReview(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, publishing: Publishing, back: () -> Unit) {
     BackHandler(onBack = back)
-    // Nothing leaves this device before this: photos go up first, then the listing that shows them.
-    fun publish() {
-        if (progress != null) return
-        problem = null; progress = "Publishing…"
-        val owner = state.publicKey
-        uploading = scope.launch {
-            try {
-                draft.files.forEachIndexed { index, item ->
-                    if (item.upload == null) {
-                        progress = if (draft.files.size == 1) "Uploading…" else "Uploading ${index + 1} of ${draft.files.size}…"
-                        item.upload = model.uploadMedia(item.file, owner)
-                    }
-                }
-            } catch (e: CancellationException) { progress = null; throw e }
-            catch (_: Exception) { progress = null; problem = "Your photos didn’t go through. Check your connection and try again, or publish without them. Your draft is still here."; return@launch }
-            progress = "Publishing…"
-            model.publishListing(draft.json(state), draft.expiry, { progress = null; problem = it }) { progress = null; published(it) }
-        }
-    }
     val escrow = draft.escrow(state)
     val bitcoin = escrow && draft.bitcoinTrade
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 30.dp).testTag("listingReview"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        PageHeader("Review listing", "Keep editing", back)
+        PageHeader("Preview", "Keep editing", back)
         ListingDraftPhotos(draft.files)
         Text(draft.title.trim(), style = MaterialTheme.typography.headlineMedium)
         if (!draft.kind.knownService) ReviewLine("Listing", (if (draft.offer) "Selling" else "Buying") + if (bitcoin) " bitcoin" else "")
@@ -254,13 +268,7 @@ internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhite
         ReviewLine("Expires in", draft.expiry.label)
         if (draft.servesArea) ReviewLine("Service areas", if (draft.serviceAreas == null) "Not selected" else "Pickup and destination areas selected")
         if (draft.imageUrl.isNotBlank()) Text("Linked photo included")
-        Text("Your listing and its photos will be public. Conversations stay private.", color = Muted)
-        // Feeds only show followed accounts, so tell a new poster how people will find them.
-        if (!state.demo && state.canSign && state.people[state.publicKey]?.connection?.distance == null)
-            Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.", color = Muted)
-        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        progress?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(it) } }
-        MarketButton("Publish listing", Modifier.testTag("publishListing"), enabled = !state.demo && state.canSign && !busy && progress == null && draft.ready(state)) { publish() }
+        PublishListing(draft, state, busy, publishing)
     }
 }
 

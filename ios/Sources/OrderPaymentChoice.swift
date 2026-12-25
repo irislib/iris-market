@@ -10,15 +10,19 @@ import SwiftUI
     @Published var about = false
     @Published var error: String?
     @Published fileprivate(set) var sending: Request?
-    /// The suggested provider, when it can be used for this order in one step.
+    /// The suggested provider.
     @Published fileprivate(set) var provider: EscrowDefault?
+    /// The order has no total in sats yet, so the next page asks for it.
+    @Published fileprivate var needsAmount = false
     @Published fileprivate var decided = false
     /// Paying directly is never the silent default: the buyer chooses it, or is asked to.
     var undecided: Bool { !decided && !protected }
     func ready() -> Bool { error = undecided ? "Choose how you want to pay." : nil; return !undecided }
     /// Stays the same for this checkout, so trying again never creates a second order.
     fileprivate let tradeID = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
-    var choosesProvider: Bool { protected && (otherProvider || provider == nil) }
+    /// The payment page comes first, instead of sending the order in one step.
+    var choosesProvider: Bool { protected && (otherProvider || provider == nil || needsAmount) }
+    var nextTitle: String { otherProvider || provider == nil ? "Choose escrow provider" : "Continue" }
     func send(_ listing: String, _ checkout: EscrowCheckout) {
         guard let provider, sending == nil else { return }
         error = nil; sending = Request(listing: listing, checkout: checkout, provider: provider.profile)
@@ -34,7 +38,7 @@ struct OrderPaymentChoiceView: View {
     /// The total in sats, when the prices or today's rate give one.
     private var sats: UInt64? { store.sats(listing, quantity: quantity, delivery: delivery) }
     private var suggested: EscrowDefault? {
-        guard let value = store.snapshot.escrowDefault, sats != nil, value.profile != listing.author, value.profile != store.snapshot.publicKey else { return nil }
+        guard let value = store.snapshot.escrowDefault, value.profile != listing.author, value.profile != store.snapshot.publicKey else { return nil }
         return value
     }
     var body: some View {
@@ -52,18 +56,21 @@ struct OrderPaymentChoiceView: View {
                     if !choice.otherProvider, let sats, !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(listing.currency.uppercased()) {
                         Text("You will lock \(sats.formatted()) sats at today’s rate.").font(.caption).foregroundStyle(MarketTheme.muted)
                     }
+                    if !choice.otherProvider, sats == nil {
+                        Text("\((Double(listing.price) ?? 0) > 0 ? "Today’s exchange rate isn’t available right now." : "This has no fixed price.") Next, you set the amount in sats.").font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("amountNext")
+                    }
                 }.padding(.horizontal, 6)
             }
             option(false, listing.isTransportService ? "Pay them directly" : "Pay the seller directly", "Choose this only if you trust \(listing.isTransportService ? "them" : "the seller"). Nobody can help you get the money back.").accessibilityIdentifier("directPayment")
             if let error = choice.error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
         }
-        .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
+        .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: sats) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
     }
     private func link(_ title: String) -> some View {
         Text(title).marketFont(size: 13, weight: .semibold).frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
     }
     private func sync() {
-        choice.provider = suggested
+        choice.provider = suggested; choice.needsAmount = sats == nil
         if !choice.decided { choice.protected = store.snapshot.settings.escrowUi }
     }
     private func option(_ value: Bool, _ title: String, _ detail: String) -> some View {

@@ -268,6 +268,12 @@ impl Record {
             })
             .collect()
     }
+    /// Whoever was booked under this reference has said that they collected it.
+    pub(super) fn collected_by(&self, reference: &str) -> bool {
+        self.pickup_receipt
+            .as_ref()
+            .is_some_and(|saved| saved.statement.reference == reference)
+    }
     pub(super) fn pickup_confirmed(&self) -> bool {
         self.pickup_receipt
             .as_ref()
@@ -723,6 +729,7 @@ mod tests {
             cancelled_by: None,
             declined: false,
             left: false,
+            stranded: false,
             reported: false,
             clocks: BTreeMap::new(),
             archived: false,

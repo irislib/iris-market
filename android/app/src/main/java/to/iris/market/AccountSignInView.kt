@@ -103,7 +103,7 @@ import kotlinx.coroutines.withContext
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
                     value = signerLink,
-                    onValueChange = { signerLink = it },
+                    onValueChange = { val whole = PastedText.isSignerLink(signerLink, it); signerLink = it; if (whole) submitSigner() },
                     label = { Text("Link from your signer app") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
@@ -118,7 +118,7 @@ import kotlinx.coroutines.withContext
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
                     value = secret,
-                    onValueChange = { secret = it },
+                    onValueChange = { secret = it; if (PastedText.isKey(it)) submitSecret() },
                     label = { Text("Backup key") },
                     placeholder = { Text("nsec1…") },
                     visualTransformation = PasswordVisualTransformation(),

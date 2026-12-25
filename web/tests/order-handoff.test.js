@@ -227,9 +227,10 @@ test('independent courier and buyer obtain a private receipt for both booking ar
     const oldRef=view(b,id).pickupAuthorization.reference;
     const replacement={courierPubkey:c.owner,reference:crypto.randomUUID()};await organizer.book.update(id,{pickupAuthorization:replacement});
     const other=organizer===a?b:a;await deliver(organizer,other,'pickup');
+    assert.equal(view(b,id).status,'accepted','the next courier still has to collect it');
     assert.equal(view(b,id).pickupReceipt,undefined);assert.equal(view(a,id).previousPickupReceipts[0].reference,oldRef);
     assert.equal(await a.book.showPickupReceipt(id,oldRef),proof);assert.throws(()=>a.book.showPickupReceipt(id));await a.book.verifyPickupReceipt(id,proof);
-    await assert.rejects(b.book.checkHandoff(id,'pickup',intent));assert.equal(view(b,id).status,'in-transit');assert.equal(view(c,separate.id).status,'in-transit');
+    await assert.rejects(b.book.checkHandoff(id,'pickup',intent));assert.equal(view(b,id).status,'accepted');assert.equal(view(c,separate.id).status,'in-transit');
     const freshOrder=await a.book.request(product(b),{fulfillment:mode});await deliver(a,b,'request');
     await b.book.update(freshOrder.id,{status:'accepted'});await deliver(b,a,'status');
     await organizer.book.update(freshOrder.id,{pickupAuthorization:{courierPubkey:c.owner,reference:oldRef}});

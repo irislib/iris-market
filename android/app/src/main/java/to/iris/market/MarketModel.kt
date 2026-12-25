@@ -112,6 +112,8 @@ data class Listing(
         return "$id|$createdAt|${digest.joinToString("") { "%02x".format(it) }}"
     }
     /** Location words, or a note that the listing has a map area without words. */
+    /** The kind of thing it is, as the listing page names it. */
+    val kindLabel: String get() = if (category.trim().equals("transport", ignoreCase = true)) NativeTransportType.classify(tags)?.offer ?: category else category
     val placeLabel: String get() = location.ifBlank { if (coordinates != null || serviceAreas != null) "On the map" else "" }
     val displayPrice: String get() {
         externalOrder?.let { return it.amounts.joinToString("–") + " " + currency }

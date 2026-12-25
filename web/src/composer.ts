@@ -44,6 +44,8 @@ export function listingDraft(values, { identifier=crypto.randomUUID() as string,
   const title=String(values.title||'').trim(), description=String(values.description||'').trim(), price=typedPrice(String(values.price??'')), currency=String(values.currency||'EUR').trim().toUpperCase(), location=String(values.location||'').trim(), image=String(values.image||'').trim();
   if(!title||Array.from(title).length>160)throw new Error('Choose a title of up to 160 characters.');
   if(price!==''&&(!/^\d+(?:\.\d{1,8})?$/.test(price)||price.length>24||!Number.isFinite(Number(price))))throw new Error('Enter a positive price, or leave it blank.');
+  // Nothing is smaller than a sat.
+  if(/^(?:TEST)?SATS?$/.test(currency)&&[price,values.shipping?.price].some(value=>value&&!Number.isInteger(Number(String(value).replace(',','.')))))throw new Error('Sats are whole numbers. Leave out the decimals.');
   if(!/^[A-Z]{3,12}$/.test(currency))throw new Error('Choose a currency.');
   if(Array.from(location).length>160)throw new Error('The location is too long.');
   if(!['offer','request'].includes(values.side))throw new Error('Choose Selling or Buying.');

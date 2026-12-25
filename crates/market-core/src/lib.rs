@@ -573,12 +573,14 @@ impl State {
             {
                 order_next_step::offer_take_down(view);
             }
-            if view
-                .actions
-                .iter()
-                .any(|action| matches!(action.id.as_str(), "request-payment" | "change-payment"))
-            {
+            if view.actions.iter().any(|action| {
+                matches!(
+                    action.id.as_str(),
+                    "accept" | "request-payment" | "change-payment"
+                )
+            }) {
                 view.ask_sats = rates::sats(view.order.lines(), &self.rates, now);
+                order_next_step::offer_ask(view);
             }
             view.display_delivery = view.order.delivery_cost.as_ref().and_then(|cost| {
                 self.rates
@@ -830,6 +832,7 @@ impl State {
                 .as_ref()
                 .and_then(|id| statuses.get(id).cloned()),
             courier_declined: declined.contains(&order.id),
+            stranded: view.stranded,
             cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
             acknowledged: receipt
                 .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),

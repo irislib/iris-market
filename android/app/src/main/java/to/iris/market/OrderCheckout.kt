@@ -111,7 +111,7 @@ private class Receiving(state: MarketSnapshot) {
         if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport, direct = !offersEscrow && !state.demo)
         PriceChanged(listing, asked)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
+        MarketButton(if (protected && payment.choosesProvider) payment.nextTitle else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)
         OrderPaymentSender(payment, model) { done(it) }
     }
@@ -182,7 +182,7 @@ private class Receiving(state: MarketSnapshot) {
             if (single == null || !payment.undecided) OrderPaymentTiming(single != null && payment.protected, direct = single == null && !state.demo, several = several)
             group.items.forEach { line -> asked[line.listing.id]?.let { PriceChanged(line.listing, it, named = group.items.size > 1) } }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            MarketButton(if (single != null && payment.choosesProvider) "Choose escrow provider" else "Send order request", Modifier.testTag("requestBasketOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null) {
+            MarketButton(if (single != null && payment.choosesProvider) payment.nextTitle else "Send order request", Modifier.testTag("requestBasketOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null) {
                 error = null
                 if (goods && !receiving.ready() || single != null && !payment.ready()) return@MarketButton
                 if (single != null && payment.protected) {

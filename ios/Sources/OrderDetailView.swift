@@ -16,17 +16,19 @@ struct OrderDetailView: View {
     @State private var arrangingDelivery = false
     @State private var paying = false
     @State private var requestingPayment = false
+    @State private var asking = false
     @State private var confirmingPayment = false
     /// Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     @State private var uncollected = false
     @State private var tookBack = false
-    @State private var showingChat = false
+    /// The order that a chat is open about: this one, or its courier's job.
+    @State private var chatAbout: OrderSelection?
     @State private var relatedOrder: OrderSelection?
     @State private var profile: OrderSelection?
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
     private var owner: String { store.snapshot.publicKey }
-    private var busy: Bool { store.busy || store.demo || wallet.busy }
-    private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying || requestingPayment || confirmingPayment || showingChat || profile != nil || relatedOrder != nil }
+    private var busy: Bool { store.busy || store.demo || wallet.busy || asking }
+    private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying || requestingPayment || confirmingPayment || chatAbout != nil || profile != nil || relatedOrder != nil }
     var body: some View {
         MarketNavigationContainer {
             ScrollView {
@@ -59,7 +61,7 @@ struct OrderDetailView: View {
     }
     private var pages: OrderDetailPages {
         OrderDetailPages(orderID: orderID, order: order, editingRoute: $editingRoute, addingPickup: $addingPickup, arrangingDelivery: $arrangingDelivery,
-                         paying: $paying, requestingPayment: $requestingPayment, showingChat: $showingChat, relatedOrder: $relatedOrder, profile: $profile)
+                         paying: $paying, requestingPayment: $requestingPayment, chatAbout: $chatAbout, relatedOrder: $relatedOrder, profile: $profile)
     }
     /// Money on the way that is this person's to collect or to take back.
     private func money(_ order: MarketOrder) -> CashuPayment? {
@@ -81,7 +83,7 @@ struct OrderDetailView: View {
         store.updateOrder(order.id, patch: ["payment": ["mint": payment.mint, "amount": paid?.amount ?? payment.amount, "unit": payment.unit, "status": "received"]])
     }
     private func collect(_ order: MarketOrder) {
-        guard let payment = money(order) else { showingChat = true; return }
+        guard let payment = money(order) else { chatAbout = OrderSelection(id: order.id); return }
         uncollected = true
         // Only the seller says that an order is paid. A buyer collects what came back.
         withWallet { wallet.collect(material: $0, token: payment.token, mint: payment.mint) { uncollected = false; if order.seller == owner { received(order, payment) } } }
@@ -94,10 +96,25 @@ struct OrderDetailView: View {
         wallet.found = { store.foundMoney($0, came: $1) }
         do { move(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
     }
-    private func message(_ person: String) { store.command(["type": "contact", "author": person]) { if $0 { showingChat = true } } }
+    /// Asks for the agreed price at the usual service, unless that takes no new money now: then the seller chooses.
+    private func ask(_ order: MarketOrder, _ sats: UInt64, accept: Bool) {
+        let mints = PaymentMints.shared
+        func request() {
+            asking = false
+            let mint = order.testPriced ? mints.play : mints.preferred
+            if mints.isClosed(mint) { requestingPayment = true } else { store.updateOrder(order.id, patch: OrderPaymentRequestView.patch(mint, sats)) }
+        }
+        asking = true
+        Task {
+            await mints.check()
+            if accept { store.updateOrder(order.id, patch: ["status": "accepted"]) { if $0 { request() } else { asking = false } } } else { request() }
+        }
+    }
+    private func message(_ order: MarketOrder) { store.command(["type": "contact", "author": order.other(owner)]) { if $0 { chatAbout = OrderSelection(id: order.id) } } }
     private func run(_ action: MarketOrderAction, _ order: MarketOrder) {
         switch action.id {
         case "accept": store.updateOrder(order.id, patch: ["status": "accepted"])
+        case "accept-ask", "ask": if let sats = order.askSats { ask(order, sats, accept: action.id == "accept-ask") }
         case "send": store.updateOrder(order.id, patch: ["status": "in-transit"])
         case "finish": store.updateOrder(order.id, patch: ["status": "delivered"])
         case "cancel": cancelling = true
@@ -110,7 +127,9 @@ struct OrderDetailView: View {
         case "collect": collect(order)
         case "pay", "send-back": paying = true
         case "take-back": takeBack(order)
-        case "message": message(order.other(owner))
+        case "message": message(order)
+        case "find-other": store.findOther((store.snapshot.listings.first { $0.id == order.items.first?.id }.flatMap { NativeTransportType.classify($0.tags ?? []) } ?? .both).searchWord)
+        case "message-courier": if let job = store.snapshot.orders.formerCourier(of: order) { message(job) }
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
         case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
@@ -119,7 +138,7 @@ struct OrderDetailView: View {
         }
     }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
@@ -128,6 +147,8 @@ struct OrderDetailView: View {
         case "take-back": if let money = money(order) { return "Take back " + amount(money) }
         case "send-back": if let due { return "Send back " + amount(due) }
         case "pay": if let due { return "Pay " + amount(due) }
+        case "accept-ask", "ask":
+            if let sats = order.askSats { return (action.id == "ask" ? "Ask for " : "Accept and ask for ") + sats.formatted() + (order.testPriced ? " test sats" : " sats") }
         default: break
         }
         return action.label
@@ -169,7 +190,7 @@ struct OrderDetailView: View {
                 Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest == nil ? "Seller" : "Driver or courier") }.buttonStyle(.plain)
                 if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
                 if participant {
-                    Button { message(other) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
+                    Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
                 }
             }
             if !order.note.isEmpty { Text(order.note).marketFont(size: 15).lineSpacing(4) }
@@ -185,7 +206,8 @@ struct OrderDetailView: View {
     @ViewBuilder private func prices(_ order: MarketOrder) -> some View {
         if order.lines.count == 1, let item = order.items.first {
             VStack(alignment: .leading, spacing: 5) {
-                Text(order.formattedTotal).marketFont(size: 22, weight: .semibold)
+                let total = order.headline(NativeWalletUnits.isTest)
+                if !total.isEmpty { Text(total).marketFont(size: 22, weight: .semibold) }
                 if item.quantity > 1 { Text("\(item.quantity) × \(order.formattedPrice) each").font(.caption).foregroundStyle(MarketTheme.muted) }
                 else if order.displayPrice != nil { Text(item.formattedPrice).font(.caption).foregroundStyle(MarketTheme.muted) }
             }
@@ -363,13 +385,13 @@ private struct OrderDetailPages: ViewModifier {
     @Binding var arrangingDelivery: Bool
     @Binding var paying: Bool
     @Binding var requestingPayment: Bool
-    @Binding var showingChat: Bool
+    @Binding var chatAbout: OrderSelection?
     @Binding var relatedOrder: OrderSelection?
     @Binding var profile: OrderSelection?
     func body(content: Content) -> some View {
         content
             .marketPage(isPresented: $arrangingDelivery) { if let order { OrderArrangeDeliveryView(order: order).marketSheetScope() } }
-            .marketPage(isPresented: $showingChat) { if let order { let peer = order.seller == store.snapshot.publicKey ? order.buyer : order.seller; ConversationView(conversation: store.snapshot.conversations.first(where: { $0.id == peer }) ?? MarketConversation(id: peer, name: "Conversation", messages: []), context: .order(order.id), threadKey: "order:" + order.id).marketSheetScope() } }
+            .marketPage(item: $chatAbout) { about in if let order = store.snapshot.orders.first(where: { $0.id == about.id }) { let peer = order.seller == store.snapshot.publicKey ? order.buyer : order.seller; ConversationView(conversation: store.snapshot.conversations.first(where: { $0.id == peer }) ?? MarketConversation(id: peer, name: "Conversation", messages: []), context: .order(order.id), threadKey: "order:" + order.id).marketSheetScope() } }
             .marketPage(isPresented: $requestingPayment) { if let order { OrderPaymentRequestView(order: order).marketSheetScope() } }
             .marketPage(isPresented: $paying) { NativeOrderPaymentView(orderID: orderID).marketSheetScope() }
             .marketPage(isPresented: $addingPickup) { if let order { OrderPickupPlaceView(order: order).marketSheetScope() } }

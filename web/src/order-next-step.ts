@@ -40,6 +40,8 @@ export interface OrderFacts {
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
   courierDeclined?:boolean;
+  /** It had left with a courier who then cancelled, and nobody else has it since. */
+  stranded?:boolean;
   /** Somebody else in the order cancelled it or turned it down. */
   cancelledByOther?:boolean;
   /** The seller said no before accepting it. */
@@ -62,7 +64,9 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   // The seller hears who cancelled, and that the goods are still out there.
   if (key === 'returning-seller' && (order.left || order.status === 'in-transit')) return 'returning-left';
   if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return order.left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
-  return role === 'seller' && order.left && key === 'cancelled-other' ? 'cancelled-left' : key;
+  if (role === 'seller' && order.left && key === 'cancelled-other') return 'cancelled-left';
+  // A courier who took the job may hold the parcel already.
+  return role === 'seller' && (key === 'cancelled' || key === 'cancelled-other') && order.deliveryRequest?.collection && order.shipment?.stops?.length ? `${key}-job` : key;
 }
 function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const {fulfillment, payment} = order, buyer = role === 'buyer';
@@ -122,6 +126,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   if (buyer && fulfillment === 'pickup' && order.pickupReceipt) return 'wait-handover';
   if (buyer && fulfillment === 'buyer-courier' && order.courierStatus === 'delivered' && (unreleased || !escrow)) return escrow ? 'check-arrival' : 'confirm-arrival';
   if (status === 'in-transit') return buyer ? 'receive' : courier || fulfillment === 'buyer-courier' ? 'wait-delivery' : 'deliver';
+  if (order.stranded) return fulfillment === 'buyer-courier' ? buyer ? 'courier-left-buyer' : 'wait-courier-left-seller' : buyer ? 'wait-courier-left' : 'courier-left';
   if (escrow && !order.locked) return buyer ? 'protected-pay' : 'protected-check';
   if (escrow && order.checking && !buyer) return 'protected-verify';
   if (collect) return collect;
@@ -137,7 +142,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
 }
 
 /** Nothing is left to do or wait for. */
-export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier'].includes(key ?? '');
+export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
 export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
@@ -147,12 +152,15 @@ function words(key:keyof typeof steps, other:string) {
   return {yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {})};
 }
 
-/** What cancelling means for money that was already sent. Without any there is nothing to ask about. */
+/** What cancelling means for money that was already sent, or for a parcel somebody carries. */
 export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|undefined {
-  if (!order.payment || order.escrowTradeId || ['delivered', 'cancelled'].includes(order.status) || !['buyer', 'seller'].includes(role)) return;
+  if (['delivered', 'cancelled'].includes(order.status) || !['buyer', 'seller'].includes(role)) return;
   const who = role as 'buyer'|'seller';
-  if (order.payment.status === 'received' || order.money === 'taken') return `cancel-paid-${who}`;
-  if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
+  if (order.payment && !order.escrowTradeId) {
+    if (order.payment.status === 'received' || order.money === 'taken') return `cancel-paid-${who}`;
+    if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
+  }
+  if (role === 'seller' && order.status !== 'requested' && order.deliveryRequest?.collection) return 'cancel-job';
 }
 export function cancelQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
   const key = cancelQuestionKey(order, role);

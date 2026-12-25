@@ -46,6 +46,8 @@ export class ComposerState {
   error = $state('')
   progress = $state('')
   publishLabel = $state('Publish listing')
+  /** Feeds only show followed accounts, so a new poster reads how people will find the listing. */
+  unfollowed = $state(false)
   side = $state('offer')
   /** True when the reviewed listing reuses an earlier, neighbouring public area. */
   areaReused = false
@@ -295,7 +297,7 @@ export class ComposerState {
   showEditor() {
     this.tradeTools.sync(!!this.editing); this.syncKeepOption(); this.releasePreview(); this.reviewedValues = undefined; this.reviewOwner = undefined
     this.reviewing = false; this.dialog.classList.remove('showing-preview'); this.heading = this.editing ? 'Edit listing' : 'Post a listing'
-    this.error = ''; this.progress = ''; this.syncAreaEditor()
+    this.error = ''; this.progress = ''; this.publishLabel = this.editing ? 'Save changes' : 'Publish listing'; this.syncAreaEditor()
   }
   drawPreview() {
     this.releasePreview()
@@ -321,8 +323,8 @@ export class ComposerState {
     if (name === 'currency') this.currencyTouched = true
   }
 
-  review() {
-    if (this.busy) return
+  /** Reads the form into what will be public, or says what is wrong with it. */
+  private read(): boolean {
     const {account} = this.options, fields = this.fields
     const values: Record<string, any> = Object.fromEntries(new FormData(this.form)); this.error = ''; this.progress = ''
     if (!this.pinTouched && (this.editing || !fields.pinCoordinates.value.trim())) { delete values.pinCoordinates; delete values.pinPrecision }
@@ -344,21 +346,26 @@ export class ComposerState {
       if (!this.editing || this.shippingTouched || this.removeExistingDelivery) values.shipping = validateDelivery(fields.shippingEnabled.checked ? {countries: [...this.countries], price: typedPrice(fields.shippingPrice.value)} : null)
       if (this.areaTouched) values.serviceAreas = this.areaPicker.validate()
       this.reviewedValues = values; this.reviewOwner = account.state().ownerPubkey
-      this.drawPreview()
-      const heading = this.headingNode; heading.tabIndex = -1; heading.focus(); heading.scrollIntoView({block: 'start'})
-    } catch (cause) { this.releasePreview(); this.reviewedValues = undefined; this.error = cause.message }
+      return true
+    } catch (cause) { this.releasePreview(); this.reviewedValues = undefined; this.error = cause.message; return false }
+  }
+  /** A look at the finished page, for whoever wants one before publishing. */
+  review() {
+    if (this.busy || !this.form.reportValidity() || !this.read()) return
+    try { this.drawPreview() } catch (cause) { this.releasePreview(); this.reviewedValues = undefined; this.error = cause.message; return }
+    const heading = this.headingNode; heading.tabIndex = -1; heading.focus(); heading.scrollIntoView({block: 'start'})
   }
 
-  /** The only path to signing and publication: the explicit Publish control on a reviewed draft. */
+  /** The only path to signing and publication: the explicit Publish control, on the form or under its preview. */
   async publish() {
-    if (this.busy || !this.reviewedValues) return
+    if (this.busy || !this.reviewing && !this.read()) return
     const {account, isPreview, onPublished} = this.options
-    if (!account.state().canSign) { this.pendingOpen = true; account.showAccount({posting: true}); return }
+    if (!account.state().canSign) { if (!this.reviewing) this.reviewedValues = undefined; this.pendingOpen = true; account.showAccount({posting: true}); return }
     this.error = ''; this.progress = ''
     const owner = account.state().ownerPubkey
     try {
       if (isPreview()) throw new Error('Switch to the live market to post.')
-      if (this.reviewOwner && this.reviewOwner !== owner) throw new Error('Your profile changed. Edit and preview the listing again.')
+      if (this.reviewOwner && this.reviewOwner !== owner) throw new Error('Your profile changed. Check the listing and publish it again.')
       if (this.editing && this.editing.author !== owner) throw new Error('Sign in with the profile that owns this listing.')
     } catch (cause) { this.error = cause.message; return }
     const values = {...this.reviewedValues}
@@ -367,7 +374,7 @@ export class ComposerState {
     try {
       const files = await this.selection.uploadAll({signal: active.signal, onFile: (index, total) => { this.filePosition = {index, total} }})
       if (active.signal.aborted) throw new DOMException('Upload cancelled', 'AbortError')
-      if (account.state().ownerPubkey !== owner) throw new Error('Your profile changed. Edit and preview the listing again.')
+      if (account.state().ownerPubkey !== owner) throw new Error('Your profile changed. Check the listing and publish it again.')
       if (!this.pendingEvent && account.state().mode !== 'local') this.publishLabel = 'Waiting for signature…'
       const publication = await signedListingPublication(values, {
         previous: this.editing, identifier: this.draftId, attachments: files, pendingEvent: this.pendingEvent, pendingShipping: this.pendingShipping,
@@ -421,8 +428,8 @@ export class ComposerState {
     this.tradeTools.sync(!!this.editing); this.pendingOpen = false; account.closeAccount(); this.resetExpiry()
     const currency = this.fields.currency
     if (!this.reviewedValues && !this.currencyTouched && currency.value !== defaultCurrency()) { currency.value = defaultCurrency(); this.clearPending() }
-    this.error = ''
-    if (this.reviewedValues) this.drawPreview()
+    this.error = ''; this.unfollowed = this.options.discoverable?.() === false
+    if (this.reviewing && this.reviewedValues) this.drawPreview()
     this.dialog.showModal(); this.syncAreaEditor()
   }
 

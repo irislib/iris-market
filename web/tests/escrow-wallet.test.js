@@ -72,7 +72,7 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       const identity=randomBytes(32);
       const profile=Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
       const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(trade_id,'hex'),Buffer.from(providerKey,'hex')])),identity);
-      const refund_at=Math.floor(Date.now()/1000)+(path==='timeout'?4:3600);
+      const refund_at=Math.floor(Date.now()/1000)+(path==='timeout'?12:3600);
       const terms={mint:mint.url,sats:31,buyer_key,seller_key,provider:{key:providerKey,profile,signature},...(path==='agreed'?{}:{refund_at,refund_key:buyer_key})};
       const act=async(wallet,op,more={})=>{try{return await wallet.escrow({op,trade_id,terms,direction,...more});}catch(error){error.message=op+' '+error.message;throw error;}};
       assert.deepEqual(await act(buyer,'recover_funding'),{token:null});

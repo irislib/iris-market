@@ -1,8 +1,8 @@
 import {element} from '../dom.ts'
 import {createVault, indexedDbVaultBackend} from '../messaging/vault.ts'
 import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintRefused, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
-import {lightningPresentation} from '../wallet/lightning-presentation.ts'
-import {formatPaymentNote} from '../cashu-content.ts'
+import {lightningPresentation, wholeInvoice} from '../wallet/lightning-presentation.ts'
+import {formatPaymentNote, wholeCode} from '../cashu-content.ts'
 import type {OrderView} from '../orders.ts'
 import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
@@ -74,6 +74,12 @@ function validateSharedMintUrl(value: string, developerMint?: string): string {
     throw new Error('This mint is not supported by this wallet.')
   }
   return normalized
+}
+
+/** One code, one attempt: trying the same one again finishes it instead of starting over. */
+async function codeId(token: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))
+  return Array.from(hash.slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 async function detectLegacyLocalVault(): Promise<boolean> {
@@ -150,12 +156,20 @@ export class WalletView {
   invoiceUri = $state('')
   invoicePresented = $state(false)
   receiveText = $state('')
+  /** The whole code being received. Its text is of no use to anybody, so it is not shown. */
+  receiveToken = $state('')
+  receiveProblem = $state('')
   receivePreviewShown = $state(false)
   receiveSummary = $state('')
   receiveConfirmHidden = $state(false)
   receiveConfirmLabel = $state('Receive')
   sendAmount = $state('')
   payInvoice = $state('')
+  /** The invoice about to be paid, once it is whole. */
+  payingInvoice = $state('')
+  payProblem = $state('')
+  /** Codes are copied, not read: the text appears only when copying did not work. */
+  copyByHand = $state(false)
   sendPreviewShown = $state(false)
   sendSummary = $state('')
   sendConfirmLabel = $state('Create code')
@@ -184,8 +198,6 @@ export class WalletView {
   private paymentDone: (() => void) | undefined
   private receivedDone: (() => void) | undefined
   private sendQuote: any
-  private receiveQuote: any
-  private receiveToken = ''
   private invoiceId: string | undefined
   private claiming: Promise<void> | undefined
   private polling = false
@@ -376,7 +388,6 @@ export class WalletView {
   render() {
     if (this.useShared) {
       this.previewNotice = false
-      this.statusNote = ''
       if (!this.embedUrl && this.sharedHelper) {
         this.sharedTheme = resolveMarketTheme()
         this.embedUrl = this.sharedHelper.getEmbedUrl({theme: this.sharedTheme})
@@ -387,12 +398,12 @@ export class WalletView {
     const state = this.wallet, ready = state.status === 'ready'
     this.enableIntro = isTestMint(this.enableMint) ? 'Receive test money with Cashu. No bitcoin value.' : 'Send and receive bitcoin with Cashu.'
     if (!ready) {
-      this.tokenText = ''; this.tokenShown = false; this.receiveText = ''; this.payInvoice = ''; this.receiveToken = ''
-      this.receiveQuote = this.sendQuote = null; this.sendPreviewShown = false; this.receivePreviewShown = false
+      this.tokenText = ''; this.tokenShown = false; this.receiveText = ''; this.payInvoice = ''; this.payingInvoice = ''
+      if (!this.busy) this.receiveToken = ''
+      this.sendQuote = null; this.sendPreviewShown = false; this.receivePreviewShown = false
       this.reclaimQuote = undefined; this.reclaimShown = false
     }
     this.previewNotice = false
-    this.statusNote = ''
     if (!this.invoiceId) this.invoiceId = state.invoices?.findLast(item => item.state !== 'ISSUED')?.id
     const invoice = this.currentInvoice()
     const invoiceOpen = invoice && !['issued', 'paid', 'expired'].includes(invoice.state.toLowerCase()) && (!invoice.expiresAt || invoice.expiresAt > Date.now() / 1000)
@@ -405,16 +416,21 @@ export class WalletView {
     this.invoiceShown = !!invoice && invoice.state.toUpperCase() !== 'ISSUED'
     if (this.adding && invoice?.state.toUpperCase() === 'ISSUED') queueMicrotask(() => { if (this.adding && this.invoiceId === invoice.id && !this.busy) this.finishAdding() })
     this.version++
-    if (ready && this.dialog.open && this.pendingToken) {
-      this.receiveText = this.pendingToken; this.pendingToken = ''; this.receiveToken = ''; this.receiveQuote = null
-      this.receivePreviewShown = false; this.receiveShown = true; this.sendShown = false; this.setReceiveMode('cashu')
-    }
+    if (ready) this.takePending()
+  }
+
+  /** A code from a message goes on as soon as the wallet is open. */
+  private takePending() {
+    if (!this.pendingToken || this.busy || !this.dialog.open) return
+    const token = this.pendingToken; this.pendingToken = ''
+    this.receiveShown = true; this.sendShown = false; this.setReceiveMode('cashu')
+    void this.takeCode(token)
   }
 
   async run(task: () => unknown) {
     if (this.busy) return
     const revision = this.walletRevision
-    this.busy = true; this.errorText = ''; this.render()
+    this.busy = true; this.errorText = ''; this.statusNote = ''; this.render()
     try { return await task() } catch (cause) { if (revision === this.walletRevision && this.dialog.open) this.error(cause) } finally { this.busy = false; this.render(); this.followOrder() }
   }
 
@@ -496,7 +512,7 @@ export class WalletView {
     if (!this.dialog.open || this.wallet.status !== 'ready' || revision !== this.walletRevision) return
     const token = typeof result === 'string' ? result : result?.token
     if (!token) throw new Error('This token is not available.')
-    this.tokenText = token; this.tokenShown = true
+    this.tokenText = token; this.tokenShown = true; this.copyByHand = false
   }
 
   async shareMessage(text: string) {
@@ -506,7 +522,7 @@ export class WalletView {
   }
 
   async open(add?: AddMoney) {
-    this.adding = undefined; this.topUp = undefined; this.topUpShown = false
+    this.adding = undefined; this.topUp = undefined; this.topUpShown = false; this.statusNote = ''
     if (!this.dialog.open) this.dialog.showModal()
     if (this.options.isPreview()) { this.previewNotice = true; this.statusNote = PREVIEW_NOTICE; return }
     if (this.useShared) {
@@ -655,12 +671,15 @@ export class WalletView {
         : 'Payment code'
       const mintLabel = mintName(preview.mintUrl) + (isTestMint(preview.mintUrl) ? ' · Test money' : '')
       this.receiveSummary = 'Receive ' + amountText + ' · ' + mintLabel
-        + (preview.trusted ? '' : ' · Untrusted mint')
+        + (this.knows(preview) ? '' : ' · Untrusted mint')
       this.receiveConfirmHidden = false
-      this.receiveConfirmLabel = preview.trusted ? 'Receive' : 'Trust mint and receive'
+      this.receiveConfirmLabel = this.knows(preview) ? 'Receive' : 'Trust mint and receive'
       this.receivePreviewShown = true
     })
+    // There is nothing to decide when we know who keeps the money.
+    if (this.sharedReceivePreview && this.receiveToken === token && revision === this.walletRevision && this.knows(this.sharedReceivePreview)) await this.confirmReceive()
   }
+  private knows(preview: SharedWalletTokenPreview) { return preview.trusted || this.supportedMints.includes(normalizeMintUrl(preview.mintUrl)) }
 
   async openToken(token: string, onReceived?: () => void) {
     this.walletRevision++; this.receivedDone = onReceived; this.paymentOrder = undefined; this.paymentQuote = undefined
@@ -668,7 +687,7 @@ export class WalletView {
     if (typeof token !== 'string' || token.length > 16000 || !/^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(token)) throw new Error('This payment code is not valid.')
     const revision = this.walletRevision
     if (this.useShared) {
-      this.receiveText = token; this.receiveToken = token; this.sharedReceivePreview = null
+      this.receiveToken = token; this.sharedReceivePreview = null
       this.receivePreviewShown = false; this.receiveShown = true; this.errorText = ''
       await this.open()
       if (revision !== this.walletRevision || !this.dialog.open) return
@@ -677,15 +696,12 @@ export class WalletView {
     }
     this.pendingToken = token
     await this.open(); if (revision !== this.walletRevision || !this.dialog.open) return
-    const {getTokenMetadata} = await import('@cashu/cashu-ts')
-    const mint = getTokenMetadata(token).mint.replace(/\/+$/, '')
-    if (revision !== this.walletRevision || !this.dialog.open) return
-    if (this.wallet.status === 'disabled' && this.supportedMints.includes(mint)) this.enableMint = mint
-    this.render()
+    // A first payment opens the wallet it goes into.
+    if (this.wallet.status === 'disabled') this.takePending()
   }
 
   dismissSharedReceive() {
-    this.receiveToken = ''; this.receiveText = ''; this.sharedReceivePreview = null
+    this.receiveToken = ''; this.sharedReceivePreview = null
     this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined; this.errorText = ''
   }
 
@@ -750,9 +766,9 @@ export class WalletView {
     if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
     if (this.client.state().status !== 'ready') throw new Error('Unlock your wallet first, then collect the payment.')
     if (!this.client.state().mints?.some(item => item.url === mint)) await this.client.addMint(mint)
-    // One code, one attempt: a payment that was taken back can be followed by another.
-    const code = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('')
-    await this.moving(token, () => this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}))
+    // A payment that was taken back can be followed by another.
+    const operationId = 'order-collect:' + order.id + ':' + await codeId(token)
+    await this.moving(token, () => this.client.receive(token, {operationId}))
     this.wallet = this.client.state()
     return info.amount.toString()
   }
@@ -871,8 +887,8 @@ export class WalletView {
   closed() {
     this.reclaimQuote = undefined; this.reclaimShown = false; this.walletRevision++
     this.paymentQuote = undefined; this.paymentOrder = undefined; this.paymentSend = undefined; this.paymentDone = undefined; this.receivedDone = undefined
-    this.pendingToken = ''; this.receiveText = ''; this.payInvoice = ''; this.tokenText = ''; this.tokenShown = false
-    this.receiveToken = ''; this.receiveQuote = this.sendQuote = null; this.sharedReceivePreview = null
+    this.pendingToken = ''; this.receiveText = ''; this.receiveProblem = ''; this.payInvoice = ''; this.payingInvoice = ''; this.payProblem = ''; this.tokenText = ''; this.tokenShown = false; this.copyByHand = false
+    this.receiveToken = ''; this.sendQuote = null; this.sharedReceivePreview = null
     this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined; this.topUp = undefined; this.topUpShown = false
   }
 
@@ -883,7 +899,7 @@ export class WalletView {
   selectMint(url: string) {
     return this.run(async () => {
       this.reclaimQuote = undefined; this.reclaimShown = false; this.walletRevision++; this.pendingToken = ''; this.paymentQuote = undefined
-      this.sendQuote = this.receiveQuote = null; this.receiveToken = ''; this.invoiceId = undefined
+      this.sendQuote = null; this.receiveToken = ''; this.invoiceId = undefined
       this.sendPreviewShown = false; this.receivePreviewShown = false; this.tokenText = ''; this.tokenShown = false
       await this.client.selectMint(url)
     })
@@ -906,23 +922,46 @@ export class WalletView {
   checkInvoice() { return this.run(() => this.client.checkInvoice(this.invoiceId)) }
   openSavedInvoice(id: string) { this.invoiceId = id; this.invoiceFormHidden = false; this.receiveFormHidden = true; this.render() }
 
-  receiveEdited() { this.receiveQuote = null; this.receiveToken = ''; this.receivePreviewShown = false }
+  /** Pasting a whole code is enough: it goes on by itself, and the code leaves the page. */
+  async receiveEdited() {
+    this.receiveProblem = ''
+    const text = this.receiveText
+    if (!text.trim()) return
+    const token = await wholeCode(text)
+    if (this.receiveText !== text || !this.dialog.open) return
+    if (token) await this.takeCode(token)
+    else this.receiveProblem = 'This is not a whole payment code. Those start with “cashu”.'
+  }
 
-  reviewReceive() {
+  /** Straight into the wallet when we know who keeps the money. Trying again finishes the same payment. */
+  private takeCode(token: string) {
+    this.receiveText = ''; this.receiveProblem = ''; this.receiveToken = token; this.receivePreviewShown = false
     return this.run(async () => {
-      const revision = this.walletRevision, token = this.receiveText.trim(); this.receiveToken = token
-      const quote = await this.client.previewReceive(token)
-      if (!this.dialog.open || revision !== this.walletRevision || this.receiveText.trim() !== token) return
-      const supported = this.supportedMints.includes(quote.mint)
-      this.receiveQuote = quote
-      this.receiveSummary = quote.unknownMint
-        ? (supported ? 'Add ' + mintName(quote.mint) + (isTestMint(quote.mint) ? ' · Test money' : '') : 'This mint is not supported by this wallet.')
-        : 'Receive ' + this.reviewedAmount(quote.received, quote.mint) + ' · ' + mintName(quote.mint) + (quote.fee !== '0' ? ' · Fee ' + this.reviewedAmount(quote.fee, quote.mint) : '')
-      this.receiveConfirmHidden = !!quote.unknownMint && !supported
-      this.receiveConfirmLabel = quote.unknownMint ? 'Add mint and review' : 'Receive'
-      this.receivePreviewShown = true
+      const client = this.client, revision = this.walletRevision, done = this.receivedDone
+      const active = () => this.dialog.open && revision === this.walletRevision && this.receiveToken === token
+      const {getTokenMetadata} = await import('@cashu/cashu-ts')
+      const mint = normalizeMintUrl(getTokenMetadata(token).mint)
+      if (!active()) return
+      if (!this.supportedMints.includes(mint)) { this.receiveToken = ''; throw new Error(mintName(mint) + ' keeps this money, and this wallet can’t use it.') }
+      try {
+        if (client.state().status === 'disabled') await client.enable({mintUrl: mint})
+        if (!client.state().mints?.some(item => item.url === mint)) await client.addMint(mint)
+        if (!active()) return
+        const operationId = 'code:' + await codeId(token)
+        const result = await this.moving(token, () => client.receive(token, {operationId}) as Promise<{amount?: string; fee?: string}>)
+        this.wallet = client.state()
+        if (!active()) return
+        this.receiveToken = ''; this.receiveShown = false; this.receivedDone = undefined
+        this.statusNote = result?.amount ? 'You got ' + this.reviewedAmount(result.amount, mint) + (Number(result.fee) ? '. Fee ' + this.reviewedAmount(result.fee!, mint) : '') : 'The money is in your wallet'
+        if (done) { this.dialog.hide(); done() }
+      } catch (cause) {
+        // A used code is of no use a second time; anything else can be tried again.
+        if (active()) { if (cause?.message === MONEY_GONE) this.receiveToken = ''; else this.receivePreviewShown = true }
+        throw cause
+      }
     })
   }
+  anotherCode() { this.receiveToken = ''; this.receivePreviewShown = false; this.errorText = '' }
 
   confirmReceive() {
     if (this.useShared) {
@@ -933,31 +972,24 @@ export class WalletView {
         await this.moving(token, () => shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId()))
         void this.refreshSharedSnapshot()
         if (!active()) return
-        this.receiveToken = ''; this.sharedReceivePreview = null; this.receiveText = ''; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
+        this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
         if (done) { this.dialog.hide(); done() }
-        else this.statusNote = 'Token received'
+        else this.statusNote = 'You got ' + (preview.amountBits !== undefined ? this.reviewedAmount(String(preview.amountBits), preview.mintUrl) : 'the money')
       })
     }
-    return this.run(async () => {
-      const client = this.client, revision = this.walletRevision, token = this.receiveToken, quote = this.receiveQuote, done = this.receivedDone
-      const active = () => this.dialog.open && revision === this.walletRevision && this.wallet.status === 'ready' && this.receiveText.trim() === token
-      if (!quote || !active()) throw new Error('Review a payment code first.')
-      if (quote.unknownMint) {
-        if (!this.supportedMints.includes(quote.mint)) throw new Error('This mint is not supported by this wallet.')
-        await client.addMint(quote.mint); if (!active()) return
-        const next = await client.previewReceive(token); if (!active()) return
-        this.receiveQuote = next
-        this.receiveSummary = 'Receive ' + this.reviewedAmount(next.received, next.mint) + ' · Fee ' + this.reviewedAmount(next.fee, next.mint)
-        this.receiveConfirmLabel = 'Receive'
-        return
-      }
-      await this.moving(token, () => client.receive(token)); if (!active()) return
-      this.receiveToken = ''; this.receiveQuote = null; this.receiveText = ''; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined
-      if (done) { this.dialog.hide(); done() }
-    })
+    return this.receiveToken ? this.takeCode(this.receiveToken) : undefined
   }
 
   clearQuote() { this.sendQuote = null; this.sendPreviewShown = false }
+
+  /** A whole invoice is looked up at once, so what is left is to pay it. */
+  invoiceEdited() {
+    this.clearQuote(); this.payProblem = ''
+    const invoice = wholeInvoice(this.payInvoice)
+    if (invoice) { this.payInvoice = ''; this.payingInvoice = invoice; void this.reviewPayment() }
+    else if (this.payInvoice.trim()) this.payProblem = 'This is not a whole Lightning invoice. Those start with “lnbc”.'
+  }
+  anotherInvoice() { this.clearQuote(); this.payingInvoice = ''; this.errorText = '' }
 
   private showQuote(quote) {
     const mint = this.wallet.selectedMint
@@ -970,14 +1002,22 @@ export class WalletView {
   reviewSend() {
     return this.run(async () => {
       const revision = this.walletRevision, amount = this.sendAmount, quote = await this.client.previewSend(amount)
-      if (this.dialog.open && revision === this.walletRevision && this.sendAmount === amount) this.showQuote(quote)
+      if (!this.dialog.open || revision !== this.walletRevision || this.sendAmount !== amount) return
+      this.showQuote(quote)
+      // Without a fee there is nothing more to agree to, and an unused code can be taken back.
+      if (!Number(quote.fee)) await this.createCode()
     })
+  }
+  private async createCode() {
+    const quote = this.sendQuote, revision = this.walletRevision
+    this.showToken(await this.client.send({amount: quote.amount, maxFee: quote.fee || '0'}), revision)
+    this.sendQuote = null; this.sendPreviewShown = false
   }
 
   reviewPayment() {
     return this.run(async () => {
-      const revision = this.walletRevision, invoice = this.payInvoice.trim(), quote = await this.client.previewLightning(invoice)
-      if (this.dialog.open && revision === this.walletRevision && this.payInvoice.trim() === invoice) this.showQuote(quote)
+      const revision = this.walletRevision, invoice = this.payingInvoice, quote = await this.client.previewLightning(invoice)
+      if (this.dialog.open && revision === this.walletRevision && this.payingInvoice === invoice) this.showQuote(quote)
     })
   }
 
@@ -985,14 +1025,14 @@ export class WalletView {
     return this.run(async () => {
       const quote = this.sendQuote
       if (!quote) throw new Error('Review this transfer first.')
-      if (this.sendMode === 'cashu') { const revision = this.walletRevision; this.showToken(await this.client.send({amount: quote.amount, maxFee: quote.fee || '0'}), revision) }
-      else await this.client.payLightning({quoteId: quote.quoteId, maxFee: quote.fee})
-      this.sendQuote = null; this.sendPreviewShown = false
+      if (this.sendMode === 'cashu') return this.createCode()
+      await this.client.payLightning({quoteId: quote.quoteId, maxFee: quote.fee})
+      this.payingInvoice = ''; this.sendQuote = null; this.sendPreviewShown = false
     })
   }
 
   copy(text: string) {
-    return navigator.clipboard.writeText(text).then(() => { this.statusNote = 'Copied' }).catch(() => this.error(new Error('Copy the text from the field.')))
+    return navigator.clipboard.writeText(text).then(() => { this.statusNote = 'Copied' }).catch(() => { this.copyByHand = true; this.error(new Error('Copy the text from the field.')) })
   }
   shareToken() { const token = this.tokenText; if (token) void this.shareMessage(token) }
   sharePayment(item: HistoryItem) { void this.shareMessage(formatPaymentNote(item)) }

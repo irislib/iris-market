@@ -15,10 +15,11 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { cancelQuestion, nothingLeft, orderNextStep, paymentTitle } from '../order-next-step.ts';
-import { askedLess, askedMore, directMoney, leastRefund, takenBack } from '../order-money.ts';
+import { askedLess, askedMore, directMoney, leastRefund, orderSats, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
+import { openMint } from '../wallet/usual-mint.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
 
@@ -34,6 +35,8 @@ export interface OrdersOptions {
   onTakeBack?:(token:string,order:OrderView)=>Promise<void>;
   /** Finds out whether money that waits here is still there. */
   onLookFor?:(token:string)=>Promise<void>;
+  /** Shows who else offers this, after the one they booked cancelled. */
+  onFindOther?:(words:string)=>void;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
   isPreview?:()=>boolean;
   onProfile?:(key:string)=>void;
@@ -155,6 +158,14 @@ export class OrdersState {
   role(order) { return order.buyer === this.owner() ? 'buyer' : order.seller === this.owner() ? 'seller' : 'courier'; }
   ownStop(order) { return nextTransportStop(order, this.owner()); }
   price(item) { return this.formatPrice(item); }
+  /** What stands beside an order's item. A price that was open is what they agreed on, once that is known. */
+  shownPrice(order:OrderView, item:OrderView['items'][number]) {
+    if (item.price !== '' || order.items.length > 1 || item.quantity > 1 || Number(order.deliveryCost?.price) > 0) return this.price(item);
+    if (order.payment) return `${new Intl.NumberFormat().format(BigInt(order.payment.amount))} ${mintUnitLabel(order.payment.mint)}`;
+    return order.escrowTradeId ? '' : this.price(item);
+  }
+  /** The job of the courier who dropped out last. */
+  formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
   courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
   /** Whether each payment code read so far covers what was asked for. */
   private whole = new Map<string, boolean>();
@@ -184,6 +195,23 @@ export class OrdersState {
   /** The same, when the seller asks for less. */
   wholeSats(order:OrderView) {
     return order.payment?.status === 'requested' && !order.escrowTradeId && order.status !== 'cancelled' ? askedLess(order, Number(order.payment.amount), line => this.satsFor(line)) : undefined;
+  }
+  /** What this seller asks for with one press: the agreed price, when it is known in sats. */
+  asking(order:OrderView) {
+    return !order.escrowTradeId && !order.payment && this.role(order) === 'seller' ? orderSats(order, line => this.satsFor(line)) : undefined;
+  }
+  /** Asks for the agreed price where payments usually arrive, after accepting the order when that is still to do. */
+  ask(order:OrderView, amount:number) {
+    const page = this.view;
+    void this.perform(async () => {
+      const found = openMint(order);
+      if (order.status === 'requested') await this.account.messaging.updateOrder(order.id, {status:'accepted'});
+      const mint = await found;
+      // The seller chooses when the usual service takes no new money.
+      if (!mint) { if (this.view === page && this.selected === order.id) this.changeView('payment'); return; }
+      await this.account.messaging.updateOrder(order.id, {payment:{amount:String(amount), mint, unit:'sat', status:'requested'}});
+      this.announce(order.status === 'requested' ? 'Order accepted and payment requested' : 'Payment requested');
+    });
   }
   askedTooMuch = (order:OrderView) => {
     const agreed = this.agreedSats(order);
@@ -219,7 +247,7 @@ export class OrdersState {
   announce(text:string) { this.announcement = text; }
 
   card(order):HTMLElement {
-    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:this.openStep(order), trip:this.trip(order), unread:!!this.unread.unread(order.id), price:item => this.price(item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
+    return createOrderCard(order, {owner:this.owner(), deliveries:this.tab === 'deliveries', step:this.openStep(order), trip:this.trip(order), unread:!!this.unread.unread(order.id), price:item => this.shownPrice(order, item), onOpen:() => this.showDetail(order), image:order.items?.[0]?.image ?? this.imageFor(order.items?.[0])});
   }
   openProfile(pubkey:string) { this.dialog.hide(); this.onProfile(pubkey); }
   clearEditors() { for (const editor of this.editors) editor.destroy(); this.editors = []; }

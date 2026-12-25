@@ -26,6 +26,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var profileSetupRequested = false
     private var profileSheets = NativeProfileSheetStack()
     @Published var activeOrderID: String?
+    /// Words to search for next, asked for by a page that then closes.
+    @Published var lookFor: String?
     /// Pages showing a protected payment. The background leaves trades alone while one is open.
     @Published var escrowPages = 0
     @Published private(set) var deviceLinkURL: String?
@@ -1066,6 +1068,8 @@ final class MarketStore: ObservableObject {
     func closeDeviceLink() { deviceLinkURL = nil; deviceLink = nil; linkingSecret = nil }
 
     func consumePushRoute() { pushRoute = nil }
+    /// Shows who else offers this, after the one they booked cancelled.
+    func findOther(_ words: String) { activeOrderID = nil; lookFor = words }
     func setActivePushContext(peerID:String?,threadID:String?) { activePushPeerID = peerID; activePushThreadID = threadID }
     func syncPush() {
         guard !NativeTestStorage.enabled else { return }

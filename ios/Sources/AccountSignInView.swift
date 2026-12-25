@@ -51,6 +51,7 @@ struct AccountSignInView: View {
                         SecureField("Link from your signer app", text: $signerLink)
                             .marketNoAutocapitalization().autocorrectionDisabled().textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSigner() }
+                            .onChange(of: signerLink) { [signerLink] in if PastedText.isSignerLink(signerLink, $0) { submitSigner() } }
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
@@ -65,6 +66,7 @@ struct AccountSignInView: View {
                         SecureField("Backup key", text: $secret)
                             .marketNoAutocapitalization().autocorrectionDisabled().textContentType(.password).textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSecret() }
+                            .onChange(of: secret) { if PastedText.isKey($0) { submitSecret() } }
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))

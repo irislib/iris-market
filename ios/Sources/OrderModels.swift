@@ -100,6 +100,12 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
         if lines.count == 1, let item = lines.first { return item.quantity > 1 ? item.lineFormattedPrice : formattedPrice }
         return itemsTotal ?? (displayPrice != nil ? formattedPrice : items.count == 1 ? items[0].formattedPrice : "See item prices")
     }
+    /// What stands beside the order. A price that was open is what they agreed on, once that is known.
+    func headline(_ isTest: (String) -> Bool) -> String {
+        guard lines.count == 1, let item = lines.first, item.price.isEmpty, item.quantity == 1 else { return formattedTotal }
+        if let payment, let sats = UInt64(payment.amount) { return sats.formatted() + (isTest(payment.mint) ? " test sats" : " sats") }
+        return escrowTradeId == nil ? formattedTotal : ""
+    }
     /// The money this person can collect or take back now.
     func money(in messages: [(id: String, cashu: CashuPayment?)]) -> CashuPayment? {
         moneyMessage.flatMap { id in messages.first { $0.id == id }?.cashu }
@@ -167,7 +173,11 @@ extension MarketOrder {
     /// What is asked for now, when the money was sent before the seller changed that.
     var changedAsk: UInt64? { status != "cancelled" && payment?.status == "requested" && refunded != nil && moneyMessage != nil ? payment.flatMap { UInt64($0.amount) } : nil }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"].contains(nextStep?.key) ? nil : nextStep }
+}
+extension [MarketOrder] {
+    /// The job of the courier who dropped out last.
+    func formerCourier(of order: MarketOrder) -> MarketOrder? { filter { $0.sourceOrderId == order.id && $0.status == "cancelled" }.max { $0.createdAt < $1.createdAt } }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {

@@ -104,6 +104,8 @@ pub struct Facts {
     pub courier: Option<OrderStatus>,
     /// The last courier asked could not take it, and nobody else has been asked since.
     pub courier_declined: bool,
+    /// It had left with a courier who then cancelled, and nobody else has it since.
+    pub stranded: bool,
     /// Somebody else in the order cancelled it or turned it down.
     pub cancelled_by_other: bool,
     /// The seller said no before accepting it.
@@ -130,6 +132,8 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         by_other
     };
     let courier_told = facts.courier_booked && facts.courier == Some(OrderStatus::Cancelled);
+    // A courier who took the job may hold the parcel already.
+    let carried = role == "seller" && parcel(order) && !order.shipment.stops.is_empty();
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
         // Whoever booked a courier hears that nobody comes for nothing.
@@ -150,8 +154,16 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         Some("cancelled-return") if by_other => Some("cancelled-return-other"),
         Some("cancelled-uncollected") if left => Some("cancelled-uncollected-left"),
         Some("cancelled-uncollected") if by_other => Some("cancelled-uncollected-other"),
+        Some("cancelled") if carried => Some("cancelled-job"),
+        Some("cancelled-other") if carried => Some("cancelled-other-job"),
         key => key,
     }
+}
+
+/// A courier's job, not a ride.
+fn parcel(order: &Order) -> bool {
+    let job = order.delivery_request.as_ref();
+    job.is_some_and(|job| job.collection.is_some())
 }
 
 fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
@@ -330,6 +342,12 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             "wait-delivery"
         } else {
             "deliver"
+        }
+    } else if facts.stranded {
+        if own_courier {
+            pick("courier-left-buyer", "wait-courier-left-seller")
+        } else {
+            pick("wait-courier-left", "courier-left")
         }
     } else if escrow && !facts.locked {
         pick("protected-pay", "protected-check")
@@ -529,20 +547,28 @@ fn cancelled_money(order: &Order, buyer: bool, money: Option<Money>) -> Option<&
     }
 }
 
-/// What cancelling means for money that was already sent. Without any there is nothing to add.
+/// What cancelling means for money that was already sent, or for a parcel somebody carries.
 fn cancel_key(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'static str> {
-    let payment = order.payment.as_ref()?;
-    if order.status.terminal() || order.escrow.escrow_trade_id.is_some() {
+    if order.status.terminal() {
         return None;
     }
-    let taken = payment.status == PaymentStatus::Received || money == Some(Money::Taken);
-    match (buyer, money) {
-        (true, _) if taken => Some("cancel-paid-buyer"),
-        (false, _) if taken => Some("cancel-paid-seller"),
-        (true, Some(Money::Sent | Money::Elsewhere)) => Some("cancel-uncollected-buyer"),
-        (false, Some(Money::Sent | Money::Elsewhere)) => Some("cancel-uncollected-seller"),
-        _ => None,
+    if let Some(payment) = &order.payment
+        && order.escrow.escrow_trade_id.is_none()
+    {
+        let taken = payment.status == PaymentStatus::Received || money == Some(Money::Taken);
+        match (buyer, money) {
+            (true, _) if taken => return Some("cancel-paid-buyer"),
+            (false, _) if taken => return Some("cancel-paid-seller"),
+            (true, Some(Money::Sent | Money::Elsewhere)) => {
+                return Some("cancel-uncollected-buyer");
+            }
+            (false, Some(Money::Sent | Money::Elsewhere)) => {
+                return Some("cancel-uncollected-seller");
+            }
+            _ => {}
+        }
     }
+    (!buyer && order.status != OrderStatus::Requested && parcel(order)).then_some("cancel-job")
 }
 
 /// The question before cancelling an order that has been paid.
@@ -665,7 +691,13 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         && (seller || !stops.is_empty())
         && !stops.iter().any(|stop| stop.courier_pubkey.is_some())
     {
-        add("book-courier", "Book a courier", own_courier, false);
+        let again = matches!(step, "rebook-courier" | "courier-left");
+        add(
+            "book-courier",
+            "Book a courier",
+            own_courier || again,
+            false,
+        );
     }
     if view.delivery_order_id.is_some() {
         add("open-delivery", "View delivery", false, true);
@@ -724,6 +756,19 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             add("message", "Message", false, false);
         }
         "pay-more" => add("message", "Message", true, false),
+        "cancelled-job" | "cancelled-other-job" => add("message", "Message", false, false),
+        _ => {}
+    }
+    match step {
+        // A courier for an order is booked again on that order.
+        "refunded-other-job" | "cancelled-other" | "declined"
+            if buyer && order.delivery_request.is_some() && view.source_order_id.is_none() =>
+        {
+            add("find-other", "Find someone else", true, false);
+        }
+        "courier-left" | "courier-left-buyer" => {
+            add("message-courier", "Message courier", false, false);
+        }
         _ => {}
     }
     if !escrow && seller && order.status == Requested {
@@ -803,6 +848,42 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     list.sort_by_key(|action| (action.other, !action.primary));
     list
+}
+
+/// The agreed price is asked for with one press once it is known in sats, together with accepting the order.
+/// Apps ask at their usual payment service and write the amount on the button.
+pub fn offer_ask(view: &mut OrderView) {
+    if view.ask_sats.is_none() {
+        return;
+    }
+    let Some(at) = view.actions.iter().position(|action| {
+        action.primary && matches!(action.id.as_str(), "accept" | "request-payment")
+    }) else {
+        return;
+    };
+    let action = &mut view.actions[at];
+    let accepts = action.id == "accept";
+    action.primary = false;
+    action.label = if accepts {
+        "Accept only"
+    } else {
+        "Ask for another amount"
+    }
+    .into();
+    view.actions.insert(
+        at,
+        Action {
+            id: if accepts { "accept-ask" } else { "ask" }.into(),
+            label: if accepts {
+                "Accept and ask for payment"
+            } else {
+                "Ask for payment"
+            }
+            .into(),
+            primary: true,
+            other: false,
+        },
+    );
 }
 
 /// A seller whose listing is still up can take it down from the sale, first of all once that is done.
@@ -889,6 +970,7 @@ mod tests {
                 locked: given["locked"] == true,
                 elsewhere: given["elsewhere"] == true,
                 courier_declined: given["courierDeclined"] == true,
+                stranded: given["stranded"] == true,
                 cancelled_by_other: given["cancelledByOther"] == true,
                 asks_more: given["asksMore"] == true,
                 declined: given["declined"] == true,
@@ -970,6 +1052,41 @@ mod tests {
     }
 
     #[test]
+    fn a_known_price_is_asked_for_with_one_press() {
+        let of = |status: &str, sats: Option<u64>| {
+            let mut view: OrderView = serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s","items":[],
+                "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},"status":status,"fulfillment":"merchant-delivery",
+                "archived":false,"role":"seller","sync":"sent","locationFresh":false}))
+            .unwrap();
+            view.next_step = next_step(&view.order, "seller", Facts::default(), "Bea");
+            view.actions = actions(&view, &Facts::default(), false);
+            view.ask_sats = sats;
+            offer_ask(&mut view);
+            let shown = view.actions.into_iter().filter(|a| !a.other);
+            shown.map(|a| (a.id, a.primary)).take(2).collect::<Vec<_>>()
+        };
+        let list = |ids: [(&str, bool); 2]| ids.map(|(id, primary)| (id.to_string(), primary));
+        assert_eq!(
+            of("requested", Some(9)),
+            list([("accept-ask", true), ("accept", false)])
+        );
+        assert_eq!(
+            of("requested", None),
+            list([("accept", true), ("cancel", false)])
+        );
+        assert_eq!(
+            of("accepted", Some(9)),
+            list([("ask", true), ("request-payment", false)])
+        );
+        assert_eq!(
+            of("accepted", None)[0],
+            ("request-payment".to_string(), true)
+        );
+        // On its way, asking is possible but not the next thing to do.
+        assert_ne!(of("in-transit", Some(9))[0].0, "ask");
+    }
+
+    #[test]
     fn every_turn_offers_one_clear_action_and_nothing_before_the_money_is_locked() {
         let view = |role: &str, change: Value, facts: &Facts, held: bool| {
             let mut full = json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,"updatedAt":1,
@@ -1038,6 +1155,29 @@ mod tests {
                 .0
                 .is_empty()
         );
+        // After a courier dropped out the next one is a press away, and so is whoever may have the parcel.
+        let gone = Facts {
+            stranded: true,
+            ..Facts::default()
+        };
+        let (first, rest, _) = view("seller", json!({"payment":paid("received")}), &gone, false);
+        assert_eq!(first, ["book-courier"]);
+        assert_eq!(rest, ["message-courier", "send"]);
+        let buyer = view("buyer", json!({"payment":paid("received")}), &gone, false);
+        assert!(buyer.0.is_empty() && buyer.1.is_empty());
+        // Whoever drove for a customer cancelled: another one is a press away.
+        let told = Facts {
+            cancelled_by_other: true,
+            ..Facts::default()
+        };
+        let ride = json!({"status":"cancelled","deliveryRequest":
+            {"pickup":{"label":"","address":"A"},"destination":{"label":"","address":"B"}}});
+        let first = |role, change: &Value| view(role, change.clone(), &told, false).0;
+        assert_eq!(first("buyer", &ride), ["find-other"]);
+        assert!(first("seller", &ride).is_empty());
+        let mut booked = ride;
+        booked["sourceOrderId"] = json!("order");
+        assert!(first("buyer", &booked).is_empty());
         let ready = of("seller", json!({"payment":paid("received")}));
         assert_eq!(
             (ready.0, ready.1),

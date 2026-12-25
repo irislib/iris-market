@@ -136,7 +136,7 @@ import org.json.JSONObject
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             order.displayImage?.let { OrderThumb(it) }
             Text(order.title.ifBlank { "Order" }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            if (order.items.isNotEmpty()) Text(order.formattedTotal, fontWeight = FontWeight.Medium)
+            if (order.items.isNotEmpty()) Text(order.headline, fontWeight = FontWeight.Medium)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(listOf(person, orderDate(order.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -26,6 +26,16 @@ pub fn wallet_has_data(
 pub fn preview_cashu_token(token: String) -> Result<String, MarketError> {
     serde_json::to_string(&wallet::preview_token(&token).map_err(error)?).map_err(error)
 }
+/// The whole payment code in what somebody pasted or scanned, also from inside a message.
+#[uniffi::export]
+pub fn payment_code_in(text: String) -> Option<String> {
+    wallet::payment_code_in(&text)
+}
+/// The whole Lightning invoice in what somebody pasted or scanned.
+#[uniffi::export]
+pub fn invoice_in(text: String) -> Option<String> {
+    wallet::invoice_in(&text)
+}
 /// A shorter form of a payment code for its picture. Worth the same.
 #[uniffi::export]
 pub fn short_payment_code(code: String) -> String {

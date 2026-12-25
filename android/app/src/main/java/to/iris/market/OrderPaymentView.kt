@@ -26,17 +26,19 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     val returning = order.returnsMoney(owner)
     val payment = order.payment?.takeIf { it.unit == "sat" && (it.amount.toULongOrNull() ?: 0uL) > 0uL && (returning || it.status == "requested" && order.buyer == owner && !order.terminal) }
     var needed by remember(order.id) { mutableStateOf<MoneyNeeded?>(null) }
+    // What stood here before they changed it.
+    val opened = remember(order.id) { payment?.amount }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         PageHeader(if (returning) "Send money back" else "Pay order", "Done", close)
         val missing = needed
         if (payment == null) Text("There is nothing to pay on this order now.")
         // Only one page can hold the wallet, so this one starts over after adding money.
         else if (missing != null) FullPage({ needed = null }) { AddMoneyView(missing, state, model) { needed = null } }
-        else key(owner, payment.mint, payment.amount) { OrderPaymentReview(order, payment, returning, state, model, { needed = MoneyNeeded(payment.mint, it) }, close) }
+        else key(owner, payment.mint, payment.amount) { OrderPaymentReview(order, payment, opened?.takeIf { it != payment.amount }, returning, state, model, { needed = MoneyNeeded(payment.mint, it) }, close) }
     }
 }
 
-@Composable private fun ColumnScope.OrderPaymentReview(order: MarketOrder, payment: OrderPayment, returning: Boolean, state: MarketSnapshot, model: MarketModel, addMoney: (Long) -> Unit, close: () -> Unit) {
+@Composable private fun ColumnScope.OrderPaymentReview(order: MarketOrder, payment: OrderPayment, before: String?, returning: Boolean, state: MarketSnapshot, model: MarketModel, addMoney: (Long) -> Unit, close: () -> Unit) {
     val session = remember { NativeWalletSession(model, state.publicKey) }
     val wallet by session.state.collectAsState()
     DisposableEffect(session) { onDispose { session.close() } }
@@ -55,6 +57,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     val amount = review?.optLong("amount_sat")?.takeIf { it > 0 } ?: paid
     UserRow(payee, order.items.firstOrNull()?.title, 44.dp)
     Text(money(amount), style = MaterialTheme.typography.headlineMedium)
+    before?.toLongOrNull()?.let { Text("They just changed the amount from ${money(it)} to ${money(paid)}.", Modifier.testTag("payChanged")) }
     order.agreedSats?.let { Text("This order comes to ${money(it)}. You are asked for more than that.", Modifier.testTag("payAgreed"), color = MaterialTheme.colorScheme.error) }
     if (amount < paid) Text("They paid ${money(paid)}. Payment fees take the rest.", Modifier.testTag("refundLess"), color = Muted)
     if (isTestMint(payment.mint)) Text("Test money · no bitcoin value", style = MaterialTheme.typography.bodySmall)

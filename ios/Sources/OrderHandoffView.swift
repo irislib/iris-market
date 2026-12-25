@@ -6,12 +6,11 @@ struct OrderHandoffActions: View {
     /// `receipt` is the signed record, folded away; otherwise this is what the person does at the handover.
     var receipt = false
     @State private var selected: HandoffSheet?
-    @State private var confirming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if receipt {
-                OrderPickupReceiptView(order: order, confirm: { confirming = true }, present: { selected = $0 })
+                OrderPickupReceiptView(order: order, confirm: { store.command(["type": order.pickupReceiptRole == "collector" ? "acknowledge_order_pickup" : "confirm_order_pickup", "order_id": order.id]) }, present: { selected = $0 })
             } else {
                 if order.scansPickup { code("Scan pickup code", scan: true) { selected = .scanPickup } }
                 ForEach(order.currentHandoffs) { handoff in authorityButton(handoff) }
@@ -29,26 +28,16 @@ struct OrderHandoffActions: View {
                 OrderHandoffCode(orderID: order.id, sheet: sheet)
             }
         }
-        .alert(order.pickupReceiptRole == "collector" ? "Have you collected the item?" : "Have you handed over the item?", isPresented: $confirming) {
-            Button("Cancel", role: .cancel) {}
-            if order.pickupReceiptRole == "collector" {
-                Button("I collected the item") { store.command(["type": "acknowledge_order_pickup", "order_id": order.id]) }
-            } else {
-                Button("I handed it over") { store.command(["type": "confirm_order_pickup", "order_id": order.id]) }
-            }
-        } message: {
-            Text(order.pickupReceiptRole == "collector" ? "Your acknowledgment will be shared privately with the merchant when connected." : "Both acknowledgments will be saved on the pickup receipt and shared privately when connected.")
-        }
         .onChange(of: order.handoffs) { updated in
             if case .authority(let handoff) = selected, !(updated ?? []).contains(handoff) { selected = nil }
         }
         .onChange(of: order.pickupReceipt?.state) { state in
-            if state == "confirmed" { selected = nil; confirming = false }
+            if state == "confirmed" { selected = nil }
         }
-        .onChange(of: order.status) { _ in selected = nil; confirming = false }
-        .onChange(of: order.pickupAuthorization) { _ in selected = nil; confirming = false }
-        .onChange(of: order.pickupReceiptRole) { _ in selected = nil; confirming = false }
-        .onChange(of: store.snapshot.publicKey) { _ in selected = nil; confirming = false }
+        .onChange(of: order.status) { _ in selected = nil }
+        .onChange(of: order.pickupAuthorization) { _ in selected = nil }
+        .onChange(of: order.pickupReceiptRole) { _ in selected = nil }
+        .onChange(of: store.snapshot.publicKey) { _ in selected = nil }
     }
 
     @ViewBuilder private func authorityButton(_ handoff: MarketOrderHandoff) -> some View {

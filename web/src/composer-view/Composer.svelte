@@ -28,7 +28,9 @@
   }
   const hint = $derived(c.escrowService ? 'How you settle disputes, how fast you answer and what you charge'
     : c.category === 'transport' && c.side === 'offer' ? 'When you’re available, what you can take and how you charge' : 'Condition, size and anything a buyer should know')
-  function submit(event: SubmitEvent) { event.preventDefault(); c.review() }
+  function submit(event: SubmitEvent) { event.preventDefault(); void c.publish() }
+  /** Publishing is a tap on its button, never the Enter key in a half-filled form. */
+  function onKey(event: KeyboardEvent) { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault() }
 </script>
 
 <button class="dialog-close icon-button" id="post-close" aria-label="Close listing editor" onclick={() => c.dialog.close()}>×</button>
@@ -36,7 +38,7 @@
 {#if c.resumed}
   <p class="post-resumed"><span>{c.editing ? 'You haven’t saved these changes yet.' : 'We kept what you wrote.'}</span> <button type="button" class="text-button" id="post-start-over" disabled={c.busy} onclick={() => c.startOver()}>{c.editing ? 'New listing instead' : 'Start over'}</button></p>
 {/if}
-<form id="post-form" bind:this={c.form} hidden={c.reviewing} onsubmit={submit} oninput={event => c.input(event)}>
+<form id="post-form" bind:this={c.form} hidden={c.reviewing} onsubmit={submit} onkeydown={onKey} oninput={event => c.input(event)}>
   <div class="post-side-tabs" hidden={c.escrowService} role="radiogroup" aria-label="Listing type">
     {#each sides as [value, label], index}
       <button type="button" role="radio" data-post-side={value} aria-checked={c.side === value} tabindex={c.side === value ? 0 : -1} disabled={c.busy}
@@ -97,7 +99,9 @@
     <label>Tags <span class="muted">· optional</span><input name="tags" maxlength="488" autocomplete="off" disabled={c.busy}></label>
     <details class="post-image-link"><summary>Image link</summary><label><span class="sr-only">Image link</span><input name="image" type="url" placeholder="https://…" autocomplete="off" disabled={c.busy}></label></details>
   </details>
-  <button id="post-submit" class="button primary" disabled={c.busy}>Preview listing</button>
+  {@render reach()}
+  <button id="post-submit" class="button primary" disabled={c.busy}>{c.publishLabel}</button>
+  <button id="post-look" type="button" class="text-button" disabled={c.busy} onclick={() => c.review()}>Preview</button>
 </form>
 <section id="post-preview" hidden={!c.reviewing}>
   <div id="post-preview-content">
@@ -109,13 +113,16 @@
       {/key}
     {/if}
   </div>
-  <p class="small muted">Your listing and attached files will be public.</p>
-  {#if c.preview && c.options.discoverable && !c.options.discoverable()}<p class="small muted">People see listings from accounts followed in their network. Until someone follows you, share your listing’s link with the people you want to reach.</p>{/if}
+  {@render reach()}
   <div class="post-preview-actions">
     <button id="post-edit" type="button" class="button secondary" disabled={c.busy} onclick={() => c.editDraft()}>Edit</button>
     <button id="post-publish" type="button" class="button primary" disabled={c.busy} onclick={() => c.publish()}>{c.publishLabel}</button>
   </div>
 </section>
+{#snippet reach()}
+  <p class="small muted post-public">Your listing and its photos will be public.</p>
+  {#if c.unfollowed}<p class="small muted post-public">People see listings from accounts followed in their network. Until someone follows you, share your listing’s link with the people you want to reach.</p>{/if}
+{/snippet}
 <p id="post-progress" class="small muted" role="status">{c.progress}</p>
 <p id="post-error" class="error" role="alert">{c.error}</p>
 
@@ -126,7 +133,10 @@
   :global(#post-form > details > summary, #post-form .post-bitcoin > summary) { padding:15px 2px; font-size:15px; font-weight:500; cursor:pointer; }
   :global(#post-form > details[open], #post-form .post-bitcoin[open]) { padding-bottom:10px; }
   :global(#post-form .post-trade-tools) { margin:18px 0 0; }
-  :global(#post-submit) { width:100%; margin-top:20px; }
+  :global(#post-submit) { width:100%; margin-top:12px; }
+  #post-look { display:block; margin:12px auto 0; }
+  .post-public { margin:18px 0 0; }
+  .post-public + .post-public { margin-top:6px; }
   .post-photos { margin:14px 0 6px; }
   .post-file-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(96px,1fr)); gap:10px; list-style:none; margin:0; padding:0; }
   .post-file-list li { position:relative; aspect-ratio:1; border-radius:14px; background:var(--soft); overflow:hidden; display:grid; place-items:center; padding:0; border:0; }

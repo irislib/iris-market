@@ -7,6 +7,10 @@ enum class NativeTransportType(val label: String) {
     PARCEL("Deliveries"), PASSENGER("Rides"), BOTH("Both");
     val requestLabel: String get() = when (this) { PARCEL -> "Request delivery"; PASSENGER -> "Request ride"; BOTH -> "Request transport" }
     val serviceTitle: String get() = if (this == BOTH) "Deliveries and rides" else label
+    /** What a listing of theirs offers. */
+    val offer: String get() = when (this) { PARCEL -> "Delivery"; PASSENGER -> "Passenger ride"; BOTH -> "Delivery and passenger rides" }
+    /** A word that finds others who do the same work. */
+    val searchWord: String get() = when (this) { PARCEL -> "courier"; PASSENGER -> "ride"; BOTH -> "transport" }
     val tags: List<String> get() = listOf("courier") + (if (this == PASSENGER) emptyList() else listOf("parcel")) + (if (this == PARCEL) emptyList() else listOf("passenger"))
     fun includes(tags: List<String>): Boolean = classify(tags)?.let { this == BOTH || it == BOTH || this == it } ?: false
     companion object {

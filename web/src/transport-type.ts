@@ -15,6 +15,8 @@ export function transportWords(listing:{tags?:readonly string[]}):string {
   const type=courierListingType(listing);
   return type==='both'?`${TRANSPORT_WORDS.passenger} ${TRANSPORT_WORDS.parcel}`:type?TRANSPORT_WORDS[type]:'';
 }
+/** A word that finds others who do the same work. */
+export const transportWord=(listing:{tags?:readonly string[]}={}):string=>({passenger:'ride',parcel:'courier',both:'transport'})[courierListingType(listing)??'both'];
 /** The tags to ask servers for when somebody types one of those words. */
 export function transportSearchTags(words:readonly string[]):string[] {
   return (['passenger','parcel'] as const).filter(type=>TRANSPORT_WORDS[type].split(' ').some(word=>words.includes(word)));

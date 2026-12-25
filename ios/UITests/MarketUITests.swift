@@ -78,6 +78,13 @@ final class MarketUITests: XCTestCase {
         for _ in 0..<3 where !app.buttons["publishListing"].exists { app.swipeUp() }
         XCTAssertTrue(app.buttons["publishListing"].exists)
         XCTAssertFalse(app.buttons["publishListing"].isEnabled)
+        // A look at it needs neither a profile nor the live market.
+        for _ in 0..<2 where !app.buttons["reviewListing"].isHittable { app.swipeUp() }
+        app.buttons["reviewListing"].tap()
+        XCTAssertTrue(app.navigationBars["Preview"].waitForExistence(timeout: 5))
+        capture("04-listing-preview")
+        app.buttons["Keep editing"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
 
         app.buttons["tabInbox"].tap()

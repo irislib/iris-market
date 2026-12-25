@@ -340,6 +340,9 @@ pub struct OrderView {
     /// It was on its way when it was cancelled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// It had left with a courier who then cancelled, and nobody else has it since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stranded: bool,
     /// Somebody else than the buyer said that it has arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reported: bool,
@@ -411,6 +414,9 @@ struct Record {
     /// Cancelled when it was already on its way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
+    /// It had left with a courier who then cancelled, and nobody else has it since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stranded: bool,
     /// Delivered, as somebody else than the buyer said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reported: bool,
@@ -427,6 +433,42 @@ struct Record {
     order: Order,
     clocks: BTreeMap<String, u64>,
     archived: bool,
+}
+impl Record {
+    /// The order moves on, so a parcel that was left behind is on its way again or no longer needed.
+    fn set_moving(&mut self, status: OrderStatus) {
+        self.stranded &= status == OrderStatus::Accepted;
+        self.order.status = status;
+    }
+    /// Books a courier, or nobody. A parcel is not on its way while the one who carried it has
+    /// dropped out, so everybody goes back to handing it over; `stranded` keeps in mind that it
+    /// may still be out there.
+    fn assign_courier(&mut self, next: Option<PickupAuthorization>) {
+        let reference = next.as_ref().map(|next| &next.reference);
+        if let Some(had) = &self.order.pickup_authorization
+            && Some(&had.reference) != reference
+        {
+            let moving = self.order.status == OrderStatus::InTransit;
+            self.stranded = moving || self.collected_by(&had.reference);
+            if moving {
+                self.order.status = OrderStatus::Accepted;
+                self.order.shipment.location = None;
+            }
+        }
+        self.stranded &= next.is_none();
+        self.order.pickup_authorization = next;
+    }
+}
+/// The seller handed it to a courier whom the buyer no longer has, before they heard that.
+fn left_with_former(order: &Order, seen: &Order) -> bool {
+    order.fulfillment == Some(Fulfillment::BuyerCourier)
+        && seen.pickup_authorization.as_ref().is_some_and(|former| {
+            order
+                .pickup_authorization
+                .as_ref()
+                .map(|now| &now.reference)
+                != Some(&former.reference)
+        })
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Job {
@@ -924,6 +966,7 @@ fn apply_with_mint(
             cancelled_by: None,
             declined: false,
             left: false,
+            stranded: false,
             reported: false,
             previous_pickups: Vec::new(),
             pickup_receipt: None,
@@ -957,6 +1000,15 @@ fn apply_with_mint(
             immutable(order, &current),
             "Delivery update changed the order",
         )?;
+        let further = |record: &mut Record| {
+            let order = &record.order;
+            if !current.status.terminal()
+                && current.status.rank() > order.status.rank()
+                && !left_with_former(order, &current)
+            {
+                record.set_moving(current.status.clone());
+            }
+        };
         if sender_role == "seller" {
             if current.payment.is_some()
                 && !order
@@ -964,25 +1016,29 @@ fn apply_with_mint(
                     .as_ref()
                     .is_some_and(|payment| payment.status == PaymentStatus::Received)
             {
-                order.payment = current.payment;
+                order.payment = current.payment.clone();
             }
             if !order.status.terminal() {
                 if !current.route_id.is_empty() {
-                    order.shipment = current.shipment;
-                    order.route_id = current.route_id;
+                    order.shipment = current.shipment.clone();
+                    order.route_id = current.route_id.clone();
                 }
-                if !current.status.terminal() && current.status.rank() > order.status.rank() {
-                    order.status = current.status;
-                }
+                further(&mut record);
             }
         }
+        let order = &record.order;
         if order.delivery_organizer() == Some(sender)
             && matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit)
             && (order.fulfillment.is_none() || current.fulfillment == order.fulfillment)
         {
-            order.pickup_authorization = current.pickup_authorization;
+            record.assign_courier(current.pickup_authorization.clone());
+            if sender_role == "seller" {
+                // It has left again since, with the next courier or the seller.
+                further(&mut record);
+            }
         }
     }
+    let order = &mut record.order;
     match event.action.as_str() {
         "request" => require(
             sender_role == "buyer"
@@ -1014,7 +1070,7 @@ fn apply_with_mint(
                     && matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit),
                 "Only the person arranging delivery can authorize collection on an accepted order",
             )?;
-            order.pickup_authorization = if event.payload.is_null() {
+            let next = if event.payload.is_null() {
                 None
             } else {
                 let value: PickupAuthorization = parse(event.payload.clone())?;
@@ -1025,6 +1081,7 @@ fn apply_with_mint(
                 )?;
                 Some(value)
             };
+            record.assign_courier(next);
         }
         "status" => {
             let next: OrderStatus =
@@ -1064,16 +1121,22 @@ fn apply_with_mint(
                 };
             require(allowed, "Invalid order status change")?;
             let declined = order.status == OrderStatus::Requested && sender_role == "seller";
-            let left = order.status == OrderStatus::InTransit;
-            order.status = next;
-            if order.status == OrderStatus::Cancelled {
+            let left = order.status == OrderStatus::InTransit || record.stranded;
+            let seen = event.snapshot.clone().map(snapshot).transpose()?;
+            if next != OrderStatus::InTransit
+                || seen.is_none_or(|seen| !left_with_former(order, &seen))
+            {
+                record.set_moving(next);
+            }
+            if record.order.status == OrderStatus::Cancelled {
                 record.cancelled_by = Some(sender.into());
                 record.declined = declined;
                 record.left = left;
             }
-            record.reported = order.status == OrderStatus::Delivered && sender_role != "buyer";
-            if order.status.terminal() {
-                order.shipment.location = None;
+            record.reported =
+                record.order.status == OrderStatus::Delivered && sender_role != "buyer";
+            if record.order.status.terminal() {
+                record.order.shipment.location = None;
             }
         }
         "route" => {
@@ -1187,6 +1250,7 @@ fn apply_with_mint(
         }
         _ => return Err("Unknown order action".into()),
     }
+    let order = &mut record.order;
     require(
         role(order, owner).is_some(),
         "This order is no longer assigned to you",
@@ -1467,6 +1531,7 @@ impl OrderBook {
                         cancelled_by: r.cancelled_by.clone(),
                         declined: r.declined,
                         left: r.left,
+                        stranded: r.stranded,
                         reported: r.reported,
                         agreed_sats: None,
                         whole_sats: None,
@@ -1965,9 +2030,8 @@ impl OrderBook {
     }
     /// The person who booked a courier has both the goods order and the
     /// courier's job. Their app passes the courier's progress on to the goods
-    /// order, and frees it for another courier when one turns the job down
-    /// before collecting. A cancelled order also calls off its courier, unless
-    /// they already have it.
+    /// order, and frees it for another courier when one drops out. A cancelled
+    /// order also calls off its courier, unless they already have it.
     pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
         self.follow_handoffs(owner, device, now)?;
         let booked: Vec<_> = self
@@ -2000,7 +2064,7 @@ impl OrderBook {
             }
             let (own, status) = (order.seller == owner, order.status.clone());
             let progress = job.order.status.clone();
-            if progress == OrderStatus::Cancelled && !job.pickup_confirmed() {
+            if progress == OrderStatus::Cancelled {
                 if order.pickup_authorization.is_some() {
                     self.local(&id, "pickup", Value::Null, owner, device, now)?;
                 }
@@ -3281,6 +3345,158 @@ mod tests {
             b.follow_deliveries(&seller, &seller, 1000).unwrap();
             assert!(b.jobs.is_empty(), "the courier hears it once");
         }
+    }
+    #[test]
+    fn a_courier_who_cancels_on_the_way_hands_the_order_back_to_be_sent_again() {
+        const NOW: u64 = 1000;
+        let people = ["1", "2", "3"].map(|c| c.repeat(64));
+        let [buyer, seller, courier] = [0, 1, 2];
+        fn pass(books: &mut [OrderBook; 3], people: &[String; 3], from: usize, to: usize) {
+            for job in std::mem::take(&mut books[from].jobs) {
+                if job.recipient == people[to] {
+                    let (book, rumor) = (&mut books[to], &job.rumor);
+                    book.receive(rumor, &people[from], &people[from], &people[to], NOW);
+                } else {
+                    books[from].jobs.push(job);
+                }
+            }
+        }
+        fn say(books: &mut [OrderBook; 3], people: &[String; 3], who: usize, id: &str, to: &str) {
+            let (me, status) = (&people[who], json!({"status":to}));
+            books[who].update(id, status, me, me, NOW).unwrap();
+        }
+        fn follow(books: &mut [OrderBook; 3], people: &[String; 3], who: usize) {
+            let me = &people[who];
+            books[who].follow_deliveries(me, me, NOW).unwrap();
+        }
+        let place = |address: &str| DeliveryPlace {
+            label: String::new(),
+            address: address.into(),
+            coordinates: None,
+        };
+        let mut service = listing(&people[courier]);
+        service.tags = vec!["courier".into(), "parcel".into()];
+        let hire = |books: &mut [OrderBook; 3], id: &str, organizer: usize| {
+            let (me, home) = (&people[organizer], place("Home street 1"));
+            let shop = (organizer == seller).then(|| place("Shop counter"));
+            let job = books[organizer]
+                .book_delivery(id, &service, home, shop, String::new(), me, me, NOW)
+                .unwrap();
+            pass(books, &people, organizer, courier);
+            pass(books, &people, organizer, buyer + seller - organizer);
+            say(books, &people, courier, &job, "accepted");
+            pass(books, &people, courier, organizer);
+            follow(books, &people, organizer);
+            job
+        };
+        let start = |how: Fulfillment| {
+            let mut books = <[OrderBook; 3]>::default();
+            let organizer = if how == Fulfillment::BuyerCourier {
+                buyer
+            } else {
+                seller
+            };
+            let home = (organizer == seller).then(|| place("Home street 1"));
+            let (lines, me) = ([(listing(&people[seller]), 1)], &people[buyer]);
+            let id = books[buyer]
+                .request_basket(&lines, "", Some(how), home, None, me, me, NOW)
+                .unwrap();
+            pass(&mut books, &people, buyer, seller);
+            say(&mut books, &people, seller, &id, "accepted");
+            if organizer == buyer {
+                let stop = json!({"id":"counter","label":"Shop","address":"Shop counter","status":"pending"});
+                let (me, route) = (&people[seller], json!({"shipment":{"stops":[stop]}}));
+                books[seller].update(&id, route, me, me, NOW).unwrap();
+            }
+            pass(&mut books, &people, seller, buyer);
+            let job = hire(&mut books, &id, organizer);
+            (books, id, job, organizer)
+        };
+        let seen = |books: &[OrderBook; 3], who: usize, id: &str| {
+            let record = &books[who].records[id];
+            (record.order.status.clone(), record.stranded)
+        };
+        use OrderStatus::{Accepted, Cancelled, InTransit};
+        for how in [Fulfillment::MerchantDelivery, Fulfillment::BuyerCourier] {
+            let (mut books, id, job, organizer) = start(how);
+            let books = &mut books;
+            say(books, &people, seller, &id, "in-transit");
+            pass(books, &people, seller, buyer);
+            assert_eq!(seen(books, buyer, &id), (InTransit, false));
+            say(books, &people, courier, &job, "cancelled");
+            pass(books, &people, courier, organizer);
+            follow(books, &people, organizer);
+            pass(books, &people, organizer, buyer + seller - organizer);
+            for who in [buyer, seller] {
+                assert_eq!(seen(books, who, &id), (Accepted, true));
+                let record = &books[who].records[&id];
+                assert!(record.order.pickup_authorization.is_none());
+                assert!(record.delivery_order_id.is_none());
+            }
+            // The next courier takes it on, and nobody asks about the parcel any more.
+            hire(books, &id, organizer);
+            for who in [buyer, seller] {
+                assert_eq!(seen(books, who, &id), (Accepted, false));
+            }
+            say(books, &people, seller, &id, "in-transit");
+            pass(books, &people, seller, buyer);
+            assert_eq!(seen(books, buyer, &id), (InTransit, false));
+        }
+        // Whoever cancels then hears that it is still out there.
+        let (mut books, id, job, _) = start(Fulfillment::MerchantDelivery);
+        say(&mut books, &people, seller, &id, "in-transit");
+        pass(&mut books, &people, seller, buyer);
+        say(&mut books, &people, courier, &job, "cancelled");
+        pass(&mut books, &people, courier, seller);
+        follow(&mut books, &people, seller);
+        pass(&mut books, &people, seller, buyer);
+        say(&mut books, &people, buyer, &id, "cancelled");
+        pass(&mut books, &people, buyer, seller);
+        for who in [buyer, seller] {
+            assert_eq!(seen(&books, who, &id), (Cancelled, false));
+            assert!(books[who].records[&id].left);
+        }
+        // The buyer's courier drops out before the seller's word that it left arrives:
+        // that word was about them.
+        let (mut books, id, job, _) = start(Fulfillment::BuyerCourier);
+        say(&mut books, &people, seller, &id, "in-transit");
+        say(&mut books, &people, courier, &job, "cancelled");
+        pass(&mut books, &people, courier, buyer);
+        follow(&mut books, &people, buyer);
+        pass(&mut books, &people, seller, buyer);
+        assert_eq!(seen(&books, buyer, &id).0, Accepted);
+        pass(&mut books, &people, buyer, seller);
+        assert_eq!(seen(&books, seller, &id), (Accepted, true));
+        say(&mut books, &people, seller, &id, "in-transit");
+        pass(&mut books, &people, seller, buyer);
+        assert_eq!(seen(&books, buyer, &id), (InTransit, false));
+        // A buyer who missed everything in between still ends up where the seller is.
+        let (mut books, id, job, _) = start(Fulfillment::MerchantDelivery);
+        say(&mut books, &people, seller, &id, "in-transit");
+        pass(&mut books, &people, seller, buyer);
+        say(&mut books, &people, courier, &job, "cancelled");
+        pass(&mut books, &people, courier, seller);
+        follow(&mut books, &people, seller);
+        books[seller].jobs.clear();
+        let (me, home) = (&people[seller], place("Home street 1"));
+        books[seller]
+            .book_delivery(
+                &id,
+                &service,
+                home,
+                Some(place("Shop counter")),
+                String::new(),
+                me,
+                me,
+                NOW,
+            )
+            .unwrap();
+        books[seller].jobs.clear();
+        say(&mut books, &people, seller, &id, "in-transit");
+        pass(&mut books, &people, seller, buyer);
+        assert_eq!(seen(&books, buyer, &id), (InTransit, false));
+        let now = |who: usize| books[who].records[&id].order.pickup_authorization.clone();
+        assert_eq!(now(buyer), now(seller));
     }
     #[test]
     fn every_offered_mint_can_be_asked_for_a_payment() {

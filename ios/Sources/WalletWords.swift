@@ -44,8 +44,9 @@ enum WalletWords {
     }
 
     /// A payment code that was already used, which the wallet only names in its own terms.
+    static let goneText = "This money is gone: it was already collected, or the sender took it back. Check your wallet."
     static func gone(_ reason: String) -> String? {
-        reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : "This money is gone: it was already collected, or the sender took it back. Check your wallet."
+        reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : goneText
     }
     /// A payment code of this person that somebody else used before they took it back.
     static let used = "Somebody has already used this code, so the money is theirs now. It can’t come back."
@@ -89,13 +90,11 @@ enum WalletWords {
         if unfinished { parts.append("The browser had not finished a payment. Open this backup in a browser to see it.") }
         return parts.joined(separator: " ")
     }
-    static let received = "Token received."
     /// The wallet session's messages in the words of this page.
     static func plain(_ message: String) -> String {
         let reclaimed = " reclaimed into this wallet."
         if message.hasSuffix(reclaimed) { return "You took back " + message.dropLast(reclaimed.count) + "." }
         switch message {
-        case received: return "Money received."
         case "Lightning payment confirmed by the mint.": return "Paid."
         case "Lightning payment is pending.": return "Your payment is on its way. Refresh later to see it arrive."
         case "No unredeemed funds were returned. Refresh to check this payment.": return "Nothing came back. Someone may have used the code already."

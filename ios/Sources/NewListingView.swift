@@ -84,7 +84,7 @@ struct NewListingView: View {
     var body: some View {
         Group {
             #if os(macOS)
-            // Keep both steps in the same desktop navigation destination.
+            // Keep the form and its preview in the same desktop navigation destination.
             if reviewPublish { publicationReview } else { editor }
             #else
             editor
@@ -185,14 +185,15 @@ struct NewListingView: View {
                 Section {
                     if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
                     else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
-                    Button("Review listing") { problem = nil; reviewPublish = true }.buttonStyle(PrimaryButton(fullWidth: true))
-                        .disabled(!readablePrices || !validBitcoin || store.demo || store.busy || filesPreparing || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || servesArea && serviceAreas == nil).accessibilityIdentifier("publishListing")
+                    VStack(alignment: .leading, spacing: 14) { publishListing("publishListing") }
+                    Button("Preview") { problem = nil; reviewPublish = true }.buttonStyle(.borderless).frame(maxWidth: .infinity)
+                        .disabled(!complete || filesPreparing || publishing).accessibilityIdentifier("reviewListing")
                     if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-            }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle(knownService ? "Your service" : "New listing").marketInlineTitle()
+            }.formStyle(.grouped).disabled(publishing).interactiveDismissDisabled(publishing).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle(knownService ? "Your service" : "New listing").marketInlineTitle()
                 .onAppear { if currency.isEmpty { let own = store.snapshot.settings.currency.uppercased(); currency = Self.currencies.contains(own) ? own : "EUR" } }
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { publishTask?.cancel(); dismiss() } }
                     #if !os(macOS)
                     ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { entry = nil; UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissKeyboard") }
                     #endif
@@ -229,21 +230,26 @@ struct NewListingView: View {
                     reviewDetail("Expires in", expiry.label)
                     if category == "Transport", transport != nil { reviewDetail("Service areas", serviceAreas == nil ? "Not selected" : "Pickup and destination areas selected") }
                     if !imageURL.isEmpty { Label("Linked photo included", systemImage: "photo.fill") }
-                    Text("Your listing and its photos will be public. Conversations stay private.").font(.callout).foregroundStyle(MarketTheme.muted)
-                    if !store.demo && store.snapshot.canSign && store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil {
-                        // Feeds only show followed accounts, so tell a new poster how people will find them.
-                        Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.").font(.callout).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let problem { Text(problem).font(.callout).foregroundStyle(.red) }
-                    MarketInlineError()
-                    if let progress { HStack(spacing: 10) { ProgressView(); Text(progress) }.font(.callout).accessibilityElement(children: .combine) }
-                    Button("Publish listing") { publish() }.buttonStyle(PrimaryButton(fullWidth: true))
-                        .disabled(!validBitcoin || store.demo || store.busy || publishing || !store.snapshot.canSign)
-                        .accessibilityIdentifier("confirmPublishListing")
+                    publishListing("confirmPublishListing")
                 }.padding(24).frame(maxWidth: 600, alignment: .leading).frame(maxWidth: .infinity)
-            }.background(MarketTheme.paper).navigationTitle("Review listing").marketInlineTitle()
+            }.background(MarketTheme.paper).navigationTitle("Preview").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Keep editing") { publishTask?.cancel(); progress = nil; reviewPublish = false } } }
         }
+    }
+    private var complete: Bool { readablePrices && validBitcoin && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(servesArea && serviceAreas == nil) }
+    /// Who will see the listing, what goes on while it is sent, and the one button that sends it.
+    @ViewBuilder private func publishListing(_ identifier: String) -> some View {
+        Text("Your listing and its photos will be public. Conversations stay private.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+        if !store.demo && store.snapshot.canSign && store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil {
+            // Feeds only show followed accounts, so tell a new poster how people will find them.
+            Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        MarketInlineError()
+        if let progress { HStack(spacing: 10) { ProgressView(); Text(progress) }.font(.callout).accessibilityElement(children: .combine) }
+        Button("Publish listing") { publish() }.buttonStyle(PrimaryButton(fullWidth: true))
+            .disabled(!complete || filesPreparing || store.demo || store.busy || publishing || !store.snapshot.canSign)
+            .accessibilityIdentifier(identifier)
     }
     private func reviewDetail(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {

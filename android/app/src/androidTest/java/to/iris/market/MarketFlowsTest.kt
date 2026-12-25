@@ -122,14 +122,18 @@ class MarketFlowsTest {
         chosenExpiry("1 week").performClick()
         compose.onNodeWithText("Never").performClick()
         chosenExpiry("Never").assertExists()
-        compose.onNodeWithTag("reviewListing").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("publishListing").performScrollTo().assertIsNotEnabled()
     }
     @Test fun creationIsExplicitlyDisabledInPreview() {
         compose.onNodeWithContentDescription("Create listing").performClick()
         compose.onNodeWithText("Title").performTextInput("My reading chair")
         compose.onNodeWithText("Description").performTextInput("A cared-for oak chair.")
-        compose.onNodeWithTag("reviewListing").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithTag("publishListing").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithText("Preview mode: publishing is turned off.").assertExists()
+        // A look at it needs neither a profile nor the live market.
+        compose.onNodeWithTag("reviewListing").performScrollTo().performClick()
+        compose.onNodeWithTag("listingReview").assertExists()
+        compose.onNodeWithTag("publishListing").performScrollTo().assertIsNotEnabled()
     }
     @Test fun aiSandboxInputsStaySeparateFromFeed() {
         openSettings()

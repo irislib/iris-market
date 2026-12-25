@@ -193,10 +193,9 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                     }
                     HorizontalDivider(Modifier.padding(vertical=6.dp))
                     Text("Have an invitation?",fontWeight=FontWeight.SemiBold)
-                    MarketField(pasted,{pasted=it},"Paste invitation link")
-                    Button(enabled=!state.demo && pasted.isNotBlank() && !busy,onClick={
-                        model.command(JSONObject().put("type","accept_invite").put("invite",pasted.trim())){pasted="";showConnect=false}
-                    },modifier=Modifier.fillMaxWidth()) { Text("Join chat") }
+                    fun join() { if (!state.demo && pasted.isNotBlank() && !busy) model.command(JSONObject().put("type","accept_invite").put("invite",pasted.trim())){pasted="";showConnect=false} }
+                    MarketField(pasted,{val whole=PastedText.isInvitation(pasted,it);pasted=it;if(whole)join()},"Paste invitation link")
+                    Button(enabled=!state.demo && pasted.isNotBlank() && !busy,onClick=::join,modifier=Modifier.fillMaxWidth()) { Text("Join chat") }
                     Spacer(Modifier.height(6.dp))
                 }
             }

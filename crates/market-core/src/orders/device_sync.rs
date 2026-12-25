@@ -25,6 +25,8 @@ struct Shared {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stranded: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reported: bool,
 }
 
@@ -43,17 +45,19 @@ fn received(order: &Order) -> bool {
         .is_some_and(|payment| payment.status == PaymentStatus::Received)
 }
 
+/// An order, how far everybody has come in it, and whether its courier dropped out on the way.
+type Copy<'a> = (&'a Order, &'a BTreeMap<String, u64>, bool);
+
 /// Both devices took steps the other has not seen. They must agree afterwards, a phone and a
 /// browser too, so nothing here may depend on which of the two is asking.
-fn join(a: (&Order, &BTreeMap<String, u64>), b: (&Order, &BTreeMap<String, u64>)) -> Order {
-    let age = |(order, clocks): (&Order, _)| (order.updated_at, identity(&order.id, clocks));
-    let (newer, older) = if age(a) >= age(b) {
-        (a.0, b.0)
-    } else {
-        (b.0, a.0)
-    };
+fn join(a: Copy<'_>, b: Copy<'_>) -> (Order, bool) {
+    let age = |copy: Copy<'_>| (copy.0.updated_at, identity(&copy.0.id, copy.1));
+    let ((newer, _, stranded), (older, ..)) = if age(a) >= age(b) { (a, b) } else { (b, a) };
     let mut order = newer.clone();
-    if older.status.rank() > order.status.rank() {
+    // A parcel whose courier dropped out since is not on its way any more.
+    if older.status.rank() > order.status.rank()
+        && !(stranded && older.status == OrderStatus::InTransit)
+    {
         order.status = older.status.clone();
     }
     if order.payment.is_none() || received(older) && !received(newer) {
@@ -63,7 +67,7 @@ fn join(a: (&Order, &BTreeMap<String, u64>), b: (&Order, &BTreeMap<String, u64>)
         order.route_id = older.route_id.clone();
         order.shipment = older.shipment.clone();
     }
-    order
+    (order, stranded)
 }
 
 impl OrderBook {
@@ -89,6 +93,7 @@ impl OrderBook {
             archived: record.archived,
             declined: record.declined,
             left: record.left,
+            stranded: record.stranded,
             reported: record.reported,
         })
         .ok()
@@ -131,10 +136,13 @@ impl OrderBook {
             }
             let mut record = known.clone();
             let location = record.order.shipment.location.take();
-            record.order = if behind(&shared.clocks, &known.clocks) {
-                join((&record.order, &known.clocks), (&order, &shared.clocks))
+            (record.order, record.stranded) = if behind(&shared.clocks, &known.clocks) {
+                join(
+                    (&record.order, &known.clocks, known.stranded),
+                    (&order, &shared.clocks, shared.stranded),
+                )
             } else {
-                order
+                (order, shared.stranded)
             };
             record.order.shipment.location = location;
             for (key, seq) in std::mem::take(&mut shared.clocks) {
@@ -151,6 +159,7 @@ impl OrderBook {
                 cancelled_by: None,
                 declined: false,
                 left: false,
+                stranded: shared.stranded,
                 reported: false,
                 previous_pickups: Vec::new(),
                 pickup_receipt: None,
@@ -164,6 +173,7 @@ impl OrderBook {
         };
         let cancelled = record.order.status == OrderStatus::Cancelled;
         let delivered = record.order.status == OrderStatus::Delivered;
+        let accepted = record.order.status == OrderStatus::Accepted;
         let record = Record {
             cancelled_by: record
                 .cancelled_by
@@ -172,6 +182,7 @@ impl OrderBook {
                 .filter(|_| cancelled),
             declined: cancelled && (record.declined || shared.declined),
             left: cancelled && (record.left || shared.left),
+            stranded: accepted && record.stranded,
             reported: delivered && (record.reported || shared.reported),
             closed_at: record.closed_at.or(shared.closed_at),
             source_order_id: record.source_order_id.clone().or(shared.source_order_id),
@@ -308,6 +319,32 @@ mod tests {
         assert_eq!(shop.entries(), other.entries());
         assert_eq!((shop.take(&other), other.take(&shop)), (0, 0));
         drop(phone);
+    }
+
+    #[test]
+    fn a_device_that_missed_the_courier_dropping_out_does_not_send_the_parcel_off_again() {
+        let (_, mut shop, id) = ordered();
+        shop.status(&id, "accepted");
+        let mut till = Side::new(&shop.owner);
+        till.take(&shop);
+        till.status(&id, "in-transit");
+        let record = shop.book.records.get_mut(&id).unwrap();
+        record.stranded = true;
+        record.order.updated_at += 1;
+        let own = record.clocks.values_mut().next().unwrap();
+        *own += 1;
+        let mut copy = Side::new(&shop.owner);
+        assert_eq!(copy.take(&shop), 1);
+        assert!(copy.view().stranded);
+        assert_eq!((copy.take(&till), till.take(&shop)), (1, 1));
+        for side in [&copy, &till] {
+            assert_eq!(side.view().order.status, OrderStatus::Accepted);
+            assert!(side.view().stranded);
+        }
+        till.status(&id, "in-transit");
+        assert_eq!(copy.take(&till), 1);
+        assert_eq!(copy.view().order.status, OrderStatus::InTransit);
+        assert!(!copy.view().stranded);
     }
 
     #[test]

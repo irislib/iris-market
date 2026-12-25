@@ -34,6 +34,12 @@ class NativeOrderBasketTest {
         val basket = order.copy(items = listOf(item, item.copy(id = "chair")), displayPrice = converted)
         assertEquals(converted.formatted, basket.formattedPrice)
     }
+    @Test fun anAgreedAmountReplacesAnOpenPrice() {
+        val open = MarketOrder("o", "b", "s", listOf(OrderItem("a", "Fix a bike", "", "EUR", 1)), "", "accepted", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
+        assertEquals("Negotiable", open.headline)
+        assertEquals("1,500 test sats", open.copy(payment = OrderPayment("https://testnut.cashu.space", "1500", "sat", "requested")).headline)
+        assertEquals("", open.copy(escrowTradeId = "t").headline)
+    }
     @Test fun deliveryIsPartOfTheTotal() {
         val vase = OrderItem("vase", "Vase", "20", "EUR", 1)
         val order = MarketOrder("o", "b", "s", listOf(vase), "", "accepted", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)

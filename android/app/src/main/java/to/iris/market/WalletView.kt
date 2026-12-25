@@ -65,6 +65,8 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import to.iris.market.core.MarketWallet
+import to.iris.market.core.invoiceIn
+import to.iris.market.core.paymentCodeIn
 import to.iris.market.core.previewCashuToken
 import to.iris.market.core.publicKeyForSecret
 import to.iris.market.core.shortPaymentCode
@@ -136,17 +138,19 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     /** Looking never makes a wallet: a backup can only be restored where there is none yet. */
     suspend fun openExisting(){if(model.hasWallet(owner))open() else state.value=state.value.copy(untouched=true)}
     fun refresh(network:Boolean){state.value=state.value.copy(snapshot=JSONObject(requireNotNull(wallet).snapshot(network)))}
-    fun reviewToken(token:String){
+    /** Reads a payment code. Money kept by a service this person already uses goes straight in; for any other, [NativeWalletState.preview] asks first. */
+    fun take(token:String,done:()->Unit){
         val generation=tokenReviewGeneration.get()
         run {
-            try {
-                require(token.length<=2*1024*1024)
-                val preview=JSONObject(previewCashuToken(token))
-                if(!closing&&generation==tokenReviewGeneration.get())state.value=state.value.copy(preview=preview)
-            } catch(e:CancellationException){throw e}
-            catch(_:Exception){if(!closing&&generation==tokenReviewGeneration.get())state.value=state.value.copy(preview=null,error=TOKEN_REVIEW_ERROR)}
+            val preview=try {JSONObject(previewCashuToken(token))} catch(e:CancellationException){throw e}
+            catch(_:Exception){if(!closing&&generation==tokenReviewGeneration.get())state.value=state.value.copy(preview=null,error=TOKEN_REVIEW_ERROR);return@run}
+            if(closing||generation!=tokenReviewGeneration.get())return@run
+            if(!uses(preview.getString("mint"))){state.value=state.value.copy(preview=preview);return@run}
+            accept(token,preview.getString("mint"));done()
         }
     }
+    suspend fun accept(token:String,mint:String){if(!state.value.ready)open();receive(token,mint)}
+    private fun uses(mint:String)=mint in PaymentMints.all||entries(state.value.snapshot,"balances").any {it.optString("mint")==mint}
     fun clearPreview(){tokenReviewGeneration.incrementAndGet();state.value=state.value.copy(preview=null,error=if(state.value.error==TOKEN_REVIEW_ERROR)"" else state.value.error)}
     fun forgetError(){if(!state.value.busy)state.value=state.value.copy(error="",missing=null)}
     fun clearActionFeedback(){clearPreview();state.value=state.value.copy(message="")}
@@ -159,13 +163,19 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         known(true,token,came)
     }
     private fun receiving(token:String,mint:String):Long=JSONObject(requireNotNull(wallet).receive(token,mint)).optLong("amount")
-    suspend fun receive(token:String,mint:String){settling(token){receiving(token,mint)};refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
+    suspend fun receive(token:String,mint:String){
+        var came=0L
+        settling(token){receiving(token,mint).also {came=it}};refresh(false)
+        state.value=state.value.copy(preview=null,message=if(came>0)"You got ${MarketMoney.whole(came,isTestMint(mint))}." else "The money is in your wallet.")
+    }
     /** Collects a payment sent for one order into this wallet. */
     suspend fun collect(token:String,mint:String)=once {settling(token){receiving(token,mint)}}
     /** Brings back money this person sent for an order, while nobody has collected it. */
     suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint).toLong()}}
     private suspend fun once(task:suspend ()->Unit){open();try {task()} finally {release();state.value=state.value.copy(ready=false)}}
     fun reviewSend(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewSend(mint,amount,id)))}
+    /** Makes a payment code. A fee is shown first. */
+    fun createCode(mint:String,amount:ULong,id:String){reviewSend(mint,amount,id);state.value.sendReview?.takeIf {it.getLong("fee_sat")==0L}?.let(::sendReviewed)}
     /** Money for a cancelled order goes back whole, or a little less when fees take the rest. */
     fun reviewRefund(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewRefund(mint,amount,id)))}
     fun sendReviewed(review:JSONObject):JSONObject {val token=JSONObject(requireNotNull(wallet).sendReviewed(review.getString("mint_url"),review.getLong("amount_sat").toULong(),review.getLong("fee_sat").toULong(),review.getString("request_id")));refresh(false);state.value=state.value.copy(token=token,sendReview=null);return token}
@@ -266,14 +276,15 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     var takingBack by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(session, attempt) {
         // Opening reads this device only. Then the services are asked once.
-        val code = incoming.trim().takeIf { step == WalletStep.RECEIVE && it.isNotBlank() }
+        val receiving = step == WalletStep.RECEIVE && incoming.isNotBlank()
         session.run {
             openExisting()
             // A restored wallet waits until its owner says the old one is no longer used.
-            if (code == null && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
+            if (!receiving && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
         }
-        if (code != null) { session.state.first { !it.busy }; if (session.state.value.error.isBlank()) session.reviewToken(code) }
     }
+    // Nothing is left in a code that was already used.
+    LaunchedEffect(wallet.error) { if (wallet.error == WalletWords.GONE) incoming = "" }
     LaunchedEffect(session) { delay(700); slow = true }
     val scroll = rememberScrollState()
     LaunchedEffect(step) { scroll.scrollTo(0) }
@@ -295,6 +306,25 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     fun add(needed: MoneyNeeded) { if (wallet.ready) kept = wallet.snapshot; adding = needed }
     fun addAny() = add(MoneyNeeded(walletKeeper(keeper), 0))
     fun refresh() = session.run { refresh(true) }
+    /** Whoever pastes or scans a whole code wants the money, not another button. Each code is tried once by itself. */
+    var taken by remember { mutableStateOf("") }
+    val code = remember(incoming) { paymentCodeIn(incoming) }
+    fun take(text: String) { session.clearPreview(); taken = ""; incoming = paymentCodeIn(text) ?: text }
+    LaunchedEffect(step, code, taken, wallet.busy, wallet.ready, wallet.untouched) {
+        if (step != WalletStep.RECEIVE || code == null || taken == code || wallet.busy || !wallet.ready && !wallet.untouched && wallet.error.isBlank()) return@LaunchedEffect
+        taken = code; session.take(code) { incoming = ""; step = WalletStep.HOME }
+    }
+    /** What a whole invoice costs is looked up at once, again when it is paid from somewhere else. */
+    var priced by remember { mutableStateOf("") }
+    val bill = remember(invoice) { invoiceIn(invoice) }
+    // A developer's own test service can pay its own invoices.
+    val pays = ready && !checkFirst && sources.isNotEmpty() && (!isTestMint(payer) || payer == PaymentMints.all.first())
+    fun pay(text: String) { session.clearReviews(); priced = ""; invoice = invoiceIn(text) ?: text }
+    LaunchedEffect(step, bill, payer, priced, pays) {
+        if (step != WalletStep.SEND) priced = ""
+        if (step != WalletStep.SEND || bill == null || !pays || priced == payer + bill) return@LaunchedEffect
+        priced = payer + bill; session.run { clearReviews(); reviewLightning(payer, bill) }
+    }
 
     BackHandler(step != WalletStep.HOME) { go(WalletStep.HOME) }
     Column(Modifier.fillMaxWidth().verticalScroll(scroll).imePadding().padding(24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -315,11 +345,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         when {
             step == WalletStep.RECEIVE -> {
                 checkCard()
-                ReceiveMoney(incoming, wallet, money, { incoming = it; session.clearPreview() }, { scanning = true }, { session.reviewToken(incoming.trim()) }) { mint ->
-                    val code = incoming.trim()
-                    session.run { if (!state.value.ready) open(); receive(code, mint); incoming = ""; step = WalletStep.HOME }
-                }
-                problem()
+                ReceiveMoney(incoming, code, wallet, money, ::take, { scanning = true }) { mint -> if (code != null) session.run { accept(code, mint); incoming = ""; step = WalletStep.HOME } }
             }
             !wallet.ready && !wallet.untouched && !wallet.busy && wallet.error.isNotBlank() -> {
                 Text("Your wallet could not open. Nothing in it has changed.")
@@ -374,14 +400,13 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             sources.isEmpty() && activity.isEmpty() -> { Text("There is no money to send yet.", color = Muted); MarketButton("Add money") { addAny() } }
             step == WalletStep.SEND -> {
                 checkCard()
-                val valid = normalizeWalletQR(invoice, true)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Paste or scan a Lightning invoice", style = MaterialTheme.typography.titleMedium)
-                    WalletField(invoice, { invoice = it; session.clearReviews() }, "Lightning invoice", Modifier.testTag("walletInvoice"), enabled = !wallet.busy, lines = 2)
-                    PasteOrScan(!wallet.busy, { invoice = normalizeWalletQR(it, true) ?: it; session.clearReviews() }) { scanning = true }
-                    if (invoice.isNotBlank() && valid == null) SmallText("This is not a Lightning invoice. Those start with “lnbc”.")
-                }
                 val review = wallet.lightningReview
+                if (bill == null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paste or scan a Lightning invoice", style = MaterialTheme.typography.titleMedium)
+                    WalletField(invoice, ::pay, "Lightning invoice", Modifier.testTag("walletInvoice"), lines = 2)
+                    PasteOrScan(true, ::pay) { scanning = true }
+                    SmallText(if (invoice.isBlank()) "You see the amount and the fee before you pay." else "This is not a whole Lightning invoice. Those start with “lnbc”. Check that you copied all of it.")
+                }
                 if (review != null) {
                     PaymentReview(review, money, atMost = true)
                     val state = review.optString("state")
@@ -389,14 +414,14 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                         if (state == "pending") SmallText("You already started this payment. Checking it never pays twice.")
                         MarketButton(if (state == "pending") "Check this payment" else "Pay", Modifier.testTag("walletPay"), enabled = ready && !checkFirst) { session.run { payLightning(review); invoice = ""; step = WalletStep.HOME } }
                     }
-                } else {
-                    PayFrom(sources, payer, money, !wallet.busy) { payFrom = it }
-                    // A developer's own test service can pay its own invoices.
-                    val pays = !isTestMint(payer) || payer == PaymentMints.all.first()
-                    MarketButton("Review", Modifier.testTag("walletReviewInvoice"), enabled = ready && valid != null && pays && !checkFirst) { session.run { reviewLightning(payer, valid!!) } }
+                }
+                PayFrom(sources, payer, money, !wallet.busy) { payFrom = it; session.clearReviews() }
+                if (review == null) {
+                    if (bill != null && wallet.error.isNotBlank()) MarketButton("Try again", Modifier.testTag("walletReviewInvoice"), enabled = pays) { priced = "" }
                     if (sources.isEmpty()) SmallText(if (WalletWords.totals(places).test > 0) "You only have test money, which can’t pay a real invoice." else "There is no money to send right now.")
                 }
                 problem()
+                if (bill != null) QuietButton("Use another invoice", Modifier.testTag("walletOtherInvoice"), enabled = !wallet.busy) { pay("") }
                 QuietButton("Send as a payment code instead", Modifier.testTag("walletSendCode")) { go(WalletStep.CODE) }
             }
             else -> {
@@ -413,11 +438,11 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     MarketButton("Create code", Modifier.testTag("walletCreateCode"), enabled = ready && !checkFirst) { session.run { sendReviewed(review); amount = ""; sendID = UUID.randomUUID().toString() } }
                 } else {
                     PayFrom(sources, payer, money, !wallet.busy) { payFrom = it }
-                    MarketButton("Review", Modifier.testTag("walletReviewCode"), enabled = ready && value != null && !checkFirst) {
+                    MarketButton("Create code", Modifier.testTag("walletReviewCode"), enabled = ready && value != null && !checkFirst) {
                         // The same request asked twice is one payment, but only from the same place.
                         if (sendReviewedFrom != payer) { sendReviewedFrom = payer; sendID = UUID.randomUUID().toString() }
                         val id = sendID
-                        session.run { reviewSend(payer, value!!.toULong(), id) }
+                        session.run { createCode(payer, value!!.toULong(), id); if (state.value.token != null) { amount = ""; sendID = UUID.randomUUID().toString() } }
                     }
                 }
                 problem()
@@ -431,8 +456,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         dismissButton = { TextButton(onClick = { takingBack = null }) { Text("Cancel") } }) }
     if (scanning) {
         val paying = step == WalletStep.SEND
-        LocalQRScannerDialog(if (paying) "Scan invoice" else "Scan payment code", if (paying) "This is not a Lightning invoice." else "This is not a payment code.", "You can paste instead.", { normalizeWalletQR(it, paying) },
-            { if (paying) { invoice = it; session.clearReviews() } else { incoming = it; session.clearPreview() }; scanning = false }) { scanning = false }
+        LocalQRScannerDialog(if (paying) "Scan invoice" else "Scan payment code", if (paying) "This is not a Lightning invoice." else "This is not a payment code.", "You can paste instead.", { if (paying) invoiceIn(it) else paymentCodeIn(it) },
+            { scanning = false; if (paying) pay(it) else take(it) }) { scanning = false }
     }
 }
 
@@ -556,16 +581,22 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
 @Composable private fun ChoiceRow(text: String, chosen: Boolean, enabled: Boolean = true, choose: () -> Unit) =
     Row(Modifier.fillMaxWidth().selectable(chosen, enabled, Role.RadioButton, onClick = choose).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(chosen, onClick = null, enabled = enabled); Spacer(Modifier.width(10.dp)); Text(text) }
 
-@Composable private fun ReceiveMoney(code: String, wallet: NativeWalletState, money: WalletMoneyText, change: (String) -> Unit, scan: () -> Unit, review: () -> Unit, accept: (String) -> Unit) {
+@Composable private fun ReceiveMoney(text: String, code: String?, wallet: NativeWalletState, money: WalletMoneyText, take: (String) -> Unit, scan: () -> Unit, accept: (String) -> Unit) {
     val preview = wallet.preview
     if (preview == null) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (code == null || wallet.error == TOKEN_REVIEW_ERROR) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Paste or scan a payment code", style = MaterialTheme.typography.titleMedium)
-            WalletField(code, change, "Payment code", Modifier.testTag("walletCode"), enabled = !wallet.busy, lines = 3)
-            PasteOrScan(!wallet.busy, change, scan)
+            // Above the field, where the keyboard never covers it.
+            if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
+            WalletField(text, take, "Payment code", Modifier.testTag("walletCode"), lines = 3)
+            PasteOrScan(true, take, scan)
+            if (wallet.error.isBlank()) SmallText(if (text.isBlank()) "The money goes straight into your wallet." else TOKEN_REVIEW_ERROR)
+        } else if (wallet.busy || wallet.error.isBlank()) Text("Adding the money to your wallet…", color = Muted)
+        else {
+            Text(wallet.error, color = MaterialTheme.colorScheme.error)
+            MarketButton("Try again", Modifier.testTag("walletReceiveAgain")) { take(code) }
+            QuietButton("Use another code", Modifier.testTag("walletOtherCode")) { take("") }
         }
-        MarketButton("Review", Modifier.testTag("walletReviewReceive"), enabled = !wallet.busy && code.isNotBlank(), onClick = review)
-        SmallText("You see how much it is before you accept it.")
         return
     }
     val mint = preview.getString("mint"); val test = preview.isTestMoney; val sats = preview.optLong("amount")
@@ -580,7 +611,9 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
         SmallText(mint)
         SmallText("This service holds the money until you spend it. Accept it only if you trust them. They may take a small fee.")
     }
-    MarketButton("Accept and receive", Modifier.testTag("walletAccept"), enabled = !wallet.busy) { accept(mint) }
+    if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
+    MarketButton(if (wallet.busy) "Adding the money…" else "Accept", Modifier.testTag("walletAccept"), enabled = !wallet.busy) { accept(mint) }
+    QuietButton("Use another code", Modifier.testTag("walletOtherCode"), enabled = !wallet.busy) { take("") }
 }
 
 private const val BACKUP_BYTES = 64 * 1024 * 1024

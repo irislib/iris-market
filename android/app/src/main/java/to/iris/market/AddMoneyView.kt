@@ -73,7 +73,7 @@ import kotlinx.coroutines.delay
             MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { before = balance; session.run { topUp(needed.mint, value!!.toULong()) } }
             // Some mints take a while to answer.
             if (wallet.busy && before != null) Working("Getting your payment code…")
-            Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "No bitcoin yet? People sell it here: search for “bitcoin” on Home. ${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
         (problem ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (wallet.ready && !arrived && needed.sats > 0) TextButton(enabled = !wallet.busy, onClick = { fullWallet = true }) { Text("Other ways to add money") }

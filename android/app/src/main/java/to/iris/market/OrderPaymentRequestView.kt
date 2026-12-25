@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
 
+internal fun paymentRequest(mint: String, sats: Long) = JSONObject().put("payment", JSONObject().put("mint", mint).put("amount", sats.toString()).put("unit", "sat").put("status", "requested"))
+
 /** Asks the buyer or customer for the agreed price. The amount is already filled in when its rate is known. */
 @Composable fun OrderPaymentRequestView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, close: () -> Unit) {
     val mints = PaymentMints.all
@@ -31,7 +33,7 @@ import org.json.JSONObject
     val rate = state.satsDisplayPrice
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         PageHeader(action, "Cancel", close)
-        if (order.items.isNotEmpty()) ValueRow("Agreed price", order.formattedTotal)
+        if (order.items.isNotEmpty() && order.items.none { it.price.isBlank() }) ValueRow("Agreed price", order.formattedTotal)
         OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("paymentRequestAmount"), label = { Text("Amount") },
             suffix = { Text(if (isTestMint(mint)) "test sats" else "sats", color = Muted) }, textStyle = LocalTextStyle.current.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -43,7 +45,7 @@ import org.json.JSONObject
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton(action, Modifier.testTag("sendPaymentRequest"), enabled = !busy && value != null && !PaymentMints.isClosed(mint)) {
             error = null
-            model.updateOrder(order.id, JSONObject().put("payment", JSONObject().put("mint", mint).put("amount", value.toString()).put("unit", "sat").put("status", "requested")), close) { error = it }
+            model.updateOrder(order.id, paymentRequest(mint, value!!), close) { error = it }
         }
         FoldedSection("More options") {
             Text("Wallet service", style = MaterialTheme.typography.titleSmall)

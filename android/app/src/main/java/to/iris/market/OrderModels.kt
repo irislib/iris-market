@@ -152,6 +152,9 @@ data class OrderHandoff(val kind: String, val action: String) {
     }
 }
 
+/** The job of the courier who dropped out of this order last. */
+internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? = filter { it.sourceOrderId == order.id && it.status == "cancelled" }.maxByOrNull { it.createdAt }
+
 data class MarketOrder(
     val id: String, val buyer: String, val seller: String, val items: List<OrderItem>, val note: String,
     val status: String, val createdAt: Long, val updatedAt: Long, val shipment: Shipment,
@@ -201,7 +204,7 @@ data class MarketOrder(
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
     val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
@@ -232,6 +235,12 @@ data class MarketOrder(
     val lines: List<OrderItem> get() = items + listOfNotNull(deliveryCost?.item)
     /** The price of one, in the person's own currency when the core converted it. */
     val formattedPrice: String get() = displayPrice?.takeIf { it.amount.isFinite() }?.formatted ?: items.firstOrNull()?.displayPrice ?: "Negotiable"
+    /** What stands beside the order. A price that was open is what they agreed on, once that is known. */
+    val headline: String get() {
+        lines.singleOrNull()?.takeIf { it.price.isBlank() && it.quantity == 1 } ?: return formattedTotal
+        payment?.let { paid -> paid.amount.toLongOrNull()?.let { return MarketMoney.whole(it, isTestMint(paid.mint)) } }
+        return if (escrowTradeId == null) formattedTotal else ""
+    }
     val formattedTotal: String get() {
         lines.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
         return itemsTotal ?: if (displayPrice != null) formattedPrice else items.singleOrNull()?.displayPrice ?: "See item prices"

@@ -489,7 +489,7 @@ private fun BrowseViewModeControl(
         if(listing.externalOrder==null) key(listing.id) { ListingPhotosView(listing,demo) }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(if(listing.isBitcoinOffer) (if(listing.side=="request") "BUYING BITCOIN" else "SELLING BITCOIN") else if(listing.side=="request") "BUYING" else listing.category.uppercase(),Modifier.weight(1f),color=Forest,style=MaterialTheme.typography.labelSmall,letterSpacing=1.5.sp)
+            Text(if(listing.isBitcoinOffer) (if(listing.side=="request") "BUYING BITCOIN" else "SELLING BITCOIN") else if(listing.side=="request") "BUYING" else listing.kindLabel.uppercase(),Modifier.weight(1f),color=Forest,style=MaterialTheme.typography.labelSmall,letterSpacing=1.5.sp)
             if(link!=null&&!listing.mine) IconButton(onClick=share,modifier=Modifier.testTag("shareListing")) { Icon(Icons.Filled.Share,"Share listing") }
         }
         val fields = listOf(listing.title, listing.description)

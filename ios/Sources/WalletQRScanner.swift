@@ -2,22 +2,6 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 
-/// QR content is input to review, never an instruction to send or redeem funds.
-enum WalletQRInput {
-    static func token(_ value: String) -> String? {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = value.lowercased().hasPrefix("cashu:") ? String(value.dropFirst(6)) : value
-        guard token.utf8.count <= 2 * 1024 * 1024, token.hasPrefix("cashuA") || token.hasPrefix("cashuB"), !token.contains(where: \.isWhitespace) else { return nil }
-        return token
-    }
-    static func invoice(_ value: String) -> String? {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let invoice = value.hasPrefix("lightning:") ? String(value.dropFirst(10)) : value
-        guard invoice.utf8.count <= 16_384, invoice.hasPrefix("lnbc"), invoice.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
-        return invoice
-    }
-}
-
 private final class WalletCamera: NSObject, ObservableObject, AVCaptureMetadataOutputObjectsDelegate {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "to.iris.market.wallet-camera")
@@ -77,8 +61,8 @@ struct MarketQRScanner: View {
         var isHandoff: Bool { if case .handoff = self { return true }; return false }
         func input(_ value: String) -> String? {
             switch self {
-            case .token: return WalletQRInput.token(value)
-            case .invoice: return WalletQRInput.invoice(value)
+            case .token: return paymentCodeIn(text: value)
+            case .invoice: return invoiceIn(text: value)
             case .handoff(_, let receipt): return receipt ? MarketOrderHandoff.receiptInput(value) : MarketOrderHandoff.passInput(value)
             }
         }

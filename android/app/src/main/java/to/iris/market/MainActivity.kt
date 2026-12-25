@@ -254,7 +254,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     orderId?.let { id ->
         MarketSheet({ orderId = null }, tall = true) {
             val order = state.orders.firstOrNull { it.id == id }
-            if (order != null) OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }) { orderId = null }
+            if (order != null) OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }, findOther = { words -> orderId = null; tab = 0; model.filter(words, "offer") }) { orderId = null }
             else Column(Modifier.padding(24.dp)) { Text("This order is not available on this device yet."); TextButton(onClick = { orderId = null }) { Text("Done") } }
         }
     }

@@ -128,7 +128,7 @@ internal fun handoffQRModules(pass: String): List<List<Boolean>> {
         dismissButton = { if (!permanent || modules == null) TextButton(enabled = !loading, onClick = { attempt++ }) { Text(if (permanent) "Try again" else "Refresh code") } })
 }
 
-private enum class PickupDialog { Confirm, Authorization, Acknowledgment, Receipt, ScanReceipt }
+private enum class PickupDialog { Authorization, Acknowledgment, Receipt, ScanReceipt }
 
 /** A line that opens to show more. */
 @Composable internal fun FoldedSection(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -171,6 +171,7 @@ private enum class PickupDialog { Confirm, Authorization, Acknowledgment, Receip
             finally { working = false }
         }
     }
+    fun collected() = submit(JSONObject().put("type", "acknowledge_order_pickup"))
     LaunchedEffect(role, receipt?.state) { if (receipt?.state == "confirmed" && dialog != PickupDialog.Receipt) dialog = null }
     if (receipt != null || role != null && role != "merchant" && active) FoldedSection("Pickup receipt") {
         receipt?.let { HandoffNote("Collected · ${orderDate(it.collectedAt)}") }
@@ -183,8 +184,8 @@ private enum class PickupDialog { Confirm, Authorization, Acknowledgment, Receip
                 else if (role == "merchant" && !fresh) "Ask the collector to show a fresh pickup receipt." else "Waiting for the handover to be confirmed.", color = Muted, style = MaterialTheme.typography.bodyMedium)
             if (role == "collector" && active) {
                 if (receipt != null && fresh) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Acknowledgment }) { Text("Show pickup receipt") }
-                else if (receipt != null) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Confirm }) { Text("Ask for the receipt again") }
-                else if (order.escrowTradeId != null) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Confirm }) { Text("I’ve picked it up") }
+                else if (receipt != null) TextButton(enabled = enabled, onClick = ::collected) { Text("Ask for the receipt again") }
+                else if (order.escrowTradeId != null) TextButton(enabled = enabled, onClick = ::collected) { Text("I’ve picked it up") }
                 if (OrderHandoff("pickup", "show") in order.handoffs) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Authorization }) { Text("Show authorization code") }
             }
             if (role == "collector" || role == "observer") TextButton(enabled = enabled, onClick = { dialog = PickupDialog.ScanReceipt }) { Text("Scan receipt QR") }
@@ -192,10 +193,6 @@ private enum class PickupDialog { Confirm, Authorization, Acknowledgment, Receip
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     when (dialog) {
-        PickupDialog.Confirm -> AlertDialog(onDismissRequest = { dialog = null },
-            title = { Text("Have you collected the item?") }, text = { Text("Your acknowledgment will be shared privately with the merchant when connected.") },
-            confirmButton = { TextButton(enabled = enabled, onClick = { dialog = null; submit(JSONObject().put("type", "acknowledge_order_pickup")) }) { Text("I collected the item") } },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } })
         PickupDialog.Receipt, PickupDialog.Acknowledgment, PickupDialog.Authorization -> {
             val completed = dialog == PickupDialog.Receipt
             val authorization = dialog == PickupDialog.Authorization

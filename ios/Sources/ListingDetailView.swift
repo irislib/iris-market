@@ -137,7 +137,7 @@ struct ListingDetailView: View {
                     if justPublished && current.mine { liveNotice }
                     if gone { goneNotice }
                     if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
-                    HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.category.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
+                    HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.kindLabel.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
                     MarketTranslation(fields: [AttributedString(current.title), formattedDescription]) { fields in
                         VStack(alignment: .leading, spacing: 23) {
                             Text(fields[0]).marketFont(size: 32, weight: .medium).tracking(-0.7).foregroundStyle(MarketTheme.ink)

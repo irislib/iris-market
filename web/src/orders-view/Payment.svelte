@@ -1,7 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte'
-  import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, isTestMint} from '../wallet/mints.ts'
-  import {isSharedWalletEnabled, sharedWallet} from '../shared-wallet.ts'
+  import {isTestMint} from '../wallet/mints.ts'
+  import {baseMints, closedNow, testPriced, usualMint, walletMints} from '../wallet/usual-mint.ts'
   import type {OrdersState} from './state.svelte.ts'
   import {askedLess, askedMore, orderSats} from '../order-money.ts'
   import {orderPrice} from './summary.ts'
@@ -11,38 +11,27 @@
   const order = s.current()
   const allowed = !!order && !order.escrowTradeId && order.seller === s.owner()
   const item = order?.items[0]
-  const developerMint = configuredLocalTestMint()
-  const baseMints = developerMint ? [developerMint, ...DEFAULT_SUPPORTED_MINTS] : DEFAULT_SUPPORTED_MINTS
-  let mints = $state<string[]>([...baseMints])
+  const base = baseMints()
+  let mints = $state<string[]>([...base])
   /** Services that take no new money now; a payment there could not arrive. */
   let closed = $state<string[]>([])
-  /** Test money is asked for only when the order is priced in it. */
-  const testPrice = String(item?.currency).toUpperCase() === 'TESTSAT'
-  const usual = (urls: string[]) => developerMint ?? urls.find(url => isTestMint(url) === testPrice && !closed.includes(url)) ?? urls.find(url => isTestMint(url) === testPrice) ?? urls[0]
+  const usual = (urls: string[]) => usualMint(urls, !!order && testPriced(order), closed)
 
   onMount(() => {
     if (!allowed) return
     let active = true
-    if (!developerMint) void closedMints(baseMints).then(urls => {
+    void closedNow().then(urls => {
       if (!active) return
       const first = usual(mints)
       closed = urls
       if (mint === first) mint = usual(mints)
     })
-    if (!isSharedWalletEnabled()) return () => { active = false }
-    void sharedWallet.getClient().getSnapshot(sharedWallet.getSelectedWalletId())
-      .then(snapshot => {
-        if (!active) return
-        const merged = new Set<string>()
-        for (const entry of snapshot.mints) {
-          if (entry.trusted && /^https:\/\//i.test(entry.url)) merged.add(entry.url.replace(/\/+$/, ''))
-        }
-        for (const url of baseMints) merged.add(url)
-        mints = [...merged]
-        // The wallet's own first choice, unless the seller already picked one.
-        if (mint === usual(baseMints)) mint = usual(mints)
-      })
-      .catch(() => {})
+    void walletMints().then(urls => {
+      if (!active) return
+      mints = urls
+      // The wallet's own first choice, unless the seller already picked one.
+      if (mint === usual(base)) mint = usual(mints)
+    }).catch(() => {})
     return () => { active = false }
   })
   // Suggest the listing total in sats; the seller can still change it.
@@ -53,7 +42,7 @@
   const less = $derived(allowed && askedLess(order, Number(typed), line => s.satsFor(line)) !== undefined)
   const agreed = allowed && order.items.every(line => Number(line.price) > 0) ? orderPrice(order, value => s.price(value)) : ''
   const converts = agreed && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(item?.currency).toUpperCase())
-  let mint = $state(baseMints.find(url => url === order?.payment?.mint) ?? usual(baseMints))
+  let mint = $state(base.find(url => url === order?.payment?.mint) ?? usual(base))
   const testMoney = $derived(isTestMint(mint))
   const payer = order ? nameFor(order.buyer) : ''
 

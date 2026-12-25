@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getEncodedToken } from '@cashu/cashu-ts';
+import { getEncodedToken, getTokenMetadata } from '@cashu/cashu-ts';
 import { createSharedWalletAppHelper, SHARED_WALLET_PROTOCOL } from '@iris/wallet';
 import { window, settle } from './support/dom.mjs';
 
@@ -91,7 +91,7 @@ function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOve
     inspectToken: async (token, walletId) => {
       calls.inspectToken.push({ token, walletId });
       return {
-        mintUrl: 'https://mint.minibits.cash/Bitcoin',
+        mintUrl: getTokenMetadata(token).mint,
         unit: 'sat',
         memo: 'Thanks',
         amountBits: 42,
@@ -290,23 +290,24 @@ test('shared wallet pays orders via bridge and retries identical token on delive
   assert.equal(delivered[0], delivered[1]);
 });
 
-test('shared wallet inspects and receives Cashu tokens including untrusted HTTPS mints', async (t) => {
+test('the shared wallet collects a code by itself, and asks only about a service nobody here knows', async (t) => {
   const { ui, calls, field } = sharedFixture(t);
   let receivedDone = 0;
-  const tok = makeToken('https://mint.minibits.cash/Bitcoin', 42);
+  const known = makeToken('https://mint.minibits.cash/Bitcoin', 42), other = makeToken('https://mint.example.com', 42);
 
-  await ui.openToken(tok, () => { receivedDone++; });
+  await ui.openToken(known, () => { receivedDone++; });
   await settle();
-
-  assert.equal(calls.inspectToken.length, 1);
-  assert.match(field('wallet-receive-summary').textContent, /mint\.minibits\.cash/);
-  assert.equal(field('wallet-receive-confirm').textContent, 'Trust mint and receive');
-
-  await click(field('wallet-receive-confirm'));
-  assert.equal(calls.receiveToken.length, 1);
-  assert.equal(calls.receiveToken[0].token, tok);
-  assert.equal(calls.receiveToken[0].trustMint, true);
+  assert.deepEqual(calls.receiveToken.map(call => [call.token, call.trustMint]), [[known, true]]);
   assert.equal(receivedDone, 1);
+
+  await ui.openToken(other, () => { receivedDone++; });
+  await settle();
+  assert.equal(calls.receiveToken.length, 1);
+  assert.match(field('wallet-receive-summary').textContent, /mint\.example\.com · Untrusted mint/);
+  assert.equal(field('wallet-receive-confirm').textContent, 'Trust mint and receive');
+  await click(field('wallet-receive-confirm'));
+  assert.equal(calls.receiveToken[1].token, other);
+  assert.equal(receivedDone, 2);
 });
 
 // Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.

@@ -30,7 +30,8 @@ internal object WalletWords {
     const val USED = "Somebody has already used this code, so the money is theirs now. It can’t come back."
 
     /** A payment code that was already used, which the wallet only names in its own terms. */
-    fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) "This money is gone: it was already collected, or the sender took it back. Check your wallet." else null
+    const val GONE = "This money is gone: it was already collected, or the sender took it back. Check your wallet."
+    fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) GONE else null
 
     /** Tells backups apart by person and day. Only letters and digits of the name go into it. */
     fun backupName(person: String, day: java.time.LocalDate = java.time.LocalDate.now()): String =

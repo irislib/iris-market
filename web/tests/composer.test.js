@@ -135,3 +135,12 @@ test('prices can be typed with a comma, and unclear ones are not guessed',()=>{
     assert.equal(typedPrice(typed),price);
   for(const unclear of ['1,200','1,200.50','1.200,50','1,2,3'])assert.throws(()=>typedPrice(unclear),/1200 or 18\.50/);
 });
+
+test('a price or delivery cost in sats has no decimals',()=>{
+  for(const currency of ['SATS','sat','TESTSAT']){
+    assert.throws(()=>listingDraft({...values,currency,price:'12,50'}),/Sats are whole numbers/);
+    assert.throws(()=>listingDraft({...values,currency,price:'12',shipping:{countries:['FI'],price:'0.5'}}),/Sats are whole numbers/);
+    assert.ok(listingDraft({...values,currency,price:'12',shipping:{countries:['FI'],price:'3'}}));
+  }
+  assert.ok(listingDraft({...values,currency:'EUR',price:'12,50'}));
+});

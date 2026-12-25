@@ -24,16 +24,119 @@ enum MarketLanguages {
     }
 
     static func source(for sample: String, target: String, reading: Set<String>) -> Locale.Language? {
+        let recognizer = NLLanguageRecognizer()
+        guard let raw = detectLanguageTag(in: sample, using: recognizer) else { return nil }
+        return resolveSource(detectedRaw: raw, target: target, reading: reading)
+    }
+
+    static func detectLanguageTag(in sample: String, using recognizer: NLLanguageRecognizer) -> String? {
         let letters = sample.unicodeScalars.filter(CharacterSet.letters.contains)
         guard letters.count >= 5 else { return nil }
-        let recognizer = NLLanguageRecognizer()
+        recognizer.reset()
         recognizer.processString(sample)
         guard let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value >= 0.75 else { return nil }
         let source = code(best.key.rawValue)
         if letters.count < 12 && sample.split(whereSeparator: { !$0.isLetter }).count < 2 &&
             !["zh", "ja", "ko", "th"].contains(Locale.Language(identifier: source).languageCode?.identifier ?? "") { return nil }
+        return best.key.rawValue
+    }
+
+    static func resolveSource(detectedRaw: String, target: String, reading: Set<String>) -> Locale.Language? {
+        let source = code(detectedRaw)
         guard source != code(target), !reading.contains(source) else { return nil }
-        return Locale.Language(identifier: best.key.rawValue)
+        return Locale.Language(identifier: detectedRaw)
+    }
+}
+
+/// Dedicated background actor for regex tokenization, language identification, and availability caching
+/// so scrolling cards and chat rows never run NLLanguageRecognizer or regex passes on `@MainActor`.
+actor MarketLanguageWorker {
+    static let shared = MarketLanguageWorker()
+
+    private enum CachedDetection {
+        case undetermined
+        case language(String)
+    }
+
+    private struct AvailabilityKey: Hashable {
+        let source: String
+        let target: String
+    }
+
+    private let recognizer = NLLanguageRecognizer()
+    private var detectedCache: [String: CachedDetection] = [:]
+    private var detectedOrder: [String] = []
+    private let detectedLimit = 512
+
+    private var availabilityCache: [AvailabilityKey: Any] = [:]
+    private var availabilityLocaleID = ""
+    private let availabilityLimit = 128
+
+    func invalidateAvailability() {
+        if #available(iOS 18, macOS 15, *) {
+            availabilityCache.removeAll(keepingCapacity: true)
+        }
+        availabilityLocaleID = Locale.current.identifier
+    }
+
+    private func detectRawTag(for contentKey: String) -> String? {
+        if let cached = detectedCache[contentKey] {
+            if case .language(let tag) = cached { return tag }
+            return nil
+        }
+        let sample = MarketTranslationDocument([AttributedString(contentKey)]).pieces
+            .flatMap { $0 }
+            .filter(\.translate)
+            .map(\.text)
+            .joined(separator: " ")
+        let raw = MarketLanguages.detectLanguageTag(in: sample, using: recognizer)
+        if detectedCache.count >= detectedLimit, !detectedOrder.isEmpty {
+            let removeCount = detectedLimit / 4
+            for old in detectedOrder.prefix(removeCount) {
+                detectedCache.removeValue(forKey: old)
+            }
+            detectedOrder.removeFirst(min(removeCount, detectedOrder.count))
+        }
+        detectedCache[contentKey] = raw.map(CachedDetection.language) ?? .undetermined
+        detectedOrder.append(contentKey)
+        return raw
+    }
+
+    @available(iOS 18, macOS 15, *)
+    func markInstalled(source: Locale.Language, target: String) {
+        let targetLang = Locale.Language(identifier: target)
+        let key = AvailabilityKey(source: source.minimalIdentifier, target: targetLang.minimalIdentifier)
+        availabilityCache[key] = LanguageAvailability.Status.installed
+    }
+
+    @available(iOS 18, macOS 15, *)
+    func detect(contentKey: String, target: String, reading: Set<String>, downloadsAllowed: Bool) async -> (source: Locale.Language, status: LanguageAvailability.Status)? {
+        guard let raw = detectRawTag(for: contentKey),
+              let detected = MarketLanguages.resolveSource(detectedRaw: raw, target: target, reading: reading) else { return nil }
+        let currentLocale = Locale.current.identifier
+        if availabilityLocaleID != currentLocale {
+            availabilityCache.removeAll(keepingCapacity: true)
+            availabilityLocaleID = currentLocale
+        }
+        let targetLang = Locale.Language(identifier: target)
+        let availKey = AvailabilityKey(source: detected.minimalIdentifier, target: targetLang.minimalIdentifier)
+        let status: LanguageAvailability.Status
+        if let cached = availabilityCache[availKey] as? LanguageAvailability.Status {
+            status = cached
+        } else {
+            let queried = await LanguageAvailability().status(from: detected, to: targetLang)
+            if availabilityCache.count >= availabilityLimit {
+                availabilityCache.removeAll(keepingCapacity: true)
+            }
+            availabilityCache[availKey] = queried
+            status = queried
+        }
+        guard status == .installed || (status == .supported && downloadsAllowed) else { return nil }
+        return (detected, status)
+    }
+
+    func tokenize(_ fields: [AttributedString]) -> MarketTranslationDocument {
+        MarketTranslationDocument(fields)
     }
 }
 

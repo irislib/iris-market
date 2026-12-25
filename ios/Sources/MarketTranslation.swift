@@ -1,14 +1,83 @@
 import SwiftUI
 import Translation
+#if os(iOS)
+import UIKit
+#endif
 
 private enum MarketPreferredLanguagesKey: EnvironmentKey {
     static var defaultValue: [String] { Locale.preferredLanguages }
+}
+
+private enum MarketDemoModeKey: EnvironmentKey {
+    static let defaultValue = false
 }
 
 extension EnvironmentValues {
     var marketPreferredLanguages: [String] {
         get { self[MarketPreferredLanguagesKey.self] }
         set { self[MarketPreferredLanguagesKey.self] = newValue }
+    }
+    var marketDemoMode: Bool {
+        get { self[MarketDemoModeKey.self] }
+        set { self[MarketDemoModeKey.self] = newValue }
+    }
+}
+
+/// Bounded in-memory cache of completed translations and resolved sources for instant rehydration
+/// when `LazyVGrid`/`LazyVStack` recycles views on scroll.
+@MainActor
+final class MarketTranslationStateCache {
+    static let shared = MarketTranslationStateCache()
+
+    struct Entry {
+        let source: Locale.Language
+        let translated: [AttributedString]?
+    }
+
+    private struct Key: Hashable {
+        let fields: [AttributedString]
+        let target: String
+    }
+
+    private var entries: [Key: Entry] = [:]
+    private var order: [Key] = []
+    private let limit = 256
+    #if os(iOS)
+    private var memoryWarningObserver: NSObjectProtocol?
+    #endif
+
+    private init() {
+        #if os(iOS)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.clear() }
+        }
+        #endif
+    }
+
+    func get(fields: [AttributedString], target: String) -> Entry? {
+        entries[Key(fields: fields, target: target)]
+    }
+
+    func put(fields: [AttributedString], target: String, source: Locale.Language, translated: [AttributedString]?) {
+        let key = Key(fields: fields, target: target)
+        if entries[key] == nil {
+            if entries.count >= limit, !order.isEmpty {
+                let removeCount = limit / 4
+                for old in order.prefix(removeCount) { entries.removeValue(forKey: old) }
+                order.removeFirst(min(removeCount, order.count))
+            }
+            order.append(key)
+        }
+        entries[key] = Entry(source: source, translated: translated)
+    }
+
+    func clear() {
+        entries.removeAll(keepingCapacity: true)
+        order.removeAll(keepingCapacity: true)
     }
 }
 
@@ -59,7 +128,7 @@ struct MarketTranslation<Content: View>: View {
     var context: String = ""
     @ViewBuilder var content: ([AttributedString]) -> Content
 
-    @EnvironmentObject private var store: MarketStore
+    @Environment(\.marketDemoMode) private var demo
     @Environment(\.marketPreferredLanguages) private var preferences
     @AppStorage(MarketLanguages.automaticKey) private var automatic = false
     @AppStorage(MarketLanguages.targetKey) private var target = ""
@@ -70,7 +139,7 @@ struct MarketTranslation<Content: View>: View {
             let destination = target.isEmpty ? (preferences.first ?? Locale.current.identifier) : target
             let read = MarketLanguages.reading(reading, target: destination, preferences: preferences)
             let input = TranslationInput(fields: fields, context: context, target: destination,
-                                         reading: read, automatic: automatic, downloadsAllowed: !store.demo)
+                                         reading: read, automatic: automatic, downloadsAllowed: !demo)
             OnDeviceTranslation(input: input, content: content).id(input)
         } else {
             content(fields)
@@ -98,6 +167,18 @@ private struct OnDeviceTranslation<Content: View>: View {
     @State private var showingOriginal = false
     @State private var failed = false
 
+    init(input: TranslationInput, content: @escaping ([AttributedString]) -> Content) {
+        self.input = input
+        self.content = content
+        let cached = MarketTranslationStateCache.shared.get(fields: input.fields, target: input.target)
+        let validSource = cached.flatMap { entry -> Locale.Language? in
+            let code = MarketLanguages.code(entry.source.minimalIdentifier)
+            return code != MarketLanguages.code(input.target) && !input.reading.contains(code) ? entry.source : nil
+        }
+        _source = State(initialValue: validSource)
+        _translated = State(initialValue: validSource != nil ? cached?.translated : nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             content(showingOriginal ? input.fields : (translated ?? input.fields))
@@ -118,20 +199,36 @@ private struct OnDeviceTranslation<Content: View>: View {
                 }
             }
         }.task {
+            if let cached = MarketTranslationStateCache.shared.get(fields: input.fields, target: input.target) {
+                let code = MarketLanguages.code(cached.source.minimalIdentifier)
+                if code != MarketLanguages.code(input.target) && !input.reading.contains(code) {
+                    if source == nil { source = cached.source }
+                    if translated == nil, let cachedTranslated = cached.translated { translated = cachedTranslated }
+                    if translated != nil { return }
+                }
+            }
             let text = String((input.context.isEmpty ? input.fields.map { String($0.characters) }.joined(separator: "\n") : input.context).prefix(1400))
-            let sample = MarketTranslationDocument([AttributedString(text)]).pieces.flatMap { $0 }.filter(\.translate).map(\.text).joined(separator: " ")
-            guard let detected = MarketLanguages.source(for: sample, target: input.target, reading: input.reading) else { return }
-            let status = await LanguageAvailability().status(from: detected, to: Locale.Language(identifier: input.target))
-            guard !Task.isCancelled, status == .installed || (status == .supported && input.downloadsAllowed) else { return }
-            source = detected
+            guard let resolved = await MarketLanguageWorker.shared.detect(
+                contentKey: text,
+                target: input.target,
+                reading: input.reading,
+                downloadsAllowed: input.downloadsAllowed
+            ), !Task.isCancelled else { return }
+            source = resolved.source
+            MarketTranslationStateCache.shared.put(fields: input.fields, target: input.target, source: resolved.source, translated: translated)
             // Scrolling never initiates a model download. A tap can open Apple's consent sheet.
-            if input.automatic && status == .installed && translated == nil { start(detected) }
+            if input.automatic && resolved.status == .installed && translated == nil { start(resolved.source) }
         }
         .translationTask(configuration) { session in
             do {
-                let result = try await MarketTranslationDocument(input.fields).translated(using: session)
+                let document = await MarketLanguageWorker.shared.tokenize(input.fields)
+                let result = try await document.translated(using: session)
                 try Task.checkCancellation()
                 translated = result
+                if let source {
+                    MarketTranslationStateCache.shared.put(fields: input.fields, target: input.target, source: source, translated: result)
+                    await MarketLanguageWorker.shared.markInstalled(source: source, target: input.target)
+                }
             } catch {
                 if !Task.isCancelled { failed = true }
             }
@@ -139,10 +236,6 @@ private struct OnDeviceTranslation<Content: View>: View {
         }
         .onDisappear {
             configuration = nil
-            translated = nil
-            showingOriginal = false
-            failed = false
-            source = nil
         }
     }
 

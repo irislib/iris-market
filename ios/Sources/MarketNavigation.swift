@@ -77,9 +77,11 @@ var marketListingColumns: [GridItem] {
 @MainActor final class MarketDesktopNavigation: ObservableObject {
     @Published private(set) var generation = UUID()
     private var destinations: [UUID: () -> Void] = [:]
+    var hasDestinations: Bool { !destinations.isEmpty }
     func track(_ id: UUID, dismiss: @escaping () -> Void) { destinations[id] = dismiss }
     func forget(_ id: UUID) { destinations.removeValue(forKey: id) }
     func reset() {
+        guard !destinations.isEmpty else { return }
         let actions = Array(destinations.values)
         destinations.removeAll()
         for action in actions { action() }

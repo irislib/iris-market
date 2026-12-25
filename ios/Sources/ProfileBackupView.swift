@@ -37,10 +37,19 @@ struct ProfileBackupView: View {
         }
     }
     private func copy() {
-        do {
-            guard let key = try store.profileBackupKey() else { error = "This profile’s key is kept by your signer or another device."; return }
-            MarketPlatform.copyPaymentToClipboard(key); copied = true; error = nil
-        } catch { self.error = marketErrorMessage(error) }
+        let owner = store.snapshot.publicKey
+        Task {
+            do {
+                guard let key = try await store.loadProfileBackupKey() else {
+                    if store.snapshot.publicKey == owner { error = "This profile’s key is kept by your signer or another device." }
+                    return
+                }
+                guard store.snapshot.publicKey == owner else { return }
+                MarketPlatform.copyPaymentToClipboard(key); copied = true; error = nil
+            } catch {
+                if store.snapshot.publicKey == owner { self.error = marketErrorMessage(error) }
+            }
+        }
     }
 }
 

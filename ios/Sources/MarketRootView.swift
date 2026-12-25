@@ -36,7 +36,7 @@ struct MarketRootView: View {
     private func startListing() {
         if needsName { composeAfterName = true; store.requestProfileSetup() } else { compose = true }
     }
-    private func waiting(_ item: MarketTab) -> Int { item == .orders ? store.snapshot.waitingForMe : item == .inbox ? store.snapshot.unreadThreads : 0 }
+    private func waiting(_ item: MarketTab) -> Int { item == .orders ? store.waitingForMe : item == .inbox ? store.unreadThreads : 0 }
     private func showPublished() {
         guard let listing = published else { return }
         published = nil; liveID = listing.id; selected = listing
@@ -237,9 +237,13 @@ struct MarketRootView: View {
     }
     private func desktopTab(_ item: MarketTab) -> some View {
         Button {
+            guard tab != item || selected != nil || desktopNavigation.hasDestinations else { return }
             desktopNavigation.reset()
             store.consumePushRoute()
-            guard tab != item else { return }
+            if tab == item {
+                selected = nil
+                return
+            }
             tab = item
             if item == .saved { store.filter(query: "", side: "all") }
             else if item == .browse { resetBrowse() }
@@ -660,9 +664,15 @@ struct ListingCard: View {
                                 Text(order.platform).font(.caption).lineLimit(1)
                             }.foregroundStyle(MarketTheme.muted)
                         } else if let urlString = listing.imageUrl, let url = URL(string: urlString) {
-                            AsyncImage(url: url) { phase in
-                                if let image = phase.image { image.resizable().scaledToFit() }
-                                else { ListingPlaceholder(category: listing.category) }
+                            #if os(macOS)
+                            let targetSize = compact ? CGSize(width: 86, height: 86) : CGSize(width: 320, height: 320)
+                            #else
+                            let targetSize = compact ? CGSize(width: 86, height: 86) : CGSize(width: 220, height: 220)
+                            #endif
+                            CachedAsyncImage(url: url, targetSize: targetSize) { image in
+                                image.resizable().scaledToFit()
+                            } placeholder: {
+                                ListingPlaceholder(category: listing.category)
                             }
                         } else { ListingPlaceholder(category: listing.category) }
                     }

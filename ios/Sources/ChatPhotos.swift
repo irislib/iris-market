@@ -67,9 +67,9 @@ struct ChatPhotoButton: View {
         #endif
         #if os(iOS)
         .fullScreenCover(isPresented: $takePhoto) {
-            ListingCamera { data in
+            ListingCamera { photo in
                 takePhoto = false
-                if let data { prepare([{ try PreparedListingFile.image(data, name: "Photo") }]) }
+                if let photo { prepare([{ try PreparedListingFile.image(photo, name: "Photo") }]) }
             }.ignoresSafeArea()
         }
         #endif
@@ -139,11 +139,11 @@ struct ChatFileView: View {
         }
         .buttonStyle(.plain).marketFont(size: 14).foregroundStyle(MarketTheme.ink)
         .frame(width: 220, height: 165).background(MarketTheme.paper).clipShape(RoundedRectangle(cornerRadius: 14))
-        .sheet(isPresented: $large) { if let image { ChatPhotoPage(image: image) } }
+        .sheet(isPresented: $large) { if let image { ChatPhotoPage(file: file, preview: image) } }
     }
     private func load() async {
         working = true; failed = false; defer { working = false }
-        do { image = try await store.openPrivatePhoto(file) } catch { failed = !Task.isCancelled }
+        do { image = try await store.openPrivatePhoto(file, maxPixelSize: 640) } catch { failed = !Task.isCancelled }
     }
     private func save() async {
         working = true; failed = false; defer { working = false }
@@ -153,13 +153,17 @@ struct ChatFileView: View {
 
 /// One photo as large as the screen. Tap twice for details.
 private struct ChatPhotoPage: View {
+    @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
-    let image: CGImage
+    let file: MarketFile
+    let preview: CGImage
+    @State private var fullImage: CGImage?
     @State private var close = false
     var body: some View {
+        let shown = fullImage ?? preview
         GeometryReader { space in
             ScrollView([.horizontal, .vertical]) {
-                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                Image(decorative: shown, scale: 1).resizable().scaledToFit()
                     .frame(width: space.size.width * (close ? 2.5 : 1), height: space.size.height * (close ? 2.5 : 1))
                     .accessibilityElement().accessibilityLabel("Photo").accessibilityAddTraits(.isImage)
                     .onTapGesture(count: 2) { withAnimation { close.toggle() } }
@@ -169,6 +173,15 @@ private struct ChatPhotoPage: View {
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: { Image(systemName: "xmark").marketFont(size: 15, weight: .bold).foregroundStyle(.white).frame(width: 44, height: 44).background(.black.opacity(0.55), in: Circle()) }
                 .buttonStyle(.plain).padding(14).keyboardShortcut(.cancelAction).accessibilityLabel("Close photo")
+        }
+        .task(id: file.nhash) {
+            if let cached = store.privatePhoto(file, maxPixelSize: 2048) {
+                fullImage = cached
+                return
+            }
+            if let loaded = try? await store.openPrivatePhoto(file, maxPixelSize: 2048), !Task.isCancelled {
+                fullImage = loaded
+            }
         }
         .marketSheetFrame()
     }
@@ -184,18 +197,30 @@ private struct PrivateFileDocument: FileDocument {
 
 final class PrivatePhoto { let image: CGImage; init(_ image: CGImage) { self.image = image } }
 extension MarketStore {
-    func privatePhoto(_ file: MarketFile) -> CGImage? { privatePhotos.object(forKey: file.nhash as NSString)?.image }
+    private static func privatePhotoKey(_ file: MarketFile, maxPixelSize: Int) -> NSString {
+        "\(file.nhash)|\(maxPixelSize)" as NSString
+    }
+    func privatePhoto(_ file: MarketFile, maxPixelSize: Int = 640) -> CGImage? {
+        privatePhotos.object(forKey: Self.privatePhotoKey(file, maxPixelSize: maxPixelSize))?.image
+    }
     /// The bytes decide what is shown as a photo, never its name.
-    func openPrivatePhoto(_ file: MarketFile) async throws -> CGImage {
-        if let known = privatePhoto(file) { return known }
+    func openPrivatePhoto(_ file: MarketFile, maxPixelSize: Int = 640) async throws -> CGImage {
+        let key = Self.privatePhotoKey(file, maxPixelSize: maxPixelSize)
+        if let known = privatePhotos.object(forKey: key)?.image { return known }
         let data = try await openPrivateFile(file.nhash)
         let image: CGImage = try await Task.detached(priority: .userInitiated) {
-            guard PreparedListingFile.photoType(data) != nil, let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary)
+            guard PreparedListingFile.photoType(data) != nil,
+                  let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+                  ] as CFDictionary)
             else { throw CocoaError(.fileReadCorruptFile) }
             return image
         }.value
-        privatePhotos.setObject(PrivatePhoto(image), forKey: file.nhash as NSString, cost: image.bytesPerRow * image.height)
+        privatePhotos.setObject(PrivatePhoto(image), forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 }

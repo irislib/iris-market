@@ -36,7 +36,7 @@ struct EscrowJobsList: View {
     private func name(_ key: String?) -> String? { key.map { (store.snapshot.people[$0] ?? .unnamed($0)).name } }
     var body: some View {
         let jobs = store.snapshot.escrowJobs
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             if jobs.isEmpty {
                 MarketEmptyState(symbol: "lock.shield.fill", title: "No escrow jobs yet", description: "Private invitations to provide escrow appear here. You choose which jobs to accept.")
             }
@@ -235,18 +235,27 @@ struct EscrowOrderRequest: View {
 struct EscrowBackground: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.scenePhase) private var phase
+    #if os(macOS)
+    @State private var appActive = NSApplication.shared.isActive
+    #endif
     private var awake: Bool {
         #if os(macOS)
-        phase != .background
+        phase != .background && appActive
         #else
         phase == .active
         #endif
     }
     var body: some View {
-        if awake && store.escrowPages == 0 && !store.unattendedTrades.isEmpty {
-            EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: nil, tradeID: nil, checkout: nil, mode: .background, revision: store.escrowRevision)
-                .id(store.snapshot.publicKey).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
+        Group {
+            if awake && store.escrowPages == 0 && !store.unattendedTrades.isEmpty {
+                EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: nil, tradeID: nil, checkout: nil, mode: .background, revision: store.escrowRevision)
+                    .id(store.snapshot.publicKey).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in appActive = false }
+        #endif
     }
 }
 
@@ -274,14 +283,88 @@ extension MarketStore {
     }
 }
 
-/// The wallet has one writer, so it is open only for as long as each request takes.
-private actor EscrowWalletSession {
-    func call(_ request: String, material: WalletCredentials.Material) throws -> String {
-        try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed).escrow(request:request)
+/// Coordinates exclusive access to the Cashu SQLite wallet between cached escrow handles and interactive wallet screens.
+actor EscrowWalletRegistry {
+    static let shared = EscrowWalletRegistry()
+    private var sessions: [UUID: EscrowWalletSession] = [:]
+    fileprivate func register(_ id: UUID, _ session: EscrowWalletSession) { sessions[id] = session }
+    fileprivate func unregister(_ id: UUID) { sessions.removeValue(forKey: id) }
+    func closeAll() async {
+        for session in sessions.values { await session.close() }
     }
+}
+
+/// Reuses one `MarketWallet` handle across consecutive escrow calls, closing automatically after 20s idle
+/// or immediately whenever the page stops or an interactive wallet screen needs exclusive access.
+fileprivate actor EscrowWalletSession {
+    private let id = UUID()
+    private var registered = false
+    private var wallet: MarketWallet?
+    private var activeKey: String?
+    private var idleCloseTask: Task<Void, Never>?
+    private let idleTimeoutNanoseconds: UInt64 = 20_000_000_000
+
+    private func openHandle(_ material: WalletCredentials.Material) async throws -> MarketWallet {
+        if !registered {
+            registered = true
+            await EscrowWalletRegistry.shared.register(id, self)
+        }
+        let key = "\(material.baseDirectory.path)|\(material.owner)|\(material.device)"
+        if let wallet, activeKey == key {
+            scheduleIdleClose()
+            return wallet
+        }
+        wallet = nil
+        activeKey = nil
+        let opened = try MarketWallet(
+            baseDir: material.baseDirectory.path,
+            ownerPublicKey: material.owner,
+            devicePublicKey: material.device,
+            seed: material.seed
+        )
+        wallet = opened
+        activeKey = key
+        scheduleIdleClose()
+        return opened
+    }
+
+    private func scheduleIdleClose() {
+        idleCloseTask?.cancel()
+        let timeout = idleTimeoutNanoseconds
+        idleCloseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled else { return }
+            await self?.close()
+        }
+    }
+
+    func close() {
+        idleCloseTask?.cancel()
+        idleCloseTask = nil
+        wallet = nil
+        activeKey = nil
+    }
+
+    func dispose() async {
+        close()
+        if registered {
+            registered = false
+            await EscrowWalletRegistry.shared.unregister(id)
+        }
+    }
+
+    func call(_ request: String, material: WalletCredentials.Material) async throws -> String {
+        let handle = try await openHandle(material)
+        let response = try handle.escrow(request: request)
+        scheduleIdleClose()
+        return response
+    }
+
     /// Money this person already has at each payment service.
-    func held(material: WalletCredentials.Material) throws -> [String: UInt64] {
-        let json = try MarketWallet(baseDir:material.baseDirectory.path,ownerPublicKey:material.owner,devicePublicKey:material.device,seed:material.seed).snapshot(refresh:false)
+    func held(material: WalletCredentials.Material) async throws -> [String: UInt64] {
+        let handle = try await openHandle(material)
+        let json = try handle.snapshot(refresh: false)
+        scheduleIdleClose()
         struct Money: Decodable { let balances: [NativeWalletBalance] }
         return try JSONDecoder().decode(Money.self, from: Data(json.utf8)).balances.filter { $0.unit == "sat" }.reduce(into: [:]) { $0[$1.mint, default: 0] += $1.amount }
     }
@@ -394,7 +477,23 @@ private struct EscrowWeb {
         }
         #endif
         func update(_ next:UInt64, _ events: EscrowEvents) { self.events=events; if revision != next { revision=next; web?.evaluateJavaScript("window.escrowRefresh?.()") } }
-        func stop() { web?.configuration.userContentController.removeScriptMessageHandler(forName:"escrow",contentWorld:.page);web?.navigationDelegate=nil;web=nil }
+        func stop() {
+            #if !os(macOS)
+            still?.invalidate()
+            still = nil
+            #endif
+            if let web {
+                web.evaluateJavaScript("window.escrowClose?.()", completionHandler: nil)
+                web.stopLoading()
+                web.configuration.userContentController.removeScriptMessageHandler(forName: "escrow", contentWorld: .page)
+                web.navigationDelegate = nil
+                web.uiDelegate = nil
+                web.loadHTMLString("", baseURL: nil)
+            }
+            web = nil
+            let session = wallet
+            Task { await session.dispose() }
+        }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?,String?)->Void) {
             guard web != nil, message.frameInfo.isMainFrame, message.frameInfo.request.url?.standardizedFileURL==index?.standardizedFileURL,
                   store.snapshot.publicKey==owner, permitted, !store.demo,
@@ -452,6 +551,7 @@ private struct EscrowWeb {
             case "sent": events.sent(); return true
             case "chooseProvider": events.chooseProvider(); return true
             case "openWallet":
+                await wallet.close()
                 if let mint = args["mint"] as? String, let sats = args["sats"] as? NSNumber, sats.int64Value > 0 { events.addMoney(MoneyNeeded(mint: mint, sats: sats.uint64Value)) }
                 else { events.wallet() }
                 return true
@@ -510,14 +610,19 @@ private struct EscrowWeb {
                 return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id, "title":item.title, "currency":item.currency,
                     "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "declined":order.declined == true, "quantity":item.quantity, "fulfillment":order.fulfillment ?? ""] as [String: Any]
             case "sendPhoto":
-                guard covers(id), mode != .background, let text = args["data"] as? String, let data = Data(base64Encoded: text), let number = args["number"] as? Int else { throw CancellationError() }
-                let photo = try await Task.detached(priority: .userInitiated) { try PreparedListingFile.image(data, name: "Photo") }.value
+                guard covers(id), mode != .background, let text = args["data"] as? String, let number = args["number"] as? Int else { throw CancellationError() }
+                let photo = try await Task.detached(priority: .userInitiated) {
+                    guard let data = Data(base64Encoded: text) else { throw CancellationError() }
+                    return try PreparedListingFile.image(data, name: "Photo")
+                }.value
                 return try await store.sendPrivatePhoto(photo, number: min(max(number, 1), 20), expectedOwner: owner)
             case "openPhoto":
                 guard covers(id), mode != .background, let nhash = args["nhash"] as? String else { throw CancellationError() }
                 let data = try await store.openPrivateFile(nhash)
-                guard let type = PreparedListingFile.photoType(data) else { throw MarketRouteError.message("Not a photo") }
-                return "data:\(type);base64," + data.base64EncodedString()
+                return try await Task.detached(priority: .userInitiated) {
+                    guard let type = PreparedListingFile.photoType(data) else { throw MarketRouteError.message("Not a photo") }
+                    return "data:\(type);base64," + data.base64EncodedString()
+                }.value
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
@@ -530,7 +635,12 @@ private struct EscrowWeb {
                 return true
             case "context":
                 if trade == nil { await PaymentMints.shared.check() }
-                let held = trade == nil ? (try? await wallet.held(material:store.walletCredentials())) ?? [:] : [:]
+                let held: [String: UInt64]
+                if trade == nil, let material = try? await store.loadWalletCredentials() {
+                    held = (try? await wallet.held(material: material)) ?? [:]
+                } else {
+                    held = [:]
+                }
                 var names = store.snapshot.people.mapValues(\.displayName)
                 // Someone whose profile is not here yet keeps the name the rest of the app gives them.
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
@@ -582,7 +692,7 @@ private struct EscrowWeb {
                 if ["fund", "prepare", "cosign", "complete"].contains(op ?? "") && !store.snapshot.messagingReady {
                     throw MarketRouteError.message("Approve this device for private messages before moving funds.")
                 }
-                return try parse(await wallet.call(encode(args),material:store.walletCredentials()))
+                return try parse(await wallet.call(encode(args),material:try await store.loadWalletCredentials()))
             case "rate":
                 guard let trade,id==trade,let profile=args["profile"] as? String,let rating=args["rating"] as? Int,(1...5).contains(rating) else {throw CancellationError()}
                 _=try await store.publishReview(target:profile,rating:UInt8(rating),body:"",expectedOwner:owner);return true

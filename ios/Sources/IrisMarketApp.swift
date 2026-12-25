@@ -16,8 +16,10 @@ struct IrisMarketApp: App {
         WindowGroup("Iris Market") {
             MarketRootView().environmentObject(store).dynamicTypeSize(...DynamicTypeSize.accessibility2).marketKeyboardDismissal().preferredColorScheme(MarketAppearance(rawValue: appearance)?.colorScheme).tint(MarketTheme.green).marketWindowFrame()
                 .environment(\.marketPreferredLanguages, preferredLanguages)
+                .environment(\.marketDemoMode, store.demo)
                 .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
                     preferredLanguages = Locale.preferredLanguages
+                    Task { await MarketLanguageWorker.shared.invalidateAvailability() }
                 }
                 .onChange(of: phase) { value in
                     if value == .active {
@@ -37,7 +39,7 @@ struct IrisMarketApp: App {
                 #if os(macOS)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in store.startPolling() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in store.rest() }
-                .onChange(of: store.snapshot.waitingForMe + store.snapshot.unreadThreads) { NSApplication.shared.dockTile.badgeLabel = $0 > 0 ? String($0) : nil }
+                .onChange(of: store.waitingForMe + store.unreadThreads) { NSApplication.shared.dockTile.badgeLabel = $0 > 0 ? String($0) : nil }
                 .task { MarketUpdateModel.shared.checkIfDue(preview: store.demo) }
                 #endif
         }

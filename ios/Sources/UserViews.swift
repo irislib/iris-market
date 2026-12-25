@@ -27,8 +27,10 @@ struct UserAvatar: View {
     var body: some View {
         Group {
             if let raw = person.pictureUrl, let url = URL(string: raw) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { identicon }
+                CachedAsyncImage(url: url, targetSize: CGSize(width: size, height: size)) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    identicon
                 }
             } else { identicon }
         }.frame(width: size, height: size).background(MarketTheme.mint).clipShape(Circle()).accessibilityHidden(true)

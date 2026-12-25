@@ -25,6 +25,7 @@ struct OrderDetailView: View {
     @State private var chatAbout: OrderSelection?
     @State private var relatedOrder: OrderSelection?
     @State private var profile: OrderSelection?
+    @State private var arrivalClockStart = Date()
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
     private var owner: String { store.snapshot.publicKey }
     private var busy: Bool { store.busy || store.demo || wallet.busy || asking }
@@ -92,9 +93,18 @@ struct OrderDetailView: View {
         guard let payment = money(order) else { return }
         withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
     }
-    private func withWallet(_ move: (WalletCredentials.Material) -> Void) {
+    private func withWallet(_ move: @escaping (WalletCredentials.Material) -> Void) {
         wallet.found = { store.foundMoney($0, came: $1) }
-        do { move(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
+        let expectedOwner = owner
+        Task {
+            do {
+                let creds = try await store.loadWalletCredentials()
+                guard store.snapshot.publicKey == expectedOwner else { return }
+                move(creds)
+            } catch {
+                if store.snapshot.publicKey == expectedOwner { wallet.error = error.localizedDescription }
+            }
+        }
     }
     /// Asks for the agreed price at the usual service, unless that takes no new money now: then the seller chooses.
     private func ask(_ order: MarketOrder, _ sats: UInt64, accept: Bool) {
@@ -128,7 +138,7 @@ struct OrderDetailView: View {
         case "pay", "send-back": paying = true
         case "take-back": takeBack(order)
         case "message": message(order)
-        case "find-other": store.findOther((store.snapshot.listings.first { $0.id == order.items.first?.id }.flatMap { NativeTransportType.classify($0.tags ?? []) } ?? .both).searchWord)
+        case "find-other": store.findOther((store.snapshot.listings.first { $0.id == order.items.first?.id }?.transportType ?? .both).searchWord)
         case "message-courier": if let job = store.snapshot.orders.formerCourier(of: order) { message(job) }
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
@@ -284,9 +294,9 @@ struct OrderDetailView: View {
     }
     /// The time the seller or carrier set. A live position says more.
     @ViewBuilder private func arrival(_ order: MarketOrder) -> some View {
-        if order.live?.title == nil {
-            TimelineView(.periodic(from: .now, by: 15)) { context in
-                if let estimate = marketArrivalEstimate(eta: order.shipment.eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)), let eta = order.shipment.eta {
+        if order.live?.title == nil, let eta = order.shipment.eta, ["accepted", "in-transit"].contains(order.status) {
+            TimelineView(.periodic(from: arrivalClockStart, by: 15)) { context in
+                if let estimate = marketArrivalEstimate(eta: eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Estimated arrival").marketFont(size: 12).foregroundStyle(MarketTheme.muted)
                         Text(estimate).marketFont(size: 28, weight: .semibold)

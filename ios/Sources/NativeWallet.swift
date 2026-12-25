@@ -120,8 +120,11 @@ private actor NativeWalletSession {
     private func opened() throws -> MarketWallet {
         guard let wallet else { throw WalletCredentials.Failure.invalidIdentity }; return wallet
     }
-    func open(_ material: WalletCredentials.Material) throws -> NativeWalletSnapshot {
-        if wallet == nil { wallet = try MarketWallet(baseDir: material.baseDirectory.path, ownerPublicKey: material.owner, devicePublicKey: material.device, seed: material.seed) }
+    func open(_ material: WalletCredentials.Material) async throws -> NativeWalletSnapshot {
+        if wallet == nil {
+            await EscrowWalletRegistry.shared.closeAll()
+            wallet = try MarketWallet(baseDir: material.baseDirectory.path, ownerPublicKey: material.owner, devicePublicKey: material.device, seed: material.seed)
+        }
         return try decode(opened().snapshot(refresh: false))
     }
     func snapshot(refresh: Bool) throws -> NativeWalletSnapshot { try decode(opened().snapshot(refresh: refresh)) }
@@ -140,15 +143,17 @@ private actor NativeWalletSession {
     func collect(backup: String, password: String) throws -> NativeWalletCollected { try decode(opened().collectBrowserBackup(backup: backup, password: password)) }
     func backupSeed(backup: String, password: String, owner: String) throws -> String { try nativeWalletBackupSeed(backup: backup, password: password, expectedOwner: owner) }
     /// Makes room for a backup. A wallet that turns out to hold something opens again as it was.
-    func clearEmpty(_ old: WalletCredentials.Material, finished: [String]) throws {
+    func clearEmpty(_ old: WalletCredentials.Material, finished: [String]) async throws {
         wallet = nil
+        await EscrowWalletRegistry.shared.closeAll()
         do { try clearEmptyNativeWallet(baseDir: old.baseDirectory.path, ownerPublicKey: old.owner, devicePublicKey: old.device, seed: old.seed, finishedTrades: finished) }
-        catch { _ = try open(old); throw error }
+        catch { _ = try await open(old); throw error }
     }
-    func restore(material: WalletCredentials.Material, backup: String, password: String) throws -> NativeWalletSnapshot {
+    func restore(material: WalletCredentials.Material, backup: String, password: String) async throws -> NativeWalletSnapshot {
         guard wallet == nil else { throw WalletCredentials.Failure.invalidRecoveryKey }
+        await EscrowWalletRegistry.shared.closeAll()
         try restoreNativeWalletBackup(baseDir: material.baseDirectory.path, ownerPublicKey: material.owner, devicePublicKey: material.device, backup: backup, password: password, savedSeed: material.seed)
-        return try open(material)
+        return try await open(material)
     }
     func invoice(mint: String, amount: UInt64) throws -> NativeWalletInvoice { try decode(opened().topUp(mint: mint, amount: amount)) }
     func token(_ id: String) throws -> NativeWalletToken { try decode(opened().pendingToken(operationId: id)) }
@@ -192,7 +197,7 @@ private actor NativeWalletSession {
     }
     func clearActionFeedback() { clearTokenReview(); notice = nil }
     /// Reads a payment code. Money kept by a service this person already uses goes straight in; for any other, `preview` asks first.
-    func take(_ value: String, uses: @escaping (String) -> Bool, material: @escaping () throws -> WalletCredentials.Material) {
+    func take(_ value: String, uses: @escaping (String) -> Bool, material: @escaping () async throws -> WalletCredentials.Material) {
         guard !busy else { return }
         clearTokenReview()
         let generation = tokenReviewGeneration
@@ -206,12 +211,12 @@ private actor NativeWalletSession {
             if uses(preview.mint) { try await self.putIn(value, preview.mint, material) } else { self.preview = preview }
         }
     }
-    func accept(_ value: String, mint: String, material: @escaping () throws -> WalletCredentials.Material) { run { try await self.putIn(value, mint, material) } }
+    func accept(_ value: String, mint: String, material: @escaping () async throws -> WalletCredentials.Material) { run { try await self.putIn(value, mint, material) } }
     /// The wallet is made when money first comes in.
-    private func putIn(_ value: String, _ mint: String, _ material: () throws -> WalletCredentials.Material) async throws {
+    private func putIn(_ value: String, _ mint: String, _ material: () async throws -> WalletCredentials.Material) async throws {
         let current = epoch
         if !opened {
-            let first = try await session.open(try material())
+            let first = try await session.open(try await material())
             guard current == epoch else { return }
             snapshot = first; opened = true
         }
@@ -284,14 +289,14 @@ private actor NativeWalletSession {
         }
     }
     /// `replacing` is the wallet of this device, which has to be empty.
-    func restoreBackup(backup: String, password: String, owner: String, replacing: WalletCredentials.Material?, finished: [String], material: @escaping (String) throws -> WalletCredentials.Material) {
+    func restoreBackup(backup: String, password: String, owner: String, replacing: WalletCredentials.Material?, finished: [String], material: @escaping (String) async throws -> WalletCredentials.Material) {
         run {
             let current = self.epoch
             do {
                 let seed = try await self.session.backupSeed(backup: backup, password: password, owner: owner)
                 guard current == self.epoch else { return }
                 if let replacing { try await self.session.clearEmpty(replacing, finished: finished); guard current == self.epoch else { return }; self.opened = false; self.snapshot = NativeWalletSnapshot() }
-                let snapshot = try await self.session.restore(material: try material(seed), backup: backup, password: password)
+                let snapshot = try await self.session.restore(material: try await material(seed), backup: backup, password: password)
                 guard current == self.epoch else { return }
                 self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending."
             } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }

@@ -72,9 +72,9 @@ struct ListingPhotosField: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $takePhoto) {
-            ListingCamera { data in
+            ListingCamera { photo in
                 takePhoto = false
-                if let data { prepare([{ try PreparedListingFile.image(data, name: "Photo") }]) }
+                if let photo { prepare([{ try PreparedListingFile.image(photo, name: "Photo") }]) }
             }.ignoresSafeArea()
         }
         #endif
@@ -136,7 +136,7 @@ struct ListingPhotosView: View {
                     .tabViewStyle(.page(indexDisplayMode: .never))
                     .overlay(alignment: .bottomTrailing) { counter(photos.count) }
                 #else
-                photo(photos[min(page, photos.count - 1)]).id(page)
+                photo(photos[min(page, photos.count - 1)])
                     .overlay {
                         HStack { turn("chevron.left", "Previous photo", page > 0) { page -= 1 }; Spacer(); turn("chevron.right", "Next photo", page < photos.count - 1) { page += 1 } }.padding(12)
                     }
@@ -148,9 +148,15 @@ struct ListingPhotosView: View {
             .accessibilityElement(children: .contain).accessibilityIdentifier("listingPhotos")
     }
     private func photo(_ url: URL) -> some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image { Color.clear.overlay { image.resizable().scaledToFill() }.clipped() }
-            else { ListingPlaceholder(category: listing.category) }
+        #if os(macOS)
+        let targetSize = CGSize(width: 760, height: 340)
+        #else
+        let targetSize = CGSize(width: 600, height: 340)
+        #endif
+        return CachedAsyncImage(url: url, targetSize: targetSize) { image in
+            Color.clear.overlay { image.resizable().scaledToFill() }.clipped()
+        } placeholder: {
+            ListingPlaceholder(category: listing.category)
         }
     }
     private func counter(_ count: Int) -> some View {
@@ -165,7 +171,7 @@ struct ListingPhotosView: View {
 
 #if os(iOS)
 struct ListingCamera: UIViewControllerRepresentable {
-    let done: (Data?) -> Void
+    let done: (UIImage?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(done: done) }
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
@@ -174,10 +180,10 @@ struct ListingCamera: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let done: (Data?) -> Void
-        init(done: @escaping (Data?) -> Void) { self.done = done }
+        let done: (UIImage?) -> Void
+        init(done: @escaping (UIImage?) -> Void) { self.done = done }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            done((info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.95))
+            done(info[.originalImage] as? UIImage)
         }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
     }

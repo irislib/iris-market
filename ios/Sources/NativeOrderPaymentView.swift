@@ -74,10 +74,19 @@ struct NativeOrderPaymentView: View {
         review(payment, amount)
     }
     private func review(_ payment: MarketOrderPayment, _ amount: UInt64) {
-        do {
-            owner = store.snapshot.publicKey; approvedMint = payment.mint; approvedAmount = payment.amount
-            wallet.reviewOrder(material: try store.walletCredentials(), mint: payment.mint, amount: amount,
-                requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount, returning: returning, round: order?.takenBack ?? 0), returning: returning)
-        } catch { wallet.error = error.localizedDescription }
+        let currentOwner = store.snapshot.publicKey
+        let isReturning = returning
+        let round = order?.takenBack ?? 0
+        owner = currentOwner; approvedMint = payment.mint; approvedAmount = payment.amount
+        Task {
+            do {
+                let creds = try await store.loadWalletCredentials()
+                guard store.snapshot.publicKey == currentOwner, approvedMint == payment.mint, approvedAmount == payment.amount else { return }
+                wallet.reviewOrder(material: creds, mint: payment.mint, amount: amount,
+                    requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount, returning: isReturning, round: round), returning: isReturning)
+            } catch {
+                if store.snapshot.publicKey == currentOwner { wallet.error = error.localizedDescription }
+            }
+        }
     }
 }

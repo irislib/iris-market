@@ -11,6 +11,10 @@ private struct KeptListing {
     @MainActor static var all: [String: KeptListing] = [:]
 }
 
+enum ListingDraftCache {
+    @MainActor static func clear() { KeptListing.all.removeAll() }
+}
+
 struct NewListingView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss

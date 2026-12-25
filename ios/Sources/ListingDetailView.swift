@@ -25,6 +25,9 @@ struct ListingDetailView: View {
     @State private var checkingOut = false
     @State private var orderRequested = false
     @State private var selectedVariation: MarketListing? = nil
+    @State private var cachedDescriptionSource: String? = nil
+    @State private var cachedDescriptionExternal = false
+    @State private var cachedDescription = AttributedString()
     private var activeID: String { selectedVariation?.id ?? listing.id }
     private var latest: MarketListing? {
         store.snapshot.listings.first { $0.id == activeID }
@@ -56,10 +59,10 @@ struct ListingDetailView: View {
         selectedVariation = target
         store.loadVariations(target.id)
     }
-    private var formattedDescription: AttributedString {
-        guard current.externalOrder == nil else { return AttributedString(current.description) }
-        guard var parsed = try? AttributedString(markdown: current.description, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-            return AttributedString(current.description)
+    private static func formatDescription(_ raw: String, isExternal: Bool) -> AttributedString {
+        guard !isExternal else { return AttributedString(raw) }
+        guard var parsed = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return AttributedString(raw)
         }
         // Only permit plain HTTPS links without embedded credentials; strip all other URI schemes.
         for run in parsed.runs {
@@ -69,6 +72,21 @@ struct ListingDetailView: View {
             }
         }
         return parsed
+    }
+    private var formattedDescription: AttributedString {
+        let isExternal = current.externalOrder != nil
+        if cachedDescriptionSource == current.description && cachedDescriptionExternal == isExternal {
+            return cachedDescription
+        }
+        return Self.formatDescription(current.description, isExternal: isExternal)
+    }
+    private func updateFormattedDescription() {
+        let raw = current.description
+        let isExternal = current.externalOrder != nil
+        guard cachedDescriptionSource != raw || cachedDescriptionExternal != isExternal else { return }
+        cachedDescriptionSource = raw
+        cachedDescriptionExternal = isExternal
+        cachedDescription = Self.formatDescription(raw, isExternal: isExternal)
     }
     /// Its seller closed it, or its time ran out, while this page was open.
     private var gone: Bool { !current.mine && store.snapshot.gone?.contains { $0.id == current.id } == true }
@@ -151,8 +169,12 @@ struct ListingDetailView: View {
                                     .marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
                             if let terms = current.escrow?.bitcoinTerms { Text(terms).font(.subheadline).foregroundStyle(MarketTheme.muted) }
-                            TimelineView(.periodic(from: expiryClockStart, by: 60)) { context in
-                                Text(NativeListingExpiry.detail(deadline: current.expiresAt, now: Int64(context.date.timeIntervalSince1970))).marketFont(size: 13).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("listingExpiryDetail")
+                            if let deadline = current.expiresAt {
+                                TimelineView(.periodic(from: expiryClockStart, by: 60)) { context in
+                                    Text(NativeListingExpiry.detail(deadline: deadline, now: Int64(context.date.timeIntervalSince1970))).marketFont(size: 13).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("listingExpiryDetail")
+                                }
+                            } else {
+                                Text(NativeListingExpiry.detail(deadline: nil, now: 0)).marketFont(size: 13).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("listingExpiryDetail")
                             }
                             if let quote = current.externalOrder { Text(quote.platform).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                             else { Button { authorProfile = true } label: {
@@ -202,7 +224,7 @@ struct ListingDetailView: View {
                             // With a basket button the bar keeps both actions and the page shows the price.
                             if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton }
                             else { Text(current.formattedPrice).marketFont(size: 20, weight: .semibold).lineLimit(1).minimumScaleFactor(0.7) }
-                            Button { checkingOut = true } label: { Label(NativeTransportType.classify(current.tags ?? [])?.requestLabel ?? "Buy", systemImage: NativeTransportType.classify(current.tags ?? []) == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
+                            Button { checkingOut = true } label: { Label(current.transportType?.requestLabel ?? "Buy", systemImage: current.transportType == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
                                 .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyListing")
                         }.padding(.horizontal, 23).padding(.vertical, 12).frame(maxWidth: .infinity).background(.bar)
                     }
@@ -213,9 +235,12 @@ struct ListingDetailView: View {
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
                 .onAppear {
+                    updateFormattedDescription()
                     beginRead(for: current.id)
                     if current.variationGroupID != nil { store.loadVariations(current.id) }
                 }
+                .onChange(of: current.description) { _ in updateFormattedDescription() }
+                .onChange(of: current.externalOrder != nil) { _ in updateFormattedDescription() }
                 .onChange(of: listing.id) { nextID in
                     selectedVariation = nil
                     if listing.variationGroupID != nil {
@@ -361,6 +386,7 @@ private struct MerchantNoticeButton: View {
     @State private var status = ""
     @State private var requested = false
     @State private var problem = false
+    private var offline: Bool { store.snapshot.status.hasPrefix("Offline") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -376,12 +402,15 @@ private struct MerchantNoticeButton: View {
             if problem { Text("Could not save the notice. Try again.") }
         }
         .font(.footnote)
-        .task(id: requested) {
+        .task(id: "\(requested)|\(offline)") {
             do {
-                if requested { problem = false }
-                status = try await store.merchantNotice(listingID: listingID, send: requested)
-                while status == "queued" {
-                    try await Task.sleep(for: .seconds(2))
+                let shouldSend = requested && status != "queued" && status != "sent"
+                if shouldSend { problem = false }
+                status = try await store.merchantNotice(listingID: listingID, send: shouldSend)
+                var delay: Double = 2
+                while status == "queued" && !offline {
+                    try await Task.sleep(for: .seconds(delay))
+                    delay = min(15, delay * 2)
                     status = try await store.merchantNotice(listingID: listingID, send: false)
                 }
             } catch {

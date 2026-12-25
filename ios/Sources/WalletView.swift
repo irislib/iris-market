@@ -13,21 +13,6 @@ struct WalletView: View {
     }
 }
 
-extension MarketStore {
-    /// Whether this profile already has a wallet on this device. Looking never makes one.
-    func hasWallet() throws -> Bool {
-        struct Account: Decodable { let deviceSecret: String }
-        let owner = snapshot.publicKey, device: String
-        if try SecureStore.read("active.account") == owner, let saved = try SecureStore.read("account.\(owner)") {
-            device = try publicKeyForSecret(secret: JSONDecoder().decode(Account.self, from: Data(saved.utf8)).deviceSecret)
-        } else if let secret = try SecureStore.read("identity"), try publicKeyForSecret(secret: secret) == owner {
-            device = owner
-        } else { throw WalletCredentials.Failure.invalidIdentity }
-        let base = try NativeTestStorage.applicationSupportDirectory().appendingPathComponent("IrisMarket/wallets", isDirectory: true)
-        return try walletHasData(baseDir: base.path, ownerPublicKey: owner, devicePublicKey: device)
-    }
-}
-
 private struct WalletPage: View {
     private enum Step { case home, send, code, receive }
     private enum Scan: String, Identifiable { case invoice, code; var id: String { rawValue } }
@@ -59,6 +44,10 @@ private struct WalletPage: View {
     @State private var sendRequestID = UUID().uuidString
     @State private var sendReviewedFrom = ""
     @State private var copied = false
+    @State private var paymentCodePicture: String?
+    @State private var paymentCodeSource: String?
+    @State private var startingWallet = false
+    @State private var loadingRestoreFile = false
 
     @State private var incoming: String
     /// The whole code in what was pasted, and the last one that was tried by itself.
@@ -160,6 +149,20 @@ private struct WalletPage: View {
                 copied = false
                 if id != nil { amount = ""; step = .code } else if step == .code { step = .home }
             }
+            .task(id: wallet.token?.token) {
+                guard let raw = wallet.token?.token else {
+                    paymentCodePicture = nil
+                    paymentCodeSource = nil
+                    return
+                }
+                if paymentCodeSource == raw, paymentCodePicture != nil { return }
+                let picture = await Task.detached(priority: .userInitiated) {
+                    shortPaymentCode(code: raw)
+                }.value
+                guard !Task.isCancelled, wallet.token?.token == raw else { return }
+                paymentCodeSource = raw
+                paymentCodePicture = picture
+            }
             .onChange(of: wallet.encryptedBackup) { value in if value != nil { exportBackup = true } }
             .onChange(of: invoice) { bill = invoiceIn(text: $0); wallet.lightningReview = nil }
             .onChange(of: amount) { _ in wallet.sendReview = nil; sendRequestID = UUID().uuidString }
@@ -178,11 +181,31 @@ private struct WalletPage: View {
                 wallet.encryptedBackup = nil
             }
             .fileImporter(isPresented: $chooseRestore, allowedContentTypes: [.json]) { result in
-                do {
-                    let url = try result.get(); let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-                    restoreEnvelope = try String(contentsOf: url, encoding: .utf8); restoreFromBrowser = isBrowserWalletBackup(backup: restoreEnvelope); wallet.error = nil
-                } catch { wallet.error = "Choose a wallet backup file under 64 MB." }
+                guard !loadingRestoreFile else { return }
+                let expectedOwner = store.snapshot.publicKey
+                loadingRestoreFile = true
+                Task {
+                    defer { loadingRestoreFile = false }
+                    do {
+                        let url = try result.get()
+                        let loaded: (String, Bool) = try await Task.detached(priority: .userInitiated) {
+                            let access = url.startAccessingSecurityScopedResource()
+                            defer { if access { url.stopAccessingSecurityScopedResource() } }
+                            guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+                            let envelope = try String(contentsOf: url, encoding: .utf8)
+                            let fromBrowser = isBrowserWalletBackup(backup: envelope)
+                            return (envelope, fromBrowser)
+                        }.value
+                        guard store.snapshot.publicKey == expectedOwner else { return }
+                        restoreEnvelope = loaded.0
+                        restoreFromBrowser = loaded.1
+                        wallet.error = nil
+                    } catch {
+                        if store.snapshot.publicKey == expectedOwner {
+                            wallet.error = "Choose a wallet backup file under 64 MB."
+                        }
+                    }
+                }
             }
             .sheet(item: $scanning) { kind in
                 MarketQRScanner(kind: kind == .invoice ? .invoice : .token) { value in
@@ -195,12 +218,25 @@ private struct WalletPage: View {
 
     /// Opening reads this device only. It happens again after another page gives the wallet back.
     private func start() {
-        guard !store.demo, store.ready, !wallet.opened, !wallet.busy, adding == nil else { return }
-        wallet.error = nil; checked = false
-        do {
-            untouched = try !store.hasWallet()
-            if untouched { kept = nil } else { wallet.open(try store.walletCredentials()) }
-        } catch { wallet.error = error.localizedDescription }
+        guard !store.demo, store.ready, !wallet.opened, !wallet.busy, !startingWallet, adding == nil else { return }
+        wallet.error = nil; checked = false; startingWallet = true
+        let owner = store.snapshot.publicKey
+        Task {
+            defer { startingWallet = false }
+            do {
+                let exists = try await store.checkHasWallet()
+                guard store.snapshot.publicKey == owner, !wallet.opened, adding == nil else { return }
+                untouched = !exists
+                if untouched { kept = nil }
+                else {
+                    let creds = try await store.loadWalletCredentials()
+                    guard store.snapshot.publicKey == owner, !wallet.opened, adding == nil else { return }
+                    wallet.open(creds)
+                }
+            } catch {
+                if store.snapshot.publicKey == owner { wallet.error = error.localizedDescription }
+            }
+        }
     }
     /// The wallet is open and nothing is running.
     private func settled() {
@@ -220,7 +256,7 @@ private struct WalletPage: View {
         if step == .receive, let whole, taken != whole, wallet.opened || untouched || wallet.error != nil {
             taken = whole; checked = true
             let mine = Set(mints.all + wallet.snapshot.balances.map(\.mint)), store = store
-            wallet.take(whole, uses: mine.contains) { try store.walletCredentials() }
+            wallet.take(whole, uses: mine.contains) { try await store.loadWalletCredentials() }
         } else if step == .send, let bill, wallet.opened, !snapshot.reviewRequired, !sources.isEmpty, !isTest(payer) || payer == mints.all.first, priced != payer + bill {
             priced = payer + bill; wallet.lightningReview = nil; wallet.reviewLightning(mint: payer, invoice: bill)
         }
@@ -442,8 +478,7 @@ private struct WalletPage: View {
                 small((value != sats ? sats + " · " : "") + "Fee " + exact(token.fee, token.mint, test: token.testOnly))
             }
             Text("Anyone with this code can take the money. You can take it back until someone uses it.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-            let picture = shortPaymentCode(code: token.token)
-            if picture.utf8.count <= MarketQRCode.scannable {
+            if paymentCodeSource == token.token, let picture = paymentCodePicture, picture.utf8.count <= MarketQRCode.scannable {
                 VStack(spacing: 8) {
                     MarketQRCode(text: picture, label: "Payment code", size: 300, long: true).privacySensitive().accessibilityIdentifier("walletCodeQR")
                     small("The other person can scan this, or you can send it to them.")
@@ -500,7 +535,7 @@ private struct WalletPage: View {
                 small("This service holds the money until you spend it. Accept it only if you trust them. They may take a small fee.")
             }
             receiveProblem
-            Button(wallet.busy ? "Adding the money…" : "Accept") { if let whole { let store = store; wallet.accept(whole, mint: preview.mint) { try store.walletCredentials() } } }.buttonStyle(PrimaryButton()).disabled(wallet.busy).accessibilityIdentifier("walletAccept")
+            Button(wallet.busy ? "Adding the money…" : "Accept") { if let whole { let store = store; wallet.accept(whole, mint: preview.mint) { try await store.loadWalletCredentials() } } }.buttonStyle(PrimaryButton()).disabled(wallet.busy).accessibilityIdentifier("walletAccept")
             anotherCode
         } else if let whole, wallet.error != NativeWalletModel.tokenReviewError {
             if wallet.busy || wallet.error == nil { Text("Adding the money to your wallet…").foregroundStyle(MarketTheme.muted) }
@@ -563,7 +598,7 @@ private struct WalletPage: View {
     }
     private var restoreBackup: some View {
         fold("Restore a backup", $restoring) {
-            Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy)
+            Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy || loadingRestoreFile)
             if restoreEnvelope.isEmpty { small("A backup from the app or from a browser opens here.") }
             else if restoreFromBrowser {
                 small("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
@@ -589,20 +624,30 @@ private struct WalletPage: View {
         return keeps == "protected" && !finishedTrades.isEmpty && !store.snapshot.escrowCards.contains { $0.joined && !$0.past } ? nil : keeps
     }
     private func collect() {
-        let password = restorePassword
+        let password = restorePassword, backup = restoreEnvelope, expectedOwner = store.snapshot.publicKey
         restorePassword = ""
-        do { wallet.collectBackup(try store.walletCredentials(), backup: restoreEnvelope, password: password) }
-        catch { wallet.error = "Your wallet could not open. Nothing in it has changed." }
+        Task {
+            do {
+                let creds = try await store.loadWalletCredentials()
+                guard store.snapshot.publicKey == expectedOwner else { return }
+                wallet.collectBackup(creds, backup: backup, password: password)
+            } catch {
+                if store.snapshot.publicKey == expectedOwner { wallet.error = "Your wallet could not open. Nothing in it has changed." }
+            }
+        }
     }
     private func restore() {
-        let expectedOwner = store.snapshot.publicKey, password = restorePassword, backup = restoreEnvelope
+        let expectedOwner = store.snapshot.publicKey, password = restorePassword, backup = restoreEnvelope, wasOpened = wallet.opened, finished = finishedTrades
         restorePassword = ""
-        let here = wallet.opened ? try? store.walletCredentials() : nil
-        guard !wallet.opened || here != nil else { wallet.error = "Your wallet could not open. Nothing in it has changed."; return }
-        wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner, replacing: here, finished: finishedTrades) { seed in
-            guard store.snapshot.publicKey == expectedOwner else { throw WalletCredentials.Failure.invalidIdentity }
-            untouched = true
-            return try store.walletCredentials(importedSeed: seed)
+        Task {
+            let here = wasOpened ? try? await store.loadWalletCredentials() : nil
+            guard store.snapshot.publicKey == expectedOwner else { return }
+            guard !wasOpened || here != nil else { wallet.error = "Your wallet could not open. Nothing in it has changed."; return }
+            wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner, replacing: here, finished: finished) { seed in
+                guard store.snapshot.publicKey == expectedOwner else { throw WalletCredentials.Failure.invalidIdentity }
+                untouched = true
+                return try await store.loadWalletCredentials(importedSeed: seed)
+            }
         }
     }
     private var places: some View {

@@ -506,9 +506,8 @@ enum MarketOrderHistory {
         for order in orders where !["requested", "cancelled"].contains(order.status) && !order.isRefunded {
             for item in order.lines { if let price = Double(item.price), price.isFinite { totals[item.currency, default: 0] += price * Double(item.quantity) } }
         }
-        let format = NumberFormatter(); format.numberStyle = .decimal; format.maximumFractionDigits = 2
         func unit(_ currency: String) -> String { ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) ? "test sats" : ["SAT", "SATS"].contains(currency.uppercased()) ? "sats" : currency }
-        let amounts = totals.keys.sorted().map { (format.string(from: NSNumber(value: totals[$0]!)) ?? "") + " " + unit($0) }
+        let amounts = totals.keys.sorted().map { (NativeMoney.decimal(totals[$0]!, maxFractionDigits: 2) ?? "") + " " + unit($0) }
         return (["\(orders.count) \(orders.count == 1 ? "order" : "orders")"] + amounts).joined(separator: " · ")
     }
     /// A spreadsheet-safe CSV, one row per item; formula-like text stays text.

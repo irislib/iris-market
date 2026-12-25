@@ -18,8 +18,9 @@ enum NativeTransportType: String, CaseIterable, Identifiable {
         let parcel = !tags.isDisjoint(with: ["parcel", "parcels", "delivery", "deliveries"]) || (!passenger && tags.contains("courier"))
         return passenger && parcel ? .both : passenger ? .passenger : parcel ? .parcel : nil
     }
-    func includes(_ tags: [String]) -> Bool {
-        guard let type = Self.classify(tags) else { return false }
+    func matches(_ type: Self?) -> Bool {
+        guard let type else { return false }
         return self == .both || type == .both || type == self
     }
+    func includes(_ tags: [String]) -> Bool { matches(Self.classify(tags)) }
 }

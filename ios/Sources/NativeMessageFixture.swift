@@ -41,7 +41,7 @@ struct NativeMessageFixture {
             ("fixture-seen", "Seen by the recipient", true, "seen")
         ] + (0..<36).map { ("fixture-incoming-\($0)", "Local incoming message \($0 + 1). Scroll to view it.", false, "received") }
         let messages = examples.enumerated().map { index, value in
-            MarketMessage(id: value.0, text: value.1, mine: value.2, createdAt: time + Int64(index * 60), delivery: value.3, reactions: reactions[value.0] ?? [], orderId: nil, cashu: nil)
+            MarketMessage(id: value.0, text: value.1, mine: value.2, createdAt: time + Int64(index * 60), delivery: value.3, unread: !value.2 && !readIDs.contains(value.0), reactions: reactions[value.0] ?? [], orderId: nil, cashu: nil)
         }
         snapshot.conversations = [.init(id: Self.peer, name: "Local test conversation", messages: messages)]
         snapshot.people[Self.peer] = MarketPerson(author: Self.peer, name: "Local test conversation", pictureUrl: nil, connection: MarketPerson.unnamed(Self.peer).connection)

@@ -100,7 +100,7 @@ struct MarketUpdatesView: View {
     #endif
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("App updates", systemImage: "arrow.down.app.fill").font(.system(size: 14, weight: .semibold))
+            Label("App updates", systemImage: "arrow.down.app.fill").marketFont(size: 14, weight: .semibold)
             #if os(macOS)
             MarketUpdateSteps(updates: updates, preview: preview)
             #else

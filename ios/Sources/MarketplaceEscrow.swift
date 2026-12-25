@@ -47,7 +47,7 @@ struct EscrowJobsList: View {
     }
     @ViewBuilder private func section(_ title: String, _ jobs: [EscrowCard]) -> some View {
         if !jobs.isEmpty {
-            Text(title).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+            Text(title).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
             ForEach(jobs) { job in
                 Button { selected = job.id } label: { row(job) }.buttonStyle(.plain)
             }
@@ -56,17 +56,17 @@ struct EscrowJobsList: View {
     private func row(_ job: EscrowCard) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 15) {
-                Text(job.deal.title ?? "Protected payment").font(.system(size: 17, weight: .semibold)).multilineTextAlignment(.leading)
+                Text(job.deal.title ?? "Protected payment").marketFont(size: 17, weight: .semibold).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if let sats = job.deal.sats { Text(NativeWalletUnits.amount(sats, mint: job.deal.mint ?? "")).font(.system(size: 16, weight: .medium)) }
+                if let sats = job.deal.sats { Text(NativeWalletUnits.amount(sats, mint: job.deal.mint ?? "")).marketFont(size: 16, weight: .medium) }
             }
             HStack {
                 Text([name(job.deal.buyer), name(job.deal.seller)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
                 Spacer()
                 if !job.needsProvider { Text(job.status) }
-            }.font(.system(size: 12))
+            }.marketFont(size: 12)
             if job.needsProvider {
-                Label(job.joined ? "They need your help" : "Accept or decline", systemImage: "arrow.right.circle.fill").font(.system(size: 13, weight: .semibold))
+                Label(job.joined ? "They need your help" : "Accept or decline", systemImage: "arrow.right.circle.fill").marketFont(size: 13, weight: .semibold)
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
@@ -186,7 +186,7 @@ struct OrderEscrowSection: View {
                         if height == nil, let step = order.nextStep {
                             HStack(alignment: .top, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text(step.title).font(.system(size: 19, weight: .bold)); Text(step.detail).font(.system(size: 15)).foregroundStyle(MarketTheme.muted)
+                                    Text(step.title).marketFont(size: 19, weight: .bold); Text(step.detail).marketFont(size: 15).foregroundStyle(MarketTheme.muted)
                                 }
                                 Spacer(minLength: 0); ProgressView().controlSize(.small)
                             }.padding(17).overlay { RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 2) }.background(MarketTheme.paper)
@@ -196,13 +196,13 @@ struct OrderEscrowSection: View {
             } else if order.status != "cancelled" && order.otherDevice == true {
                 // Only the device that sent this order may finish sending it. Another one would order, and pay, twice.
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(buyer ? "You ordered this on another device" : "You accepted this on another device").font(.system(size: 19, weight: .bold))
-                    Text(buyer ? "Open Iris Market there to pay, release the money or get help. If it was paid, the money is still locked." : "Open Iris Market there to see whether the money is locked, and to collect it.").font(.system(size: 15))
-                    Text("Don’t have that device anymore? The \(buyer ? "seller" : "buyer") and the escrow provider can still settle it together.").font(.system(size: 15)).foregroundStyle(MarketTheme.muted)
+                    Text(buyer ? "You ordered this on another device" : "You accepted this on another device").marketFont(size: 19, weight: .bold)
+                    Text(buyer ? "Open Iris Market there to pay, release the money or get help. If it was paid, the money is still locked." : "Open Iris Market there to see whether the money is locked, and to collect it.").marketFont(size: 15)
+                    Text("Don’t have that device anymore? The \(buyer ? "seller" : "buyer") and the escrow provider can still settle it together.").marketFont(size: 15).foregroundStyle(MarketTheme.muted)
                     if let provider = order.escrowProvider { Button("Message escrow provider") { chatPeer = provider }.buttonStyle(PrimaryButton(dark: false)) }
                 }.fixedSize(horizontal: false, vertical: true).padding(17).frame(maxWidth: .infinity, alignment: .leading).overlay { RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 2) }
             } else if order.status != "cancelled" {
-                Text("The payment details are on their way from the buyer.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                Text("The payment details are on their way from the buyer.").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
             }
         }.modifier(EscrowDestinations(chatPeer: $chatPeer, wallet: $wallet, needed: $needed))
             .marketPage(item: $again, onDismiss: { if let sentAgain { openOrder(sentAgain) } }) { checkout in
@@ -490,7 +490,7 @@ private struct EscrowWeb {
                     throw MarketRouteError.message("The linked order has not reached this device yet.")
                 }
                 return ["id":order.id, "buyer":order.buyer, "seller":order.seller, "listing_id":item.id,
-                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "quantity":item.quantity, "fulfillment":order.fulfillment ?? ""] as [String: Any]
+                    "provider":provider, "trade_id":trade, "status":order.status, "trip":order.deliveryRequest != nil, "elsewhere":order.otherDevice == true, "cancelled_by":order.cancelledBy ?? "", "declined":order.declined == true, "quantity":item.quantity, "fulfillment":order.fulfillment ?? ""] as [String: Any]
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
                       store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
@@ -528,6 +528,7 @@ private struct EscrowWeb {
                 let rows=try parse(raw) as? [[String:Any]] ?? []
                 return rows.filter {($0["step"] as? [String:Any])?["trade_id"] as? String == id}
             case "listing": return try parse(await store.escrowRead("listing",value:args["id"] as? String ?? "",owner:owner,refresh:args["latest"] as? Bool == true))
+            case "price": return try parse(await store.escrowRead("price", value: args["key"] as? String ?? "", owner: owner))
             case "certificate":
                 guard let id, covers(id), let key = args["key"] as? String else { throw CancellationError() }
                 return try parse(await store.escrowRead("certificate", value: key, owner: owner, tradeId: id))

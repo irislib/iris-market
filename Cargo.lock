@@ -1975,7 +1975,6 @@ dependencies = [
  "chrono",
  "fs2",
  "futures-util",
- "hashtree-blossom",
  "hashtree-core",
  "hashtree-updater",
  "hkdf 0.12.4",

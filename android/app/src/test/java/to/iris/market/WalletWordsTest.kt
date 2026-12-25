@@ -10,6 +10,8 @@ import to.iris.market.WalletWords.Money
 class WalletWordsTest {
     @Test fun aBackupThatDoesNotOpenSaysWhy() {
         val reasons = listOf("This backup belongs to another profile; its wallet was preserved", "Backup password is incorrect or the backup was changed", "Invalid native wallet backup", "This wallet is still in use", "disk full", null)
+        assertEquals("iris-market-wallet-Bea-Buyer-2-2026-12-25.json", WalletWords.backupName("Bea Buyer / 2", java.time.LocalDate.of(2026, 12, 25)))
+        assertEquals("iris-market-wallet-2026-12-25.json", WalletWords.backupName("", java.time.LocalDate.of(2026, 12, 25)))
         assertEquals(null, WalletWords.passwordProblem("short", ""))
         assertTrue(WalletWords.passwordProblem("short", "short")!!.contains("12"))
         assertTrue(WalletWords.passwordProblem("long enough to use", "long enough to us")!!.contains("not the same"))

@@ -45,7 +45,7 @@ struct ListingPhotosField: View {
                 ForEach(files) { item in
                     ListingDraftTile(item: item).aspectRatio(1, contentMode: .fit)
                         .overlay(alignment: .topTrailing) {
-                            Button { files.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 24)).symbolRenderingMode(.palette).foregroundStyle(MarketTheme.ink, MarketTheme.paper) }
+                            Button { files.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle.fill").marketFont(size: 24).symbolRenderingMode(.palette).foregroundStyle(MarketTheme.ink, MarketTheme.paper) }
                                 .buttonStyle(.plain).padding(5).accessibilityLabel("Remove \(item.file.name)")
                         }
                 }
@@ -86,8 +86,8 @@ struct ListingPhotosField: View {
         } label: {
             Color.clear.aspectRatio(1, contentMode: .fit).overlay {
                 VStack(spacing: 7) {
-                    if preparing { ProgressView() } else { Image(systemName: "camera.fill").font(.system(size: 22)) }
-                    Text(files.isEmpty ? "Add photos" : "Add more").font(.system(size: 13, weight: .semibold))
+                    if preparing { ProgressView() } else { Image(systemName: "camera.fill").marketFont(size: 22) }
+                    Text(files.isEmpty ? "Add photos" : "Add more").marketFont(size: 13, weight: .semibold)
                 }.foregroundStyle(MarketTheme.ink)
             }
             .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(MarketTheme.muted.opacity(0.5), style: StrokeStyle(lineWidth: 2, dash: [6, 5])) }
@@ -152,11 +152,11 @@ struct ListingPhotosView: View {
         }
     }
     private func counter(_ count: Int) -> some View {
-        Text("\(page + 1) / \(count)").font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 5)
+        Text("\(page + 1) / \(count)").marketFont(size: 12, weight: .semibold).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 5)
             .background(.black.opacity(0.55), in: Capsule()).padding(14).accessibilityLabel("Photo \(page + 1) of \(count)")
     }
     private func turn(_ symbol: String, _ label: String, _ enabled: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 15, weight: .bold)).foregroundStyle(.white).frame(width: 34, height: 34).background(.black.opacity(0.55), in: Circle()) }
+        Button(action: action) { Image(systemName: symbol).marketFont(size: 15, weight: .bold).foregroundStyle(.white).frame(width: 34, height: 34).background(.black.opacity(0.55), in: Circle()) }
             .buttonStyle(.plain).opacity(enabled ? 1 : 0).disabled(!enabled).accessibilityLabel(label)
     }
 }

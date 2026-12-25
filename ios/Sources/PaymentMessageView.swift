@@ -14,15 +14,15 @@ struct PaymentMessageView: View {
     @State private var wallet = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: "wallet.pass.fill").font(.system(size: 25))
-            Text(displayAmount).font(.system(size: 24, weight: .semibold))
-            if displayAmount != payment.formattedAmount { Text(payment.formattedAmount).font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
-            Text(payment.mintLabel).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
-            if payment.isTestMoney { Text("Test money · no bitcoin value").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
-            Text(payment.state(mine: mine)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("paymentState")
+            Image(systemName: "wallet.pass.fill").marketFont(size: 25)
+            Text(displayAmount).marketFont(size: 24, weight: .semibold)
+            if displayAmount != payment.formattedAmount { Text(payment.formattedAmount).marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
+            Text(payment.mintLabel).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
+            if payment.isTestMoney { Text("Test money · no bitcoin value").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
+            Text(payment.state(mine: mine)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("paymentState")
             // A used code is history: there is nothing left in it to open or copy.
-            if !payment.used && !mine { Button { wallet = true } label: { Label("Open in wallet", systemImage: "wallet.pass.fill") }.font(.system(size: 13, weight: .medium)) }
-            if !payment.used { Button { MarketPlatform.copyPaymentToClipboard(payment.token); copied = true } label: { Label(copied ? "Copied" : "Copy payment code", systemImage: "doc.on.doc") }.font(.system(size: 13, weight: .medium)) }
+            if !payment.used && !mine { Button { wallet = true } label: { Label("Open in wallet", systemImage: "wallet.pass.fill") }.marketFont(size: 13, weight: .medium) }
+            if !payment.used { Button { MarketPlatform.copyPaymentToClipboard(payment.token); copied = true } label: { Label(copied ? "Copied" : "Copy payment code", systemImage: "doc.on.doc") }.marketFont(size: 13, weight: .medium) }
         }.frame(maxWidth: 260, alignment: .leading)
             .marketPage(isPresented: $wallet) { WalletView(incomingToken: payment.token).marketSheetScope() }
             .task(id: copied) { if copied { try? await Task.sleep(nanoseconds: 2_500_000_000); if !Task.isCancelled { copied = false } } }

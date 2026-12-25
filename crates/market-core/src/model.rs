@@ -118,6 +118,23 @@ pub struct Draft {
     #[serde(default)]
     pub expires_at: Option<u64>,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListingChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Empty means that the price is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
+    /// "0" is free; empty is agreed with the buyer.
+    #[serde(
+        default,
+        alias = "deliveryCost",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delivery_cost: Option<String>,
+}
 fn eur() -> String {
     "EUR".into()
 }
@@ -571,6 +588,12 @@ pub enum Command {
     Close {
         id: String,
     },
+    /// Changes the words and prices of an own listing. What is left out stays as it is.
+    Edit {
+        id: String,
+        #[serde(flatten)]
+        change: ListingChange,
+    },
     Refresh,
     DiscoverEscrowProviders,
     LoadProfile {
@@ -820,6 +843,7 @@ mod marketplace_feature_flags {
                 "../../shared/order-next-step/steps.json",
             ),
             ("data/mints.json", "../../shared/mints.json"),
+            ("data/media-servers.json", "../../shared/media-servers.json"),
             (
                 "data/social-graph.bin",
                 "../../web/src/data/social-graph.bin",

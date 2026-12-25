@@ -42,6 +42,10 @@ export interface OrdersOptions {
   formatPrice?:(item:any)=>string;
   /** The order total in whole sats, when the listing price can be converted. */
   satsFor?:(item:any)=>number|null;
+  /** People can still order this listing. */
+  onSale?:(id:string)=>boolean;
+  /** Marks this person's own listing as no longer for sale. */
+  onTakeDown?:(id:string)=>Promise<void>;
   /** This browser's basket, grouped by seller; each group becomes one order. */
   basket?:Basket;
   /** The photo of a listing this device knows, for orders made before photos were recorded. */
@@ -311,9 +315,12 @@ export class OrdersState {
   /** True when an order on this tab has an update the reader has not opened. */
   tabUnread(tab:string) { return tab === 'escrow' ? (this.escrow?.attention?.() ?? 0) > 0 : ['purchases', 'sales', 'deliveries'].includes(tab) && this.filteredOrders(tab).some(order => !!this.unread.unread(order.id) || this.waitsForMe(order)) }
   /** The current tab after the history filters; unread dots and tab choice ignore these filters. */
+  /** Agreed and not refunded, so its price belongs in the totals. */
+  counts(order:OrderView) { return !['requested', 'cancelled'].includes(order.status) && !this.refunded(order); }
+  private refunded(order:OrderView) { return !!this.nextStep(order)?.key.startsWith('refunded'); }
   visibleOrders() { return ['purchases', 'sales', 'archived'].includes(this.tab) ? filterOrders(this.filteredOrders(), {period: this.period, status: this.statusFilter}) : this.filteredOrders() }
   exportCsv() {
-    const csv = ordersCsv(this.visibleOrders(), this.owner() ?? '', nameFor)
+    const csv = ordersCsv(this.visibleOrders().map(order => this.refunded(order) ? {...order, status:'refunded'} : order), this.owner() ?? '', nameFor)
     const link = document.createElement('a'), url = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}))
     link.href = url; link.download = `iris-market-${this.tab}-${new Date().toISOString().slice(0, 10)}.csv`; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)

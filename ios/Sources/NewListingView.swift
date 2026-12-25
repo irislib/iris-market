@@ -179,8 +179,8 @@ struct NewListingView: View {
                     } label: { Text("More options").accessibilityIdentifier("listingMoreOptions") }
                 }.onChange(of: bitcoinTrade) { value in if value && expiry == .never { expiry = .week } }
                 Section {
-                    if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
-                    else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
+                    if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
+                    else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
                     Button("Review listing") { problem = nil; reviewPublish = true }.buttonStyle(PrimaryButton(fullWidth: true))
                         .disabled(!validBitcoin || store.demo || store.busy || filesPreparing || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || servesArea && serviceAreas == nil).accessibilityIdentifier("publishListing")
                     if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
@@ -263,7 +263,7 @@ struct NewListingView: View {
                     files[index].upload = done
                 }
             } catch is CancellationError { return }
-            catch { problem = "Could not upload your photos. Check your connection and try again. Your draft is still here."; return }
+            catch { problem = "Your photos didn’t go through. Check your connection and try again, or publish without them. Your draft is still here."; return }
             send(files.compactMap(\.upload))
         }
     }

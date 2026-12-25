@@ -105,6 +105,7 @@ private class AreaBridge {
         else permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION))}
     DisposableEffect(bridge){onDispose {bridge.closed=true;listener?.let {runCatching {manager.removeUpdates(it)}};handler.removeCallbacksAndMessages(null);bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        PageBars()
         Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text("Service areas",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}

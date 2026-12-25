@@ -1,0 +1,4 @@
+[
+  { "upload": "https://upload.iris.to", "media": "https://cdn.iris.to" },
+  { "upload": "https://blossom.primal.net", "media": "https://blossom.primal.net", "storage": "https://*.primal.net" }
+]

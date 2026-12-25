@@ -435,6 +435,26 @@ test('asking for help or the money back always says what is wrong',async()=>{
   }
 });
 
+test('a provider’s own price is shown before choosing them, and they are told that it is paid separately',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const host=document.createElement('div'),page=E.mount(host,async method=>{
+    if(method==='context')return {owner:buyer,names:{[seller]:'Sam Seller'},contacts:[],enabled:true,mints:[mint],allowFunding:true,locale:'en-GB'};
+    if(method==='listing')return listing;
+    if(method==='discoverProviders')return [{id:provider,name:'Nina',advertised:true,asks:{price:'5',currency:'EUR'}},{id:'8'.repeat(64),name:'Olga',advertised:true,asks:{price:'0',currency:'EUR'}},{id:'7'.repeat(64),name:'Pete',advertised:true,asks:{price:'',currency:'EUR'}}];
+  },{listing_id:listing.id,order:{quantity:1,note:'',choose:true}});
+  try{
+    for(let i=0;i<10;i++)await settle();
+    const people=[...host.querySelectorAll('.esc-person')];
+    assert.deepEqual(people.map(b=>b.textContent).sort(),['NinaOffers escrow · €5.00','OlgaOffers escrow · Free','PeteOffers escrow']);
+    people.find(b=>/Nina/.test(b.textContent)).click();
+    assert.match(host.textContent,/Their price€5\.00/);assert.match(host.textContent,/isn’t part of this payment\. Agree in messages who pays it/);
+  }finally{page.close();}
+  const p=threePeople({refund_at:soon()}),answers={price:()=>({price:'5',currency:'EUR'})};
+  await p.agree();await p.pay();
+  await (await screenOf(p,provider,{answers})).until(/Your price, €5\.00, isn’t part of this money\. Ask Bea Buyer and Sam Seller for it in the shared chat\./);
+  const seen=await screenOf(p,buyer,{answers});await seen.until(/Paid and locked/);assert.doesNotMatch(seen.host.textContent,/isn’t part of this money/);
+});
+
 test('choosing another provider opens the list, with the seller named',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const host=document.createElement('div');let looked=0;
@@ -508,13 +528,13 @@ test('another device of the same person says where to continue, and never pays, 
 
 test('everyone reads who really turned an order down, not whose app tidied up after it',async()=>{
   for(const [by,joined,texts] of [
-    [seller,false,{[buyer]:/^Sam Seller cancelled this/,[seller]:/^You cancelled this/,[provider]:/^Cancelled/}],
+    [seller,false,{[buyer]:/^Sam Seller declined this/,[seller]:/^You declined this/,[provider]:/^Cancelled/}],
     [seller,true,{[buyer]:/^Sam Seller cancelled/,[seller]:/^You cancelled/,[provider]:/^Cancelled/}],
     [buyer,true,{[buyer]:/^You cancelled/,[seller]:/^Bea Buyer cancelled/,[provider]:/^Cancelled/}],
   ]){
     const p=threePeople({refund_at:soon()});
     if(joined)await p.agree();else{await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});await E.join(p.api(buyer),buyer,await p.view(buyer));}
-    p.order.status='cancelled';p.order.cancelled_by=by;
+    p.order.status='cancelled';p.order.cancelled_by=by;p.order.declined=by===seller&&!joined;
     // The buyer's app then tells the provider that no payment is coming.
     let view=await screenOf(p,buyer);await view.until(/No money was locked/);
     for(let i=0;i<30 && !(await p.view(provider)).declined;i++)await view.settle();

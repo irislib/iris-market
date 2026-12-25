@@ -35,7 +35,7 @@ class NativeOrderBasketTest {
     }
     @Test fun deliveryIsPartOfTheTotal() {
         val vase = OrderItem("vase", "Vase", "20", "EUR", 1)
-        val order = MarketOrder("o", "b", "s", listOf(vase), "", "requested", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
+        val order = MarketOrder("o", "b", "s", listOf(vase), "", "accepted", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
         val delivered = order.copy(deliveryCost = DeliveryCost("4.90", "EUR"))
         assertEquals("€20.00", order.formattedTotal)
         assertEquals("€24.90", delivered.formattedTotal)
@@ -46,6 +46,13 @@ class NativeOrderBasketTest {
         assertEquals("Delivery · €4.90", DeliveryCost("4.90", "EUR").sentence)
         assertEquals("Delivery · $5.30", DeliveryCost("4.90", "EUR", PriceDisplay(5.3, "USD", true, false)).sentence)
         assertEquals("Free delivery", DeliveryCost("0", "EUR").sentence)
+    }
+    @Test fun totalsCountOnlyWhatWasSoldAndKept() {
+        val order = MarketOrder("o", "b", "s", listOf(OrderItem("vase", "Vase", "20", "EUR", 1)), "", "delivered", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
+        val refunded = order.copy(nextStep = OrderNextStep("refunded-buyer", false, "Refunded", ""))
+        assertEquals("4 orders · 20 EUR", OrderHistory.summary(listOf(order, refunded, order.copy(status = "requested"), order.copy(status = "cancelled"))))
+        assertEquals("Refunded", refunded.statusLabel)
+        assertTrue(OrderHistory.csv(listOf(refunded), "s") { it }.contains(",refunded,"))
     }
     @Test fun checkoutAddsDeliveryOnceForTheWholeOrder() {
         val listing = Listing(id = "seller:vase", author = "seller", title = "Vase", description = "", side = "offer", price = "20", currency = "EUR", location = "", category = "Home",

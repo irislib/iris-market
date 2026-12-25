@@ -8,6 +8,12 @@
   const amount=(s,m)=>s.toLocaleString(locale) + (E.isTestMint(m)?' test sats':' sats');
   const fiatPayment=f=>f.price+' '+f.currency+(f.method==='cash'?' in cash':' by bank transfer');
   const money=(value,currency)=>{try{return value.toLocaleString(locale,{style:'currency',currency});}catch{return Number(value.toFixed(2)).toLocaleString(locale)+' '+currency;}};
+  /** What a provider asks in their public service. Nothing when they left the price open. */
+  const asks=p=>{
+    const price=Number(p?.price), sats=/^(?:TEST)?SATS?$/i.test(p?.currency||'');
+    if(!p?.price || !Number.isFinite(price))return '';
+    return price<=0?'Free':sats?price.toLocaleString(locale)+(/^TEST/i.test(p.currency)?' test sats':' sats'):money(price,p.currency);
+  };
   const day=at=>new Date(at*1000).toLocaleDateString(locale,{day:'numeric',month:'long',year:'numeric'});
   const RETRY=15000, LONGEST=600000;
   /** The mint did not answer, or answers this connection no more for a while. */
@@ -129,15 +135,18 @@
         if(key){
           const line=node('div',null,'esc-chosen'), name=node('strong',person(key));name.title=key;line.append(name);
           if(!fixed){const change=node('button','Change','esc-link');change.type='button';change.onclick=()=>{choose('');search.focus();};line.append(change);}
-          const entry=context.contacts.find(c=>c.id===key);
-          chooser.append(line,notice(key)||caption(entry?.mutual?'You both follow this provider.':'Choose someone you both trust. A provider and '+(wanted?'buyer':'seller')+' working together could take the money.'));
+          const entry=context.contacts.find(c=>c.id===key), price=asks(entry?.asks);
+          chooser.append(line);
+          if(price)chooser.append(row('Their price',price));
+          if(price && price!=='Free')chooser.append(caption('Their price isn’t part of this payment. Agree in messages who pays it.'));
+          chooser.append(notice(key)||caption(entry?.mutual?'You both follow this provider.':'Choose someone you both trust. A provider and '+(wanted?'buyer':'seller')+' working together could take the money.'));
           return;
         }
         matches.replaceChildren();
         const value=search.value.trim(), results=E.candidates(context.contacts,context.owner,l.author,value).filter(p=>p.id!==iris?.profile && p.id!==order?.without);
         const shown=[...(iris?[{id:iris.profile,name:iris.name}]:[]),...results];
         if(iris && !value && iris.profile!==context.owner && iris.profile!==l.author)matches.append(pick(shown[0],['Suggested'],shown));
-        for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&'Offers escrow',p.mutual?'You both follow':p.contact&&'In your messages'],shown));
+        for(const p of results.slice(0,8))matches.append(pick(p,[p.advertised&&['Offers escrow',asks(p.asks)].filter(Boolean).join(' · '),p.mutual?'You both follow':p.contact&&'In your messages'],shown));
         if(/^(?:nostr:@?|@)?npub1[0-9a-z]+$/i.test(value)||/^[a-f0-9]{64}$/i.test(value)){
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'')});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
@@ -206,12 +215,14 @@
       /** The order goes out again with somebody else, and this one is cancelled. */
       const again='Choose someone else, and '+seller+' gets the order again to accept.', another=secondary=>button('Choose another provider',()=>call('chooseProvider',{trade_id:t.id}),secondary);
       const done=t.settled.release?'release':t.settled.refund?'refund':'';
+      /** The locked money never includes the provider's own price. */
+      const unpaid=box=>{const price=asks(seen.price);if(price && price!=='Free')box.append(caption('Your price, '+price+', isn’t part of this money. Ask '+buyer+' and '+seller+' for it in the shared chat.'));};
       /** Both sides read who the provider decided for and why, before anything else. */
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
       if(t.cancelled){
         const by=t.cancelled.by;
-        return panel(by?(by===me?'You':person(by))+' cancelled this':'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
+        return panel(by?(by===me?'You':person(by))+(t.cancelled.declined?' declined this':' cancelled this'):'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
       }
       // Only the buyer and the seller know who cancelled an order: a trader’s app then declines by itself.
       if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';const box=panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,'No money was locked.'+(order_ && t.declined===d.provider?me===d.buyer?' '+again:me===d.seller?' '+buyer+' can choose another provider.':'':''),order_ && me===d.buyer && t.declined===d.provider?'esc-now':'');
@@ -220,6 +231,7 @@
       if(done){
         const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.'):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);
+        if(me===d.provider)unpaid(box);
         if(me!==d.provider && t.disputed && !t.rated){
           const stars=node('select');stars.append(node('option','Choose'));stars.options[0].value='';for(let i=5;i>=1;i--){const o=node('option',i+(i===1?' star':' stars'));o.value=String(i);stars.append(o);}
           const publish=button('Publish rating',async()=>{await call('rate',{profile:d.provider,rating:Number(stars.value),trade_id:t.id});await say('rated');},true);
@@ -251,6 +263,7 @@
           :selling?panel(order_?buyer+of(' wants to buy this',' wants to book you'):buyer+' wants to trade','They lock '+total+about+of(' before you hand anything over',' before you start')+(d.fiat?', and release it when '+fiatPayment(d.fiat)+' arrives.':'. You get it when they confirm.'),'esc-now')
           :panel(seller+' wants to trade','You lock '+total+(d.fiat?' and release it when '+fiatPayment(d.fiat)+' arrives.':'.'),'esc-now');
         if(!provider)box.append(row('Escrow provider',helper),notice(d.provider)||caption('Accept only if you trust them too. A provider and '+(selling?'buyer':'seller')+' working together could take the money.'));
+        else unpaid(box);
         const price=a&&(a.inSats?amount(a.price,d.mint):money(a.price,a.currency)), unsure=a&&!a.sats;
         if(a?.low||unsure){
           const note=node('p',a.low?'That’s less than your price: '+(a.worth?money(a.worth,a.currency):total)+' instead of '+price+'.'
@@ -297,7 +310,7 @@
         if(released && E.refundDue(t,me) && t.payouts.refund)ask(box,'late',{label:'Take the money back',question:seller+' never collected this money. Take it back?',confirm:'Take it back',action:async()=>E.collect(call,me,await fresh(),'refund',seen.token||t.token),secondary:true});
         return box;
       }
-      if(me===d.provider)return judge(t,{say,sign,buyer,seller});
+      if(me===d.provider)return judge(t,{say,sign,buyer,seller,unpaid});
       let box;
       const told=t.messages.some(m=>m.author===me);
       if(me===d.funder){
@@ -333,9 +346,9 @@
       else box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
       return box;
     }
-    function judge(t,{say,sign,buyer,seller}){
+    function judge(t,{say,sign,buyer,seller,unpaid}){
       const {d}=t;
-      if(!t.disputed)return panel('Nothing to do right now','The money is locked. If '+buyer+' or '+seller+' asks for help, it shows up here.','esc-now');
+      if(!t.disputed){const box=panel('Nothing to do right now','The money is locked. If '+buyer+' or '+seller+' asks for help, it shows up here.','esc-now');unpaid(box);return box;}
       const box=panel('Your help is needed','Read the messages, ask questions, then decide who gets '+amount(d.sats,d.mint)+'.','esc-now');
       const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.placeholder='Write it here first';
       const choices=[], ready=()=>{for(const b of choices)b.disabled=pending||!reason.trim();};why.oninput=()=>{reason=why.value;ready();};
@@ -404,6 +417,7 @@
       box.append(row('Amount',amount(d.sats,d.mint)));
       if(d.fiat)box.append(row('Paid with',fiatPayment(d.fiat)));
       box.append(row(t.trip?'Customer':'Buyer',who(d.buyer)),row(t.trip?'Driver or courier':'Seller',who(d.seller)),row('Escrow provider',who(d.provider)));
+      const price=asks(seen.price);if(price)box.append(row('Provider’s price',price));
       const about=notice(d.provider);if(about)box.append(about);
       if(d.refund_at)box.append(row('Refund date',day(d.refund_at)));
       box.append(row('Payment service',new URL(d.mint).host),caption('Two of these three people must sign to move the money.'));
@@ -420,11 +434,12 @@
         // How far the goods are decides whose turn it is.
         const linked=t.d.order_id && context.owner!==t.d.provider?await call('order',{id:t.d.order_id}).catch(()=>null):null;
         t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;
-        t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by}:null;
+        t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by,declined:linked.declined===true}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;
         // A seller must see what the money is worth against their own price, before and after it is locked.
         if(context.owner===t.d.beneficiary && !t.d.fiat && seen.asked===undefined)seen.asked=await E.asked(call,t.d).catch(()=>undefined);
         t.asked=seen.asked;
+        if(seen.price===undefined)seen.price=await call('price',{key:t.d.provider}).catch(()=>null);
         if(t.elsewhere && t.token && context.owner===t.d.funder && !seen.sameKey)seen.sameKey=await E.sameKey(call,context.owner,t).then(()=>true,()=>false);
         if(stale())return;
         const fingerprint=await E.hash([t.sent,t.trip,t.cancelled,t.elsewhere,t.paid,seen.sameKey||false,t.asked||null,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);

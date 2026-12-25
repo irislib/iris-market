@@ -30,15 +30,15 @@ struct AccountSignInView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     if let invitation = store.deviceLinkURL {
-                        Image(systemName: "iphone.and.arrow.forward").font(.system(size: 40)).foregroundStyle(MarketTheme.green).padding(.top, 12)
-                        Text("Approve in Iris Chat").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+                        Image(systemName: "iphone.and.arrow.forward").marketFont(size: 40).foregroundStyle(MarketTheme.green).padding(.top, 12)
+                        Text("Approve in Iris Chat").marketFont(size: 24, weight: .semibold).multilineTextAlignment(.center)
                         Text("In Iris Chat on your other device, choose “Link device” and paste this link.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center)
                         ShareLink(item: invitation) { Label("Share link", systemImage: "square.and.arrow.up") }.buttonStyle(PrimaryButton(fullWidth: true))
                         Button { MarketPlatform.copyToClipboard(invitation) } label: { Label("Copy link", systemImage: "doc.on.doc") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true))
                         // Nothing tells us that nobody is there, so say what else works instead of waiting in silence.
                         Text(late ? "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." : "Waiting for approval on your other device.").font(.footnote).foregroundStyle(late ? MarketTheme.ink : MarketTheme.muted).multilineTextAlignment(.center)
                             .task(id: invitation) { late = false; try? await Task.sleep(nanoseconds: 60_000_000_000); if !Task.isCancelled { late = true } }
-                        Button("Back") { store.closeDeviceLink() }.font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity)
+                        Button("Back") { store.closeDeviceLink() }.marketFont(size: 15, weight: .semibold).frame(maxWidth: .infinity)
                     } else if leaving {
                         LeaveProfileView(name: current ?? "this profile") {
                             leaving = false
@@ -47,7 +47,7 @@ struct AccountSignInView: View {
                         }
                     } else if showsSigner {
                         IrisMark().frame(width: 48, height: 48)
-                        Text("Connect your signer app").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+                        Text("Connect your signer app").marketFont(size: 24, weight: .semibold).multilineTextAlignment(.center)
                         SecureField("Link from your signer app", text: $signerLink)
                             .marketNoAutocapitalization().autocorrectionDisabled().textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSigner() }
@@ -57,11 +57,11 @@ struct AccountSignInView: View {
                         Button("Connect signer") { submitSigner() }
                             .buttonStyle(PrimaryButton(fullWidth: true)).disabled(signerLink.isEmpty || store.busy)
                         Button("Back") { fieldFocused = false; store.cancelSignerPairing(); showsSigner = false; signerLink = "" }
-                            .font(.system(size: 15, weight: .semibold))
+                            .marketFont(size: 15, weight: .semibold)
                             .frame(maxWidth: .infinity)
                     } else {
                         IrisMark().frame(width: 48, height: 48)
-                        Text("Existing profile").font(.system(size: 26, weight: .semibold)).multilineTextAlignment(.center)
+                        Text("Existing profile").marketFont(size: 26, weight: .semibold).multilineTextAlignment(.center)
                         SecureField("Backup key", text: $secret)
                             .marketNoAutocapitalization().autocorrectionDisabled().textContentType(.password).textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
                             .onSubmit { submitSecret() }

@@ -7,6 +7,7 @@ pub const HELP: &str = "Iris Market
   iris-market search <profile> [query] [--side all|offer|request] [--wait 5]
   iris-market publish <profile> <draft.json|-> [--wait 5]
   iris-market save <profile> <listing-id> [--wait 5]
+  iris-market edit <profile> <listing-id> <changes.json|-> [--wait 5]
   iris-market close <profile> <listing-id> [--wait 5]
   iris-market contact <profile> <listing-id> [--wait 5]
   iris-market invite <profile>
@@ -46,6 +47,7 @@ pub const HELP: &str = "Iris Market
 
 Output is JSON. --wait accepts 0 through 60 seconds; 0 skips background waiting.
 Use - to read a draft, invitation, private message, or action from stdin.
+Listing changes accept {\"title\":\"\",\"description\":\"\",\"price\":\"\",\"delivery_cost\":\"\"}; what is left out stays.
 Order requests accept {\"quantity\":1,\"note\":\"\",\"fulfillment\":\"merchant-delivery\",\"deliver_to\":\"address\"}; updates use the shared order patch.
 Keep private order notes and delivery addresses in stdin or private JSON files.
 Orders are saved locally first. Queued private updates resume when the profile opens.
@@ -101,6 +103,10 @@ pub enum Mode {
     },
     Save {
         id: String,
+    },
+    Edit {
+        id: String,
+        source: String,
     },
     Close {
         id: String,
@@ -231,6 +237,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "publish",
         "save",
         "close",
+        "edit",
         "contact",
         "invite",
         "accept",
@@ -311,7 +318,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "timer" => 2..=3,
         "notify-seller" | "notice-status" | "listing" | "profile" | "reviews" => 2..=2,
         "publish" | "save" | "close" | "contact" | "accept" | "command" => 2..=2,
-        "send" | "review" => 3..=3,
+        "send" | "review" | "edit" => 3..=3,
         "order-request" => 2..=3,
         "order-update" => 3..=3,
         "order-archive" | "order-restore" => 2..=2,
@@ -443,6 +450,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "save" => {
             listing_author(&argument())?;
             Mode::Save { id: argument() }
+        }
+        "edit" => {
+            listing_author(&argument())?;
+            Mode::Edit {
+                id: argument(),
+                source: positional[2].clone(),
+            }
         }
         "close" => {
             listing_author(&argument())?;

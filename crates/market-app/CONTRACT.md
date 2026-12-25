@@ -36,6 +36,7 @@ Actions use a `type` discriminator:
 - `{"type":"save_collection","title":"My favorite products","listing_ids":["author:product"]}` signs a public collection and saves it to the publication queue. An edit supplies the existing `identifier` and `previous_event_id`. The ordered list may include products from multiple sellers. New members must be available locally. Existing unresolved members may be retained.
 - `profile_listings.collections` contains the open author’s collection names, identifiers, event IDs, delivery status and ordered member IDs. `{"type":"open_collection","author":"hex","identifier":"collection-id"}` resolves available signed members into `members[].listing` and starts a bounded lookup on the selected relays. A null identifier collapses the collection. A null listing means the product is unavailable or not loaded.
 - `{"type":"publish","draft":{"title":"...","description":"...","side":"offer","price":"85","currency":"EUR","location":"...","category":"Electronics","image_url":null}}` validates/persists then sends. Demo mode rejects publication, does not create network traffic.
+- `{"type":"edit","id":"...","title":"...","description":"...","price":"18.50","delivery_cost":"4.90"}` changes own listing. Fields that are left out stay; photos, area, dates and unknown tags always stay.
 - `{"type":"close","id":"..."}` closes own listing.
 - `{"type":"refresh"}` attempts internet refresh; offline listings remain available.
 - `{"type":"set_settings","settings":{...}}` saves nonsecret settings; no model key here.

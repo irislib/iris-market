@@ -77,6 +77,8 @@ export class AccountController {
   inboxView = $state.raw<InboxView>(emptyInbox())
   accountError = $state('')
   accountStatus = $state('')
+  /** The key was just copied: its button says so where the person is looking. */
+  backupCopied = $state(false)
   sharedAccounts = $state.raw<SharedLoginAccount[]>([])
   connect = $state({hidden: true, link: '', href: undefined as string | undefined, label: 'Open signer', forChat: false, late: false})
   receiptError = $state('')
@@ -334,7 +336,7 @@ export class AccountController {
   }
   showAccount({posting = false} = {}) {
     if (this.preview) this.accountError = 'Switch to the live market to sign in.'
-    this.signingOnly = false
+    this.signingOnly = false; this.backupCopied = false
     if (!this.busy) this.loginView = 'new'
     this.renderAccount(); flushNow(); this.account.showModal()
     if (!this.preview && this.state.status !== 'ready') void this.refreshSharedAccounts()
@@ -515,7 +517,7 @@ export class AccountController {
     if (this.state.mode !== 'local') return null
     return { copy: async () => navigator.clipboard.writeText(await this.messaging.exportKey()) }
   }
-  copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.accountStatus = 'Backup key copied. Store it privately.' }).catch(() => {}) }
+  copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.backupCopied = true }).catch(() => {}) }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */
   showInvitePanel() {
     if (this.state.status !== 'ready') { this.showAccount(); return }

@@ -10,7 +10,7 @@ export interface ListingPageOptions {
   saved?:boolean;onSave?:(listing:ListingPresentation)=>void;onBuy?:(listing:ListingPresentation)=>void;onMessage?:(listing:ListingPresentation)=>void;onAddToBasket?:(listing:ListingPresentation)=>boolean|void;onViewBasket?:()=>void;inBasket?:boolean;onProfile?:(key:string)=>void;
   variations?:readonly ListingVariationOption[];onSelectVariation?:(listing:ListingPresentation)=>void;
   priceNode:(listing:ListingPresentation,className:string)=>HTMLElement;priceText?:(value:{price:string|number;currency:string})=>string;authorRow?:(listing:ListingPresentation)=>HTMLElement;
-  isPreview?:boolean;owner?:string;onCloseBitcoin?:(listing:ListingPresentation)=>Promise<void>;onEdit?:(listing:ListingPresentation)=>void;
+  isPreview?:boolean;owner?:string;onClose?:(listing:ListingPresentation)=>Promise<void>;onEdit?:(listing:ListingPresentation)=>void;
   /** False when buyers browsing the default network cannot see this author yet. */
   discoverable?:(author:string)=>boolean;onToast?:(message:string)=>void;draftPreview?:boolean;localImage?:string;
 }

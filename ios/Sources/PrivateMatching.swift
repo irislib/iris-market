@@ -179,15 +179,15 @@ struct PrivateMatchChatBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(interest?.sharedProfile == true ? "You shared your profile in this chat." : "You appear as a private alias. They can’t see your profile.",
-                  systemImage: "theatermasks.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                  systemImage: "theatermasks.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
             if let key = interest?.revealed {
                 HStack(spacing: 8) {
-                    Label("They shared their profile: \(store.snapshot.people[key]?.name ?? String(key.prefix(8)))", systemImage: "person.crop.circle.fill").font(.system(size: 13))
-                    Button("View profile") { profile = key }.font(.system(size: 13, weight: .semibold))
+                    Label("They shared their profile: \(store.snapshot.people[key]?.name ?? String(key.prefix(8)))", systemImage: "person.crop.circle.fill").marketFont(size: 13)
+                    Button("View profile") { profile = key }.marketFont(size: 13, weight: .semibold)
                 }
             }
             if interest?.sharedProfile != true && interest?.connected == true {
-                Button("Share my profile…") { confirming = true }.font(.system(size: 13, weight: .semibold)).disabled(store.busy || store.demo)
+                Button("Share my profile…") { confirming = true }.marketFont(size: 13, weight: .semibold).disabled(store.busy || store.demo)
                     .accessibilityIdentifier("shareMatchProfile")
             }
             if interest?.connected != true { Text("Connecting privately. You can write as soon as you’re connected.").font(.caption).foregroundStyle(MarketTheme.muted) }

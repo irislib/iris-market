@@ -8,6 +8,7 @@ struct OrderDetailView: View {
     @State private var editingRoute = false
     @State private var addingPickup = false
     @State private var cancelling = false
+    @State private var takingDown = false
     @State private var arrangingDelivery = false
     @State private var paying = false
     @State private var requestingPayment = false
@@ -32,6 +33,9 @@ struct OrderDetailView: View {
                 .confirmationDialog(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment, titleVisibility: .visible) { Button("Yes, I have it") { if let order { received(order) } }; Button("Not yet", role: .cancel) {} } message: {
                     Text(waiting ? "It could not be collected here. Check your wallet first: until you collect it, \(order?.deliveryRequest == nil ? "the buyer" : "the customer") can take it back." : "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.")
                 }
+                .confirmationDialog("Take the listing down?", isPresented: $takingDown, titleVisibility: .visible) {
+                    Button("Take it down", role: .destructive) { if let item = order?.items.first { store.command(["type": "close", "id": item.id]) } }
+                } message: { Text("People can no longer order it. Orders you already have stay open.") }
                 .confirmationDialog(paidQuestion?.title ?? (order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?"), isPresented: $cancelling, titleVisibility: .visible) {
                     Button(paidQuestion != nil ? "Cancel anyway" : order?.status == "requested" && order?.seller == owner ? "Decline request" : "Cancel order", role: .destructive) { store.updateOrder(orderID, patch: ["status": "cancelled"]) }
                     Button("Keep order", role: .cancel) { }
@@ -82,6 +86,7 @@ struct OrderDetailView: View {
         case "book-courier": arrangingDelivery = true
         case "pickup-address": addingPickup = true
         case "request-payment", "change-payment": requestingPayment = true
+        case "close-listing": takingDown = true
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
         case "confirm-payment", "confirm-collected": confirmingPayment = true
         case "collect": collect(order)
@@ -96,7 +101,7 @@ struct OrderDetailView: View {
         }
     }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
@@ -112,7 +117,7 @@ struct OrderDetailView: View {
     @ViewBuilder private func buttons(_ order: MarketOrder, other: Bool) -> some View {
         ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) && ($0.id != "confirm-collected" || uncollected && !wallet.busy) }) { action in
             if other {
-                Button(label(action, order), role: action.id == "cancel" ? .destructive : nil) { run(action, order) }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("order.\(action.id)")
+                Button(label(action, order), role: action.id == "cancel" ? .destructive : nil) { run(action, order) }.marketFont(size: 14, weight: .medium).disabled(busy).accessibilityIdentifier("order.\(action.id)")
             } else {
                 Button { run(action, order) } label: { Text(label(action, order)) }.buttonStyle(PrimaryButton(dark: action.primary ?? false)).disabled(busy).accessibilityIdentifier("order.\(action.id)")
             }
@@ -125,8 +130,8 @@ struct OrderDetailView: View {
         let held = order.held ?? false
         VStack(alignment: .leading, spacing: 21) {
             VStack(alignment: .leading, spacing: 9) {
-                Text(order.title.isEmpty ? "Order" : order.title).font(.system(size: 28, weight: .medium))
-                HStack { Text(order.statusLabel).fontWeight(.semibold); Spacer(); Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month()).foregroundStyle(MarketTheme.muted) }.font(.system(size: 13))
+                Text(order.title.isEmpty ? "Order" : order.title).marketFont(size: 28, weight: .medium)
+                HStack { Text(order.statusLabel).fontWeight(.semibold); Spacer(); Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month().hour().minute()).foregroundStyle(MarketTheme.muted) }.marketFont(size: 13)
             }
             prices(order)
             if mapFirst(order) { live(order) }
@@ -135,19 +140,19 @@ struct OrderDetailView: View {
             if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) { relatedOrder = OrderSelection(id: $0) } }
             if step == nil { stepBody(order) }
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
-            if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+            if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
-            if let error = wallet.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+            if let error = wallet.error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {
                 Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest == nil ? "Seller" : "Driver or courier") }.buttonStyle(.plain)
                 if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
                 if participant {
-                    Button { message(other) } label: { Label("Message", systemImage: "bubble.left.fill") }.font(.system(size: 14, weight: .medium)).disabled(busy)
+                    Button { message(other) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
                 }
             }
-            if !order.note.isEmpty { Text(order.note).font(.system(size: 15)).lineSpacing(4) }
+            if !order.note.isEmpty { Text(order.note).marketFont(size: 15).lineSpacing(4) }
             delivery(order, seller: seller, participant: participant)
             if !store.demo && !held && order.showsPickupReceipt { OrderHandoffActions(order: order, receipt: true).id(order.id) }
             buttons(order, other: true)
@@ -160,21 +165,21 @@ struct OrderDetailView: View {
     @ViewBuilder private func prices(_ order: MarketOrder) -> some View {
         if order.lines.count == 1, let item = order.items.first {
             VStack(alignment: .leading, spacing: 5) {
-                Text(order.formattedTotal).font(.system(size: 22, weight: .semibold))
+                Text(order.formattedTotal).marketFont(size: 22, weight: .semibold)
                 if item.quantity > 1 { Text("\(item.quantity) × \(order.formattedPrice) each").font(.caption).foregroundStyle(MarketTheme.muted) }
                 else if order.displayPrice != nil { Text(item.formattedPrice).font(.caption).foregroundStyle(MarketTheme.muted) }
             }
         } else {
             ForEach(order.items) { item in
-                HStack { Text("\(item.quantity) × \(item.title)").font(.system(size: 16, weight: .medium)); Spacer(); Text(item.lineFormattedPrice).font(.system(size: 15)) }
+                HStack { Text("\(item.quantity) × \(item.title)").marketFont(size: 16, weight: .medium); Spacer(); Text(item.lineFormattedPrice).marketFont(size: 15) }
             }
             if let delivery = order.delivery {
-                HStack { Text("Delivery").font(.system(size: 16, weight: .medium)); Spacer(); Text(delivery.item.formattedPrice).font(.system(size: 15)) }.accessibilityElement(children: .combine).accessibilityIdentifier("orderDeliveryCost")
+                HStack { Text("Delivery").marketFont(size: 16, weight: .medium); Spacer(); Text(delivery.item.formattedPrice).marketFont(size: 15) }.accessibilityElement(children: .combine).accessibilityIdentifier("orderDeliveryCost")
             }
             HStack(alignment: .firstTextBaseline) {
-                Text("Total").font(.system(size: 16, weight: .semibold)); Spacer()
+                Text("Total").marketFont(size: 16, weight: .semibold); Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(order.formattedTotal).font(.system(size: 20, weight: .semibold))
+                    Text(order.formattedTotal).marketFont(size: 20, weight: .semibold)
                     if let total = order.itemsTotal, order.displayPrice != nil, total != order.formattedPrice { Text("≈ \(order.formattedPrice)").font(.caption).foregroundStyle(MarketTheme.muted) }
                 }
             }
@@ -197,8 +202,8 @@ struct OrderDetailView: View {
     /// What happens now, whose turn it is, and the button for it.
     private func stepCard(_ step: MarketNextStep, order: MarketOrder) -> some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text(step.title).font(.system(size: 20, weight: .semibold)).accessibilityIdentifier("orderNextStep")
-            Text(step.detail).font(.system(size: 14)).foregroundStyle(MarketTheme.muted)
+            Text(step.title).marketFont(size: 20, weight: .semibold).accessibilityIdentifier("orderNextStep")
+            Text(step.detail).marketFont(size: 14).foregroundStyle(MarketTheme.muted)
             stepBody(order)
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
             .overlay { RoundedRectangle(cornerRadius: 20).stroke(step.yours ? MarketTheme.action : MarketTheme.line, lineWidth: step.yours ? 2 : 1) }
@@ -206,12 +211,12 @@ struct OrderDetailView: View {
     @ViewBuilder private func stepBody(_ order: MarketOrder) -> some View {
         if let leg = leg(order) {
             HStack(alignment: .top) {
-                Text(leg.address.isEmpty ? leg.label : leg.address).font(.system(size: 15, weight: .semibold)); Spacer(minLength: 10)
-                if let url = navigationURL(leg.address, leg.coordinates) { Link("Directions", destination: url).font(.system(size: 14, weight: .semibold)) }
+                Text(leg.address.isEmpty ? leg.label : leg.address).marketFont(size: 15, weight: .semibold); Spacer(minLength: 10)
+                if let url = navigationURL(leg.address, leg.coordinates) { Link("Directions", destination: url).marketFont(size: 14, weight: .semibold) }
             }
         }
         if let code = order.pickupCode {
-            VStack(alignment: .leading, spacing: 3) { Text("Pickup code").font(.caption).foregroundStyle(MarketTheme.muted); Text(code).font(.system(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled) }.accessibilityElement(children: .combine)
+            VStack(alignment: .leading, spacing: 3) { Text("Pickup code").font(.caption).foregroundStyle(MarketTheme.muted); Text(code).marketFont(size: 26, weight: .bold, design: .monospaced).textSelection(.enabled) }.accessibilityElement(children: .combine)
         }
         buttons(order, other: false)
         if !store.demo && !(order.held ?? false) && (order.scansPickup || !order.currentHandoffs.isEmpty) { OrderHandoffActions(order: order).id(order.id) }
@@ -226,9 +231,9 @@ struct OrderDetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let title = live.title {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.system(size: 26, weight: .semibold)).accessibilityIdentifier("orderLiveArrival")
+                        Text(title).marketFont(size: 26, weight: .semibold).accessibilityIdentifier("orderLiveArrival")
                         let planned = order.shipment.eta.flatMap { $0 > Int64(Date().timeIntervalSince1970) ? "Planned for " + Date(timeIntervalSince1970: Double($0)).formatted(date: .omitted, time: .shortened) : nil }
-                        Text([live.detail.map { $0 + " · Estimated from the distance" }, planned].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                        Text([live.detail.map { $0 + " · Estimated from the distance" }, planned].compactMap { $0 }.joined(separator: " · ")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
                     }
                 }
                 ShipmentMapView(route: live.map).frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 20))
@@ -241,9 +246,9 @@ struct OrderDetailView: View {
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 if let estimate = marketArrivalEstimate(eta: order.shipment.eta, status: order.status, now: Int64(context.date.timeIntervalSince1970)), let eta = order.shipment.eta {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Estimated arrival").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
-                        Text(estimate).font(.system(size: 28, weight: .semibold))
-                        Text(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened)).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+                        Text("Estimated arrival").marketFont(size: 12).foregroundStyle(MarketTheme.muted)
+                        Text(estimate).marketFont(size: 28, weight: .semibold)
+                        Text(Date(timeIntervalSince1970: Double(eta)).formatted(date: .abbreviated, time: .shortened)).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
                     }
                 }
             }
@@ -252,8 +257,8 @@ struct OrderDetailView: View {
     }
     private func place(_ title: String, _ address: String, _ coordinates: [Double]?, directions: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.headline); Text(address).font(.system(size: 15)).textSelection(.enabled)
-            if directions, let url = navigationURL(address, coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.font(.system(size: 14, weight: .semibold)) }
+            Text(title).font(.headline); Text(address).marketFont(size: 15).textSelection(.enabled)
+            if directions, let url = navigationURL(address, coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.marketFont(size: 14, weight: .semibold) }
         }
     }
     @ViewBuilder private func delivery(_ order: MarketOrder, seller: Bool, participant: Bool) -> some View {
@@ -266,18 +271,18 @@ struct OrderDetailView: View {
         }
         if let address {
             place("Pickup address", address.address.isEmpty ? address.label : address.address, address.coordinates, directions: order.isPickup && order.buyer == owner && !order.terminal)
-            if seller && order.status == "accepted" { Button("Change address") { addingPickup = true }.font(.system(size: 14, weight: .medium)) }
+            if seller && order.status == "accepted" { Button("Change address") { addingPickup = true }.marketFont(size: 14, weight: .medium) }
         }
         if let destination = order.deliverTo { place("Deliver to", destination.address, destination.coordinates, directions: seller && !booked && !order.terminal) }
         if let request = order.deliveryRequest, order.shipment.stops.isEmpty {
-            VStack(alignment: .leading, spacing: 8) { Text("Requested route").font(.headline); Text("Pickup · " + request.pickup.address); Text("Destination · " + request.destination.address) }.font(.system(size: 15))
+            VStack(alignment: .leading, spacing: 8) { Text("Requested route").font(.headline); Text("Pickup · " + request.pickup.address); Text("Destination · " + request.destination.address) }.marketFont(size: 15)
         }
         if address == nil {
             ForEach(Array(order.shipment.stops.enumerated()), id: \.element.id) { index, stop in stopView(stop, number: index + 1, order: order, seller: seller) }
         }
-        if let tracking = order.shipment.trackingLink { Link(destination: tracking) { Label("Track delivery", systemImage: "arrow.up.right.square") }.font(.system(size: 14, weight: .medium)) }
+        if let tracking = order.shipment.trackingLink { Link(destination: tracking) { Label("Track delivery", systemImage: "arrow.up.right.square") }.marketFont(size: 14, weight: .medium) }
         if seller && open && !booked && leg(order) == nil && address == nil && !(order.actions ?? []).contains(where: { $0.id == "pickup-address" }) {
-            Button(order.shipment.stops.isEmpty && order.shipment.trackingUrl == nil ? "Add delivery details or tracking" : "Edit route") { editingRoute = true }.font(.system(size: 14, weight: .medium)).disabled(busy).accessibilityIdentifier("editOrderDelivery")
+            Button(order.shipment.stops.isEmpty && order.shipment.trackingUrl == nil ? "Add delivery details or tracking" : "Edit route") { editingRoute = true }.marketFont(size: 14, weight: .medium).disabled(busy).accessibilityIdentifier("editOrderDelivery")
         }
         if order.shareTo != nil && !sharesInStep(order) && store.snapshot.liveLocationSupported { OrderLocationSharing(order: order, active: !sheetOpen) }
     }
@@ -288,6 +293,9 @@ struct OrderDetailView: View {
         return VStack(alignment: .leading, spacing: 9) {
             Text(order.paymentTitle ?? "Payment").font(.headline).accessibilityIdentifier("orderPaymentTitle")
             Text(display).font(.title2.weight(.semibold)); Text((exact == display ? "" : exact + " · ") + NativeWalletUnits.mintName(payment.mint)).font(.caption).foregroundStyle(MarketTheme.muted)
+            if order.status == "cancelled", let paid = UInt64(payment.amount), amount < paid {
+                Text("\(order.buyer == owner ? "You" : "They") paid \(NativeWalletUnits.amount(paid, mint: payment.mint)). Payment fees took the rest.").accessibilityIdentifier("orderRefundLess")
+            }
             if let agreed = order.agreedSats {
                 let shown = NativeMoney.display(sats: agreed, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(payment.mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false), whole = NativeWalletUnits.amount(agreed, mint: payment.mint)
                 Text("The order comes to \(shown == whole ? whole : shown + " · " + whole).").accessibilityIdentifier("orderAgreed")
@@ -300,9 +308,9 @@ struct OrderDetailView: View {
             HStack(alignment: .top, spacing: 12) {
                 Group { if stop.status == "completed" { Image(systemName: "checkmark.circle.fill") } else { Text("\(number)").fontWeight(.semibold) } }.frame(width: 28, height: 28).background(MarketTheme.mint, in: Circle())
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(stop.label.isEmpty ? "Stop \(number)" : stop.label).font(.system(size: 16, weight: .semibold))
-                    if !stop.address.isEmpty { Text(stop.address).font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
-                    if !order.terminal || stop.status != "pending" { Text(stop.statusLabel).font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
+                    Text(stop.label.isEmpty ? "Stop \(number)" : stop.label).marketFont(size: 16, weight: .semibold)
+                    if !stop.address.isEmpty { Text(stop.address).marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
+                    if !order.terminal || stop.status != "pending" { Text(stop.statusLabel).marketFont(size: 11).foregroundStyle(MarketTheme.muted) }
                 }
                 Spacer(minLength: 0)
             }
@@ -310,10 +318,10 @@ struct OrderDetailView: View {
                 Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier", size: 30) }.buttonStyle(.plain)
             }
             if leg(order) == nil && ["accepted", "in-transit"].contains(order.status) && stop.status != "completed" && (seller || stop.courierPubkey == owner) {
-                if let url = navigationURL(stop.address, stop.coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.font(.system(size: 13, weight: .semibold)) }
+                if let url = navigationURL(stop.address, stop.coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.marketFont(size: 13, weight: .semibold) }
                 Button(stop.status == "pending" ? "Mark arrived" : number == order.shipment.stops.count ? "Complete delivery" : "Complete stop") {
                     store.updateOrder(orderID, patch: ["stopId": stop.id, "status": stop.status == "pending" ? "arrived" : "completed"])
-                }.font(.system(size: 13, weight: .semibold)).disabled(busy)
+                }.marketFont(size: 13, weight: .semibold).disabled(busy)
             }
         }.padding(17).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 19))
     }
@@ -362,8 +370,8 @@ struct OrderPickupPlaceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     PrivateDeliveryPlaceField(place: $place)
-                    Text("Only \(order.isPickup ? "the buyer sees" : "the buyer and their courier see") this. Add opening hours or directions to the same line.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
-                    if let error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+                    Text("Only \(order.isPickup ? "the buyer sees" : "the buyer and their courier see") this. Add opening hours or directions to the same line.").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
+                    if let error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
                     MarketInlineError()
                     Button("Save address") { save() }.buttonStyle(PrimaryButton()).disabled(store.busy || store.demo).accessibilityIdentifier("savePickupAddress")
                 }.padding(24).onAppear {

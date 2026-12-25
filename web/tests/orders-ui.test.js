@@ -23,14 +23,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,backup}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onSale,onTakeDown,backup}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup)=>{deliveries.push({id,service,destination,pickup});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onReceiveToken(){},onPay:(order,options)=>payments.push({id:order.id,...options}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onSale,onTakeDown,onReceiveToken(){},onPay:(order,options)=>payments.push({id:order.id,...options}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -241,7 +241,9 @@ test('checkout without a suggested provider keeps the draft and lets the buyer c
   const escrow={showJobs:()=>enabled,canCheckout:()=>enabled,enableCheckout:()=>{enabled=true;},newId:()=>'t',total:()=>20,suggestedProvider:()=>null,request:()=>assert.fail('nobody to ask'),checkout:async(l,draft)=>{requests.push(draft);}};
   const f=fixture({buyerView:true,escrow});try{
     f.ui.buy(camera());const form=f.page.querySelector('form.order-review');
-    assert(find(form,'Send order request'));choose(form,'Protected payment');enter(form.querySelector('input[type=number]'),'3');enter(addressField(form),home.address);
+    // Nobody to suggest: the buyer has to choose, and paying directly is not chosen for them.
+    assert(find(form,'Send order request'));assert.equal(form.querySelectorAll('[name=protection]:checked').length,0);
+    enter(addressField(form),home.address);submit(form);await settle();assert(find(form,'Choose how you want to pay.'));assert.deepEqual(requests,[]);choose(form,'Protected payment');enter(form.querySelector('input[type=number]'),'3');enter(addressField(form),home.address);
     window.dispatchEvent(new window.Event('market-tools-change'));
     assert.equal(form.querySelector('input[type=number]').value,'3');assert(find(form,'Choose escrow provider'));submit(form);await settle();
     assert.equal(enabled,true);assert.deepEqual(requests,[{quantity:3,note:'',fulfillment:'merchant-delivery',deliverTo:home}]);
@@ -531,8 +533,8 @@ test('money for a cancelled order stays with, or goes back to, the person who pa
     f.job.shipment.stops=[];chat(buyer,[[buyer,text]]);
     assert.equal(f.page.querySelector('.order-payment h3').textContent,'Sent, not collected yet');
     find(f.page,'Take back 10 test sats').click();await settle();assert.deepEqual(taken,[text],'possible before cancelling too');
-    find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/hasn’t collected your money yet\. After you cancel, you can take it back here/);
-    chat(seller,[[buyer,text]]);find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/You haven’t collected the money yet/);
+    find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/hasn’t collected your money yet\. After you cancel, you can take it back here/);assert(!find(f.page,'Cancel order'),'asked once');
+    find(f.page,'Keep order').click();await settle();chat(seller,[[buyer,text]]);find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/You haven’t collected the money yet/);
     find(f.page,'Keep order').click();await settle();
     // Nobody has collected it: it is still the buyer’s.
     f.job.status='cancelled';chat(seller,[[buyer,text]]);
@@ -603,5 +605,29 @@ test('pickup receipts distinguish the collector, the merchant, and earlier hando
     assert(find(f.page,'Pickup confirmed'));assert(find(f.page,'Show receipt QR'));assert.equal(find(f.page,'Confirm handover'),undefined);
     f.job.previousPickupReceipts=[{reference:'original',collectedAt:5,confirmedAt:20}];delete f.job.pickupReceipt;f.setState({});
     assert.equal(find(f.page,'Pickup confirmed'),undefined);assert(f.page.textContent.includes('Earlier pickup'));assert(find(f.page,'Scan receipt QR'));
+  }finally{f.cleanup();}
+});
+
+test('after a sale the seller can take the listing down, and nobody else is asked',async()=>{
+  const down=[];let active=true;const f=fixture({onSale:()=>active,onTakeDown:async id=>{down.push(id);active=false;}});
+  const show=(owner,status)=>{f.job.status=status;f.setState({ownerPubkey:owner});f.ui.open('job');};
+  try{
+    delete f.job.deliveryRequest;f.job.shipment.stops=[];
+    show(buyer,'delivered');assert(!find(f.page,'Take the listing down'));
+    show(seller,'requested');assert(!find(f.page,'Take the listing down'));
+    // Before it is done the option asks first, and explains what it does.
+    show(seller,'accepted');assert(!f.page.querySelector('.order-listed'));find(f.page,'Take the listing down').click();await settle();
+    assert.match(f.page.querySelector('.order-listed').textContent,/Is Private parcel still for sale\?.*Orders you already have stay open/);assert.deepEqual(down,[]);
+    show(seller,'delivered');find(f.page.querySelector('.order-listed'),'Take the listing down').click();await settle();
+    assert.equal(down.length,1);f.setState({});assert(!f.page.querySelector('.order-listed'));
+  }finally{f.cleanup();}
+});
+
+test('order totals leave out what nobody accepted',async()=>{
+  const f=fixture({buyerView:true});try{
+    const row=(id,status)=>({...f.job,id,status,shipment:{stops:[]},deliveryRequest:undefined});
+    f.setState({orders:['accepted','delivered','delivered','accepted','requested','cancelled'].map((status,i)=>row('o'+i,status))});
+    f.ui.open();await settle();
+    assert.match(f.page.textContent,/6 orders · €?40/);
   }finally{f.cleanup();}
 });

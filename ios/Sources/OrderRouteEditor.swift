@@ -34,7 +34,7 @@ struct OrderRouteEditor: View {
                     TextField("Tracking link · optional", text: $tracking).marketURLKeyboard().marketNoAutocapitalization().autocorrectionDisabled().padding(15).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 15))
                     Toggle("Expected arrival", isOn: $hasETA)
                     if hasETA { DatePicker("Arrival", selection: $eta, displayedComponents: [.date, .hourAndMinute]).labelsHidden() }
-                    if let error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+                    if let error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
                     MarketInlineError()
                     Button { save() } label: { Text("Save route") }.buttonStyle(PrimaryButton()).disabled(store.busy || store.demo).accessibilityIdentifier("saveDeliveryRoute")
                 }.padding(24)
@@ -70,7 +70,7 @@ private struct StopEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Text("Stop \(number)").font(.system(size: 15, weight: .semibold)); Spacer()
+                Text("Stop \(number)").marketFont(size: 15, weight: .semibold); Spacer()
                 if number > 1 { Button(action: moveUp) { Image(systemName: "arrow.up") }.accessibilityLabel("Move stop \(number) up") }
                 Button(action: remove) { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Remove stop \(number)")
             }
@@ -87,7 +87,7 @@ private struct StopEditor: View {
                     TextField("Latitude", text: $stop.latitude).marketNoAutocapitalization().autocorrectionDisabled()
                     TextField("Longitude", text: $stop.longitude).marketNoAutocapitalization().autocorrectionDisabled()
                 }.padding(.top, 12)
-            }.font(.system(size: 13))
+            }.marketFont(size: 13)
             if !stop.courier.isEmpty { UserRow(person: people[stop.courier] ?? .unnamed(stop.courier), subtitle: "Courier", size: 32) }
             Menu {
                 Button("No courier") { stop.courier = "" }
@@ -95,7 +95,7 @@ private struct StopEditor: View {
                 ForEach(people.values.filter { $0.author != owner }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }.prefix(80)) { person in
                     Button { stop.courier = person.author } label: { Text(person.displayName) }
                 }
-            } label: { Label(stop.courier.isEmpty ? "Assign courier" : "Change courier", systemImage: "person.crop.circle") }.font(.system(size: 13, weight: .medium))
+            } label: { Label(stop.courier.isEmpty ? "Assign courier" : "Change courier", systemImage: "person.crop.circle") }.marketFont(size: 13, weight: .medium)
         }.textFieldStyle(.plain).padding(18).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
             .onAppear { showPosition = !stop.latitude.isEmpty || !stop.longitude.isEmpty }
     }

@@ -147,7 +147,7 @@ struct AuthorProfileView: View {
             if next == "followers", profile?.followersLoaded != true, profile?.followersLoading != true { loadFollowers() }
         } label: {
             HStack(spacing: 5) { Text(label); if let count { Text("\(count)").fontWeight(.semibold).opacity(0.75) } }
-                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14).padding(.vertical, 10)
+                .marketFont(size: 13, weight: .medium).padding(.horizontal, 14).padding(.vertical, 10)
                 .foregroundStyle(selected ? MarketTheme.onAction : MarketTheme.ink)
                 .background(selected ? MarketTheme.action : MarketTheme.surface, in: Capsule())
         }.buttonStyle(.plain).accessibilityIdentifier("profile\(label)")

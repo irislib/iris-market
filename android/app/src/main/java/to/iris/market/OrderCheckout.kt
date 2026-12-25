@@ -1,5 +1,7 @@
 package to.iris.market
 
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -25,7 +27,9 @@ private class Receiving(state: MarketSnapshot) {
     val deliverTo: OrderDeliveryPlace? get() = if (fulfillment == OrderFulfillment.MERCHANT_DELIVERY) place.named("Delivery") else null
     /** The buyer tried to order without the address the seller needs. */
     var missing by mutableStateOf(false)
-    fun ready(): Boolean { missing = fulfillment == OrderFulfillment.MERCHANT_DELIVERY && deliverTo == null; return !missing }
+    /** Counts the tries without an address, so each of them shows the person what is missing. */
+    var tries by mutableIntStateOf(0)
+    fun ready(): Boolean { missing = fulfillment == OrderFulfillment.MERCHANT_DELIVERY && deliverTo == null; if (missing) tries++; return !missing }
 }
 
 @Composable private fun ReceivingChoice(value: Receiving, delivery: DeliveryCost?) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -35,8 +39,12 @@ private class Receiving(state: MarketSnapshot) {
             RadioButton(choice == value.fulfillment, onClick = null); Spacer(Modifier.width(10.dp)); Text((choice?.checkoutLabel ?: "Agree in chat") + if (choice == OrderFulfillment.MERCHANT_DELIVERY && delivery != null) " · " + if (delivery.free) "free" else delivery.label else "")
         }
     }
-    if (value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY) PrivateDeliveryPlaceField(value.place) { value.place = it }
-    if (value.missing && value.deliverTo == null && value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY) Text("Add your delivery address, or choose another way to get your order.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(value.tries) { if (value.tries > 0) reveal.bringIntoView() }
+    if (value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY) Column(Modifier.bringIntoViewRequester(reveal), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PrivateDeliveryPlaceField(value.place) { value.place = it }
+        if (value.missing && value.deliverTo == null) Text("Add your delivery address, or choose another way to get your order.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
     value.fulfillment?.checkoutNote?.let { Text(if (value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY && delivery == null) "$it Agree on the delivery cost with them in messages." else it, color = Muted, style = MaterialTheme.typography.bodySmall) }
 }
 
@@ -61,7 +69,7 @@ private class Receiving(state: MarketSnapshot) {
     checkout?.let { EscrowDialog(model, listing.id, null, it, orderCreated = { id -> created = id }) { checkout = null; created?.let(done) } }
     fun submit() {
         error = null
-        if (listing.isGoodsOffer && !receiving.ready()) return
+        if (listing.isGoodsOffer && !receiving.ready() || offersEscrow && !payment.ready()) return
         runCatching {
             val delivery = if (listing.isTransport) OrderDeliveryRequest(pickup, destination).also { it.json() } else null
             val fulfillment = receiving.fulfillment.takeIf { listing.isGoodsOffer }
@@ -93,7 +101,7 @@ private class Receiving(state: MarketSnapshot) {
         if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)
         delivery?.takeUnless { it.free }?.let { TotalWithDelivery(listing.totalWith(it, quantity)) }
         if (offersEscrow) OrderPaymentChoiceView(payment, listing, quantity, delivery, state, openProfile)
-        OrderPaymentTiming(protected, listing.isTransport)
+        if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)
@@ -147,11 +155,11 @@ private class Receiving(state: MarketSnapshot) {
             }
             val single = group.items.singleOrNull()?.takeIf { !state.demo && it.offersEscrowCheckout }
             if (single != null) OrderPaymentChoiceView(payment, single.listing, single.quantity, delivery, state, openProfile)
-            OrderPaymentTiming(single != null && payment.protected)
+            if (single == null || !payment.undecided) OrderPaymentTiming(single != null && payment.protected)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             MarketButton(if (single != null && payment.choosesProvider) "Choose escrow provider" else "Send order request", Modifier.testTag("requestBasketOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null) {
                 error = null
-                if (goods && !receiving.ready()) return@MarketButton
+                if (goods && !receiving.ready() || single != null && !payment.ready()) return@MarketButton
                 if (single != null && payment.protected) {
                     val order = checkout(single)
                     model.whenNamed { model.startEscrowCheckout({ error = it }) { if (payment.choosesProvider) review = single.listing.id to order else payment.send(single.listing.id, order) } }

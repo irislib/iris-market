@@ -17,7 +17,7 @@ import {parseServiceAreas} from '../service-area.ts'
 import {setupServiceAreaPicker} from '../service-area-ui.ts'
 import type {Surface} from '../surface.ts'
 import {
-  closedBitcoinDraft,composerControlState,createAttachmentSelection,deliveryPreviewLabel,listingDraft,revisedListingDraft,signedListingPublication,
+  closedListingDraft,composerControlState,createAttachmentSelection,deliveryPreviewLabel,listingDraft,revisedListingDraft,signedListingPublication,
 } from '../composer.ts'
 
 export interface ComposerOptions {
@@ -417,10 +417,10 @@ export class ComposerState {
     this.showEditor(); this.open(true); return true
   }
 
-  async closeBitcoin(listing) {
+  async close(listing) {
     const {account, isPreview, onPublished} = this.options
-    if (isPreview() || !account.state().canSign || listing.author !== account.state().ownerPubkey) throw Error('Sign in with the profile that posted this offer.')
-    const event = await account.messaging.signEvent(closedBitcoinDraft(listing))
+    if (isPreview() || !account.state().canSign || listing.author !== account.state().ownerPubkey) throw Error('Sign in with the profile that posted this.')
+    const event = await account.messaging.signEvent(closedListingDraft(listing))
     const receipt = await account.messaging.publishSignedEvent(event)
     onPublished(event, receipt)
   }

@@ -1,6 +1,8 @@
 import { decode as decodeNip19, naddrEncode, npubEncode } from 'nostr-tools/nip19';
 import { verifyEvent } from 'nostr-tools/pure';
 import mints from '../../shared/mints.json' with {type: 'json'};
+import mediaServers from '../../shared/media-servers.json' with {type: 'json'};
+import {mediaHosts} from './media-hosts.mjs';
 
 export const MARKET_ORIGIN = 'https://market.iris.to';
 export const NOSTR_API_ORIGIN = 'https://api.iris.to';
@@ -604,9 +606,8 @@ const CSP_CONNECT_ORIGINS = [
   'https://relay.primal.net',
   'https://nos.lol',
   ...[...mints.payment, mints.test].map(mint => new URL(mint).origin),
-  'https://upload.iris.to',
+  ...mediaHosts(mediaServers),
   'https://api.coinbase.com',
-  'https://cdn.iris.to',
   'https://huggingface.co',
   'https://*.huggingface.co',
   'https://*.hf.co',

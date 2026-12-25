@@ -46,6 +46,8 @@ import org.json.JSONObject
     val context = LocalContext.current
     var backupDue by remember(owner) { mutableStateOf(ProfileBackupReminder.due(context, owner)) }
     val canBackUp = rememberCanBackUp(model, owner)
+    var offerNotifications by remember(owner) { mutableStateOf(NotificationOffer.due(context, owner)) }
+    val pushEnabled by model.pushEnabled.collectAsState()
     val basketShown = tab == OrderList.PURCHASES && state.basket.isNotEmpty()
     var checkoutSeller by remember { mutableStateOf<String?>(null) }
     checkoutSeller?.let { seller ->
@@ -70,7 +72,10 @@ import org.json.JSONObject
                 }
             }
             if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy) }
-            if (backupDue && canBackUp && state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null) { backupDue = ProfileBackupReminder.due(context, owner) } }
+            val reminders = state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()
+            val offered = reminders && offerNotifications && !pushEnabled && !state.demo && !state.profileNameRequired
+            if (offered) item(key = "notifications") { NotificationOfferCard(model, state) { offerNotifications = false } }
+            if (!offered && reminders && backupDue && canBackUp) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null) { backupDue = ProfileBackupReminder.due(context, owner) } }
             // A few orders need no history tools.
             if (tab.history && sectionOrders.size > 5) item(key = "history") { OrderHistoryTools(period, { period = it }, orders, tab, state) }
             if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
@@ -124,7 +129,8 @@ import org.json.JSONObject
             if (order.items.isNotEmpty()) Text(order.formattedTotal, fontWeight = FontWeight.Medium)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(listOf(person, orderDay(order.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(person, orderDate(order.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (order.escrowTradeId != null) Icon(Icons.Filled.VerifiedUser, "Protected payment", Modifier.padding(end = 4.dp).size(15.dp), tint = Muted)
             Text(order.statusLabel, style = MaterialTheme.typography.labelMedium)
         }
         val step = order.openStep

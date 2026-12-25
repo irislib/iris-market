@@ -57,6 +57,7 @@ test('public attachments use interoperable Markdown, image tags only for photos 
  assert.equal(draft.tags.filter(tag=>tag[0]==='image').length,1);assert.equal(draft.tags.filter(tag=>tag[0]==='imeta').length,2);assert.equal(draft.tags.filter(tag=>tag[0]==='r').length,2);
  assert.ok(draft.tags.find(tag=>tag[0]==='r')[1].startsWith('htree://nhash1'));
  const listing=parseEvent(finalizeEvent(draft,generateSecretKey()));assert.equal(listing.imageUrl,files[1].url);assert.equal(listing.description,draft.content);
+ const other={...files[1],url:files[1].url.replace('cdn.iris.to','blossom.primal.net')};assert.equal(parseEvent(finalizeEvent(listingDraft(values,{attachments:[other]}),generateSecretKey())).imageUrl,other.url);
 });
 test('attachment values cannot inject Markdown, mismatched content addresses or active image formats',()=>{
  const file=upload('a](javascript:alert).pdf'),draft=listingDraft(values,{attachments:[file]});assert.ok(draft.content.includes('a\\](javascript:alert).pdf'));

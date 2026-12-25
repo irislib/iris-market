@@ -11,6 +11,19 @@ enum MarketAppearance: String, CaseIterable {
     var label: String { rawValue.capitalized }
 }
 
+private struct MarketFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+    init(_ size: CGFloat, _ weight: Font.Weight, _ design: Font.Design) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body); self.weight = weight; self.design = design
+    }
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight, design: design)) }
+}
+extension View {
+    /// Text and symbols of this size, larger or smaller with the text size the person chose for their device.
+    func marketFont(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View { modifier(MarketFont(size, weight, design)) }
+}
 enum MarketTheme {
     private static func adaptive(_ light: (Double, Double, Double), _ dark: (Double, Double, Double)) -> Color {
 #if canImport(UIKit)
@@ -47,7 +60,7 @@ struct MarketCountBadge: View {
     let count: Int
     var meaning = "waiting for you"
     var body: some View {
-        Text(count > 99 ? "99+" : String(count)).font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(MarketTheme.onAction)
+        Text(count > 99 ? "99+" : String(count)).marketFont(size: 11, weight: .bold).monospacedDigit().foregroundStyle(MarketTheme.onAction)
             .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18).background(MarketTheme.action, in: Capsule())
             .accessibilityLabel("\(count) \(meaning)")
     }
@@ -65,7 +78,7 @@ struct PrimaryButton: ButtonStyle {
     }
     func makeBody(configuration: Configuration) -> some View {
         Surface(pressed: configuration.isPressed) {
-            configuration.label.font(.system(size: 16, weight: .semibold)).frame(maxWidth: maximumWidth).padding(.vertical, 17)
+            configuration.label.marketFont(size: 16, weight: .semibold).frame(maxWidth: maximumWidth).padding(.vertical, 17)
                 .foregroundStyle(dark ? MarketTheme.onAction : MarketTheme.ink)
                 .background(dark ? MarketTheme.action : MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18))
         }
@@ -95,11 +108,11 @@ struct MarketEmptyState: View {
     var onAction: () -> Void = {}
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: symbol).font(.system(size: 32, weight: .light)).foregroundStyle(MarketTheme.green)
+            Image(systemName: symbol).marketFont(size: 32, weight: .light).foregroundStyle(MarketTheme.green)
                 .frame(width: 82, height: 82).background(MarketTheme.mint.opacity(0.5), in: RoundedRectangle(cornerRadius: 27))
-            Text(title).font(.system(size: 24, weight: .semibold)).foregroundStyle(MarketTheme.ink)
-            Text(description).font(.system(size: 15)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).lineSpacing(4).frame(maxWidth: 280)
-            if let action { Button(action, action: onAction).font(.system(size: 15, weight: .semibold)).foregroundStyle(MarketTheme.action).padding(.top, 4) }
+            Text(title).marketFont(size: 24, weight: .semibold).foregroundStyle(MarketTheme.ink)
+            Text(description).marketFont(size: 15).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).lineSpacing(4).frame(maxWidth: 280)
+            if let action { Button(action, action: onAction).marketFont(size: 15, weight: .semibold).foregroundStyle(MarketTheme.action).padding(.top, 4) }
         }.frame(maxWidth: .infinity).padding(.vertical, 48).padding(.horizontal, 24)
     }
 }
@@ -115,7 +128,7 @@ struct ListingPlaceholder: View {
             ZStack {
                 Rectangle().fill(MarketTheme.surface)
                 Image(systemName: symbol)
-                    .font(.system(size: min(geometry.size.width, geometry.size.height) * (geometry.size.height < 160 ? 0.4 : 0.24)))
+                    .marketFont(size: min(geometry.size.width, geometry.size.height) * (geometry.size.height < 160 ? 0.4 : 0.24))
                     .foregroundStyle(Color(white: 0.5).opacity(0.20))
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.accessibilityHidden(true)
@@ -156,7 +169,7 @@ struct MarketInlineError: View {
     var body: some View {
         MarketSignerApprovalLink()
         if let issue = store.alert {
-            Text(issue).font(.system(size: 13)).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
+            Text(issue).marketFont(size: 13).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

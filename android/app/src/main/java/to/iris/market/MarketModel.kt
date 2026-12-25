@@ -853,6 +853,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             "records"->app.tradeSteps()
             "listing"->app.tradeListing(value,refresh)
             "certificate"->app.escrowProvider(value,tradeId)
+            "price"->app.escrowPrice(value)
             else->error("Unknown trade action")
         }
     }

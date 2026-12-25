@@ -490,7 +490,40 @@ impl crate::State {
     }
 }
 
+impl crate::State {
+    /// Everyone with a public escrow service, and the price in it.
+    fn escrow_services(
+        &self,
+        at: u64,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>> {
+        let mut services = self.store.listings(&self.owner.to_hex(), at)?;
+        services.retain(|listing| {
+            listing.status == "active"
+                && listing.side == "offer"
+                && listing.expires_at.is_none_or(|end| end > at)
+                && listing.tags.iter().any(|tag| tag == "escrow-provider")
+        });
+        services.sort_by_key(|listing| listing.created_at);
+        Ok(services
+            .into_iter()
+            .map(|service| {
+                let asks =
+                    serde_json::json!({"price": service.price, "currency": service.currency});
+                (service.author, asks)
+            })
+            .collect())
+    }
+}
+
 impl crate::Market {
+    /// The price in a provider's public service. It is not part of the protected payment.
+    pub fn escrow_price(&self, provider: &str) -> Result<String> {
+        let state = self.state.lock().unwrap();
+        let services = state.escrow_services(listing::now())?;
+        Ok(services
+            .get(provider)
+            .map_or("null".into(), ToString::to_string))
+    }
     pub(crate) fn discover_escrow_providers(&self) -> Result<()> {
         use nostr::{Filter, Kind};
         let relays = {
@@ -594,22 +627,19 @@ impl crate::Market {
                 if state.settings.escrow_ui && !state.demo {
                     state.profiles.refresh_public_cache();
                     let owner = state.owner;
-                    let advertised = state
-                        .store
-                        .listings(&owner.to_hex(), at)?
-                        .into_iter()
-                        .filter(|listing| {
-                            listing.status == "active"
-                                && listing.side == "offer"
-                                && listing.expires_at.is_none_or(|end| end > at)
-                                && listing.tags.iter().any(|tag| tag == "escrow-provider")
-                        })
-                        .map(|listing| listing.author)
-                        .collect();
-                    result["escrow_candidates"] = state
-                        .profiles
-                        .escrow_candidates(owner, event.pubkey, advertised)
-                        .into();
+                    let services = state.escrow_services(at)?;
+                    let advertised = services.keys().cloned().collect();
+                    let mut candidates =
+                        state
+                            .profiles
+                            .escrow_candidates(owner, event.pubkey, advertised);
+                    for candidate in &mut candidates {
+                        if let Some(asks) = candidate["id"].as_str().and_then(|id| services.get(id))
+                        {
+                            candidate["asks"] = asks.clone();
+                        }
+                    }
+                    result["escrow_candidates"] = candidates.into();
                 }
                 return Ok(serde_json::to_string(&result)?);
             }

@@ -34,7 +34,9 @@
   let image = $state(listing ? (imageUrl(listing.imageUrl, {width: 160, static: true}, imageConfig) || (imageConfig.useProxy ? null : imageUrl(listing.imageUrl, {width: 160}, imageConfig)) || art(listing)) : '')
   let fellBack = false
   const provider = escrowable ? escrow.suggestedProvider(listing) : null
-  let protect = $state(escrowable && (s.withEscrow || escrow.canCheckout(listing)))
+  // With nobody to suggest yet, the buyer chooses: paying directly is never the silent default.
+  let protect = $state<boolean | undefined>(escrowable ? s.withEscrow || escrow.canCheckout(listing) || undefined : false)
+  let undecided = $state(false)
   let otherProvider = $state(false)
   // Stays the same for this form, so trying again never creates a second order.
   const tradeId = escrowable ? escrow.newId() : ''
@@ -59,6 +61,9 @@
     // The browser cannot check this itself: the field is hidden, not gone, for the other choices.
     const delivered = physical && fulfillment === 'merchant-delivery', address = delivered ? places[0]?.readOptional() : undefined
     addressMissing = delivered && !address
+    undecided = protect === undefined
+    if (undecided) (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>('[name=protection]')?.focus()
+    if (undecided && !addressMissing) return
     if (addressMissing) { places[0]?.element.querySelector('input')?.focus(); return }
     void s.perform(async () => {
       const draft = {quantity: count, note: message, ...(physical && fulfillment ? {fulfillment} : {}), ...(address ? {deliverTo: address} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
@@ -132,11 +137,12 @@
           <div class="order-provider"><p class="small muted">You choose the provider next.</p><button type="button" class="link-button" onclick={() => { otherProvider = false }}>Use {provider.name}</button></div>
         {/if}
         <label class="order-choice"><input type="radio" name="protection" value={false} bind:group={protect}><span><strong>{service ? 'Pay them directly' : 'Pay the seller directly'}</strong><span class="small muted">Choose this only if you trust {service ? 'them' : 'the seller'}. Nobody can help you get the money back.</span></span></label>
+        {#if undecided && protect === undefined}<p class="error" role="alert">Choose how you want to pay.</p>{/if}
       </fieldset>
     {/if}
     {#if protect && inOneStep && total && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(listing.currency).toUpperCase())}<p class="small muted">You will lock {total.toLocaleString()} sats at today’s rate.</p>{/if}
     {#if protect && provider && !otherProvider && counted && !total}<p class="small muted">Today’s exchange rate isn’t available right now. Next, you set the amount in sats.</p>{/if}
-    <p class="small muted">{protect ? `You pay only after ${service ? 'they accept' : 'the seller accepts'}.` : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>
+    {#if protect !== undefined}<p class="small muted">{protect ? `You pay only after ${service ? 'they accept' : 'the seller accepts'}.` : service ? 'They confirm first. No payment is taken now.' : 'The seller confirms your request first. No payment is taken here.'}</p>{/if}
     {#if s.error}<p class="error" role="alert">{s.error}</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={s.busy || listing.author === s.owner()}>{protect && !inOneStep ? (provider && !otherProvider ? 'Continue' : 'Choose escrow provider') : service ? transportRequestLabel(listing) : 'Send order request'}</button>
   </form>

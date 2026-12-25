@@ -28,7 +28,7 @@ struct OrderPaymentRequestView: View {
                 Section {
                     if !order.items.isEmpty { LabeledContent("Agreed price", value: order.formattedTotal) }
                     HStack {
-                        TextField("Amount", text: $amount).marketDecimalKeyboard().font(.system(size: 28, weight: .semibold)).accessibilityIdentifier("paymentRequestAmount")
+                        TextField("Amount", text: $amount).marketDecimalKeyboard().marketFont(size: 28, weight: .semibold).accessibilityIdentifier("paymentRequestAmount")
                             .onChange(of: amount) { text in let digits = String(text.filter(\.isNumber).prefix(13)); if digits != text { amount = digits } }
                         Text(NativeWalletUnits.isTest(mint) ? "test sats" : "sats").foregroundStyle(MarketTheme.muted)
                     }

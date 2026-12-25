@@ -20,16 +20,16 @@ struct ProfileBackupView: View {
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(MarketTheme.green)
-                    Text("This key is the only way back into your profile on another device. Nobody can reset it for you.").font(.system(size: 17)).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "key.fill").marketFont(size: 30).foregroundStyle(MarketTheme.green)
+                    Text("This key is the only way back into your profile on another device. Nobody can reset it for you.").marketFont(size: 17).fixedSize(horizontal: false, vertical: true)
                     Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                     Button(copied ? "Copied. Copy again" : "Copy backup key") { copy() }.buttonStyle(PrimaryButton(dark: !copied, fullWidth: true)).accessibilityIdentifier("copyProfileBackup")
                     if copied {
-                        Text("Paste it somewhere safe now. It leaves the clipboard in two minutes.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        Text("Paste it somewhere safe now. It leaves the clipboard in two minutes.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button("I saved it") { ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss() }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("profileBackupSaved")
                     }
                     if let error { Text(error).foregroundStyle(.red) }
-                    Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink)
                 .navigationTitle("Back up your profile").marketInlineTitle()
@@ -54,11 +54,11 @@ struct LeaveProfileView: View {
     @State private var confirming = false
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "key.fill").font(.system(size: 36)).foregroundStyle(MarketTheme.green)
-            Text("Save the key to \(name) first").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+            Image(systemName: "key.fill").marketFont(size: 36).foregroundStyle(MarketTheme.green)
+            Text("Save the key to \(name) first").marketFont(size: 24, weight: .semibold).multilineTextAlignment(.center)
             Text("The money, orders and messages of \(name) stay on this device, but only this key opens them again. Nobody can reset it for you.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Button("Save the key") { backup = true }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("leaveBackUp")
-            Button("Continue without it") { confirming = true }.font(.system(size: 15, weight: .semibold)).accessibilityIdentifier("leaveWithoutKey")
+            Button("Continue without it") { confirming = true }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("leaveWithoutKey")
         }
         .marketPage(isPresented: $backup, onDismiss: { if ProfileBackupReminder.isSaved(store.snapshot.publicKey) { answered() } }) { ProfileBackupView().marketSheetScope() }
         .alert("Leave \(name) for good?", isPresented: $confirming) {
@@ -76,13 +76,28 @@ struct ProfileBackupReminderCard: View {
     @State private var open = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Don’t lose your profile", systemImage: "key.fill").font(.system(size: 16, weight: .semibold))
-            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Label("Don’t lose your profile", systemImage: "key.fill").marketFont(size: 16, weight: .semibold)
+            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button("Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
                 Button("Later") { ProfileBackupReminder.later(store.snapshot.publicKey); answered() }.buttonStyle(PrimaryButton(dark: false))
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
             .marketPage(isPresented: $open, onDismiss: answered) { ProfileBackupView().marketSheetScope() }
+    }
+}
+
+/// Offers notifications to someone who has orders to hear about.
+struct NotificationOfferCard: View {
+    @EnvironmentObject private var store: MarketStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Hear about your orders", systemImage: "bell.fill").marketFont(size: 16, weight: .semibold)
+            Text("Get a notification when an order changes or somebody writes to you, also when the app is closed.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Turn on") { store.setPushEnabled(true) }.buttonStyle(PrimaryButton()).accessibilityIdentifier("turnOnNotifications")
+                Button("Not now") { store.declineNotifications() }.buttonStyle(PrimaryButton(dark: false))
+            }
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
 }

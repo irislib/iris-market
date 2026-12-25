@@ -504,6 +504,24 @@ impl State {
             .filter(|job| job.order.status == orders::OrderStatus::Cancelled)
             .filter_map(|job| job.source_order_id.clone())
             .collect();
+        // What this person sells now, asked for only when something of theirs was ordered.
+        let sells = orders
+            .iter()
+            .any(|view| view.order.seller == owner_hex && view.order.delivery_request.is_none());
+        let on_sale: BTreeSet<String> = sells
+            .then(|| {
+                self.store
+                    .listings_for_author(&owner_hex, &owner_hex, now)
+                    .ok()
+            })
+            .flatten()
+            .into_iter()
+            .flatten()
+            .filter(|listing| {
+                listing.status == "active" && listing.expires_at.is_none_or(|end| end > now)
+            })
+            .map(|listing| listing.id)
+            .collect();
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -527,6 +545,11 @@ impl State {
                     })
             });
             self.guide_order(view, &raw_conversations, &couriers, &declined);
+            if let [item] = view.order.items.as_slice()
+                && on_sale.contains(&item.id)
+            {
+                order_next_step::offer_take_down(view);
+            }
             if view
                 .actions
                 .iter()
@@ -752,6 +775,7 @@ impl State {
             money,
             asks_more: view.agreed_sats.is_some(),
             declined: view.declined,
+            left: view.left,
             courier_booked: view.delivery_order_id.is_some(),
             courier: view
                 .delivery_order_id
@@ -1819,6 +1843,25 @@ impl Market {
                     "This listing changed. Reopen it before closing"
                 );
 
+                s.store.ingest(&event, listing::now(), true)?;
+                self.notify.notify_waiters();
+            }
+            Command::Edit { id, change } => {
+                if s.demo {
+                    bail!("Preview listings cannot be changed");
+                }
+                let previous = s.store.event(&id)?;
+                if previous.pubkey != s.owner {
+                    bail!("Only your own listings can be changed");
+                }
+                let draft = listing::revise(&previous, change, listing::now())?.build(s.owner);
+                drop(s);
+                let event = self.sign_owner_event(draft)?;
+                s = self.state.lock().unwrap();
+                anyhow::ensure!(
+                    s.store.event(&id)?.id == previous.id,
+                    "This listing changed. Reopen it before editing"
+                );
                 s.store.ingest(&event, listing::now(), true)?;
                 self.notify.notify_waiters();
             }

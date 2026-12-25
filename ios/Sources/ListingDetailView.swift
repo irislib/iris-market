@@ -20,6 +20,7 @@ struct ListingDetailView: View {
     @State private var invitation = false
     @State private var showEscrow = false
     @State private var closing = false
+    @State private var editing = false
     @State private var authorProfile = false
     @State private var checkingOut = false
     @State private var orderRequested = false
@@ -36,10 +37,10 @@ struct ListingDetailView: View {
     private var link: URL? { store.demo || current.externalOrder != nil ? nil : listingLink(id: current.id).flatMap(URL.init(string:)) }
     private var liveNotice: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(MarketTheme.green)
+            Image(systemName: "checkmark.circle.fill").marketFont(size: 22).foregroundStyle(MarketTheme.green)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Your listing is live").font(.system(size: 16, weight: .semibold))
-                Text(store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil ? "Share it with the people you want to reach. Others find it once someone in their network follows you." : "Orders and questions arrive in your inbox.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                Text("Your listing is live").marketFont(size: 16, weight: .semibold)
+                Text(store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil ? "Share it with the people you want to reach. Others find it once someone in their network follows you." : "Orders and questions arrive in your inbox.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingIsLive")
     }
@@ -114,7 +115,7 @@ struct ListingDetailView: View {
             Button { closeListing(); toOrders?.wrappedValue = true } label: { Label(toOrders == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(toOrders == nil).accessibilityIdentifier("viewBasket")
         } else {
-            Button { store.addToBasket(current) } label: { Label("Add to basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
+            Button { store.addToBasket(current) } label: { Label("Add to basket", systemImage: "basket.fill").lineLimit(2).minimumScaleFactor(0.7).frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy).accessibilityIdentifier("addToBasket")
         }
     }
@@ -127,33 +128,33 @@ struct ListingDetailView: View {
                     #endif
                     if justPublished && current.mine { liveNotice }
                     if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
-                    HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.category.uppercased())).font(.system(size: 10, weight: .bold)).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
+                    HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.category.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
                     MarketTranslation(fields: [AttributedString(current.title), formattedDescription]) { fields in
                         VStack(alignment: .leading, spacing: 23) {
-                            Text(fields[0]).font(.system(size: 32, weight: .medium)).tracking(-0.7).foregroundStyle(MarketTheme.ink)
-                            HStack { Text(current.formattedPrice).font(.system(size: 28, weight: .semibold)); Spacer(); Label(current.placeLabel, systemImage: "mappin.circle.fill").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }.foregroundStyle(MarketTheme.ink)
-                            if let delivery = current.deliveryCharge { Text(delivery.sentence).font(.system(size: 15)).foregroundStyle(MarketTheme.muted).padding(.top, -15).accessibilityIdentifier("listingDeliveryCost") }
+                            Text(fields[0]).marketFont(size: 32, weight: .medium).tracking(-0.7).foregroundStyle(MarketTheme.ink)
+                            HStack { Text(current.formattedPrice).marketFont(size: 28, weight: .semibold); Spacer(); Label(current.placeLabel, systemImage: "mappin.circle.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }.foregroundStyle(MarketTheme.ink)
+                            if let delivery = current.deliveryCharge { Text(delivery.sentence).marketFont(size: 15).foregroundStyle(MarketTheme.muted).padding(.top, -15).accessibilityIdentifier("listingDeliveryCost") }
                             if let variations = activeVariations {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }
                             if !store.demo && current.offersOrderEscrow {
                                 Label { Text("**Protected payment available.** Your money stays locked until \(current.isTransportService ? "the job is done" : "you have your order").") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
-                                    .font(.system(size: 14)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
+                                    .marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
                             if let terms = current.escrow?.bitcoinTerms { Text(terms).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                             TimelineView(.periodic(from: expiryClockStart, by: 60)) { context in
-                                Text(NativeListingExpiry.detail(deadline: current.expiresAt, now: Int64(context.date.timeIntervalSince1970))).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("listingExpiryDetail")
+                                Text(NativeListingExpiry.detail(deadline: current.expiresAt, now: Int64(context.date.timeIntervalSince1970))).marketFont(size: 13).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("listingExpiryDetail")
                             }
                             if let quote = current.externalOrder { Text(quote.platform).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                             else { Button { authorProfile = true } label: {
                                 UserRow(person: store.snapshot.people[current.author] ?? .unnamed(current.author))
                             }.accessibilityIdentifier("listingAuthor") }
                             Rectangle().fill(MarketTheme.line).frame(height: 1)
-                            Text(fields[1]).font(.system(size: 16)).lineSpacing(6).foregroundStyle(MarketTheme.ink.opacity(0.90)).textSelection(.enabled)
+                            Text(fields[1]).marketFont(size: 16).lineSpacing(6).foregroundStyle(MarketTheme.ink.opacity(0.90)).textSelection(.enabled)
                         }
                     }
                     if current.externalOrder == nil { ReviewsView(target: current.reviewAddress, product: true) }
-                    if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").font(.system(size: 13)).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
+                    if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
                     if store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
                         Button { showEscrow = true } label: { Label("Arrange escrow", systemImage:"lock.shield.fill") }
@@ -163,18 +164,21 @@ struct ListingDetailView: View {
                         Button("Copy link") { MarketPlatform.copyToClipboard(quote.link) }
                     } else if current.mine {
                         if let link { ShareLink(item: link) { Label("Share listing", systemImage: "square.and.arrow.up.fill") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("shareOwnListing") }
-                        Button("Mark as unavailable") { closing = true }.font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 6)
+                        if !current.isBitcoinOffer {
+                            Button("Edit listing") { editing = true }.buttonStyle(PrimaryButton(dark: false)).disabled(!store.snapshot.canSign).accessibilityIdentifier("editListing")
+                        }
+                        Button("Mark as unavailable") { closing = true }.marketFont(size: 15, weight: .semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
                             .confirmationDialog("Mark this listing as unavailable?", isPresented: $closing, titleVisibility: .visible) {
                                 Button("Mark as unavailable", role: .destructive) { store.command(["type": "close", "id": current.id]) { if $0 { closeListing() } } }
                             } message: { Text("People can no longer order it. Orders you already have stay open.") }
                     } else if current.side == "offer" && !current.isBitcoinOffer {
                         // Buy is pinned at the bottom with the price (below), as on Android and shop apps.
-                        if store.demo { Text("Ordering is unavailable in preview mode.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                        if store.demo { Text("Ordering is unavailable in preview mode.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
                         else { messageButton(current.isTransportService ? "Message" : "Message seller", dark: false) }
                     } else {
                         messageButton(!current.isBitcoinOffer ? "Respond" : current.side == "offer" ? "Message seller" : "Message buyer")
-                        Text(store.demo ? "Messages are unavailable in preview mode." : "Your conversation stays private.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
-                        Button("Connect with an invitation instead") { invitation = true }.font(.system(size: 12)).frame(maxWidth: .infinity)
+                        Text(store.demo ? "Messages are unavailable in preview mode." : "Your conversation stays private.").marketFont(size: 12).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                        Button("Connect with an invitation instead") { invitation = true }.marketFont(size: 12).frame(maxWidth: .infinity)
                     }
                     if !store.demo && !current.mine && current.externalOrder == nil && current.side == "offer" {
                         MerchantNoticeButton(listingID: current.id)
@@ -187,7 +191,7 @@ struct ListingDetailView: View {
                         HStack(spacing: 16) {
                             // With a basket button the bar keeps both actions and the page shows the price.
                             if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton }
-                            else { Text(current.formattedPrice).font(.system(size: 20, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7) }
+                            else { Text(current.formattedPrice).marketFont(size: 20, weight: .semibold).lineLimit(1).minimumScaleFactor(0.7) }
                             Button { checkingOut = true } label: { Label(NativeTransportType.classify(current.tags ?? [])?.requestLabel ?? "Buy", systemImage: NativeTransportType.classify(current.tags ?? []) == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
                                 .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyListing")
                         }.padding(.horizontal, 23).padding(.vertical, 12).frame(maxWidth: .infinity).background(.bar)
@@ -234,6 +238,7 @@ struct ListingDetailView: View {
                     if let link { ShareLink(item: link) { Image(systemName: "square.and.arrow.up.fill") }.accessibilityLabel("Share listing").accessibilityIdentifier("shareListing") }
                     if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
                 } }
+                .marketPage(isPresented: $editing) { ListingEditView(listing: current).marketSheetScope() }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
                 .marketPage(item: $chat) { NewChatView(chat: $0) }
                 .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); toOrders?.wrappedValue = true } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }
@@ -254,7 +259,7 @@ private struct ListingVariationsView: View {
     @ViewBuilder private func chip(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                .marketFont(size: 13, weight: selected ? .semibold : .medium)
                 .foregroundStyle(selected ? MarketTheme.onAction : MarketTheme.ink)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
@@ -271,7 +276,7 @@ private struct ListingVariationsView: View {
                 ForEach(variations.axes) { axis in
                     VStack(alignment: .leading, spacing: 7) {
                         Text(axis.name)
-                            .font(.system(size: 13, weight: .semibold))
+                            .marketFont(size: 13, weight: .semibold)
                             .foregroundStyle(MarketTheme.muted)
                         VariationChipFlow(spacing: 8) {
                             ForEach(axis.options) { option in
@@ -287,7 +292,7 @@ private struct ListingVariationsView: View {
             } else {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Options")
-                        .font(.system(size: 13, weight: .semibold))
+                        .marketFont(size: 13, weight: .semibold)
                         .foregroundStyle(MarketTheme.muted)
                     VariationChipFlow(spacing: 8) {
                         ForEach(variations.choices) { choice in

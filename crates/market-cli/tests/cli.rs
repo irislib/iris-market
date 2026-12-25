@@ -193,6 +193,15 @@ fn named_offline_flows_report_durable_queues_and_keep_private_results_scoped() {
     );
     assert_eq!(sent["delivery"], "pending");
     assert!(!sent.to_string().contains("A private enquiry"));
+    let edited = offline_command(
+        &alice,
+        &alice_key,
+        "edit",
+        &[id, "-", "--wait", "0"],
+        Some(r#"{"price":"18,50"}"#),
+    );
+    assert_eq!(edited["listing"]["price"], "18.50");
+    assert_eq!(edited["listing"]["title"], "Oak chair");
     let closed = offline_command(&alice, &alice_key, "close", &[id, "--wait", "0"], None);
     assert_eq!(closed["stored"], true);
     assert_eq!(closed["delivery"], "unconfirmed");

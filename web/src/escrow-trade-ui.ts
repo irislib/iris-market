@@ -64,6 +64,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           if(!allowed() || a.state().ownerPubkey!==owner)throw Error('Reopen checkout for this profile.');
           return escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),servers,advertisedProviders(inventory(),directory));
         }
+        case 'price':return advertisedProviders(inventory(),directory).get(args.key)??null;
         case 'profileKey':return normalizePublicKey(String(args.value).trim().replace(/^nostr:/i,''));
         case 'createOrder':{
           const checkout=selection.order;
@@ -78,7 +79,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'order':{
           const order=s.orders?.find(o=>o.id===args.id);
           if(!order||![order.buyer,order.seller].includes(owner))throw Error('The private order has not reached this device yet.');
-          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,cancelled_by:order.cancelledBy,trip:!!order.deliveryRequest,quantity:order.items[0].quantity,fulfillment:order.fulfillment};
+          return {id:order.id,buyer:order.buyer,seller:order.seller,listing_id:order.items[0].id,provider:order.escrowProvider,trade_id:order.escrowTradeId,status:order.status,elsewhere:!!order.otherDevice,cancelled_by:order.cancelledBy,declined:!!order.declined,trip:!!order.deliveryRequest,quantity:order.items[0].quantity,fulfillment:order.fulfillment};
         }
         case 'acceptOrder':{
           const order=s.orders?.find(o=>o.id===args.id);
@@ -140,7 +141,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     showing.set(mounted,link.trade);
     // Providers and traders are known by key; load their chosen names in the background, then redraw.
     const deals=(a.state().tradeSteps??[]).flatMap(row=>row.step.deal?[row.step.deal.buyer,row.step.deal.seller,row.step.deal.provider]:[]);
-    const keys=[...new Set([...(selection.listing_id?advertisedProviders(inventory(),link.directory):[]),...deals])].filter(k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k)).slice(0,64);
+    const keys=[...new Set([...(selection.listing_id?advertisedProviders(inventory(),link.directory).keys():[]),...deals])].filter(k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k)).slice(0,64);
     if(keys.length)void loadProfileMetadata(keys,{relays:relays(),runtime:getPublicRuntime(relays()),timeoutMs:3000}).then(()=>{if(!ended)(mounted.reload??mounted.refresh)();}).catch(()=>{});
     window.addEventListener('market-tools-change',changed);
     const listener=a.onState(changed);

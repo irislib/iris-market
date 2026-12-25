@@ -317,7 +317,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 }
                 WalletActivity(activity, money, ready, checkFirst, { id -> session.run { pending(id); step = WalletStep.CODE } }) { mint, id -> takingBack = mint to id }
                 Fold("Backup and details", details, { details = !details }, Modifier.testTag("walletDetails"), MaterialTheme.typography.titleMedium) {
-                    if (!wallet.untouched) SaveBackup(session, wallet, ready)
+                    if (!wallet.untouched) SaveBackup(session, wallet, ready, profile.people[profile.publicKey]?.name.orEmpty())
                     RestoreBackup(session, wallet, restoring) { restoring = !restoring }
                     problem()
                     WalletPlaces(places, money, keeper) { chosenKeeper = it }
@@ -552,9 +552,8 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
 }
 
 private const val BACKUP_BYTES = 64 * 1024 * 1024
-private const val BACKUP_NAME = "iris-market-wallet-backup.json"
 
-@Composable private fun SaveBackup(session: NativeWalletSession, wallet: NativeWalletState, ready: Boolean) {
+@Composable private fun SaveBackup(session: NativeWalletSession, wallet: NativeWalletState, ready: Boolean, person: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
@@ -574,13 +573,13 @@ private const val BACKUP_NAME = "iris-market-wallet-backup.json"
         WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy, hint = "At least 12 characters")
         WalletField(repeated, { repeated = it }, "Repeat password", secret = true, enabled = !wallet.busy)
         WalletWords.passwordProblem(password, repeated)?.let { SmallText(it) }
-        MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(BACKUP_NAME) } } } }
+        MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(WalletWords.backupName(person)) } } } }
         if (wallet.busy) SmallText("Working…")
         SmallText("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
         SmallText("It opens only for this profile, so keep your profile’s backup key too.")
         if (wallet.backup.isNotBlank()) {
             Text("Your backup is ready.")
-            MarketButton("Save to a file") { file.launch(BACKUP_NAME) }
+            MarketButton("Save to a file") { file.launch(WalletWords.backupName(person)) }
             QuietButton("Copy the backup instead") { runCatching { copySensitive(context, wallet.backup) }.onSuccess { saved("Backup copied.") }.onFailure { problem = "This backup is too large to copy. Save it to a file." } }
         }
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)

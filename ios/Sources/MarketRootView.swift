@@ -56,11 +56,11 @@ struct MarketRootView: View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 IrisMark().frame(width: 34, height: 34)
-                Text("iris market").font(.system(size: 23, weight: .semibold)).tracking(-0.8).foregroundStyle(MarketTheme.ink)
-                if NativeTestStorage.enabled { Text("LOCAL TEST").font(.system(size: 9, weight: .bold)).padding(5).background(MarketTheme.peach, in: Capsule()) }
-                if store.demo { Text("PREVIEW").font(.system(size: 9, weight: .bold)).tracking(1).padding(.horizontal, 7).padding(.vertical, 5).background(MarketTheme.peach.opacity(0.65), in: Capsule()).accessibilityIdentifier("previewBadge") }
+                Text("iris market").marketFont(size: 23, weight: .semibold).tracking(-0.8).lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(MarketTheme.ink)
+                if NativeTestStorage.enabled { Text("LOCAL TEST").font(.system(size: 9, weight: .bold)).fixedSize().padding(5).background(MarketTheme.peach, in: Capsule()) }
+                if store.demo { Text("PREVIEW").marketFont(size: 9, weight: .bold).tracking(1).padding(.horizontal, 7).padding(.vertical, 5).background(MarketTheme.peach.opacity(0.65), in: Capsule()).accessibilityIdentifier("previewBadge") }
                 Spacer(minLength: 2)
-                Button { startListing() } label: { Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 41, height: 41).background(MarketTheme.action, in: Circle()).foregroundStyle(MarketTheme.onAction) }
+                Button { startListing() } label: { Image(systemName: "plus").marketFont(size: 20, weight: .medium).frame(width: 41, height: 41).background(MarketTheme.action, in: Circle()).foregroundStyle(MarketTheme.onAction) }
                     .accessibilityLabel("Create a listing").accessibilityIdentifier("createListing")
                 Menu {
                     if hasProfile {
@@ -82,7 +82,7 @@ struct MarketRootView: View {
                     }
                 } label: {
                     if hasProfile { UserAvatar(person: ownPerson, size: 34).frame(width: 41, height: 41).accessibilityHidden(true) }
-                    else { Image(systemName: "ellipsis").font(.system(size: 20, weight: .semibold)).frame(width: 41, height: 41).foregroundStyle(MarketTheme.muted) }
+                    else { Image(systemName: "ellipsis").marketFont(size: 20, weight: .semibold).frame(width: 41, height: 41).foregroundStyle(MarketTheme.muted) }
                 }.menuIndicator(.hidden).accessibilityElement(children: .ignore).accessibilityLabel(Text("Menu")).accessibilityAddTraits(.isButton).accessibilityIdentifier("mainMenu")
             }.padding(.horizontal, 23).padding(.top, 10).padding(.bottom, 16)
             Group {
@@ -110,9 +110,9 @@ struct MarketRootView: View {
                             }
                         } label: {
                             VStack(spacing: 5) {
-                                Image(systemName: item.symbol).font(.system(size: 19, weight: .medium)).frame(height: 24)
+                                Image(systemName: item.symbol).marketFont(size: 19, weight: .medium).frame(height: 24)
                                     .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you").offset(x: 13, y: -5) } }
-                                Text(item.rawValue).font(.system(size: 10, weight: tab == item ? .semibold : .medium))
+                                Text(item.rawValue).marketFont(size: 10, weight: tab == item ? .semibold : .medium)
                             }.foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted.opacity(0.85))
                                 .frame(maxWidth: .infinity).padding(.top, 13).padding(.bottom, 8)
                                 .background(alignment: .top) { if tab == item { Capsule().fill(MarketTheme.green).frame(width: 24, height: 3) } }
@@ -150,7 +150,7 @@ struct MarketRootView: View {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 9) {
                     IrisMark().frame(width: 28, height: 28)
-                    Text("iris market").font(.system(size: 21, weight: .semibold)).tracking(-0.7)
+                    Text("iris market").marketFont(size: 21, weight: .semibold).tracking(-0.7)
                 }.padding(.top, 16)
                 Button {
                     desktopNavigation.reset()
@@ -168,7 +168,7 @@ struct MarketRootView: View {
                     else if !store.demo {
                         Button { store.requestProfileSetup() } label: {
                             Label("Sign in", systemImage: "person.crop.circle.fill")
-                                .font(.system(size: 14, weight: .regular))
+                                .marketFont(size: 14, weight: .regular)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 12).padding(.vertical, 11)
                                 .foregroundStyle(MarketTheme.muted)
@@ -242,7 +242,7 @@ struct MarketRootView: View {
             if item == .saved { store.filter(query: "", side: "all") }
             else if item == .browse { resetBrowse() }
         } label: {
-            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you") } }.font(.system(size: 14, weight: tab == item ? .semibold : .regular))
+            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you") } }.marketFont(size: 14, weight: tab == item ? .semibold : .regular)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 11)
                 .foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted)
                 .background(tab == item ? MarketTheme.mint : .clear, in: RoundedRectangle(cornerRadius: 10))
@@ -289,8 +289,8 @@ struct DesktopMarketSearchBar: View {
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").font(.system(size: 18)).foregroundStyle(MarketTheme.muted)
-                TextField("Search listings", text: $query).textFieldStyle(.plain).font(.system(size: 16))
+                Image(systemName: "magnifyingglass").marketFont(size: 18).foregroundStyle(MarketTheme.muted)
+                TextField("Search listings", text: $query).textFieldStyle(.plain).marketFont(size: 16)
                     .accessibilityIdentifier("marketSearch").onSubmit(submit)
                 if !query.isEmpty {
                     Button { query = "" } label: {
@@ -301,7 +301,7 @@ struct DesktopMarketSearchBar: View {
                 .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
             Button(action: submit) {
-                Text("Search").font(.system(size: 15, weight: .semibold))
+                Text("Search").marketFont(size: 15, weight: .semibold)
                     .padding(.horizontal, 22).frame(height: 52)
                     .background(MarketTheme.action, in: RoundedRectangle(cornerRadius: 14))
                     .foregroundStyle(MarketTheme.onAction).contentShape(Rectangle())
@@ -372,8 +372,8 @@ struct BrowseView: View {
                 desktopSearch.padding(.top, 6)
                 #else
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(MarketTheme.muted)
-                    TextField("Search listings", text: $query, prompt: Text("Search listings").foregroundColor(MarketTheme.muted)).textFieldStyle(.plain).font(.system(size: 14)).submitLabel(.search).focused($searchFocused).accessibilityIdentifier("marketSearch")
+                    Image(systemName: "magnifyingglass").marketFont(size: 17).foregroundStyle(MarketTheme.muted)
+                    TextField("Search listings", text: $query, prompt: Text("Search listings").foregroundColor(MarketTheme.muted)).textFieldStyle(.plain).marketFont(size: 14).submitLabel(.search).focused($searchFocused).accessibilityIdentifier("marketSearch")
                         .onSubmit { submitSearch() }
                     if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(MarketTheme.muted) }.accessibilityLabel("Clear search") }
                 }.padding(.horizontal, 16).frame(height: 51).background(MarketTheme.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 1))
@@ -389,7 +389,7 @@ struct BrowseView: View {
                     filterChip("Buying", value: "request", symbol: "hand.wave.fill")
                     Spacer()
                     Button(activeFilters == 0 ? "Filters" : "Filters (\(activeFilters))") { searchFocused = false; filtersPresented = true }
-                        .font(.subheadline).accessibilityIdentifier("listingFilters")
+                        .font(.subheadline).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("listingFilters")
                 }
                 if searching {
                     HStack {
@@ -401,7 +401,7 @@ struct BrowseView: View {
                 if store.snapshot.settings.ai.enabled {
                     HStack {
                         if curationActive { Text(store.homeFilterActive ? "For you · \(matchSummary)" : matchSummary)
-                            .font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                            .marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
                         Spacer()
                         Button(showAllMatches ? "Show AI selected" : "Show all") {
                             searchFocused = false
@@ -420,13 +420,13 @@ struct BrowseView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Text(browsing ? "Listings" : "Search results").font(.system(size: 20, weight: .semibold)).foregroundStyle(MarketTheme.ink).lineLimit(1)
+                    Text(browsing ? "Listings" : "Search results").marketFont(size: 20, weight: .semibold).foregroundStyle(MarketTheme.ink).lineLimit(1)
                     Spacer()
                     Menu {
                         Button("Relevance") { searchFocused = false; store.command(["type": "set_sort", "sort": "suggested"]) }
                         Button("Newest") { searchFocused = false; store.command(["type": "set_sort", "sort": "newest"]) }
                     } label: {
-                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 15, weight: .semibold)).frame(width: 36, height: 36)
+                        Image(systemName: "arrow.up.arrow.down").marketFont(size: 15, weight: .semibold).frame(width: 36, height: 36)
                     }.accessibilityLabel("Sort listings").accessibilityValue(store.snapshot.sort == "newest" ? "Newest" : "Relevance").accessibilityIdentifier("listingSort")
                     BrowseViewModeControl(
                         selected: showMap && !store.demo ? 2 : (listLayout ? 1 : 0),
@@ -441,7 +441,7 @@ struct BrowseView: View {
                         default: break
                         }
                     }
-                    if store.ready { Text("\(visibleListings.count)").font(.system(size: 11)).foregroundStyle(MarketTheme.muted) }
+                    if store.ready { Text("\(visibleListings.count)").marketFont(size: 11).foregroundStyle(MarketTheme.muted) }
                 }.padding(.top, 2)
                 if showMap && !store.demo {
                     let mappedCount = visibleListings.filter(\.hasMapLocation).count
@@ -499,7 +499,7 @@ struct BrowseView: View {
                         .disabled(searching || store.busy)
                         .accessibilityIdentifier("loadMoreListings")
                 }
-                if store.demo { Text("Sample listings · nothing here will be published").font(.system(size: 10)).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20) }
+                if store.demo { Text("Sample listings · nothing here will be published").marketFont(size: 10).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20) }
             }.padding(.horizontal, 23)
                 .background(Color.clear.contentShape(Rectangle()).onTapGesture { searchFocused = false })
         }.marketKeyboardDismissal()
@@ -527,7 +527,7 @@ struct BrowseView: View {
     }
     private func filterChip(_ label: String, value: String, symbol: String) -> some View {
         Button { searchFocused = false; side = value; store.filter(query: store.snapshot.query, side: value, aiSearch: store.snapshot.aiSearch) } label: {
-            HStack(spacing: 6) { Image(systemName: symbol).font(.system(size: 11)); Text(label).font(.system(size: 12, weight: .medium)) }
+            HStack(spacing: 6) { Image(systemName: symbol).marketFont(size: 11); Text(label).marketFont(size: 12, weight: .medium).lineLimit(1).fixedSize() }
                 .foregroundStyle(side == value ? MarketTheme.onAction : MarketTheme.ink).padding(.horizontal, 15).padding(.vertical, 11)
                 .background(side == value ? MarketTheme.action : MarketTheme.surface.opacity(0.70), in: Capsule())
         }.accessibilityIdentifier("filter\(label)").accessibilityAddTraits(side == value ? .isSelected : [])
@@ -546,9 +546,9 @@ private struct ListingFiltersView: View {
     var body: some View {
         ScrollView { VStack(alignment: .leading, spacing: 22) {
             HStack {
-                Text("Filters").font(.system(size: 22, weight: .semibold))
+                Text("Filters").marketFont(size: 22, weight: .semibold)
                 Spacer()
-                Button("Done") { store.saveHomeFilter(enabled: ai.curateFeed, prompt: ai.interests); dismiss() }.font(.system(size: 16, weight: .semibold))
+                Button("Done") { store.saveHomeFilter(enabled: ai.curateFeed, prompt: ai.interests); dismiss() }.marketFont(size: 16, weight: .semibold)
                     .accessibilityIdentifier("closeListingFilters")
             }
             if store.curationActive && store.snapshot.showAllResults != true { Text("AI selection is on.").font(.caption) }
@@ -606,7 +606,7 @@ private struct BrowseViewModeControl: View {
                 let active = selected == index
                 Button { onSelect(index) } label: {
                     Image(systemName: item.symbol)
-                        .font(.system(size: 13, weight: .semibold))
+                        .marketFont(size: 13, weight: .semibold)
                         .frame(width: 32, height: 28)
                         .foregroundStyle(active ? MarketTheme.onAction : MarketTheme.muted.opacity(item.enabled ? 1 : 0.35))
                         .background(active ? MarketTheme.action : Color.clear, in: RoundedRectangle(cornerRadius: 8))
@@ -654,23 +654,23 @@ struct ListingCard: View {
                         } else { ListingPlaceholder(category: listing.category) }
                     }
                     .overlay(alignment: .bottomLeading) {
-                        if !compact && listing.side == "request" { Text("BUYING").font(.system(size: 8, weight: .bold)).tracking(0.8).foregroundStyle(MarketTheme.artworkInk).padding(.horizontal, 8).padding(.vertical, 6).background(.white.opacity(0.90), in: Capsule()).padding(10) }
+                        if !compact && listing.side == "request" { Text("BUYING").marketFont(size: 8, weight: .bold).tracking(0.8).foregroundStyle(MarketTheme.artworkInk).padding(.horizontal, 8).padding(.vertical, 6).background(.white.opacity(0.90), in: Capsule()).padding(10) }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 19))
                     .frame(width: compact ? 86 : nil, height: compact ? 86 : nil)
             }.buttonStyle(.plain).accessibilityLabel("View \(listing.title)").accessibilityIdentifier("listingOpen")
                 .overlay(alignment: .topTrailing) {
-                    Button(action: save) { Image(systemName: listing.saved ? "heart.fill" : "heart").font(.system(size: 13, weight: .medium)).foregroundStyle(MarketTheme.artworkInk).frame(width: 32, height: 32).background(.white.opacity(0.91), in: Circle()) }.buttonStyle(.plain).padding(9)
+                    Button(action: save) { Image(systemName: listing.saved ? "heart.fill" : "heart").marketFont(size: 13, weight: .medium).foregroundStyle(MarketTheme.artworkInk).frame(width: 32, height: 32).background(.white.opacity(0.91), in: Circle()) }.buttonStyle(.plain).padding(9)
                         .accessibilityLabel(listing.saved ? "Unsave \(listing.title)" : "Save \(listing.title)")
                 }
             MarketTranslation(fields: [AttributedString(listing.title)], context: listing.title + "\n" + listing.description) { fields in
                 Button(action: open) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(fields[0]).font(.system(size: 14, weight: .medium)).foregroundStyle(MarketTheme.ink).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(listing.formattedPrice).font(.system(size: 18, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                        Text(fields[0]).marketFont(size: 14, weight: .medium).foregroundStyle(MarketTheme.ink).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(listing.formattedPrice).marketFont(size: 18, weight: .semibold).foregroundStyle(MarketTheme.ink)
                         if let terms = listing.escrow?.bitcoinTerms { Text(terms).font(.caption).foregroundStyle(MarketTheme.muted) }
                         if let order = listing.externalOrder { Text(order.methods).font(.caption).foregroundStyle(MarketTheme.muted).lineLimit(1) }
-                        else { HStack(spacing: 3) { Image(systemName: "mappin").font(.system(size: 9)); Text(listing.placeLabel).lineLimit(1) }.font(.system(size: 10)).foregroundStyle(MarketTheme.muted) }
+                        else { HStack(spacing: 3) { Image(systemName: "mappin").marketFont(size: 9); Text(listing.placeLabel).lineLimit(1) }.marketFont(size: 10).foregroundStyle(MarketTheme.muted) }
                     }.padding(.horizontal, 2)
                 }.buttonStyle(.plain)
             }
@@ -685,7 +685,7 @@ struct SavedView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 23) {
-                HStack { Text("Saved listings").font(.system(size: 30, weight: .medium)).tracking(-1).foregroundStyle(MarketTheme.ink); Spacer(); ListingLayoutButton(listLayout: $listLayout) }
+                HStack { Text("Saved listings").marketFont(size: 30, weight: .medium).tracking(-1).foregroundStyle(MarketTheme.ink); Spacer(); ListingLayoutButton(listLayout: $listLayout) }
                 let saved = store.snapshot.savedListings ?? store.snapshot.listings.filter(\.saved)
                 if saved.isEmpty { MarketEmptyState(symbol: "heart", title: "No saved listings", description: "Save a listing to find it here.") }
                 else { LazyVGrid(columns: listLayout ? [GridItem(.flexible())] : marketListingColumns, spacing: listLayout ? 12 : 22) { ForEach(saved) { listing in ListingCard(listing: listing, compact: listLayout, open: { selected = listing }, save: { store.save(listing) }) } } }
@@ -707,7 +707,7 @@ struct ProfileNameEntryView: View {
                 VStack(spacing: 22) {
                     IrisMark().frame(width: 56, height: 56)
                     Text("What should we call you?")
-                        .font(.system(size: 28, weight: .semibold))
+                        .marketFont(size: 28, weight: .semibold)
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Your name (optional)").font(.subheadline).foregroundStyle(MarketTheme.muted)
@@ -728,7 +728,7 @@ struct ProfileNameEntryView: View {
                         Rectangle().fill(MarketTheme.line).frame(height: 1)
                     }
                     Button("I already have a profile") { nameFocused = false; existingProfile = true }
-                        .font(.system(size: 15, weight: .semibold))
+                        .marketFont(size: 15, weight: .semibold)
                         .frame(maxWidth: .infinity)
                     MarketInlineError()
                 }

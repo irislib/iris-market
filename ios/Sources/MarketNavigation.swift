@@ -54,8 +54,8 @@ struct MarketPageBackButton: View {
     var body: some View {
         Button(action: { if let action { action() } else { dismiss() } }) {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.backward").font(.system(size: 18, weight: .semibold))
-                Text("Back").font(.system(size: 15, weight: .semibold))
+                Image(systemName: "chevron.backward").marketFont(size: 18, weight: .semibold)
+                Text("Back").marketFont(size: 15, weight: .semibold)
             }.frame(minWidth: 76, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Back").accessibilityIdentifier("marketBack")
     }

@@ -192,7 +192,9 @@ data class MarketOrder(
     /** What to ask before cancelling an order that was paid. */
     val cancelQuestion: OrderNextStep? = null,
     /** What the order comes to in sats, when the seller asks for more than that. */
-    val agreedSats: Long? = null
+    val agreedSats: Long? = null,
+    /** The seller said no before accepting it. */
+    val declined: Boolean = false
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
@@ -223,7 +225,7 @@ data class MarketOrder(
     /** The money this person can collect or take back now. */
     fun money(conversations: List<Conversation>): CashuPayment? = moneyMessage?.let { id -> conversations.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { it.id == id }?.cashu } }
     /** The seller of a cancelled order has the buyer's money and can send it back. */
-    fun returnsMoney(owner: String): Boolean = seller == owner && status == "cancelled" && nextStep?.key == "cancelled-return"
+    fun returnsMoney(owner: String): Boolean = seller == owner && status == "cancelled" && nextStep?.key?.startsWith("cancelled-return") == true
     /** Everything there is to pay for: each item, and the delivery. */
     val lines: List<OrderItem> get() = items + listOfNotNull(deliveryCost?.item)
     /** The price of one, in the person's own currency when the core converted it. */
@@ -243,7 +245,8 @@ data class MarketOrder(
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
-    val statusLabel: String get() = if (nextStep?.key?.startsWith("refunded") == true) "Refunded" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
+    val isRefunded: Boolean get() = nextStep?.key?.startsWith("refunded") == true
+    val statusLabel: String get() = if (isRefunded) "Refunded" else when(status) { "requested" -> "Requested"; "accepted" -> "Accepted"; "in-transit" -> if (isPickup) "Awaiting collection" else "On the way"; "delivered" -> if (deliveryRequest != null) "Done" else if (isPickup) "Collected" else "Delivered"; "cancelled" -> "Cancelled"; else -> "Updating" }
     /** A courier's job in one line: how far, from where and to where. */
     val trip: String? get() {
         val request = deliveryRequest ?: return null
@@ -285,13 +288,12 @@ data class MarketOrder(
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 })
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }
 }
 internal fun JSONObject.textOrNull(name: String): String? = if (isNull(name)) null else optString(name).takeIf(String::isNotBlank)
-internal fun orderDay(seconds: Long): String = java.time.Instant.ofEpochSecond(seconds).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))
 internal fun orderDate(seconds: Long): String = runCatching { DateTimeFormatter.ofPattern("d MMM, HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(seconds)) }.getOrDefault("")
 
 
@@ -325,10 +327,10 @@ enum class OrderPeriod(val label: String) {
     }
 }
 object OrderHistory {
-    /** Totals in each listing's own currency; cancelled orders and negotiable prices are left out. */
+    /** Totals in each listing's own currency; refunded orders, those nobody accepted and negotiable prices are left out. */
     fun summary(orders: List<MarketOrder>): String {
         val totals = sortedMapOf<String, Double>()
-        orders.filter { it.status != "cancelled" }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
+        orders.filter { it.status !in setOf("requested", "cancelled") && !it.isRefunded }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
         val format = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 }
         return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> format.format(amount) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
     }
@@ -345,7 +347,7 @@ object OrderHistory {
             val sale = order.seller == owner; val other = if (sale) order.buyer else order.seller
             for (item in order.lines) {
                 val total = item.price.toDoubleOrNull()?.let { java.math.BigDecimal(it * item.quantity).stripTrailingZeros().toPlainString() } ?: ""
-                rows.add(listOf(day.format(java.time.Instant.ofEpochSecond(order.createdAt)), order.id, if (sale) "Sale" else "Purchase", item.title, item.quantity.toString(), item.price, item.currency, total, order.status, name(other), other, item.id, item.eventId ?: ""))
+                rows.add(listOf(day.format(java.time.Instant.ofEpochSecond(order.createdAt)), order.id, if (sale) "Sale" else "Purchase", item.title, item.quantity.toString(), item.price, item.currency, total, if (order.isRefunded) "refunded" else order.status, name(other), other, item.id, item.eventId ?: ""))
             }
         }
         return rows.joinToString("\r\n") { row -> row.joinToString(",") { cell(it) } } + "\r\n"

@@ -61,8 +61,8 @@ struct NativeOrderPaymentView: View {
         .onAppear { reviewNow() }
         .marketPage(item: $needed, onDismiss: { reviewNow() }) { AddMoneyView(needed: $0).marketSheetScope() }
         .onDisappear { wallet.clear() }
-        .onChange(of: order?.payment?.mint) { _ in wallet.clear() }
-        .onChange(of: order?.payment?.amount) { _ in wallet.clear() }
+        .onChange(of: order?.payment?.mint) { _ in wallet.clear(); reviewNow() }
+        .onChange(of: order?.payment?.amount) { _ in wallet.clear(); reviewNow() }
         .onChange(of: store.snapshot.publicKey) { _ in wallet.clear(); dismiss() }
         .marketSheetFrame()
     }

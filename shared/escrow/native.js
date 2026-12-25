@@ -19,6 +19,14 @@
     response.error?entry.reject(Error(response.error)):entry.resolve(response.result);
   };
   const host=document.querySelector('#trade');
+  /** On an iPhone the page follows the person's text size, as far as the app around it does. Android does this by itself. */
+  function textSize(){
+    if(!CSS.supports('-webkit-touch-callout','none'))return;
+    const probe=document.createElement('p');probe.style.font='-apple-system-body';document.body.append(probe);
+    const body=parseFloat(getComputedStyle(probe).fontSize);probe.remove();
+    if(body)document.documentElement.style.fontSize=Math.min(33,Math.max(14,body))*16/17+'px';
+  }
+  textSize();document.addEventListener('visibilitychange',textSize);
   /** Carries trades along while no page shows them. The app says which ones need it. */
   function tend(){
     const E=window.IrisEscrow, run=E.tender(call);let again=false, busy=false;
@@ -49,6 +57,6 @@
     const reveal=el=>requestAnimationFrame(()=>{const {top,bottom}=el.getBoundingClientRect();void call('show',{top,bottom}).catch(()=>{});});
     screen=window.IrisEscrow.mount(host,call,selection,selection.inline?{inline:true,reveal}:{});
   }).catch(()=>{host.textContent='Reopen this trade to continue.';});
-  window.escrowRefresh=()=>{screen?.refresh();};
+  window.escrowRefresh=()=>{textSize();screen?.refresh();};
   window.addEventListener('pagehide',()=>{screen?.close();pending.clear();});
 })();

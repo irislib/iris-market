@@ -100,6 +100,8 @@ pub struct Facts {
     pub cancelled_by_other: bool,
     /// The seller said no before accepting it.
     pub declined: bool,
+    /// It was on its way when it was cancelled.
+    pub left: bool,
     /// The collector says they have the order. An expired acknowledgment does not count.
     pub acknowledged: bool,
     pub confirmed: bool,
@@ -111,8 +113,15 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
+    let (by_other, left) = (facts.cancelled_by_other, facts.left && role == "seller");
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
+        // The seller hears who cancelled, and that the goods are still out there.
+        Some("cancelled-other") if left => Some("cancelled-left"),
+        Some("cancelled-return") if left => Some("cancelled-return-left"),
+        Some("cancelled-return") if by_other => Some("cancelled-return-other"),
+        Some("cancelled-uncollected") if left => Some("cancelled-uncollected-left"),
+        Some("cancelled-uncollected") if by_other => Some("cancelled-uncollected-other"),
         key => key,
     }
 }
@@ -622,7 +631,9 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     match step {
         "cancelled-collect" => add("collect", "Collect the money", true, false),
-        "cancelled-return" => add("send-back", "Send the money back", true, false),
+        "cancelled-return" | "cancelled-return-other" | "cancelled-return-left" => {
+            add("send-back", "Send the money back", true, false)
+        }
         "cancelled-owed" | "cancelled-back-elsewhere" | "declined" if buyer => {
             add("message", "Message", false, false);
         }
@@ -705,6 +716,21 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     list
 }
 
+/// A seller whose listing is still up can take it down from the sale, first of all once that is done.
+pub fn offer_take_down(view: &mut OrderView) {
+    use OrderStatus::{Accepted, Delivered, InTransit};
+    let sale = view.role.as_deref() == Some("seller") && view.order.delivery_request.is_none();
+    if sale && matches!(view.order.status, Accepted | InTransit | Delivered) {
+        view.actions.push(Action {
+            id: "close-listing".into(),
+            label: "Take the listing down".into(),
+            primary: false,
+            other: view.order.status != Delivered,
+        });
+        view.actions.sort_by_key(|action| action.other);
+    }
+}
+
 /// What both people at the counter read aloud when a courier collects.
 pub fn pickup_code(view: &OrderView, held: bool) -> Option<String> {
     let order = &view.order;
@@ -776,6 +802,7 @@ mod tests {
                 cancelled_by_other: given["cancelledByOther"] == true,
                 asks_more: given["asksMore"] == true,
                 declined: given["declined"] == true,
+                left: given["left"] == true,
                 checking: given["checking"] == true,
                 released: given["released"] == true,
                 money: serde_json::from_value(given["money"].clone()).unwrap(),
@@ -805,6 +832,24 @@ mod tests {
             }
         }
         assert_eq!(STEPS.len(), seen.len(), "every text is reachable");
+    }
+
+    #[test]
+    fn a_sale_offers_to_take_its_listing_down_first_of_all_once_it_is_done() {
+        let offered = |role: &str, status: &str| {
+            let mut view: OrderView =
+                serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s",
+                "items":[],"createdAt":1,"updatedAt":1,"shipment":{"stops":[]},"status":status,
+                "archived":false,"role":role,"sync":"sent","locationFresh":false}))
+                .unwrap();
+            offer_take_down(&mut view);
+            view.actions.first().map(|action| action.other)
+        };
+        assert_eq!(offered("seller", "delivered"), Some(false));
+        assert_eq!(offered("seller", "accepted"), Some(true));
+        assert_eq!(offered("seller", "requested"), None);
+        assert_eq!(offered("seller", "cancelled"), None);
+        assert_eq!(offered("buyer", "delivered"), None);
     }
 
     #[test]

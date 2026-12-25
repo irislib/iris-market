@@ -48,7 +48,7 @@ struct OrderArrangeDeliveryView: View {
                     }
                     ForEach(options) { service in
                         Button { selected = service.id } label: {
-                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.name ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").font(.system(size: 22)).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
+                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.name ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").marketFont(size: 22).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
                                 .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
                         }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
                     }

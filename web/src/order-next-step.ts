@@ -41,13 +41,18 @@ interface OrderFacts {
   cancelledByOther?:boolean;
   /** The seller said no before accepting it. */
   declined?:boolean;
+  /** It was on its way when it was cancelled. */
+  left?:boolean;
   /** Left out when an acknowledgment has expired. */
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
 
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = usualKey(order, role);
-  return key === 'pay' && order.asksMore ? 'pay-more' : key;
+  if (key === 'pay' && order.asksMore) return 'pay-more';
+  // The seller hears who cancelled, and that the goods are still out there.
+  if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return order.left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
+  return role === 'seller' && order.left && key === 'cancelled-other' ? 'cancelled-left' : key;
 }
 function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const {fulfillment, payment} = order, buyer = role === 'buyer';

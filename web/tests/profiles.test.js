@@ -438,12 +438,12 @@ test('provider search distinguishes a verified shared follow, a public service a
   const Socket=scriptedSocket(()=>[follows(0,[keys[1],keys[2],keys[4]]),follows(1,[keys[2],keys[3]]),metadata(2,{name:'Shared friend'})]);
   const context=options(Socket);await loadCurationContext({...context,bootstrapLoader:async()=>null});
   const before=Socket.sockets.length;
-  const people=escrowCandidates(keys[0],keys[1],[keys[3]],context.relays,new Set([keys[5]]));
+  const people=escrowCandidates(keys[0],keys[1],[keys[3]],context.relays,new Map([[keys[5],{price:'4',currency:'EUR'}]]));
   assert.equal(Socket.sockets.length,before);assert(!people.some(p=>[keys[0],keys[1]].includes(p.id)));
   assert.equal(people.find(p=>p.id===keys[2]).mutual,true);
   assert.equal(people.find(p=>p.id===keys[3]).contact,true);
   assert.equal(people.find(p=>p.id===keys[3]).mutual,false);
-  assert.equal(people.find(p=>p.id===keys[5]).advertised,true);
+  assert.equal(people.find(p=>p.id===keys[5]).advertised,true);assert.equal(people.find(p=>p.id===keys[5]).asks.price,'4');
   assert.equal(people.find(p=>p.id===keys[4]).mutual,false);
 });
 test('discovery catch-up keeps the retained graph across profile queries', async () => {

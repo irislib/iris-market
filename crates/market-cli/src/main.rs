@@ -330,6 +330,20 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
             json!({"type":"publish","draft":draft})
         }
         Mode::Save { id } => json!({"type":"save","id":id}),
+        Mode::Edit { id, source } => {
+            let change: iris_market_core::model::ListingChange =
+                serde_json::from_str(&input(source, true, stdin)?)
+                    .map_err(|_| anyhow::anyhow!("Invalid changes JSON"))?;
+            let mut request = json!({"type":"edit","id":id});
+            for (name, value) in serde_json::to_value(change)?
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                request[name] = value.clone();
+            }
+            request
+        }
         Mode::Close { id } => json!({"type":"close","id":id}),
         Mode::Contact { id, author } => json!({"type":"contact","author":author,"listing_id":id}),
         Mode::Invite => json!({"type":"create_invite"}),
@@ -551,6 +565,11 @@ fn result(mode: &Mode, before: &Value, state: &Value) -> Value {
             output["saved"] = listing(state, id)
                 .map(|l| l["saved"].clone())
                 .unwrap_or(Value::Null);
+        }
+        Mode::Edit { id, .. } => {
+            output["id"] = json!(id);
+            output["listing"] = listing(state, id).cloned().unwrap_or(Value::Null);
+            output["delivery"] = json!("unconfirmed");
         }
         Mode::Close { id } => {
             output["id"] = json!(id);
@@ -804,6 +823,7 @@ fn run(invocation: Invocation) -> Result<()> {
     } else {
         if let Mode::Save { id }
         | Mode::Close { id }
+        | Mode::Edit { id, .. }
         | Mode::Contact { id, .. }
         | Mode::OrderRequest { id, .. } = &mode
         {

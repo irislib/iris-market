@@ -50,6 +50,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let otherDevice: Bool?
     /// Who cancelled the order or turned it down.
     var cancelledBy: String? = nil
+    var declined: Bool? = nil
     /// Where the seller or their courier brings the order. Only the buyer and seller see it.
     let deliverTo: MarketDeliveryPlace?
     let nextStep: MarketNextStep?
@@ -102,7 +103,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
         moneyMessage.flatMap { id in messages.first { $0.id == id }?.cashu }
     }
     /// The seller of a cancelled order has the buyer's money and can send it back.
-    func returnsMoney(_ owner: String) -> Bool { seller == owner && status == "cancelled" && nextStep?.key == "cancelled-return" }
+    func returnsMoney(_ owner: String) -> Bool { seller == owner && status == "cancelled" && nextStep?.key.hasPrefix("cancelled-return") == true }
     var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
     /// Exchange rates move a little, so only a price in sats is exact.
     func isMoreThanAgreed(_ sats: UInt64) -> Bool {
@@ -113,8 +114,9 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
     var title: String { items.map(\.title).filter { !$0.isEmpty }.joined(separator: ", ") }
+    var isRefunded: Bool { nextStep?.key.hasPrefix("refunded") == true }
     var statusLabel: String {
-        if nextStep?.key.hasPrefix("refunded") == true { return "Refunded" }
+        if isRefunded { return "Refunded" }
         switch status {
         case "requested": return "Requested"
         case "accepted": return "Accepted"
@@ -460,10 +462,10 @@ enum MarketOrderPeriod: String, CaseIterable, Identifiable {
     }
 }
 enum MarketOrderHistory {
-    /// Totals in each listing's own currency; cancelled orders and negotiable prices are left out.
+    /// Totals in each listing's own currency; refunded orders, those nobody accepted and negotiable prices are left out.
     static func summary(_ orders: [MarketOrder]) -> String {
         var totals: [String: Double] = [:]
-        for order in orders where order.status != "cancelled" {
+        for order in orders where !["requested", "cancelled"].contains(order.status) && !order.isRefunded {
             for item in order.lines { if let price = Double(item.price), price.isFinite { totals[item.currency, default: 0] += price * Double(item.quantity) } }
         }
         let format = NumberFormatter(); format.numberStyle = .decimal; format.maximumFractionDigits = 2
@@ -484,7 +486,7 @@ enum MarketOrderHistory {
             let sale = order.seller == owner, other = sale ? order.buyer : order.seller
             for item in order.lines {
                 let total = Double(item.price).map { String(format: "%g", $0 * Double(item.quantity)) } ?? ""
-                rows.append([day.string(from: Date(timeIntervalSince1970: TimeInterval(order.createdAt))), order.id, sale ? "Sale" : "Purchase", item.title, String(item.quantity), item.price, item.currency, total, order.status, name(other), other, item.id, item.eventId ?? ""])
+                rows.append([day.string(from: Date(timeIntervalSince1970: TimeInterval(order.createdAt))), order.id, sale ? "Sale" : "Purchase", item.title, String(item.quantity), item.price, item.currency, total, order.isRefunded ? "refunded" : order.status, name(other), other, item.id, item.eventId ?? ""])
             }
         }
         return rows.map { $0.map(cell).joined(separator: ",") }.joined(separator: "\r\n") + "\r\n"

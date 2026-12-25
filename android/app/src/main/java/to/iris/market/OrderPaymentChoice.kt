@@ -18,6 +18,10 @@ import java.util.UUID
 internal class OrderPaymentChoice(protected: Boolean) {
     data class Request(val listing: String, val checkout: EscrowCheckout, val provider: String)
     var protected by mutableStateOf(protected)
+    /** Paying directly is never the silent default: the buyer chooses it, or is asked to. */
+    var undecided by mutableStateOf(!protected)
+    fun choose(value: Boolean) { protected = value; undecided = false; error = null }
+    fun ready(): Boolean { error = "Choose how you want to pay.".takeIf { undecided }; return !undecided }
     var otherProvider by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var sending by mutableStateOf<Request?>(null)
@@ -43,14 +47,14 @@ internal fun MarketSnapshot.suggestedProvider(listing: Listing, quantity: Int, d
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Payment", style = MaterialTheme.typography.titleMedium)
         val helper = suggested?.name?.takeUnless { choice.otherProvider } ?: "An escrow provider"
-        PaymentOption(choice.protected, "Protected payment", "Your money is locked until ${if (listing.isTransport) "the job is done" else "you have your order"}. Something wrong? $helper helps settle it.", Modifier.testTag("protectedPayment")) { choice.protected = true }
+        PaymentOption(choice.protected, "Protected payment", "Your money is locked until ${if (listing.isTransport) "the job is done" else "you have your order"}. Something wrong? $helper helps settle it.", Modifier.testTag("protectedPayment")) { choice.choose(true) }
         if (choice.protected && suggested != null) Column(Modifier.padding(horizontal = 6.dp)) {
             Text(if (choice.otherProvider) "You choose the provider next." else suggested.notice, color = Muted, style = MaterialTheme.typography.bodySmall)
             if (!choice.otherProvider) TextButton(onClick = { openProfile(suggested.profile) }, contentPadding = PaddingValues(0.dp)) { Text("About ${suggested.name}") }
             TextButton(onClick = { choice.otherProvider = !choice.otherProvider }, contentPadding = PaddingValues(0.dp)) { Text(if (choice.otherProvider) "Use ${suggested.name}" else "Use another escrow provider") }
             if (!choice.otherProvider && !MarketMoney.inSats(listing.currency)) state.sats(listing, quantity, delivery)?.let { Text("You will lock ${MarketMoney.whole(it)} at today’s rate.", color = Muted, style = MaterialTheme.typography.bodySmall) }
         }
-        PaymentOption(!choice.protected, if (listing.isTransport) "Pay them directly" else "Pay the seller directly", "Choose this only if you trust ${if (listing.isTransport) "them" else "the seller"}. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.protected = false }
+        PaymentOption(!choice.protected && !choice.undecided, if (listing.isTransport) "Pay them directly" else "Pay the seller directly", "Choose this only if you trust ${if (listing.isTransport) "them" else "the seller"}. Nobody can help you get the money back.", Modifier.testTag("directPayment")) { choice.choose(false) }
         choice.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }

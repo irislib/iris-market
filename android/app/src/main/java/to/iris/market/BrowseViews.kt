@@ -460,6 +460,8 @@ private fun BrowseViewModeControl(
     }
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
+    var editing by remember(listing.id) { mutableStateOf(false) }
+    if(editing) ListingEditView(listing,model,busy) { editing=false }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=30.dp)) {
         if(justPublished&&listing.mine) ListingIsLive(model.state.collectAsState().value)
         if(listing.externalOrder==null) key(listing.id) { ListingPhotosView(listing,demo) }
@@ -499,7 +501,7 @@ private fun BrowseViewModeControl(
         if(demo) Text("Sample listing · Preview stays on this device.",color=Muted,style=MaterialTheme.typography.bodySmall)
         else if(listing.mine) Text(if(listing.delivery == "queued") "Your listing · Waiting to send" else if(listing.delivery == "failed") "Your listing · Not sent" else "Your listing",color=Muted,style=MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(14.dp))
-        if(listing.mine&&!demo) OwnListingActions(share.takeIf { link!=null },busy) { model.command(JSONObject().put("type","close").put("id",listing.id),close) }
+        if(listing.mine&&!demo) OwnListingActions(share.takeIf { link!=null },busy,edit={ editing=true }.takeIf { !listing.isBitcoinOffer }) { model.command(JSONObject().put("type","close").put("id",listing.id),close) }
         else Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick={model.save(listing.id)},modifier=Modifier.weight(1f).height(51.dp),shape=RoundedCornerShape(15.dp)) {
                 Icon(if(listing.saved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp))
@@ -541,10 +543,11 @@ private fun BrowseViewModeControl(
     }
 }
 
-@Composable private fun OwnListingActions(share: (() -> Unit)?, busy: Boolean, close: () -> Unit) {
+@Composable private fun OwnListingActions(share: (() -> Unit)?, busy: Boolean, edit: (() -> Unit)?, close: () -> Unit) {
     var closing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (share != null) MarketButton("Share listing", Modifier.testTag("shareOwnListing"), onClick = share)
+        if (edit != null) { Spacer(Modifier.height(10.dp)); MarketButton("Edit listing", Modifier.testTag("editListing"), primary = false, enabled = !busy, onClick = edit) }
         TextButton({ closing = true }, enabled = !busy) { Text("Mark as unavailable") }
     }
     if (closing) AlertDialog({ closing = false }, title = { Text("Mark this listing as unavailable?") }, text = { Text("People can no longer order it. Orders you already have stay open.") },

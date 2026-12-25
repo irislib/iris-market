@@ -1160,6 +1160,15 @@ extension MarketStore {
 }
 extension MarketStore {
     /// Whether to ask this person to save their key.
+    /// Offered once with somebody's orders; the switch in Profile stays.
+    var offersNotifications: Bool {
+        #if os(iOS)
+        return NativePushStorage.configured && !NativeTestStorage.enabled && !demo && ready && !pushEnabled && snapshot.profileNameRequired != true && !UserDefaults.standard.bool(forKey: "market.notificationOffer." + snapshot.publicKey)
+        #else
+        return false
+        #endif
+    }
+    func declineNotifications() { objectWillChange.send(); UserDefaults.standard.set(true, forKey: "market.notificationOffer." + snapshot.publicKey) }
     var asksForBackup: Bool { ProfileBackupReminder.due(snapshot.publicKey) && (try? profileBackupKey()) != nil }
     /// Somebody is set up here, or already has money or orders, so another profile would take their place.
     var inUse: Bool { !demo && ready && (snapshot.profileNameRequired != true || !snapshot.orders.isEmpty || (try? hasWallet()) == true) }
@@ -1197,6 +1206,7 @@ extension MarketStore {
             case "records": return try app.tradeSteps()
             case "listing": return try app.tradeListing(id:value, refresh:refresh)
             case "certificate": return try app.escrowProvider(key:value, tradeId:tradeId)
+            case "price": return try app.escrowPrice(provider:value)
             default: throw CancellationError()
             }
         }.value

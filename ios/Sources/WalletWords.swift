@@ -46,6 +46,13 @@ enum WalletWords {
     static func gone(_ reason: String) -> String? {
         reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : "This money is gone: it was already collected, or the sender took it back. Check your wallet."
     }
+    /// Tells backups apart by person and day. Only letters and digits of the name go into it.
+    static func backupName(_ person: String, _ day: Date = Date(), zone: TimeZone = .current) -> String {
+        let name = person.split { !$0.isLetter && !$0.isNumber }.joined(separator: "-").prefix(40)
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
+        let parts = calendar.dateComponents([.year, .month, .day], from: day)
+        return (["iris-market-wallet", String(name)].filter { !$0.isEmpty } + [String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)]).joined(separator: "-")
+    }
     /// Why a new backup can't be saved yet, once both passwords are typed.
     static func passwordProblem(_ password: String, _ repeated: String) -> String? {
         if repeated.isEmpty { return nil }

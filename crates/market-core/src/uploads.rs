@@ -1,12 +1,23 @@
 //! Explicit public listing uploads. Platforms re-encode photos to strip EXIF/GPS.
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
-use nostr::{Event, EventBuilder, JsonUtil, Keys, Kind, Tag};
-use serde::Serialize;
+use nostr::{Event, EventBuilder, JsonUtil, Kind, Tag};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Where files go, and where everybody then reads them. The first one only takes files from people it knows.
+#[derive(Deserialize)]
+struct Server {
+    upload: String,
+    media: String,
+}
+static SERVERS: LazyLock<Vec<Server>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/media-servers.json"))
+        .expect("bundled media servers are valid")
+});
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaUpload {
@@ -66,7 +77,7 @@ pub fn describe(bytes: &[u8], name: &str, mime: &str) -> Result<MediaUpload> {
         .map_err(|_| anyhow::anyhow!("Invalid file link"))?
         .push(&name);
     Ok(MediaUpload {
-        url: format!("https://cdn.iris.to/{hex}.{extension}"),
+        url: format!("{}/{hex}.{extension}", SERVERS[0].media),
         nhash,
         file_link: file_link.to_string(),
         name,
@@ -75,41 +86,87 @@ pub fn describe(bytes: &[u8], name: &str, mime: &str) -> Result<MediaUpload> {
         is_image,
     })
 }
-enum UploadAuthorization {
-    Local(Keys),
-    Signed(Event),
-}
-async fn upload(auth: UploadAuthorization, bytes: Vec<u8>, media: &MediaUpload) -> Result<()> {
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()?;
-    match auth {
-        UploadAuthorization::Local(keys) => {
-            let client = hashtree_blossom::BlossomClient::new_empty(keys)
-                .with_write_servers(vec!["https://upload.iris.to".into()])
-                .with_timeout(Duration::from_secs(15));
-            client
-                .upload(&bytes)
-                .await
-                .context("Could not upload the file. Your draft is still here.")?;
-        }
-        UploadAuthorization::Signed(event) => {
-            let authorization = base64::engine::general_purpose::STANDARD.encode(event.as_json());
-            http.put("https://upload.iris.to/upload")
-                .header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("Nostr {authorization}"),
-                )
-                .header(reqwest::header::CONTENT_TYPE, &media.mime)
-                .body(bytes.clone())
-                .send()
-                .await?
-                .error_for_status()?;
+/// Uploads to the first server that takes the file, and says where it can be read.
+async fn upload(
+    servers: &[Server],
+    event: &Event,
+    bytes: &[u8],
+    media: &MediaUpload,
+) -> Result<String> {
+    let authorization = format!(
+        "Nostr {}",
+        base64::engine::general_purpose::STANDARD.encode(event.as_json())
+    );
+    // The approval goes nowhere else. When reading, a server may point to its storage.
+    let http = |redirects| reqwest::Client::builder().redirect(redirects).build();
+    let (sender, reader) = (
+        http(reqwest::redirect::Policy::none())?,
+        http(reqwest::redirect::Policy::limited(3))?,
+    );
+    let mut problem = anyhow::anyhow!("No server takes files");
+    for server in servers {
+        match upload_to(&sender, server, &authorization, bytes, media).await {
+            Ok(url) => match read_back(&reader, &url, bytes).await {
+                Ok(()) => return Ok(url),
+                Err(reason) => problem = reason,
+            },
+            Err(reason) => problem = reason,
         }
     }
-    let expected = Sha256::digest(&bytes);
-    let mut response = http.get(&media.url).send().await?.error_for_status()?;
+    Err(problem.context("Could not upload the file. Your draft is still here."))
+}
+async fn upload_to(
+    http: &reqwest::Client,
+    server: &Server,
+    authorization: &str,
+    bytes: &[u8],
+    media: &MediaUpload,
+) -> Result<String> {
+    let endpoint = format!("{}/upload", server.upload);
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let request = |method, seconds| {
+        http.request(method, &endpoint)
+            .timeout(Duration::from_secs(seconds))
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .header(reqwest::header::CONTENT_TYPE, &media.mime)
+            .header("X-SHA-256", &hash)
+    };
+    // Ask before sending a whole photo. Not every server can answer that.
+    let answer = request(reqwest::Method::HEAD, 8)
+        .header("X-Content-Type", &media.mime)
+        .header("X-Content-Length", bytes.len())
+        .send()
+        .await?
+        .status();
+    ensure!(
+        !answer.is_client_error() || matches!(answer.as_u16(), 404 | 405),
+        "The server does not take this file"
+    );
+    request(reqwest::Method::PUT, 60)
+        .body(bytes.to_vec())
+        .send()
+        .await?
+        .error_for_status()?;
+    let (_, name) = media.url.rsplit_once('/').context("Invalid file address")?;
+    Ok(format!("{}/{name}", server.media))
+}
+/// An answer alone does not prove that people can see the file.
+async fn read_back(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
+    for wait in [250, 500] {
+        if verify(http, url, bytes).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
+    verify(http, url, bytes).await
+}
+async fn verify(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
+    let mut response = http
+        .get(url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?;
     ensure!(
         response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
         "Uploaded file is too large"
@@ -122,7 +179,7 @@ async fn upload(auth: UploadAuthorization, bytes: Vec<u8>, media: &MediaUpload) 
         digest.update(&chunk);
     }
     ensure!(
-        length == bytes.len() && digest.finalize() == expected,
+        length == bytes.len() && digest.finalize() == Sha256::digest(bytes),
         "Could not verify the uploaded file. Retry before publishing."
     );
     Ok(())
@@ -130,26 +187,22 @@ async fn upload(auth: UploadAuthorization, bytes: Vec<u8>, media: &MediaUpload) 
 impl crate::Market {
     /// Called off the UI thread. No listing is published by uploading a selected file.
     pub fn upload_media(&self, bytes: Vec<u8>, name: String, mime: String) -> Result<String> {
-        let media = describe(&bytes, &name, &mime)?;
-        let (local, owner) = {
+        let mut media = describe(&bytes, &name, &mime)?;
+        let owner = {
             let s = self.state.lock().unwrap();
             ensure!(!s.demo, "Leave Preview to upload a file.");
-            (s.owner_keys.clone(), s.owner)
+            s.owner
         };
-        let auth = if let Some(keys) = local {
-            UploadAuthorization::Local(keys)
-        } else {
-            let hash = format!("{:x}", Sha256::digest(&bytes));
-            let expiry = (crate::listing::now() + 300).to_string();
-            let draft = EventBuilder::new(Kind::Custom(24242), format!("upload {hash}"))
-                .tags([
-                    Tag::parse(["t", "upload"])?,
-                    Tag::parse(["x", &hash])?,
-                    Tag::parse(["expiration", &expiry])?,
-                ])
-                .build(owner);
-            UploadAuthorization::Signed(self.sign_owner_event(draft)?)
-        };
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let expiry = (crate::listing::now() + 300).to_string();
+        let draft = EventBuilder::new(Kind::Custom(24242), format!("upload {hash}"))
+            .tags([
+                Tag::parse(["t", "upload"])?,
+                Tag::parse(["x", &hash])?,
+                Tag::parse(["expiration", &expiry])?,
+            ])
+            .build(owner);
+        let approval = self.sign_owner_event(draft)?;
         let runtime = self
             .runtime
             .lock()
@@ -158,7 +211,7 @@ impl crate::Market {
             .context("App is closed")?
             .handle()
             .clone();
-        runtime.block_on(upload(auth, bytes, &media))?;
+        media.url = runtime.block_on(upload(&SERVERS, &approval, &bytes, &media))?;
         Ok(serde_json::to_string(&media)?)
     }
 }
@@ -177,5 +230,74 @@ mod tests {
         assert!(!media.is_image);
         assert!(describe(b"bad", "a.jpg", "image/jpeg").is_err());
         assert!(describe(&[], "a", "text/plain").is_err());
+    }
+
+    /// Answers uploads the way real servers do, and remembers what it was asked.
+    fn server(answer: u16) -> (Server, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            let mut stored = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let (mut first, mut length) = (String::new(), 0);
+                stream.read_line(&mut first).unwrap();
+                let method = first.split(' ').next().unwrap().to_owned();
+                loop {
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    let line = line.trim().to_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).unwrap();
+                log.lock().unwrap().push(method.clone());
+                if method == "PUT" {
+                    stored = body;
+                }
+                let (status, body) = match method.as_str() {
+                    "GET" => (200, stored.as_slice()),
+                    "PUT" if answer == 405 => (200, &b"{}"[..]),
+                    _ => (answer, &b""[..]),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let stream = stream.get_mut();
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+        let media = address.clone();
+        let upload = address;
+        (Server { upload, media }, asked)
+    }
+    #[tokio::test]
+    async fn a_photo_goes_to_the_first_server_that_takes_it() {
+        let photo = [0xff, 0xd8, 0xff, 1, 2, 3];
+        let media = describe(&photo, "a.jpg", "image/jpeg").unwrap();
+        let event = EventBuilder::text_note("x")
+            .sign_with_keys(&nostr::Keys::generate())
+            .unwrap();
+        let ((strangers, refused), (old, sent), (last, unused)) =
+            (server(403), server(405), server(200));
+        let expected = format!("{}/{}", old.media, media.url.rsplit_once('/').unwrap().1);
+        let servers = [strangers, old, last];
+        let url = upload(&servers, &event, &photo, &media).await.unwrap();
+        assert_eq!(url, expected);
+        // The one that takes files only from people it knows never got the photo.
+        assert_eq!(*refused.lock().unwrap(), ["HEAD"]);
+        assert_eq!(*sent.lock().unwrap(), ["HEAD", "PUT", "GET"]);
+        assert!(unused.lock().unwrap().is_empty());
+        assert!(upload(&servers[..1], &event, &photo, &media).await.is_err());
     }
 }

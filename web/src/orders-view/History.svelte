@@ -14,7 +14,7 @@
 
   const all = $derived.by(() => { void s.renders; return s.filteredOrders() })
   const rows = $derived.by(() => { void s.renders; void s.period; void s.statusFilter; return s.visibleOrders() })
-  const totals = $derived(orderTotals(rows))
+  const totals = $derived(orderTotals(rows.filter(order => s.counts(order))))
   const tab = $derived(s.tab)
   const history = $derived.by(() => { void s.renders; return s.data.deviceHistory })
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basket?.groups() ?? [] : [] })

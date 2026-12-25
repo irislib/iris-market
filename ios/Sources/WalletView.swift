@@ -176,7 +176,7 @@ private struct WalletPage: View {
                 Button("Take back") { if let item = takingBack { wallet.reclaim(item) }; takingBack = nil }
                 Button("Cancel", role: .cancel) { takingBack = nil }
             } message: { Text("This works only while nobody has used the code. The code then stops working. Money locked for an order can’t come back this way.") }
-            .fileExporter(isPresented: $exportBackup, document: WalletBackupDocument(text: wallet.encryptedBackup ?? ""), contentType: .json, defaultFilename: "iris-market-wallet-backup") { result in
+            .fileExporter(isPresented: $exportBackup, document: WalletBackupDocument(text: wallet.encryptedBackup ?? ""), contentType: .json, defaultFilename: WalletWords.backupName(store.snapshot.people[store.snapshot.publicKey]?.name ?? "")) { result in
                 if case .failure = result { wallet.error = "The backup could not be saved." } else { wallet.notice = "Backup saved." }
                 wallet.encryptedBackup = nil
             }
@@ -244,11 +244,11 @@ private struct WalletPage: View {
         return NativeMoney.display(sats: sats, currency: store.snapshot.settings.currency, testOnly: isTest(mint, test), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
     }
     private func exact(_ sats: UInt64, _ mint: String, test: Bool? = nil) -> String { sats.formatted() + (isTest(mint, test) ? " test sats" : " sats") }
-    private func small(_ value: String) -> some View { Text(value).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
+    private func small(_ value: String) -> some View { Text(value).marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
     private func quiet(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 7) { if let symbol { Image(systemName: symbol) }; Text(title).multilineTextAlignment(.leading) }
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(MarketTheme.action).padding(.vertical, 6).contentShape(Rectangle())
+                .marketFont(size: 15, weight: .semibold).foregroundStyle(MarketTheme.action).padding(.vertical, 6).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -257,7 +257,7 @@ private struct WalletPage: View {
     }
     @ViewBuilder private var problem: some View {
         if let error = wallet.error {
-            Text(WalletWords.plain(error)).font(.system(size: 15)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if let missing = wallet.missing { Button("Add money") { add(MoneyNeeded(mint: payer, sats: missing)) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
         } else if wallet.busy && step != .home { small("Working…") }
     }
@@ -271,7 +271,7 @@ private struct WalletPage: View {
     @ViewBuilder private var checkFirst: some View {
         if snapshot.reviewRequired {
             card {
-                Text("Check this wallet first").font(.system(size: 17, weight: .semibold))
+                Text("Check this wallet first").marketFont(size: 17, weight: .semibold)
                 small("You restored it from a backup. Check once that its money is still there, then you can spend it. Don’t use the old wallet again.")
                 Button("Check now") { wallet.refresh() }.buttonStyle(PrimaryButton()).disabled(!ready)
             }
@@ -283,12 +283,12 @@ private struct WalletPage: View {
     @ViewBuilder private var home: some View {
         if let notice = wallet.notice {
             Label { Text(WalletWords.plain(notice)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "checkmark.circle.fill") }
-                .font(.system(size: 15, weight: .medium)).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .marketFont(size: 15, weight: .medium).padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletNotice")
         }
         balance
         ForEach(mints.notices(money.filter { $0.sats > 0 }.map(\.mint)), id: \.self) { text in
-            Text(text).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).marketFont(size: 14).fixedSize(horizontal: false, vertical: true).padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletClosingNotice")
         }
         if !details { problem }
@@ -318,11 +318,11 @@ private struct WalletPage: View {
         return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 if total.real > 0 {
-                    Text(big).font(.system(size: 44, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("walletBalance")
-                    if big != sats { Text(sats + (rate?.stale == true ? " · older rate" : "")).font(.system(size: 15)).foregroundStyle(MarketTheme.muted) }
+                    Text(big).marketFont(size: 44, weight: .semibold).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("walletBalance")
+                    if big != sats { Text(sats + (rate?.stale == true ? " · older rate" : "")).marketFont(size: 15).foregroundStyle(MarketTheme.muted) }
                 } else {
-                    Text("No money yet").font(.system(size: 34, weight: .semibold)).accessibilityIdentifier("walletBalance")
-                    Text("Add money to pay for orders. What you earn lands here too.").font(.system(size: 15)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    Text("No money yet").marketFont(size: 34, weight: .semibold).accessibilityIdentifier("walletBalance")
+                    Text("Add money to pay for orders. What you earn lands here too.").marketFont(size: 15).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 if total.test > 0 { small("Test money: " + total.test.formatted() + " test sats").accessibilityIdentifier("walletTestMoney") }
             }
@@ -333,7 +333,7 @@ private struct WalletPage: View {
     @ViewBuilder private var activity: some View {
         if !snapshot.activity.isEmpty {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Activity").font(.system(size: 20, weight: .semibold))
+                Text("Activity").marketFont(size: 20, weight: .semibold)
                 ForEach(snapshot.activity.prefix(shown)) { row($0) }
                 if snapshot.activity.count > shown { quiet("Show more") { shown += 40 } }
             }
@@ -346,13 +346,13 @@ private struct WalletPage: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.title).font(.system(size: 16, weight: .medium))
+                    Text(entry.title).marketFont(size: 16, weight: .medium)
                     if let note = entry.note { small(note) }
                     small([date(item.createdAt), fee].compactMap { $0 }.joined(separator: " · "))
                 }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text((entry.direction > 0 ? "+" : entry.direction < 0 ? "−" : "") + value).font(.system(size: 16, weight: .medium)).foregroundStyle(entry.direction == 0 ? MarketTheme.muted : MarketTheme.ink)
+                    Text((entry.direction > 0 ? "+" : entry.direction < 0 ? "−" : "") + value).marketFont(size: 16, weight: .medium).foregroundStyle(entry.direction == 0 ? MarketTheme.muted : MarketTheme.ink)
                     if value != sats { small(sats) }
                 }
             }.accessibilityElement(children: .combine)
@@ -377,8 +377,8 @@ private struct WalletPage: View {
         else {
             checkFirst
             VStack(alignment: .leading, spacing: 10) {
-                Text("Paste or scan a Lightning invoice").font(.system(size: 17, weight: .semibold))
-                TextField("Lightning invoice", text: $invoice, axis: .vertical).lineLimit(2...4).font(.system(size: 14, design: .monospaced)).marketField()
+                Text("Paste or scan a Lightning invoice").marketFont(size: 17, weight: .semibold)
+                TextField("Lightning invoice", text: $invoice, axis: .vertical).lineLimit(2...4).marketFont(size: 14, design: .monospaced).marketField()
                     .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Lightning invoice").accessibilityIdentifier("walletInvoice")
                 HStack(spacing: 22) {
                     quiet("Paste", symbol: "doc.on.clipboard.fill") { if let value = MarketPlatform.paymentFromClipboard() { invoice = WalletQRInput.invoice(value) ?? value } }
@@ -392,7 +392,7 @@ private struct WalletPage: View {
                     line("Fee, at most", review.feeSat, review.mintUrl)
                     line("Total, at most", review.maxTotalSat, review.mintUrl, total: true)
                 }
-                if review.state == "paid" { Text("This invoice was already paid.").font(.system(size: 15, weight: .medium)) }
+                if review.state == "paid" { Text("This invoice was already paid.").marketFont(size: 15, weight: .medium) }
                 else {
                     if review.state == "pending" { small("You already started this payment. Checking it never pays twice.") }
                     Button(review.state == "pending" ? "Check this payment" : "Pay") { payConfirmation = true }.buttonStyle(PrimaryButton()).disabled(!ready || snapshot.reviewRequired).accessibilityIdentifier("walletPay")
@@ -412,7 +412,7 @@ private struct WalletPage: View {
         else {
             checkFirst
             VStack(alignment: .leading, spacing: 10) {
-                Text("How much?").font(.system(size: 17, weight: .semibold))
+                Text("How much?").marketFont(size: 17, weight: .semibold)
                 TextField(isTest(payer) ? "Amount in test sats" : "Amount in sats", text: $amount).marketDecimalKeyboard().marketField().disabled(wallet.busy).accessibilityIdentifier("walletCodeAmount")
                 if let value = amountValue, text(value, payer) != exact(value, payer) { small(text(value, payer)) }
             }
@@ -434,7 +434,7 @@ private struct WalletPage: View {
         let value = text(token.amount, token.mint, test: token.testOnly), sats = exact(token.amount, token.mint, test: token.testOnly)
         return VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(value).font(.system(size: 34, weight: .semibold))
+                Text(value).marketFont(size: 34, weight: .semibold)
                 small((value != sats ? sats + " · " : "") + "Fee " + exact(token.fee, token.mint, test: token.testOnly))
             }
             Text("Anyone with this code can take the money. You can take it back until someone uses it.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -458,7 +458,7 @@ private struct WalletPage: View {
     @ViewBuilder private var from: some View {
         if sources.count > 1 {
             HStack {
-                Text("Pay from").font(.system(size: 15)); Spacer()
+                Text("Pay from").marketFont(size: 15); Spacer()
                 Picker("Pay from", selection: Binding(get: { payer }, set: { payFrom = $0 })) {
                     ForEach(sources, id: \.mint) { source in Text((source.test ? "Test money" : NativeWalletUnits.mintName(source.mint)) + " · " + text(source.sats, source.mint, test: source.test)).tag(source.mint) }
                 }.labelsHidden().pickerStyle(.menu).disabled(wallet.busy)
@@ -470,7 +470,7 @@ private struct WalletPage: View {
         return HStack(alignment: .firstTextBaseline) {
             Text(title).foregroundStyle(total ? MarketTheme.ink : MarketTheme.muted); Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 2) { Text(value); if value != whole { small(whole) } }
-        }.font(.system(size: total ? 18 : 15, weight: total ? .semibold : .regular)).accessibilityElement(children: .combine)
+        }.marketFont(size: total ? 18 : 15, weight: total ? .semibold : .regular).accessibilityElement(children: .combine)
     }
 
     // MARK: Receive
@@ -479,20 +479,20 @@ private struct WalletPage: View {
         if let preview = wallet.preview {
             let value = text(preview.amount, preview.mint, test: preview.testOnly), sats = exact(preview.amount, preview.mint, test: preview.testOnly)
             VStack(alignment: .leading, spacing: 6) {
-                Text(value).font(.system(size: 34, weight: .semibold))
+                Text(value).marketFont(size: 34, weight: .semibold)
                 if value != sats { small(sats) }
                 if isTest(preview.mint, preview.testOnly) { small("Test money without value.") }
             }
             card {
-                Text("Kept by " + NativeWalletUnits.mintName(preview.mint)).font(.system(size: 17, weight: .semibold))
-                Text(preview.mint).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).textSelection(.enabled)
+                Text("Kept by " + NativeWalletUnits.mintName(preview.mint)).marketFont(size: 17, weight: .semibold)
+                Text(preview.mint).marketFont(size: 13).foregroundStyle(MarketTheme.muted).textSelection(.enabled)
                 small("This service holds the money until you spend it. Accept it only if you trust them. They may take a small fee.")
             }
             Button("Accept and receive") { accept(preview) }.buttonStyle(PrimaryButton()).disabled(wallet.busy).accessibilityIdentifier("walletAccept")
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Paste or scan a payment code").font(.system(size: 17, weight: .semibold))
-                TextField("Payment code", text: Binding(get: { incoming }, set: setIncoming), axis: .vertical).lineLimit(3...5).font(.system(size: 14, design: .monospaced)).marketField()
+                Text("Paste or scan a payment code").marketFont(size: 17, weight: .semibold)
+                TextField("Payment code", text: Binding(get: { incoming }, set: setIncoming), axis: .vertical).lineLimit(3...5).marketFont(size: 14, design: .monospaced).marketField()
                     .marketNoAutocapitalization().autocorrectionDisabled().disabled(wallet.busy).accessibilityLabel("Payment code").accessibilityIdentifier("walletCode")
                 HStack(spacing: 22) {
                     quiet("Paste", symbol: "doc.on.clipboard.fill") { if let value = MarketPlatform.paymentFromClipboard() { setIncoming(value) } }
@@ -519,7 +519,7 @@ private struct WalletPage: View {
     private func fold<Content: View>(_ title: String, _ open: Binding<Bool>, size: CGFloat = 15, spacing: CGFloat = 14, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Button { withAnimation { open.wrappedValue.toggle() } } label: {
-                HStack { Text(title).font(.system(size: size, weight: .semibold)); Spacer(); Image(systemName: open.wrappedValue ? "chevron.up" : "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(MarketTheme.muted) }
+                HStack { Text(title).marketFont(size: size, weight: .semibold); Spacer(); Image(systemName: open.wrappedValue ? "chevron.up" : "chevron.down").marketFont(size: 13, weight: .semibold).foregroundStyle(MarketTheme.muted) }
                     .foregroundStyle(MarketTheme.ink).padding(.vertical, 6).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(open.wrappedValue ? "Open" : "Closed").accessibilityIdentifier("walletFold." + title)
             if open.wrappedValue { VStack(alignment: .leading, spacing: spacing, content: content).frame(maxWidth: .infinity, alignment: .leading) }
@@ -546,7 +546,7 @@ private struct WalletPage: View {
                 if snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) { small("The code you made for adding money stops working then, so don’t pay it.") }
                 Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false))
                 SecureField("Backup password", text: $restorePassword).marketField()
-                Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).font(.system(size: 15))
+                Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).marketFont(size: 15)
                 Button("Restore wallet") { restore() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || !stoppedOriginal || restoreEnvelope.isEmpty || restorePassword.utf8.count < 12)
                 if wallet.busy { small("Working…") }
             }
@@ -565,17 +565,17 @@ private struct WalletPage: View {
     }
     private var places: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Where your money is kept").font(.system(size: 15, weight: .medium))
+            Text("Where your money is kept").marketFont(size: 15, weight: .medium)
             small("These services hold your bitcoin until you spend it. The key to it is on this device and in your backups.")
             ForEach(money, id: \.mint) { place in
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) { Text("Kept by " + NativeWalletUnits.mintName(place.mint)).font(.system(size: 15)); if place.test { small("Test money without value") } }
+                    VStack(alignment: .leading, spacing: 2) { Text("Kept by " + NativeWalletUnits.mintName(place.mint)).marketFont(size: 15); if place.test { small("Test money without value") } }
                     Spacer(minLength: 12)
-                    VStack(alignment: .trailing, spacing: 2) { let value = text(place.sats, place.mint, test: place.test), sats = exact(place.sats, place.mint, test: place.test); Text(value).font(.system(size: 15)); if value != sats { small(sats) } }
+                    VStack(alignment: .trailing, spacing: 2) { let value = text(place.sats, place.mint, test: place.test), sats = exact(place.sats, place.mint, test: place.test); Text(value).marketFont(size: 15); if value != sats { small(sats) } }
                 }.accessibilityElement(children: .combine)
             }
             HStack {
-                Text("Keep new money at").font(.system(size: 15)); Spacer(minLength: 8)
+                Text("Keep new money at").marketFont(size: 15); Spacer(minLength: 8)
                 Picker("Keep new money at", selection: Binding(get: { keeper }, set: { chosenKeeper = $0 })) { ForEach(keepers, id: \.self) { value in Text(NativeWalletUnits.mintName(value) + (isTest(value) ? " · Test money" : "")).tag(value) } }.labelsHidden().pickerStyle(.menu)
             }
         }

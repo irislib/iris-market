@@ -41,7 +41,7 @@ struct AddMoneyView: View {
                     else { choose }
                     if let error = wallet.error { Text(WalletWords.plain(error)).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     if wallet.opened && !arrived && needed.sats > 0 {
-                        Button("Other ways to add money") { wallet.clear(); fullWallet = true }.font(.system(size: 14, weight: .semibold)).disabled(wallet.busy)
+                        Button("Other ways to add money") { wallet.clear(); fullWallet = true }.marketFont(size: 14, weight: .semibold).disabled(wallet.busy)
                     }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Add money").marketInlineTitle()
@@ -74,7 +74,7 @@ struct AddMoneyView: View {
     }
     @ViewBuilder private var choose: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(value.map(money) ?? (needed.sats > 0 ? " " : "How much?")).font(.system(size: 34, weight: .semibold))
+            Text(value.map(money) ?? (needed.sats > 0 ? " " : "How much?")).marketFont(size: 34, weight: .semibold)
             Text(needed.sats > 0 ? "What your payment and its fee still need." : "Choose how much to add to your wallet.").foregroundStyle(MarketTheme.muted)
         }
         VStack(alignment: .leading, spacing: 8) {
@@ -86,10 +86,10 @@ struct AddMoneyView: View {
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
         // Some mints take a while to answer.
         if wallet.busy && before != nil { working("Getting your payment code…") }
-        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "\(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "\(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
     @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {
-        Text(money(invoice.amount)).font(.system(size: 34, weight: .semibold))
+        Text(money(invoice.amount)).marketFont(size: 34, weight: .semibold)
         if invoice.isTest { Text("Test money arrives by itself. Don’t pay this with real bitcoin.").foregroundStyle(MarketTheme.muted) }
         else {
             Text("Scan or open this in a Lightning wallet.").foregroundStyle(MarketTheme.muted)
@@ -100,6 +100,6 @@ struct AddMoneyView: View {
         working("Waiting for the money. This page closes when it arrives.")
     }
     private func working(_ text: String) -> some View {
-        HStack(spacing: 10) { ProgressView().controlSize(.small); Text(text).font(.system(size: 14)).foregroundStyle(MarketTheme.muted) }
+        HStack(spacing: 10) { ProgressView().controlSize(.small); Text(text).marketFont(size: 14).foregroundStyle(MarketTheme.muted) }
     }
 }

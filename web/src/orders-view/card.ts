@@ -1,7 +1,7 @@
 import { element as node } from '../dom.ts';
 import { nextTransportStop, transportProgress } from '../transport-job.ts';
 import { nothingLeft } from '../order-next-step.ts';
-import { date, orderStatusLabel } from './format.ts';
+import { dateTime, orderStatusLabel } from './format.ts';
 import { orderPrice } from './summary.ts';
 import { createUserName, warmProfiles } from '../people.ts';
 import { createStaticImage } from '../media.ts';
@@ -23,7 +23,7 @@ export function createOrderCard(order, {owner, deliveries, step, trip, unread, p
   if (step && !nothingLeft(step.key)) text.append(node('span', step.title, `order-card-step${step.yours ? ' yours' : ''}`));
   // Name the other person, so two orders for the same item can be told apart.
   const other = owner && order.seller === owner ? order.buyer : owner && order.buyer === owner ? order.seller : '';
-  const meta = node('span', `${date(order.createdAt)}${order.items?.[0]?.quantity > 1 ? ` · ${order.items[0].quantity} items` : ''}`, 'small muted');
+  const meta = node('span', `${dateTime(order.createdAt)}${order.escrowTradeId ? ' · Protected' : ''}${order.items?.[0]?.quantity > 1 ? ` · ${order.items[0].quantity} items` : ''}`, 'small muted');
   if (other && /^[0-9a-f]{64}$/.test(other)) { meta.prepend(createUserName(other), ' · '); warmProfiles([other]); }
   text.append(meta);
   amount.append(node('span', orderPrice(order, price), 'order-card-price'), node('span', orderStatusLabel(order, step?.key), `order-status order-status-${order.status}`));

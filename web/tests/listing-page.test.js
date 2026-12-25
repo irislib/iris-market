@@ -107,7 +107,7 @@ test('owners edit instead of buying; buyers respond to requests; saving reports 
 
 test('bitcoin quotes without photos are quote-only; failed closes stay retryable; external orders list terms',async()=>{
   const escrow={trade:'bitcoin_fiat',sats:12000,method:'sepa'};
-  const root=render({...listing,imageUrl:undefined,escrow},{owner:listing.author,onCloseBitcoin:async()=>{throw Error('Relay refused');}});
+  const root=render({...listing,imageUrl:undefined,escrow},{owner:listing.author,onClose:async()=>{throw Error('Relay refused');}});
   assert.equal(root.className,'detail-layout detail-quote-only');assert.equal(root.querySelector('.detail-media').hidden,true);
   assert.equal(root.querySelector('.eyebrow').textContent,'Selling bitcoin');
   const close=root.querySelector('.account-option button');close.click();assert.equal(close.disabled,true);
@@ -115,6 +115,13 @@ test('bitcoin quotes without photos are quote-only; failed closes stay retryable
   const order=render({...listing,imageUrl:undefined,externalOrder:{platform:'Peach',methods:'SEPA',layer:'onchain',quantity:5000,premium:null}});
   assert.deepEqual([...order.querySelectorAll('dt')].map(node=>node.textContent),['Payment method','Settlement','Bitcoin amount']);
   assert.equal(order.querySelector('.detail-place'),null);assert.equal(order.querySelector('.detail-description'),null);assert.equal(find(order,'Buy'),undefined);
+});
+
+test('a seller can mark any own listing as unavailable, and nobody else can',async()=>{
+  const closed=[],root=render(listing,{owner:listing.author,onClose:async value=>{closed.push(value.id);}});
+  assert.match(root.textContent,/People can no longer order it\. Orders you already have stay open\./);
+  root.querySelector('.account-option button').click();await tick();assert.deepEqual(closed,[listing.id]);
+  assert.equal(render(listing,{owner:'b'.repeat(64),onClose:async()=>{}}).querySelector('.account-option'),null);
 });
 
 test('card and detail hearts stay in sync and preserve the open photo', () => {

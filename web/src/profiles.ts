@@ -550,13 +550,13 @@ export function readProfileMetadata(pubkey: string, { relays = DEFAULT_RELAYS }:
   return person(storeFor(relays), normalizePublicKey(pubkey))
 }
 /** Suggest people using only records already authenticated on this device. */
-export function escrowCandidates(owner:string, seller:string|undefined, contacts:string[], relays:readonly string[], advertised:ReadonlySet<string>) {
+export function escrowCandidates(owner:string, seller:string|undefined, contacts:string[], relays:readonly string[], advertised:ReadonlyMap<string,{price:string;currency:string}>) {
   const store=storeFor(relays), buyerFollows=new Set(store.follows.get(owner)?.follows ?? []);
   const sellerFollows=new Set(store.follows.get(seller)?.follows ?? []), known=new Set(contacts.filter(isKey));
   const mutual=[...buyerFollows].filter(id=>sellerFollows.has(id));
-  const candidates=new Set([...advertised,...mutual,...known,...store.profiles.keys(),...buyerFollows]);
+  const candidates=new Set([...advertised.keys(),...mutual,...known,...store.profiles.keys(),...buyerFollows]);
   candidates.delete(owner);candidates.delete(seller);
-  return [...candidates].slice(0,1024).map(id=>({id,name:person(store,id).name,address:npubEncode(id),contact:known.has(id),advertised:advertised.has(id),mutual:buyerFollows.has(id)&&sellerFollows.has(id)}));
+  return [...candidates].slice(0,1024).map(id=>({id,name:person(store,id).name,address:npubEncode(id),contact:known.has(id),advertised:advertised.has(id),asks:advertised.get(id),mutual:buyerFollows.has(id)&&sellerFollows.has(id)}));
 }
 export async function loadProfileMetadata(pubkeys: string[], options: ProfileQueryOptions = {}) {
   const keys = [...new Set(pubkeys.map(normalizePublicKey))].slice(0, PROFILE_LIMITS.metadata)

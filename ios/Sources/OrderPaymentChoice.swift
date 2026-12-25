@@ -12,7 +12,10 @@ import SwiftUI
     @Published fileprivate(set) var sending: Request?
     /// The suggested provider, when it can be used for this order in one step.
     @Published fileprivate(set) var provider: EscrowDefault?
-    fileprivate var decided = false
+    @Published fileprivate var decided = false
+    /// Paying directly is never the silent default: the buyer chooses it, or is asked to.
+    var undecided: Bool { !decided && !protected }
+    func ready() -> Bool { error = undecided ? "Choose how you want to pay." : nil; return !undecided }
     /// Stays the same for this checkout, so trying again never creates a second order.
     fileprivate let tradeID = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
     var choosesProvider: Bool { protected && (otherProvider || provider == nil) }
@@ -52,30 +55,31 @@ struct OrderPaymentChoiceView: View {
                 }.padding(.horizontal, 6)
             }
             option(false, listing.isTransportService ? "Pay them directly" : "Pay the seller directly", "Choose this only if you trust \(listing.isTransportService ? "them" : "the seller"). Nobody can help you get the money back.").accessibilityIdentifier("directPayment")
-            if let error = choice.error { Text(error).font(.system(size: 13)).foregroundStyle(.red) }
+            if let error = choice.error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
         }
         .onAppear { sync() }.onChange(of: suggested) { _ in sync() }.onChange(of: store.snapshot.settings.escrowUi) { _ in sync() }
     }
     private func link(_ title: String) -> some View {
-        Text(title).font(.system(size: 13, weight: .semibold)).frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
+        Text(title).marketFont(size: 13, weight: .semibold).frame(minHeight: 36, alignment: .leading).contentShape(Rectangle())
     }
     private func sync() {
         choice.provider = suggested
         if !choice.decided { choice.protected = store.snapshot.settings.escrowUi }
     }
     private func option(_ value: Bool, _ title: String, _ detail: String) -> some View {
-        Button { choice.decided = true; choice.protected = value } label: {
+        let selected = choice.protected == value && !choice.undecided
+        return Button { choice.decided = true; choice.protected = value; choice.error = nil } label: {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: choice.protected == value ? "largecircle.fill.circle" : "circle").font(.system(size: 20)).foregroundStyle(MarketTheme.ink)
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle").marketFont(size: 20).foregroundStyle(MarketTheme.ink)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(MarketTheme.ink)
-                    Text(detail).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.leading)
+                    Text(title).marketFont(size: 15, weight: .semibold).foregroundStyle(MarketTheme.ink)
+                    Text(detail).marketFont(size: 13).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
             }.padding(15).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-                .overlay { RoundedRectangle(cornerRadius: 16).stroke(choice.protected == value ? MarketTheme.ink : MarketTheme.line, lineWidth: choice.protected == value ? 2 : 1) }
+                .overlay { RoundedRectangle(cornerRadius: 16).stroke(selected ? MarketTheme.ink : MarketTheme.line, lineWidth: selected ? 2 : 1) }
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(choice.protected == value ? .isSelected : [])
+        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -93,7 +97,7 @@ struct OrderPaymentTiming: View {
     let protected: Bool
     var trip = false
     var body: some View {
-        Text(protected ? "You pay only after \(trip ? "they accept" : "the seller accepts")." : "\(trip ? "They confirm" : "The seller confirms") your request first. No payment is taken here.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted)
+        Text(protected ? "You pay only after \(trip ? "they accept" : "the seller accepts")." : "\(trip ? "They confirm" : "The seller confirms") your request first. No payment is taken here.").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
 }
 
@@ -104,7 +108,7 @@ struct OrderPaymentSender: View {
     @State private var created: String?
     var body: some View {
         if let request = choice.sending {
-            HStack { ProgressView().controlSize(.small); Text("Sending your order…").font(.system(size: 13)).foregroundStyle(MarketTheme.muted) }
+            HStack { ProgressView().controlSize(.small); Text("Sending your order…").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
             EscrowOrderRequest(listingID: request.listing, provider: request.provider, tradeID: choice.tradeID, checkout: request.checkout, onOrder: { created = $0 }) { error in
                 choice.sending = nil
                 // The order page finishes an invitation that could not be sent yet.

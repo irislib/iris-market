@@ -336,6 +336,9 @@ pub struct OrderView {
     /// The seller said no before accepting it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub declined: bool,
+    /// It was on its way when it was cancelled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
     /// What the order comes to in sats, when the seller asks for more than that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed_sats: Option<u64>,
@@ -398,6 +401,9 @@ struct Record {
     /// Turned down before it was accepted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     declined: bool,
+    /// Cancelled when it was already on its way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previous_pickups: Vec<pickup_receipt::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -887,6 +893,7 @@ fn apply_with_mint(
             closed_at: None,
             cancelled_by: None,
             declined: false,
+            left: false,
             previous_pickups: Vec::new(),
             pickup_receipt: None,
             checked_handoffs: BTreeSet::new(),
@@ -1026,10 +1033,12 @@ fn apply_with_mint(
                 };
             require(allowed, "Invalid order status change")?;
             let declined = order.status == OrderStatus::Requested && sender_role == "seller";
+            let left = order.status == OrderStatus::InTransit;
             order.status = next;
             if order.status == OrderStatus::Cancelled {
                 record.cancelled_by = Some(sender.into());
                 record.declined = declined;
+                record.left = left;
             }
             if order.status.terminal() {
                 order.shipment.location = None;
@@ -1425,6 +1434,7 @@ impl OrderBook {
                             .any(|clock| clock.starts_with(&mine) && *clock != here),
                         cancelled_by: r.cancelled_by.clone(),
                         declined: r.declined,
+                        left: r.left,
                         agreed_sats: None,
                         display_price: None,
                         display_delivery: None,

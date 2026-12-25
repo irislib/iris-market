@@ -17,7 +17,7 @@ struct ProfileView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 25) {
-                Text("Settings").font(.system(size: 30, weight: .medium)).tracking(-1).foregroundStyle(MarketTheme.ink)
+                Text("Settings").marketFont(size: 30, weight: .medium).tracking(-1).foregroundStyle(MarketTheme.ink)
                 VStack(spacing: 0) {
                     // A profile already exists here; this opens setup for a fresh one or switches to another key.
                     profileRow(store.snapshot.profileNameRequired == true ? "Set up profile" : "Use another profile", symbol: "person.crop.circle.badge.checkmark") { signIn = true }.disabled(store.demo)
@@ -38,16 +38,16 @@ struct ProfileView: View {
                 }.background(MarketTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 23))
                 #if os(iOS)
                 if NativePushStorage.configured {
-                    Toggle("Private notifications",isOn:Binding(get:{store.pushEnabled},set:{store.setPushEnabled($0)})).disabled(store.demo || store.snapshot.profileNameRequired == true)
+                    Toggle("Notifications",isOn:Binding(get:{store.pushEnabled},set:{store.setPushEnabled($0)})).disabled(store.demo || store.snapshot.profileNameRequired == true)
                 }
                 #endif
                 VStack(alignment: .leading, spacing: 14) {
-                    Label("Home suggestions", systemImage: "sparkles").font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Label("Home suggestions", systemImage: "sparkles").marketFont(size: 14, weight: .semibold).foregroundStyle(MarketTheme.ink)
                     Toggle("Personalize Home from your activity", isOn: Binding(get: { store.snapshot.settings.personalizeHome }, set: { value in var settings = store.snapshot.settings; settings.personalizeHome = value; store.saveSettings(settings, key: "", replaceKey: false) }))
                         .accessibilityIdentifier("personalizeHomeToggle")
                     let personalSummary = store.snapshot.personalHome ?? PersonalHomeSummary(stage: "insufficient-data", engaged: 0, purchases: 0, categories: 0, trainMs: 0, hasData: false)
                     Text(personalSummary.statusText(enabled: store.snapshot.settings.personalizeHome))
-                        .font(.system(size: 12))
+                        .marketFont(size: 12)
                         .foregroundStyle(MarketTheme.muted)
                         .accessibilityIdentifier("personalizeHomeStatus")
                     if personalSummary.hasData {
@@ -57,20 +57,20 @@ struct ProfileView: View {
                     }
                 }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23)).disabled(store.busy)
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Message receipts").font(.system(size: 14, weight: .semibold))
+                    Text("Message receipts").marketFont(size: 14, weight: .semibold)
                     Toggle("Send delivery receipts", isOn: Binding(get: { store.snapshot.settings.sendDeliveryReceipts }, set: { value in var settings = store.snapshot.settings; settings.sendDeliveryReceipts = value; store.saveSettings(settings, key: "", replaceKey: false) }))
                     Toggle("Send read receipts", isOn: Binding(get: { store.snapshot.settings.sendReadReceipts }, set: { value in var settings = store.snapshot.settings; settings.sendReadReceipts = value; store.saveSettings(settings, key: "", replaceKey: false) }))
                 }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23)).disabled(store.demo || store.busy)
                 if #available(iOS 18, macOS 15, *) { MarketTranslationSettings() }
                 DisplayCurrencyPicker(store: store).pickerStyle(.menu)
                 VStack(alignment: .leading, spacing: 14) {
-                    Label("Appearance", systemImage: "circle.lefthalf.filled").font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Label("Appearance", systemImage: "circle.lefthalf.filled").marketFont(size: 14, weight: .semibold).foregroundStyle(MarketTheme.ink)
                     Picker("Appearance", selection: $appearance) {
                         ForEach(MarketAppearance.allCases, id: \.rawValue) { option in Text(option.label).tag(option.rawValue) }
                     }.pickerStyle(.segmented).accessibilityIdentifier("appearancePicker")
                 }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
                 VStack(alignment: .leading, spacing: 14) {
-                    Label("Map storage", systemImage: "map.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink)
+                    Label("Map storage", systemImage: "map.fill").marketFont(size: 14, weight: .semibold).foregroundStyle(MarketTheme.ink)
                     Picker("Storage limit", selection: $mapCacheMiB) {
                         ForEach(MapStorageSettings.cacheOptions, id: \.self) { limit in Text("\(limit) MB").tag(limit) }
                     }.pickerStyle(.segmented).onChange(of: mapCacheMiB) { _ in mapCleared = false }
@@ -82,7 +82,7 @@ struct ProfileView: View {
                 }.padding(20).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 23))
                 MarketplaceFeatureFlags()
                 MarketUpdatesView(preview: store.demo)
-                if store.demo { Label("Preview mode uses sample listings and stays offline.", systemImage: "eye").font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                if store.demo { Label("Preview mode uses sample listings and stays offline.", systemImage: "eye").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             }.padding(23)
         }.marketPage(isPresented: $wallet) { WalletView().marketSheetScope() }
             .onAppear { checkBackup() }.onChange(of: store.snapshot.publicKey) { _ in checkBackup() }
@@ -97,9 +97,9 @@ struct ProfileView: View {
     private func profileRow(_ title: String, subtitle: String? = nil, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 13) {
-                Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(MarketTheme.green).frame(width: 31)
-                VStack(alignment: .leading, spacing: 5) { Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(MarketTheme.ink); if let subtitle { Text(subtitle).font(.system(size: 11)).foregroundStyle(MarketTheme.muted) } }
-                Spacer(); Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(MarketTheme.muted)
+                Image(systemName: symbol).marketFont(size: 20).foregroundStyle(MarketTheme.green).frame(width: 31)
+                VStack(alignment: .leading, spacing: 5) { Text(title).marketFont(size: 14, weight: .semibold).foregroundStyle(MarketTheme.ink); if let subtitle { Text(subtitle).marketFont(size: 11).foregroundStyle(MarketTheme.muted) } }
+                Spacer(); Image(systemName: "chevron.right").marketFont(size: 10, weight: .bold).foregroundStyle(MarketTheme.muted)
             }.padding(.horizontal, 18).padding(.vertical, 22).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -266,7 +266,7 @@ struct ConnectionSettingsView: View {
                         if let error = profile.error { Text(error).font(.caption).foregroundStyle(.red) }
                     }
                 }
-                Section { TextField("One server URL per line", text: $servers, prompt: Text("One server URL per line").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(4...8).font(.system(size: 13)).marketNoAutocapitalization().autocorrectionDisabled() } header: { Text("Message servers") } footer: { Text("These servers help your app discover and share public listings over the internet. Nearby device exchange is planned for a later version.") }
+                Section { TextField("One server URL per line", text: $servers, prompt: Text("One server URL per line").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(4...8).marketFont(size: 13).marketNoAutocapitalization().autocorrectionDisabled() } header: { Text("Message servers") } footer: { Text("These servers help your app discover and share public listings over the internet. Nearby device exchange is planned for a later version.") }
                 Section {
                     MarketInlineError()
                     Button("Save connections") {

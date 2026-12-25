@@ -28,6 +28,9 @@ internal object WalletWords {
     /** A payment code that was already used, which the wallet only names in its own terms. */
     fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) "This money is gone: it was already collected, or the sender took it back. Check your wallet." else null
 
+    /** Tells backups apart by person and day. Only letters and digits of the name go into it. */
+    fun backupName(person: String, day: java.time.LocalDate = java.time.LocalDate.now()): String =
+        listOf("iris-market-wallet", person.split(Regex("[^\\p{L}\\p{N}]+")).filter(String::isNotEmpty).joinToString("-").take(40), day.toString()).filter(String::isNotEmpty).joinToString("-") + ".json"
     /** Why a backup did not open or could not take the place of the wallet here. */
     fun passwordProblem(password: String, repeated: String): String? = when {
         repeated.isEmpty() -> null

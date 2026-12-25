@@ -1,8 +1,9 @@
-import { HashTree, BlossomStore, nhashEncode, sha256, toHex } from '@hashtree/core';
+import { HashTree, nhashEncode, sha256, toHex } from '@hashtree/core';
 import { getEventHash, verifyEvent, type Event as NostrEvent, type EventTemplate } from 'nostr-tools';
 import { MapBlockCache, readBounded, type MapCacheStore } from './map/cache.ts';
 import { DEFAULT_CACHE_MIB } from './map/config.ts';
 import { validateUploadAuthorization } from './upload-auth.ts';
+import servers from '../../shared/media-servers.json' with {type: 'json'};
 
 export interface UploadOptions { signal?: AbortSignal }
 export interface PreparedPhoto { blob: Blob; width?: number; height?: number }
@@ -15,8 +16,8 @@ export interface MediaUploaderOptions {
 }
 
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
-export const UPLOAD_SERVER = 'https://upload.iris.to';
-export const MEDIA_SERVER = 'https://cdn.iris.to';
+/** Where files go, and where everybody then reads them. The first one only takes files from people it knows. */
+export const MEDIA_SERVERS: {upload: string; media: string}[] = servers;
 const rasterTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const extensionFor = mime => ({ 'image/jpeg':'jpg','image/png':'png','image/webp':'webp','application/pdf':'pdf','text/plain':'txt','application/zip':'zip' })[mime] || 'bin';
 const checkAbort = signal => { if (signal?.aborted) throw new DOMException('File upload cancelled', 'AbortError'); };
@@ -48,6 +49,45 @@ export async function preparePhoto(file: File, { signal }: UploadOptions = {}): 
 export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CACHE_MIB, onProgress = () => {}, store, fetchImpl = globalThis.fetch, prepareImage = preparePhoto, verifyRetryDelayMs = attempt => 250 * (attempt + 1) }: MediaUploaderOptions = {}) {
   let cache: MapBlockCache, closed = false, queue: Promise<unknown> = Promise.resolve();
   const progress = (phase: UploadProgress['phase'], loaded: number, total: number) => { try { onProgress({phase,loaded,total}); } catch {} };
+  const timed = (milliseconds: number, signal?: AbortSignal) => AbortSignal.any([AbortSignal.timeout(milliseconds), ...(signal ? [signal] : [])]);
+  /** One short-lived approval for exactly this file. */
+  const approve = async (hash: string, signal?: AbortSignal) => {
+    const now = Math.floor(Date.now() / 1000);
+    const draft: EventTemplate = {kind:24242, created_at:now, content:`upload ${hash}`, tags:[['t','upload'],['x',hash],['expiration',String(now + 300)]]};
+    const signed = structuredClone(await signEvent!(structuredClone(draft)));
+    checkAbort(signal); validateUploadAuthorization(signed,hash);
+    if (!verifyEvent(signed) || getEventHash({...draft,pubkey:signed.pubkey}) !== signed.id) throw new Error('The signer changed this file upload approval.');
+    return `Nostr ${btoa(JSON.stringify(signed))}`;
+  };
+  const send = async (server: typeof MEDIA_SERVERS[number], approval: string, bytes: Uint8Array<ArrayBuffer>, hash: string, mime: string, extension: string, signal?: AbortSignal) => {
+    const request = (method: string, milliseconds: number, headers: Record<string, string>, body?: Blob) => fetchImpl(`${server.upload}/upload`,
+      {method, credentials:'omit', redirect:'error', signal:timed(milliseconds,signal), headers:{Authorization:approval,'Content-Type':mime,'X-SHA-256':hash,...headers}, ...(body ? {body} : {})});
+    const failed = () => new Error('Could not upload the file. Your selected file and draft are still here.');
+    progress('uploading',0,bytes.length);
+    try {
+      // Ask before sending a whole photo. Not every server can answer that.
+      const {status} = await request('HEAD',8000,{'X-Content-Type':mime,'X-Content-Length':String(bytes.length)});
+      if (status >= 400 && status < 500 && status !== 404 && status !== 405) throw failed();
+      if (!(await request('PUT',60_000,{},new Blob([bytes]))).ok) throw failed();
+    } catch { checkAbort(signal); throw failed(); }
+    progress('verifying',bytes.length,bytes.length);
+    // An answer alone does not establish that the public file is readable or correct. A server may point to its storage.
+    const url = `${server.media}/${hash}.${extension}`;
+    for (let attempt=0; ; attempt++) {
+      checkAbort(signal);
+      try {
+        const response = await fetchImpl(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:timed(20_000,signal)});
+        const returned = await readBounded(response,MAX_UPLOAD_BYTES);
+        if (returned.length === bytes.length && toHex(await sha256(returned)) === hash) return url;
+        throw new Error('Uploaded file failed its integrity check.');
+      } catch {
+        checkAbort(signal);
+        if (attempt===2) throw new Error('The file was uploaded but could not be verified yet. Your draft is still here; retry before publishing.');
+        const delay = verifyRetryDelayMs(attempt);
+        if (delay > 0) await new Promise(resolve=>setTimeout(resolve,delay));
+      }
+    }
+  };
   const run = async (file: File, { signal }: UploadOptions = {}): Promise<MediaUpload> => {
     if (closed) throw new Error('File uploader is closed.');
     if (typeof signEvent !== 'function') throw new Error('Sign in to upload a file.');
@@ -77,37 +117,14 @@ export function createMediaUploader({ signEvent, getCacheMiB = () => DEFAULT_CAC
       }),
     } });
     const hash = await tree.putBlob(bytes), hashHex = toHex(hash); checkAbort(signal);
-    const extension = extensionFor(mime), name = safeFilename(file.name,extension), url = `${MEDIA_SERVER}/${hashHex}.${extension}`;
-    const remote = new BlossomStore({ servers:[{url:UPLOAD_SERVER,write:true,read:false}], putTimeoutMs:15000, maxConcurrentWrites:1, skipExistenceCheck:true,
-      signer: async draft => {
-        checkAbort(signal); validateUploadAuthorization(draft,hashHex);
-        const expected = structuredClone(draft), signed = structuredClone(await signEvent(structuredClone(expected)));
-        checkAbort(signal); validateUploadAuthorization(signed,hashHex);
-        if (!verifyEvent(signed) || getEventHash({...expected,pubkey:signed.pubkey}) !== signed.id) throw new Error('The signer changed this file upload approval.');
-        return signed;
-      },
-    });
-    progress('uploading',0,bytes.length);
-    try { await remote.put(hash,bytes,mime); }
-    catch (error) { if (signal?.aborted) checkAbort(signal); throw new Error('Could not upload the file. Your selected file and draft are still here.'); }
-    checkAbort(signal); progress('verifying',bytes.length,bytes.length);
-    // A successful PUT/HEAD alone does not establish that the public file is readable or correct.
-    let verified = false;
-    for (let attempt=0; attempt<3; attempt++) {
-      checkAbort(signal);
-      try {
-        const response = await fetchImpl(url,{credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:AbortSignal.any([AbortSignal.timeout(15000),...(signal?[signal]:[])])});
-        const returned = await readBounded(response,MAX_UPLOAD_BYTES);
-        if (returned.length !== bytes.length || toHex(await sha256(returned)) !== hashHex) throw new Error('Uploaded file failed its integrity check.');
-        verified=true; break;
-      } catch (error) {
-        checkAbort(signal);
-        if (attempt===2) throw new Error('The file was uploaded but could not be verified yet. Your draft is still here; retry before publishing.');
-        const delay = verifyRetryDelayMs(attempt);
-        if (delay > 0) await new Promise(resolve=>setTimeout(resolve,delay));
-      }
+    const extension = extensionFor(mime), name = safeFilename(file.name,extension);
+    const approval = await approve(hashHex, signal);
+    let url = '', problem: Error | undefined;
+    for (const server of MEDIA_SERVERS) {
+      try { url = await send(server, approval, bytes, hashHex, mime, extension, signal); break; }
+      catch (error) { checkAbort(signal); problem = error as Error; }
     }
-    if (!verified) throw new Error('The uploaded file could not be verified.');
+    if (!url) throw problem;
     checkAbort(signal);
     const nhash = nhashEncode({hash}), fileLink=`htree://${nhash}/${encodeURIComponent(name)}`;
     const imeta=['imeta',`url ${url}`,`x ${hashHex}`,`m ${mime}`,`size ${bytes.length}`,`alt ${name}`];

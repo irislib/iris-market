@@ -1,4 +1,4 @@
-use crate::model::{Draft, Listing};
+use crate::model::{Draft, Listing, ListingChange};
 use anyhow::{Context, Result, bail};
 use nostr::{
     Event, EventBuilder, JsonUtil, Keys, Kind, Tag, Timestamp,
@@ -202,24 +202,104 @@ fn more_photos(event: &Event) -> Vec<String> {
         .cloned()
         .collect()
 }
-/// Prepares a listing for the screen: private image addresses, and no image markup in the text
-/// for photos that are shown on their own.
-pub(crate) fn present_photos(listing: &mut Listing, signer: &crate::image_proxy::ProxySigner) {
+/// The lines of a description that only repeat its photos.
+fn photo_markup(listing: &Listing) -> Vec<String> {
     let shown: Vec<String> = listing
         .image_url
         .iter()
         .chain(&listing.photos)
         .map(|url| format!("]({url})"))
         .collect();
-    let markup = |line: &str| {
-        let line = line.trim();
-        line.starts_with("![") && shown.iter().any(|end| line.ends_with(end.as_str()))
-    };
-    if listing.description.lines().any(markup) {
+    listing
+        .description
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            line.starts_with("![") && shown.iter().any(|end| line.ends_with(end.as_str()))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The next revision of an own listing. Photos, area, dates and every tag this app does not know stay.
+pub(crate) fn revise(previous: &Event, change: ListingChange, at: u64) -> Result<EventBuilder> {
+    let old = parse(previous, at)?;
+    anyhow::ensure!(
+        previous.kind.as_u16() == LISTING_KIND && old.external_order.is_none(),
+        "This listing can only be closed"
+    );
+    let mut draft = draft_from(&old);
+    if let Some(title) = change.title {
+        draft.title = title.trim().into();
+    }
+    if let Some(price) = change.price {
+        draft.price = typed_price(&price)?;
+    }
+    let delivery = change
+        .delivery_cost
+        .map(|cost| typed_price(&cost))
+        .transpose()?;
+    if let Some(cost) = &delivery {
+        draft.delivery_cost = cost.clone();
+    }
+    if let Some(text) = change.description {
+        // The screen leaves out the lines that only repeat the photos, so they come back here.
+        let photos = photo_markup(&old)
+            .into_iter()
+            .filter(|line| !text.contains(line));
+        draft.description = std::iter::once(text.trim().to_owned())
+            .chain(photos)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+    validate(&draft)?;
+    let mut tags: Vec<Vec<String>> = Vec::new();
+    for tag in previous.tags.iter() {
+        let tag = tag.as_slice();
+        match tag.first().map(String::as_str) {
+            Some("title" | "price") => {}
+            Some("shipping") if delivery.is_some() => {}
+            _ => tags.push(tag.to_vec()),
+        }
+    }
+    tags.push(vec!["title".into(), draft.title.clone()]);
+    if !draft.price.is_empty() {
+        // How often a price is paid, such as every month, stays.
+        let every = previous
+            .tags
+            .iter()
+            .map(|tag| tag.as_slice())
+            .find(|tag| tag.first().is_some_and(|name| name == "price"))
+            .and_then(|tag| tag.get(3).cloned());
+        let price = vec![
+            "price".into(),
+            draft.price.clone(),
+            draft.currency.to_uppercase(),
+        ];
+        tags.push(price.into_iter().chain(every).collect());
+    }
+    if delivery.is_some_and(|cost| !cost.is_empty()) {
+        tags.push(crate::delivery_cost::DeliveryCost::to_tag(
+            &draft.delivery_cost,
+            &draft.currency,
+        ));
+    }
+    let tags: Vec<Tag> = tags.into_iter().map(Tag::parse).collect::<Result<_, _>>()?;
+    Ok(EventBuilder::new(previous.kind, draft.description)
+        .tags(tags)
+        .custom_created_at(nostr::Timestamp::from(at.max(old.created_at + 1))))
+}
+
+/// Prepares a listing for the screen: private image addresses, and no image markup in the text
+/// for photos that are shown on their own.
+pub(crate) fn present_photos(listing: &mut Listing, signer: &crate::image_proxy::ProxySigner) {
+    let markup = photo_markup(listing);
+    if !markup.is_empty() {
         let text: Vec<&str> = listing
             .description
             .lines()
-            .filter(|line| !markup(line))
+            .filter(|line| !markup.iter().any(|photo| photo == line))
             .collect();
         listing.description = text.join("\n").trim().to_owned();
     }
@@ -524,6 +604,99 @@ pub fn draft_from(l: &Listing) -> Draft {
 
 #[cfg(test)]
 mod link_tests {
+    use crate::model::ListingChange;
+    use nostr::{EventBuilder, Keys, Kind, Tag, Timestamp};
+
+    /// What the web app or another shop wrote survives an edit on a phone.
+    #[test]
+    fn an_edit_changes_the_words_and_prices_and_keeps_everything_else() {
+        let keys = Keys::generate();
+        let photo = "https://cdn.iris.to/a.jpg";
+        let tags = [
+            vec!["d", "lamp"],
+            vec!["title", "Lamp"],
+            vec!["price", "20", "EUR", "month"],
+            vec!["shipping", "Added Cost", "4.90", "EUR"],
+            vec!["image", photo],
+            vec!["g", "ud9w"],
+            vec!["published_at", "50"],
+            vec!["something", "new"],
+            vec!["status", "active"],
+        ];
+        let first = EventBuilder::new(
+            Kind::Custom(super::LISTING_KIND),
+            format!("A lamp.\n\n![lamp]({photo})"),
+        )
+        .tags(tags.into_iter().map(|tag| Tag::parse(tag).unwrap()))
+        .custom_created_at(Timestamp::from(100))
+        .sign_with_keys(&keys)
+        .unwrap();
+        let edit = |change| {
+            super::revise(&first, change, 90)?
+                .sign_with_keys(&keys)
+                .map_err(anyhow::Error::from)
+        };
+        let next = edit(ListingChange {
+            title: Some(" Green lamp ".into()),
+            description: Some("A green lamp.".into()),
+            price: Some("18,50".into()),
+            delivery_cost: None,
+        })
+        .unwrap();
+        let (old, new) = (
+            super::parse(&first, 200).unwrap(),
+            super::parse(&next, 200).unwrap(),
+        );
+        assert_eq!(
+            (new.title.as_str(), new.price.as_str()),
+            ("Green lamp", "18.50")
+        );
+        assert_eq!(
+            (&new.id, new.created_at, &new.image_url),
+            (&old.id, 101, &old.image_url)
+        );
+        assert_eq!(new.delivery_cost, old.delivery_cost);
+        assert_eq!(next.content, format!("A green lamp.\n\n![lamp]({photo})"));
+        let has = |tag: &[&str]| next.tags.iter().any(|t| t.as_slice() == tag);
+        assert!(has(&["price", "18.50", "EUR", "month"]) && has(&["something", "new"]));
+        assert!(has(&["published_at", "50"]) && has(&["g", "ud9w"]) && has(&["status", "active"]));
+
+        let free = ListingChange {
+            delivery_cost: Some("0".into()),
+            price: Some(String::new()),
+            ..Default::default()
+        };
+        let free = edit(free).unwrap();
+        assert_eq!(
+            super::parse(&free, 200)
+                .unwrap()
+                .delivery_cost
+                .unwrap()
+                .price,
+            "0"
+        );
+        assert_eq!(
+            (
+                free.content,
+                super::parse(&first, 200).unwrap().price.is_empty()
+            ),
+            (first.content.clone(), false)
+        );
+        assert!(
+            edit(ListingChange {
+                title: Some(" ".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            edit(ListingChange {
+                price: Some("1,200".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
     #[test]
     fn listing_links_match_the_web_app() {
         let author = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";

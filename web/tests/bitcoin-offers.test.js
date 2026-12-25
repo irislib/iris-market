@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {finalizeEvent, generateSecretKey} from 'nostr-tools/pure';
-import {listingDraft, revisedListingDraft, closedBitcoinDraft} from '../src/composer.ts';
+import {listingDraft, revisedListingDraft, closedListingDraft} from '../src/composer.ts';
 import {parseEvent, applyEvent, visibleListings, MarketRelayClient} from '../src/market.ts';
 import {fiatQuoteLabel} from '../src/escrow-offer.ts';
 import {parseMarketRoute, listingURL} from '../src/routes.ts';
@@ -29,7 +29,7 @@ test('both bitcoin sides and ordinary classifieds retain distinct coordinates th
   const next=parseEvent(edited);
   assert.deepEqual([next.id,next.side,next.price,next.expiration],[listing.id,'request','65',listing.expiration]);
   assert.deepEqual(edited.tags.filter(t=>t[0]==='fa'),[['fa','65']]);
-  const tombstone=finalizeEvent(closedBitcoinDraft(next),key);
+  const tombstone=finalizeEvent(closedListingDraft(next),key);
   assert.equal(parseEvent(tombstone).id,listing.id);
   for(const event of [edited,tombstone,btc]){applyEvent(records,event);cache.save(event);}
   assert.deepEqual(visibleListings(records).map(l=>l.id),[parseEvent(goods).id]);

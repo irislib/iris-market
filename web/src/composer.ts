@@ -12,6 +12,7 @@ import {deliveryDraft,validateDelivery} from './delivery.ts';
 import {deliveryCostTag} from './delivery-cost.ts';
 import {serviceAreaTags} from './service-area.ts';
 import {formatPrice,typedPrice} from './currency.ts';
+import mediaServers from '../../shared/media-servers.json' with {type:'json'};
 import Composer from './composer-view/Composer.svelte';
 import {ComposerState,type ComposerOptions} from './composer-view/state.svelte.ts';
 
@@ -33,7 +34,7 @@ const markdownLabel=value=>value.replace(/[\\[\]`*_]/g,'\\$&').replace(/[\r\n]/g
 function attachment(value) {
   if(!value||typeof value.name!=='string'||!value.name||value.name.length>160||/[\u0000-\u001f\u007f]/.test(value.name)||!Number.isSafeInteger(value.size)||value.size<1||value.size>MAX_FILE_BYTES||typeof value.isImage!=='boolean'||typeof value.mime!=='string'||!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(value.mime)||!/^[a-f0-9]{64}$/.test(value.sha256))throw new Error('An attachment is invalid. Select it again.');
   let url,cid;try{url=new URL(value.url);cid=nhashDecode(value.nhash)}catch{throw new Error('An attachment is invalid. Select it again.')}
-  if(url.origin!=='https://cdn.iris.to'||url.username||url.password||url.search||url.hash||!new RegExp('^/'+value.sha256+'\\.[a-z0-9]+$').test(url.pathname)||cid.key||toHex(cid.hash)!==value.sha256||value.isImage&&!rasterTypes.has(value.mime))throw new Error('An attachment is invalid. Select it again.');
+  if(!mediaServers.some(server=>server.media===url.origin)||url.username||url.password||url.search||url.hash||!new RegExp('^/'+value.sha256+'\\.[a-z0-9]+$').test(url.pathname)||cid.key||toHex(cid.hash)!==value.sha256||value.isImage&&!rasterTypes.has(value.mime))throw new Error('An attachment is invalid. Select it again.');
   const fileLink=`htree://${value.nhash}/${encodeURIComponent(value.name)}`;
   return {...value,url:url.href,fileLink};
 }
@@ -99,10 +100,11 @@ export function revisedListingDraft(values, previous, attachments=[]) {
   return draft;
 }
 
-export function closedBitcoinDraft(listing) {
-  if(listing.rawEvent?.kind!==BITCOIN_KIND||listing.escrow?.trade!=='bitcoin_fiat')throw Error('Choose a bitcoin offer.');
-  return {kind:BITCOIN_KIND,created_at:Math.max(Math.floor(Date.now()/1000),listing.createdAt+1),content:listing.description,
-    tags:listing.originalTags.map(t=>t[0]==='s'?['s','canceled']:[...t])};
+/** The same listing, marked as no longer for sale. */
+export function closedListingDraft(listing) {
+  const bitcoin=listing.rawEvent?.kind===BITCOIN_KIND, created_at=Math.max(Math.floor(Date.now()/1000),listing.createdAt+1), content=listing.rawEvent?.content??listing.description;
+  if(bitcoin)return {kind:BITCOIN_KIND,created_at,content,tags:listing.originalTags.map(t=>t[0]==='s'?['s','canceled']:[...t])};
+  return {kind:listing.rawEvent?.kind??30402,created_at,content,tags:[...listing.originalTags.filter(t=>t[0]!=='status').map(t=>[...t]),['status','sold']]};
 }
 
 /** A signed retry is the same publication, including its exact deadline. */
@@ -155,7 +157,7 @@ export function setupComposer(options:ComposerOptions) {
     open:()=>sync(composer.open()),
     edit:listing=>sync(composer.edit(listing)),
     prefill:values=>sync(composer.prefill(values)),
-    closeBitcoin:listing=>composer.closeBitcoin(listing),
+    close:listing=>composer.close(listing),
     hide:(settings:{preservePending?:boolean}={})=>sync(composer.hide(settings)),
   };
 }

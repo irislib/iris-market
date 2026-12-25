@@ -18,7 +18,7 @@
 
   let {listing, options}: {listing: ListingPresentation; options: ListingPageOptions} = $props()
   const saved = $derived(options.saved ?? false)
-  const {onSave = () => {}, onBuy = () => {}, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, priceText = undefined, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onCloseBitcoin = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
+  const {onSave = () => {}, onBuy = () => {}, onMessage = undefined, onAddToBasket = undefined, onViewBasket = undefined, variations = [], onSelectVariation = undefined, priceNode, priceText = undefined, authorRow = () => null, isPreview = false, owner = undefined, onEdit = undefined, onClose = undefined, onToast = () => {}, draftPreview = false, localImage = undefined, discoverable = undefined} = options
 
   const hero = heroImage(listing, {draftPreview, localImage})
   let showingOriginal = $state(false)
@@ -57,12 +57,12 @@
   const showEdit = !isPreview && !listing.externalOrder && listing.author === owner && !!onEdit
   // Nostr accounts are free, so feeds only show followed accounts; tell a new poster how people will find them.
   const undiscovered = showEdit && !!discoverable && !discoverable(listing.author)
-  const showClose = !isPreview && !!bitcoin && listing.author === owner && !!onCloseBitcoin
+  const showClose = !isPreview && !draftPreview && !listing.externalOrder && listing.author === owner && !!onClose
   let closing = $state(false)
   let problem = $state('')
   async function closeOffer() {
     closing = true
-    try { await onCloseBitcoin(listing) } catch (error) { problem = error.message; closing = false }
+    try { await onClose(listing) } catch (error) { problem = error.message; closing = false }
   }
 
   const terms = listing.externalOrder ? [
@@ -139,9 +139,9 @@
           {#if showEdit}<button class="button primary" onclick={() => onEdit(listing)}>Edit listing</button>{/if}
           {#if showClose}
             <details class="account-option">
-              <summary>Close offer</summary>
-              <p class="small muted">People will no longer be able to take this quote.</p>
-              <button class="button secondary" type="button" disabled={closing} onclick={closeOffer}>Close offer</button>
+              <summary>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</summary>
+              <p class="small muted">{bitcoin ? 'People will no longer be able to take this quote.' : 'People can no longer order it. Orders you already have stay open.'}</p>
+              <button class="button secondary" type="button" disabled={closing} onclick={closeOffer}>{bitcoin ? 'Close offer' : 'Mark as unavailable'}</button>
               <p class="error small" role="alert">{problem}</p>
             </details>
           {/if}

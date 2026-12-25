@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,6 +23,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -137,7 +140,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 val order = s.orders.firstOrNull { it.id == args.getString("id") && owner in listOf(it.buyer, it.seller) && it.escrowTradeId != null && it.escrowProvider != null && it.items.isNotEmpty() }
                     ?: error("The linked order has not reached this device yet.")
                 JSONObject().put("id", order.id).put("buyer", order.buyer).put("seller", order.seller).put("listing_id", order.items.first().id)
-                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("quantity", order.items.first().quantity).putOpt("fulfillment", order.fulfillment)
+                    .put("provider", order.escrowProvider).put("trade_id", order.escrowTradeId).put("status", order.status).put("trip", order.deliveryRequest != null).put("elsewhere", order.otherDevice).put("cancelled_by", order.cancelledBy ?: "").put("declined", order.declined).put("quantity", order.items.first().quantity).putOpt("fulfillment", order.fulfillment)
             }
             "contact" -> {
                 val peer = args.getString("peer")
@@ -172,6 +175,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 JSONArray().apply { for (i in 0 until rows.length()) rows.getJSONObject(i).let { if (it.getJSONObject("step").optString("trade_id") == id) put(it) } }
             }
             "listing" -> JSONObject(model.escrowRead(method, args.getString("id"), owner, args.optBoolean("latest")))
+            "price" -> JSONTokener(model.escrowRead(method, args.getString("key"), owner)).nextValue()
             "certificate" -> { check(covers(id)); JSONObject(model.escrowRead(method, args.getString("key"), owner, tradeId = checkNotNull(id))) }
             "send" -> {
                 val step = args.getJSONObject("step"); val next = step.getString("trade_id")
@@ -266,8 +270,17 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
 /** Pages that only work in the background are nothing to look at or read. */
 private val unseen = Modifier.size(1.dp).alpha(.01f).clearAndSetSemantics {}
 
+/** A page in a window of its own shows the clock and battery in a colour that can be read, also after dark mode changes. */
+@Composable internal fun PageBars() {
+    val view = LocalView.current; val light = Cream.luminance() > .5f
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light }
+    }
+}
 /** A whole-screen page above whatever is open. */
 @Composable internal fun FullPage(close: () -> Unit, content: @Composable () -> Unit) = Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    PageBars()
     Surface(Modifier.fillMaxSize(), color = Cream) { Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { content() } }
 }
 

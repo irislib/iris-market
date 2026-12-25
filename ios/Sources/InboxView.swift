@@ -86,7 +86,7 @@ struct InboxView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 23) {
-                HStack(alignment: .firstTextBaseline) { Text("Inbox").font(.system(size: 30, weight: .medium)).tracking(-1); Spacer(); Button { showInvitation = true } label: { Image(systemName: "square.and.pencil").font(.system(size: 20)) }.accessibilityLabel("Connect with an invitation") }
+                HStack(alignment: .firstTextBaseline) { Text("Inbox").marketFont(size: 30, weight: .medium).tracking(-1); Spacer(); Button { showInvitation = true } label: { Image(systemName: "square.and.pencil").marketFont(size: 20) }.accessibilityLabel("Connect with an invitation") }
                 DeviceHistoryCard()
                 PrivateMatchesLink().id(store.snapshot.publicKey)
                 EscrowInboxCards()
@@ -122,10 +122,10 @@ struct InboxView: View {
                                     } else {
                                     UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.text ?? "No messages", size: 48)
                                     }
-                                    if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(title(thread)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
+                                    if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(title(thread)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
                                 }
                                 VStack(alignment: .trailing, spacing: 9) {
-                                    if thread.latestActivity > 0 { Text(messageTime(thread.latestActivity)).font(.system(size: 12)).foregroundStyle(MarketTheme.muted) }
+                                    if thread.latestActivity > 0 { Text(messageTime(thread.latestActivity)).marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
                                     if thread.messages.hasUnread { Circle().fill(MarketTheme.action).frame(width: 9, height: 9).accessibilityElement().accessibilityLabel("Unread messages") }
                                 }.padding(.top, 5)
                                 }.padding(.vertical, 17).contentShape(Rectangle())
@@ -166,8 +166,8 @@ struct InvitationView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(spacing: 14) {
-                        Text("Invite someone").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Let them scan this code, or send them the link. Your chat stays private.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Invite someone").marketFont(size: 17, weight: .semibold).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Let them scan this code, or send them the link. Your chat stays private.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity, alignment: .leading)
                         if let invite = store.snapshot.invite, !invite.isEmpty {
                             MarketQRCode(text: invite, label: "Invitation QR code")
                             HStack(spacing: 12) {
@@ -175,15 +175,15 @@ struct InvitationView: View {
                                 Button { MarketPlatform.copyToClipboard(invite) } label: { Label("Copy link", systemImage: "doc.on.doc").frame(maxWidth: .infinity) }.buttonStyle(PrimaryButton(dark: false))
                             }
                         } else if store.demo {
-                            Text("Invitations are unavailable in preview mode.").font(.system(size: 12)).foregroundStyle(MarketTheme.muted)
+                            Text("Invitations are unavailable in preview mode.").marketFont(size: 12).foregroundStyle(MarketTheme.muted)
                         } else {
                             ProgressView("Preparing your invitation…").frame(maxWidth: .infinity).padding(.vertical, 30)
                         }
                     }
                     Rectangle().fill(MarketTheme.line).frame(height: 1)
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Have an invitation?").font(.system(size: 17, weight: .semibold))
-                        TextField("Paste invitation link", text: $input, prompt: Text("Paste invitation link").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...4).font(.system(size: 14)).marketNoAutocapitalization().autocorrectionDisabled().padding(12).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 12)).accessibilityIdentifier("inviteInput")
+                        Text("Have an invitation?").marketFont(size: 17, weight: .semibold)
+                        TextField("Paste invitation link", text: $input, prompt: Text("Paste invitation link").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...4).marketFont(size: 14).marketNoAutocapitalization().autocorrectionDisabled().padding(12).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 12)).accessibilityIdentifier("inviteInput")
                         Button { store.command(["type": "accept_invite", "invite": input.trimmingCharacters(in: .whitespacesAndNewlines)]) { if $0 { dismiss() } } } label: { Text("Join chat").frame(maxWidth: .infinity) }.buttonStyle(PrimaryButton()).disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo)
                     }
                     MarketInlineError()
@@ -254,16 +254,16 @@ struct ConversationView: View {
                     PrivateMatchChatBanner(chatID: conversation.id).padding(.horizontal, 18).padding(.top, 8)
                 }
                 if let id = context?.orderId {
-                    Button { orderID = id } label: { Text(inboxContextTitle(context, snapshot: store.snapshot)).font(.system(size: 14, weight: .medium)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12) }
-                } else if context?.listing != nil { Text(inboxContextTitle(context, snapshot: store.snapshot)).font(.system(size: 13)).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12) }
+                    Button { orderID = id } label: { Text(inboxContextTitle(context, snapshot: store.snapshot)).marketFont(size: 14, weight: .medium).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12) }
+                } else if context?.listing != nil { Text(inboxContextTitle(context, snapshot: store.snapshot)).marketFont(size: 13).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12) }
                 ScrollViewReader { proxy in
                     GeometryReader { viewport in
                     ScrollView {
                         LazyVStack(spacing: 13) {
                             if isMatch {
-                                Label("Private match", systemImage: "lock.fill").font(.system(size: 11)).foregroundStyle(MarketTheme.muted).padding(.vertical, 15)
+                                Label("Private match", systemImage: "lock.fill").marketFont(size: 11).foregroundStyle(MarketTheme.muted).padding(.vertical, 15)
                             } else {
-                            Label("Private conversation", systemImage: "lock.fill").font(.system(size: 11)).foregroundStyle(MarketTheme.muted).padding(.vertical, 15)
+                            Label("Private conversation", systemImage: "lock.fill").marketFont(size: 11).foregroundStyle(MarketTheme.muted).padding(.vertical, 15)
                             if !current.messages.isEmpty && current.messages.allSatisfy({$0.id.hasPrefix("notice-")}) {
                                 Text("New chat messages use your Market profile.").font(.caption).foregroundStyle(MarketTheme.muted)
                             } else { ChatTimerControl(peer:conversation.id) }
@@ -277,13 +277,13 @@ struct ConversationView: View {
                                     VStack(alignment: .leading, spacing: 12) {
                                         if let payment = message.cashu {
                                             PaymentMessageView(payment: payment, mine: message.mine)
-                                            if message.text != "Cashu payment" && !message.text.isEmpty { Text(message.text).font(.system(size: 15)).lineSpacing(3) }
+                                            if message.text != "Cashu payment" && !message.text.isEmpty { Text(message.text).marketFont(size: 15).lineSpacing(3) }
                                         } else if message.mine || message.id.hasPrefix("notice-") {
-                                            Text(message.text).font(.system(size: 16)).lineSpacing(3)
+                                            Text(message.text).marketFont(size: 16).lineSpacing(3)
                                         } else {
-                                            MarketTranslation(fields: [AttributedString(message.text)]) { Text($0[0]).font(.system(size: 16)).lineSpacing(3) }
+                                            MarketTranslation(fields: [AttributedString(message.text)]) { Text($0[0]).marketFont(size: 16).lineSpacing(3) }
                                         }
-                                        if let id = message.orderId, id != context?.orderId { Button("View order") { orderID = id }.font(.system(size: 13, weight: .semibold)) }
+                                        if let id = message.orderId, id != context?.orderId { Button("View order") { orderID = id }.marketFont(size: 13, weight: .semibold) }
                                         messageFooter(message)
                                         if !(message.reactions ?? []).isEmpty {
                                             HStack(spacing: 6) {
@@ -311,7 +311,7 @@ struct ConversationView: View {
                 MarketInlineError().padding(.horizontal, 18)
                 HStack(spacing: 10) {
                     TextField("Write a message…", text: text, prompt: Text("Write a message…").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...5).padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("messageInput")
-                    Button { send() } label: { Image(systemName: "arrow.up").font(.system(size: 18, weight: .semibold)).foregroundStyle(MarketTheme.onAction).frame(width: 44, height: 44).background(MarketTheme.action, in: Circle()) }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo).accessibilityLabel("Send message")
+                    Button { send() } label: { Image(systemName: "arrow.up").marketFont(size: 18, weight: .semibold).foregroundStyle(MarketTheme.onAction).frame(width: 44, height: 44).background(MarketTheme.action, in: Circle()) }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy || store.demo).accessibilityLabel("Send message")
                 }.padding(16)
             }.background(MarketTheme.paper).navigationTitle("").marketInlineTitle()
                 #if os(macOS)
@@ -341,7 +341,7 @@ struct ConversationView: View {
         appeared && foreground && orderID == nil && reactionMessageID == nil && !store.profileSetupRequested && (sheetID == nil ? store.activeSheetCount == 0 : store.activeSheetID == sheetID) && !store.demo && store.ready && !displayedAccount.isEmpty && displayedAccount == store.snapshot.publicKey && store.snapshot.conversations.contains(where: { $0.id == conversation.id })
     }
     private func reactionButton(_ reaction: NativeMessageReaction, on message: String) -> some View {
-        Button { react(message, emoji: reaction.emoji) } label: { Text("\(reaction.emoji) \(reaction.count)").font(.system(size: 12)) }
+        Button { react(message, emoji: reaction.emoji) } label: { Text("\(reaction.emoji) \(reaction.count)").marketFont(size: 12) }
             .buttonStyle(.bordered).disabled(store.busy || store.demo).tint(reaction.reactedByMe ? MarketTheme.green : MarketTheme.muted)
             .accessibilityLabel("\(reaction.emoji), \(reaction.count) reactions")
             .accessibilityValue(reaction.reactedByMe ? "Selected. Tap to remove your reaction." : "Tap to react.")
@@ -366,7 +366,7 @@ struct ConversationView: View {
                     }.padding(20)
                 }
             }
-        }.font(.system(size: 10)).foregroundStyle(MarketTheme.muted)
+        }.marketFont(size: 10).foregroundStyle(MarketTheme.muted)
     }
     private func clearActiveContext() {
         if store.activePushPeerID == conversation.id && store.activePushThreadID == threadKey { store.setActivePushContext(peerID: nil, threadID: nil) }
@@ -402,11 +402,11 @@ struct PrivateMatchRow: View {
     let subtitle: String?
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "theatermasks.fill").font(.system(size: subtitle == nil ? 15 : 20)).foregroundStyle(MarketTheme.onAction)
+            Image(systemName: "theatermasks.fill").marketFont(size: subtitle == nil ? 15 : 20).foregroundStyle(MarketTheme.onAction)
                 .frame(width: subtitle == nil ? 30 : 48, height: subtitle == nil ? 30 : 48).background(MarketTheme.action, in: Circle())
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                if let subtitle { Text(subtitle).font(.system(size: 14)).foregroundStyle(MarketTheme.muted).lineLimit(1) }
+                Text(title).marketFont(size: 16, weight: .semibold).lineLimit(1)
+                if let subtitle { Text(subtitle).marketFont(size: 14).foregroundStyle(MarketTheme.muted).lineLimit(1) }
             }
         }.accessibilityElement(children: .combine)
     }

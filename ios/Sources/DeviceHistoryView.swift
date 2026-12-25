@@ -24,15 +24,15 @@ struct DeviceHistoryCard: View {
         if let history = store.snapshot.deviceHistory, !history.asking.isEmpty {
             let one = history.asking.count == 1
             VStack(alignment: .leading, spacing: 12) {
-                Label(one ? "You’re also signed in on another device" : "You’re also signed in on \(history.asking.count) other devices", systemImage: "laptopcomputer.and.iphone").font(.system(size: 16, weight: .semibold))
-                Text("Send \(one ? "it" : "them") your earlier orders and messages? They include addresses, so say yes only if you signed in there yourself.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                Label(one ? "You’re also signed in on another device" : "You’re also signed in on \(history.asking.count) other devices", systemImage: "laptopcomputer.and.iphone").marketFont(size: 16, weight: .semibold)
+                Text("Send \(one ? "it" : "them") your earlier orders and messages? They include addresses, so say yes only if you signed in there yourself.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button("Send them") { store.shareHistory(with: history.asking, true) }.buttonStyle(PrimaryButton()).accessibilityIdentifier("sendHistory")
                     Button("Not now") { store.shareHistory(with: history.asking, false) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("keepHistory")
                 }.disabled(store.busy)
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
         } else if store.snapshot.deviceHistory?.receiving == true {
-            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Getting your earlier orders and messages…").font(.system(size: 14)).foregroundStyle(MarketTheme.muted) }
+            HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Getting your earlier orders and messages…").marketFont(size: 14).foregroundStyle(MarketTheme.muted) }
         }
     }
 }

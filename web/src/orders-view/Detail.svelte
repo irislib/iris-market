@@ -32,6 +32,8 @@
 
   /** The paid order someone is about to cancel. */
   let cancelling = $state('')
+  /** The sale whose listing the seller is about to take down. */
+  let closing = $state('')
   /** The order whose payment someone is about to confirm by hand, and the one whose money could not be collected. */
   let confirming = $state(''), uncollected = $state('')
   /** Everything the page shows, re-read from account data on each render. */
@@ -53,6 +55,8 @@
     const token = cashuTokens(message?.text ?? '')[0]
     const inMoney = (amount: string | number) => new Intl.NumberFormat().format(BigInt(amount)) + ' ' + mintUnitLabel(order.payment!.mint)
     const due = order.payment ? inMoney(s.amount(order)) : ''
+    /** What was paid, when fees took a part of what came back. */
+    const before = ['returned', 'back', 'returning'].includes(money ?? '') && order.status === 'cancelled' && BigInt(s.amount(order)) < BigInt(order.payment!.amount) ? inMoney(order.payment!.amount) : ''
     const agreedSats = s.agreedSats(order), agreed = agreedSats ? inMoney(agreedSats) : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
@@ -72,7 +76,7 @@
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
     if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
-    if (onPay && next?.key === 'cancelled-return') add('Send back ' + due, () => { void onPay(source, {returning: true, round: s.takenBack(order)}) }, true)
+    if (onPay && next?.key.startsWith('cancelled-return')) add('Send back ' + due, () => { void onPay(source, {returning: true, round: s.takenBack(order)}) }, true)
     if (!order.escrowTradeId && role === 'seller' && !['requested', 'cancelled'].includes(order.status) && !order.payment) add('Request payment', () => { s.changeView('payment'); s.render() }, ['ask-payment', 'ask-late-payment'].includes(step?.key))
     // Paid in cash or elsewhere: puts the finished job away.
     if (step?.key === 'ask-late-payment') add('Already paid', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, true); s.announce('Moved to Archived'); s.showHistory() }) })
@@ -111,13 +115,15 @@
       else also(label, finish)
     }
     if (['buyer', 'seller'].includes(role)) (next?.key === 'cancelled-owed' || ['cancelled-back-elsewhere', 'declined', 'pay-more'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
-    if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (s.cancelQuestion(order)) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
+    if (!done && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (s.cancelQuestion(order) || order.status === 'requested' && role === 'seller') cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
+    const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
+    if (listed && !done && closing !== order.id) also('Take the listing down', () => { closing = order.id })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
     if (archivable) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
     // A payment of another amount cannot be collected here, but the seller can look at it.
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
-      order, source, owner, role, done, nextKey: next?.key, due, agreed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      order, source, owner, role, done, nextKey: next?.key, due, agreed, before, listed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -241,6 +247,7 @@
       <h3>{d.paymentTitle}</h3>
       <strong>{d.due}</strong>
       {#if d.agreed}<p>The order comes to {d.agreed}.</p>{/if}
+      {#if d.before}<p>{d.role === 'buyer' ? 'You' : 'They'} paid {d.before}. Payment fees took the rest.</p>{/if}
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}
@@ -313,13 +320,21 @@
     </section>
   {/if}
   {#if !d.held && (order.pickupReceiptRole || order.previousPickupReceipts?.length)}{#key order.id}<PickupReceipt orders={s} {order} part="receipt" />{/key}{/if}
-  {#if cancelling === order.id && !d.done && d.question}
+  {#if d.listed && (d.done || closing === order.id)}
+    <section class="order-listed">
+      <h3>Is {order.items[0].title} still for sale?</h3>
+      <p class="small muted">People can order it until you take the listing down. Orders you already have stay open.</p>
+      {@render action('Take the listing down', () => { closing = ''; void s.perform(async () => { await s.options.onTakeDown!(d.listed); s.announce('Nobody can order it anymore') }) })}
+    </section>
+  {/if}
+  {#if cancelling === order.id && !d.done}
+    {@const declining = !d.question}
     <section class="order-next yours" role="alert">
-      <h3>{d.question.title}</h3>
-      <p class="small muted">{d.question.detail}</p>
+      <h3>{d.question?.title ?? 'Decline this request?'}</h3>
+      <p class="small muted">{d.question?.detail ?? `${nameFor(order.buyer)} hears that you can’t take it.`}</p>
       <div class="order-actions">
-        {@render action('Keep order', () => { cancelling = '' }, true)}
-        {@render action('Cancel anyway', () => { cancelling = ''; s.update(order, {status: 'cancelled'}, 'Order cancelled') })}
+        {@render action(declining ? 'Keep request' : 'Keep order', () => { cancelling = '' }, true)}
+        {@render action(declining ? 'Decline request' : 'Cancel anyway', () => { cancelling = ''; s.update(order, {status: 'cancelled'}, declining ? 'Request declined' : 'Order cancelled') })}
       </div>
     </section>
   {/if}

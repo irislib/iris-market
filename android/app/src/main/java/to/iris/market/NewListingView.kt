@@ -222,7 +222,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
                     }
                 }
             } catch (e: CancellationException) { progress = null; throw e }
-            catch (_: Exception) { progress = null; problem = "Could not upload your photos. Check your connection and try again. Your draft is still here."; return@launch }
+            catch (_: Exception) { progress = null; problem = "Your photos didn’t go through. Check your connection and try again, or publish without them. Your draft is still here."; return@launch }
             progress = "Publishing…"
             model.publishListing(draft.json(state), draft.expiry, { progress = null; problem = it }) { progress = null; published(it) }
         }

@@ -1,5 +1,5 @@
 /* Follows the host app's colors when it defines them. */
-.esc-root { --ec-bg:var(--bg,#fff); --ec-ink:var(--ink,#16281e); --ec-muted:var(--muted,#4b6155); --ec-line:var(--line,#cfdbd2); --ec-green:#24593c; --ec-red:#9b3131; --ec-primary:var(--accent,#215639); --ec-on:var(--on-accent,#fff); color:var(--ec-ink); background:var(--ec-bg); border-radius:1.1rem; font:16px/1.5 system-ui,sans-serif; max-width:38rem; margin:0 auto; padding:1.25rem; overflow-wrap:anywhere; box-sizing:border-box; }
+.esc-root { --ec-bg:var(--bg,#fff); --ec-ink:var(--ink,#16281e); --ec-muted:var(--muted,#4b6155); --ec-line:var(--line,#cfdbd2); --ec-green:#24593c; --ec-red:#9b3131; --ec-primary:var(--accent,#215639); --ec-on:var(--on-accent,#fff); color:var(--ec-ink); background:var(--ec-bg); border-radius:1.1rem; font:1rem/1.5 system-ui,sans-serif; max-width:38rem; margin:0 auto; padding:1.25rem; overflow-wrap:anywhere; box-sizing:border-box; }
 .esc-root * {box-sizing:border-box}
 .esc-root h2,.esc-root h3,.esc-root p {margin:0}
 .esc-root h2 {font-size:clamp(1.5rem,4vw,2.15rem);line-height:1.2;letter-spacing:-.035em}

@@ -1,6 +1,6 @@
 import {element} from '../dom.ts'
 import {createVault, indexedDbVaultBackend} from '../messaging/vault.ts'
-import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, isTestMint, localTestMint, mintRefused, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
+import {DEFAULT_SUPPORTED_MINTS, PAYMENT_MINTS, configuredLocalTestMint, firstOpenMint, isTestMint, localTestMint, mintRefused, mintStatus, mintUnitLabel} from '../wallet/mints.ts'
 import {lightningPresentation, wholeInvoice} from '../wallet/lightning-presentation.ts'
 import {formatPaymentNote, wholeCode} from '../cashu-content.ts'
 import type {OrderView} from '../orders.ts'
@@ -58,7 +58,8 @@ const MAX_PENDING_ORDER_TOKENS = 32
 const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
 /** Moving money between the shared wallet and an order costs a little at some mints. */
 const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
-export const sats = (value, mint = '') => new Intl.NumberFormat().format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
+const numberFormat = new Intl.NumberFormat()
+export const sats = (value, mint = '') => numberFormat.format(BigInt(value || '0')) + ' ' + mintUnitLabel(mint)
 export const mintName = url => { try { return new URL(url).hostname } catch { return 'Mint' } }
 
 function normalizeMintUrl(value: string): string {
@@ -205,6 +206,7 @@ export class WalletView {
   private walletRevision = 0
   private presentedInvoice = ''
   private reclaimQuote: {id: string; mint: string; amount: string; fee: string; received: string} | undefined
+  private pollTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(dialog: Surface, options: WalletOptions) {
     this.dialog = dialog
@@ -417,6 +419,7 @@ export class WalletView {
     }
     this.invoiceShown = !!invoice && invoice.state.toUpperCase() !== 'ISSUED'
     if (this.adding && invoice?.state.toUpperCase() === 'ISSUED') queueMicrotask(() => { if (this.adding && this.invoiceId === invoice.id && !this.busy) this.finishAdding() })
+    this.syncPollTimer()
     this.version++
     if (ready) this.takePending()
   }
@@ -539,7 +542,7 @@ export class WalletView {
       return
     }
     await this.load(); this.render()
-    void this.learnMints()
+    void this.learnBalanceMints()
     // Payments collected long ago are not offered back any more.
     if (!add && !this.paymentOrder && this.wallet.status === 'ready') void this.client.checkSent().catch(() => {})
     if (add) await this.addMoney(add)
@@ -568,20 +571,50 @@ export class WalletView {
     return normalizeMintUrl(this.adding?.mint ?? this.developerMint ?? PAYMENT_MINTS.find(mint => !(mint in this.closedMints)) ?? this.supportedMints[0])
   }
 
-  /** Services that hold money close now and then, so the app asks before anyone pays into one. */
-  private async learnMints() {
-    const mints = this.developerMint ? [] : PAYMENT_MINTS
-    const states = await Promise.all(mints.map(mint => mintStatus(mint)))
-    this.closedMints = Object.fromEntries(mints.flatMap((mint, index) => states[index].open ? [] : [[mint, states[index].notice]]))
+  /** Checks closing notices only for mints where the local wallet actually holds funds. */
+  private async learnBalanceMints() {
+    if (this.developerMint) return
+    const held = (this.wallet.mints ?? []).filter(mint => Number(mint.balance) > 0 && !isTestMint(mint.url)).map(mint => mint.url)
+    if (!held.length) return
+    const states = await Promise.all(held.map(mint => mintStatus(mint)))
+    const next = {...this.closedMints}
+    held.forEach((mint, index) => { if (states[index].open) delete next[mint]; else next[mint] = states[index].notice })
+    this.closedMints = next
     this.version++
   }
-  private async insistOpen(mint: string) { await this.learnMints(); this.refuseClosed(mint) }
+  /** Services that hold money close now and then, so the app asks before anyone pays into one. */
+  private async learnMints(target?: string) {
+    if (this.developerMint) return
+    if (target) {
+      const normalized = normalizeMintUrl(target)
+      if (isTestMint(normalized)) return
+      const status = await mintStatus(normalized)
+      const next = {...this.closedMints}
+      if (status.open) delete next[normalized]
+      else next[normalized] = status.notice
+      this.closedMints = next
+      this.version++
+      return
+    }
+    // Check in priority order and short-circuit once the first open mint responds.
+    const {mint: open, closed} = await firstOpenMint(PAYMENT_MINTS)
+    const next = {...this.closedMints, ...closed}
+    if (open) delete next[open]
+    this.closedMints = next
+    this.version++
+  }
+  private async insistOpen(mint: string) {
+    const normalized = normalizeMintUrl(mint)
+    await this.learnMints(normalized)
+    this.refuseClosed(normalized)
+  }
   private refuseClosed(mint: string) {
     if (mint in this.closedMints) throw new Error('You can’t add money here right now. ' + (this.closedMints[mint] || 'Try again later.'))
   }
 
   showTopUp() {
     this.topUpShown = true; this.topUp = undefined; this.topUpAmount = ''; this.errorText = ''; this.statusNote = ''
+    this.syncPollTimer()
     if (!this.adding) void this.learnMints() // The page names who will hold the money.
   }
 
@@ -591,7 +624,7 @@ export class WalletView {
       const shared = this.sharedHelper, revision = this.walletRevision, adding = this.adding, sats = adding?.sats ?? Number(this.topUpAmount)
       if (!shared) return
       if (!Number.isSafeInteger(sats) || sats < 1) throw new Error('Enter how much to add, in whole sats.')
-      await this.learnMints()
+      await this.learnMints(adding?.mint)
       const walletId = shared.getSelectedWalletId()
       const ask = async (mint: string) => {
         // The wallet makes codes only for mints it knows, and a new wallet knows none. The page names the mint.
@@ -610,6 +643,15 @@ export class WalletView {
           this.closedMints = {...this.closedMints, [mint]: ''}
           return undefined
         })
+        if (!made && !adding && !this.developerMint) {
+          const remaining = PAYMENT_MINTS.filter(url => !(url in this.closedMints))
+          if (remaining.length) {
+            const {mint: open, closed} = await firstOpenMint(remaining)
+            const next = {...this.closedMints, ...closed}
+            if (open) delete next[open]
+            this.closedMints = next
+          }
+        }
       }
       const topUp = {operationId: made.operationId, walletId, mint, sats, expiresAt: made.expiresAt ?? 0, request: made.invoice}
       // People often pay from another app, so the money is collected even if this page is gone by then.
@@ -618,6 +660,7 @@ export class WalletView {
       const code = lightningPresentation(made.invoice)
       this.copied = false
       this.topUp = {...topUp, image: code?.image ?? '', uri: code?.uri ?? ''}
+      this.syncPollTimer()
     })
   }
 
@@ -648,10 +691,10 @@ export class WalletView {
       const arrived = await this.claimTopUp(topUp)
       if (this.topUp !== topUp || !this.dialog.open) return
       if (arrived) {
-        this.topUp = undefined; this.topUpShown = false
+        this.topUp = undefined; this.topUpShown = false; this.syncPollTimer()
         if (this.adding) this.finishAdding()
         else { this.statusNote = 'Money received'; void this.refreshSharedSnapshot() }
-      } else if (topUp.expiresAt && topUp.expiresAt < Date.now() / 1000) this.topUp = {...topUp, expired: true}
+      } else if (topUp.expiresAt && topUp.expiresAt < Date.now() / 1000) { this.topUp = {...topUp, expired: true}; this.syncPollTimer() }
     } catch { /* The next check tries again. */ } finally { this.polling = false }
   }
 
@@ -908,6 +951,7 @@ export class WalletView {
     this.pendingToken = ''; this.receiveText = ''; this.receiveProblem = ''; this.payInvoice = ''; this.payingInvoice = ''; this.payProblem = ''; this.tokenText = ''; this.tokenShown = false; this.copyByHand = false
     this.receiveToken = ''; this.sendQuote = null; this.sharedReceivePreview = null
     this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined; this.topUp = undefined; this.topUpShown = false
+    this.syncPollTimer()
   }
 
   enable() { return this.run(async () => { await this.client.enable({mintUrl: this.enableMint.trim()}); this.wallet = this.client.state(); this.render() }) }
@@ -1103,15 +1147,39 @@ export class WalletView {
     })
   }
 
-  /** Background check of an open invoice; called every few seconds. */
+  private needsPolling(): boolean {
+    if (!this.dialog.open) return false
+    if (this.useShared) return Boolean(this.topUp && !this.topUp.expired)
+    if (this.wallet.status !== 'ready' || !this.invoiceId) return false
+    const invoice = this.wallet.invoices?.find(item => item.id === this.invoiceId)
+    return Boolean(invoice && ['unpaid', 'pending'].includes(String(invoice.state).toLowerCase()) && (!invoice.expiresAt || invoice.expiresAt >= Date.now() / 1000))
+  }
+  syncPollTimer() {
+    if (this.needsPolling()) {
+      if (!this.pollTimer) {
+        this.pollTimer = setInterval(() => this.poll(), 5000);
+        (this.pollTimer as unknown as {unref?: () => void}).unref?.()
+      }
+    } else if (this.pollTimer) {
+      clearInterval(this.pollTimer)
+      this.pollTimer = undefined
+    }
+  }
+  destroy() {
+    clearInterval(this.pollTimer)
+    this.pollTimer = undefined
+    this.client?.destroy()
+  }
+  /** Background check of an open invoice; called every few seconds only while an invoice/top-up is active. */
   poll() {
+    if (!this.needsPolling()) { this.syncPollTimer(); return }
     if (this.useShared) { void this.pollTopUp(); return }
-    if (!this.dialog.open || this.busy || this.polling || this.wallet.status !== 'ready' || !this.invoiceId) return
+    if (this.busy || this.polling) return
     const invoice = this.wallet.invoices?.find(item => item.id === this.invoiceId)
     if (invoice?.expiresAt && invoice.expiresAt < Date.now() / 1000) { this.render(); return }
-    if (!invoice || !['unpaid', 'pending'].includes(String(invoice.state).toLowerCase()) || invoice.expiresAt && invoice.expiresAt < Date.now() / 1000) return
+    if (!invoice || !['unpaid', 'pending'].includes(String(invoice.state).toLowerCase())) { this.syncPollTimer(); return }
     this.polling = true
-    void this.client.checkInvoice(this.invoiceId).catch(cause => this.error(cause)).finally(() => { this.polling = false })
+    void this.client.checkInvoice(this.invoiceId).catch(cause => this.error(cause)).finally(() => { this.polling = false; this.syncPollTimer() })
   }
 
   private async sweepLocalEscrowToShared(mintUrl: string) {
@@ -1146,7 +1214,12 @@ export class WalletView {
   /** Money this person can spend at each payment service, as far as it is quickly known. Never sets up a wallet. */
   async held(): Promise<Record<string, number>> {
     if (this.options.isPreview()) return {}
-    await this.load()
+    if (this.sharedHelper && !this.showLegacyLocal && !this.client) {
+      await this.checkLegacyLocalVault()
+      if (this.legacyLocalExists) await this.load()
+    } else {
+      await this.load()
+    }
     const held: Record<string, number> = {}, own = this.client?.state()
     const add = (mint: string, sats: number) => { const url = this.supportedMints.find(item => normalizeMintUrl(item) === normalizeMintUrl(mint)); if (url && sats > 0) held[url] = (held[url] ?? 0) + sats }
     if (own?.status === 'ready') for (const mint of own.mints ?? []) add(mint.url, Number(mint.balance))

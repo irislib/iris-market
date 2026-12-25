@@ -11,6 +11,7 @@ struct AccountSignInView: View {
     @State private var leaving = false
     /// The profile in use here, which can come back with its key.
     @State private var current: String?
+    @State private var profileHasWallet = false
     /// Approval on the other device has taken a while.
     @State private var late = false
     @FocusState private var fieldFocused: Bool
@@ -43,7 +44,7 @@ struct AccountSignInView: View {
                         LeaveProfileView(name: current ?? "this profile") {
                             leaving = false
                             // Nobody can sign in again without the key.
-                            if store.onlyKeyIsHere { current = nil }
+                            if store.isOnlyKeyHere(hasWallet: profileHasWallet) { current = nil }
                         }
                     } else if showsSigner {
                         IrisMark().frame(width: 48, height: 48)
@@ -92,10 +93,15 @@ struct AccountSignInView: View {
             }.background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle("Sign in").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { fieldFocused = false; store.closeDeviceLink(); dismiss() } } }
                 .onDisappear { store.cancelSignerPairing(); store.alert = nil }
-                .onAppear {
+                .task {
                     guard initialOwner.isEmpty else { return }
-                    initialOwner = store.snapshot.publicKey; leaving = store.onlyKeyIsHere
-                    if store.inUse { current = store.snapshot.people[initialOwner]?.displayName ?? "this profile" }
+                    let owner = store.snapshot.publicKey
+                    initialOwner = owner
+                    let hasWallet = (try? await store.checkHasWallet()) ?? false
+                    guard !Task.isCancelled, store.snapshot.publicKey == owner else { return }
+                    profileHasWallet = hasWallet
+                    leaving = store.isOnlyKeyHere(hasWallet: hasWallet)
+                    if store.isProfileInUse(hasWallet: hasWallet) { current = store.snapshot.people[owner]?.displayName ?? "this profile" }
                 }
                 .onChange(of: store.snapshot.publicKey) { owner in if !initialOwner.isEmpty && owner != initialOwner { dismiss() } }
                 .task(id: store.deviceLinkURL) {

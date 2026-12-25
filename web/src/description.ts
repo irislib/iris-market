@@ -1,11 +1,10 @@
 import { Lexer } from 'marked';
 import { imageUrl, readImageSettings } from './media.ts';
+import { safeDescriptionUrl } from './safe-url.ts';
+
+export { safeDescriptionUrl };
 
 // Marked is a lexer only. No listing-controlled HTML is ever passed to innerHTML.
-export function safeDescriptionUrl(value) {
-  if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u0020\u007f\\]/.test(value)) return null;
-  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch { return null; }
-}
 const text = value => ({text:String(value ?? '')});
 const element = (tag, children = [], attributes = {}) => ({tag,children,attributes});
 const entities = value => String(value ?? '').replace(/&(#(?:x[0-9a-f]+|\d+)|amp|lt|gt|quot|apos);/gi, (_, entity) => {

@@ -94,11 +94,11 @@ export class MapBlockCache {
       if (toHex(await sha256(data)) !== key) throw new Error('Map block failed its integrity check')
       await this.mutate(async () => {
         if (this.closed || generation !== this.generation) throw abortError()
-        // Reserve space before each insertion; the package's worker batches 32 writes.
+        if (data.byteLength > this.maxBytes) throw new Error('Map cache limit could not be enforced')
+        // Reserve space before insertion under the exclusive lock; the package's worker batches 32 writes.
         const available = Math.max(0, this.maxBytes - data.byteLength)
         await this.enforceLimit(available)
         if (!await this.store.put(hash, data)) throw new Error('Map cache could not be saved')
-        await this.enforceLimit(this.maxBytes)
       })
       return data
     })

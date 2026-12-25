@@ -55,6 +55,11 @@ pub(super) struct Saved {
     scope: Scope,
     statement: Statement,
 }
+impl Saved {
+    pub(super) fn expires_at(&self) -> Option<u64> {
+        self.statement.expires_at()
+    }
+}
 
 fn fresh(at: u64, now: u64) -> bool {
     at >= now.saturating_sub(120) && at <= now.saturating_add(15)

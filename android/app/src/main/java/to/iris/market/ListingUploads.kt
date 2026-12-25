@@ -42,7 +42,7 @@ internal fun preparePhoto(bytes:ByteArray,name:String):PreparedListingFile {
     val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth.toLong()*bounds.outHeight<=64_000_000)
-    var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/sample>5120)sample*=2
+    var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/sample>2560)sample*=2
     val decoded=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply {inSampleSize=sample}) ?: error("Photo unavailable")
     val transform=Matrix()
     val orientation=runCatching {ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)}.getOrDefault(1)

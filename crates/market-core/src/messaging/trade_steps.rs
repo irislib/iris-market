@@ -4,7 +4,7 @@ use crate::order_next_step::{Helper, Trouble};
 use nostr::{EventBuilder, EventId, Kind, PublicKey, Tag, Timestamp, UnsignedEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 mod receipts;
 
 const TAG: &str = "iris-market/escrow-trade";
@@ -25,7 +25,7 @@ pub struct Record {
     /// This person did it on another of their devices, whose copy arrived here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     elsewhere: bool,
-    created_at: u64,
+    pub(super) created_at: u64,
     operation_id: EventId,
     step: Value,
 }
@@ -157,13 +157,36 @@ pub(crate) struct ProtectedPayment {
     pub pay: Option<crate::orders::ProtectedPay>,
 }
 
-impl Messaging {
-    pub(crate) fn trade_has_order(&self, trade: &Value) -> bool {
-        self.orders().iter().any(|view| {
-            view.order.escrow.escrow_trade_id.as_deref() == trade.as_str() && !trade.is_null()
-        })
+/// Per-snapshot index over private trade steps, built once instead of per order.
+pub(crate) struct TradeStepIndex<'a> {
+    owner: PublicKey,
+    owner_hex: String,
+    rows: &'a [Record],
+    by_trade: HashMap<&'a str, Vec<&'a Record>>,
+    receipts: receipts::Receipts<'a>,
+    peers: HashSet<String>,
+}
+
+impl<'a> TradeStepIndex<'a> {
+    fn new(rows: &'a [Record], owner: PublicKey) -> Self {
+        let mut by_trade: HashMap<&'a str, Vec<&'a Record>> = HashMap::new();
+        let mut peers = HashSet::new();
+        for row in rows {
+            if let Some(trade_id) = row.step["trade_id"].as_str() {
+                by_trade.entry(trade_id).or_default().push(row);
+            }
+            peers.insert(row.peer.to_hex());
+        }
+        Self {
+            owner,
+            owner_hex: owner.to_hex(),
+            rows,
+            by_trade,
+            receipts: receipts::Receipts::new(rows, owner),
+            peers,
+        }
     }
-    /// `other_device`: another of this person's devices has taken part in the order.
+
     pub(crate) fn protected_payment(
         &self,
         order: &crate::orders::Order,
@@ -176,11 +199,12 @@ impl Messaging {
         let Some(trade) = order.escrow.escrow_trade_id.as_deref() else {
             return none;
         };
-        let rows = &self.state.trade_steps;
-        let Some(invite) = rows.iter().find(|r| {
+        let Some(rows) = self.by_trade.get(trade) else {
+            return none;
+        };
+        let Some(&invite) = rows.iter().find(|r| {
             let deal = &r.step["deal"];
             r.step["action"] == "invite"
-                && r.step["trade_id"] == trade
                 && deal["order_id"] == order.id.as_str()
                 && deal["buyer"] == order.buyer.as_str()
                 && deal["seller"] == order.seller.as_str()
@@ -188,36 +212,45 @@ impl Messaging {
         }) else {
             return none;
         };
-        let outcome = receipts::Receipts::new(rows, self.owner).for_invite(invite, self.owner);
-        let did = |who: &str, action: &str, direction: Option<&str>| {
+        let outcome = self.receipts.for_invite(invite, &self.owner_hex);
+        let role_key = |who: &str| {
+            invite.step["deal"][who]
+                .as_str()
+                .and_then(|hex| PublicKey::from_hex(hex).ok())
+        };
+        let funder_key = role_key("funder");
+        let beneficiary_key = role_key("beneficiary");
+        let provider_key = role_key("provider");
+        let did_key = |expected: Option<PublicKey>, action: &str, direction: Option<&str>| {
+            let Some(expected) = expected else {
+                return false;
+            };
             rows.iter().any(|r| {
                 let actor = if r.mine { self.owner } else { r.peer };
-                r.step["action"] == action
-                    && r.step["trade_id"] == trade
+                actor == expected
+                    && r.step["action"] == action
                     && direction.is_none_or(|way| r.step["direction"] == way)
-                    && invite.step["deal"][who] == actor.to_hex()
             })
         };
-        let payer_did = |action: &str, direction: Option<&str>| did("funder", action, direction);
+        let payer_did =
+            |action: &str, direction: Option<&str>| did_key(funder_key, action, direction);
         // Who signed for the money to go one way, once the person who gets it had asked for it.
-        let asked = payer_did("dispute", None) || did("beneficiary", "dispute", None);
-        let signed = |way: &str, payee: &str, other: &'static str| {
-            let has = |who: &str| did(who, "cosign", Some(way));
-            match did(payee, "payout", Some(way)) {
-                true if has(other) => Some(other),
-                true if asked && has("provider") => Some("provider"),
-                _ => None,
-            }
-        };
-        let paid = signed("release", "beneficiary", "funder");
-        let given_back = signed("refund", "funder", "beneficiary").is_some();
+        let asked = payer_did("dispute", None) || did_key(beneficiary_key, "dispute", None);
+        let signed =
+            |way: &str, payee: Option<PublicKey>, other: Option<PublicKey>, label: &'static str| {
+                match did_key(payee, "payout", Some(way)) {
+                    true if did_key(other, "cosign", Some(way)) => Some(label),
+                    true if asked && did_key(provider_key, "cosign", Some(way)) => Some("provider"),
+                    _ => None,
+                }
+            };
+        let paid = signed("release", beneficiary_key, funder_key, "funder");
+        let given_back = signed("refund", funder_key, beneficiary_key, "beneficiary").is_some();
         let released = outcome == Some("release") || payer_did("cosign", Some("release"));
         let when = |action: &'static str, mine: Option<bool>| {
             rows.iter()
                 .filter(move |r| {
-                    r.step["action"] == action
-                        && r.step["trade_id"] == trade
-                        && mine.is_none_or(|mine| r.mine == mine)
+                    r.step["action"] == action && mine.is_none_or(|mine| r.mine == mine)
                 })
                 .map(|r| r.created_at)
         };
@@ -240,12 +273,11 @@ impl Messaging {
         let locked =
             payer_did("funded", None) || matches!(outcome, Some("release" | "refund" | "disputed"));
         let said = |action: &str| {
+            let expected = provider_key?;
             rows.iter()
                 .filter(|r| {
                     let actor = if r.mine { self.owner } else { r.peer };
-                    r.step["action"] == action
-                        && r.step["trade_id"] == trade
-                        && invite.step["deal"]["provider"] == actor.to_hex()
+                    actor == expected && r.step["action"] == action
                 })
                 .map(|r| r.created_at)
                 .max()
@@ -259,16 +291,10 @@ impl Messaging {
             approved.is_none().then_some(Helper::Awaited)
         };
         // A device asks for its share of the money only after checking it at the mint.
-        let checked = rows.iter().any(|r| {
-            r.mine
-                && r.step["action"] == "payout"
-                && r.step["trade_id"] == trade
-                && r.step["direction"] == "release"
-        });
-        let mine = || {
-            rows.iter()
-                .filter(|r| r.mine && r.step["trade_id"] == trade)
-        };
+        let checked = rows
+            .iter()
+            .any(|r| r.mine && r.step["action"] == "payout" && r.step["direction"] == "release");
+        let mine = || rows.iter().filter(|r| r.mine);
         ProtectedPayment {
             elsewhere: mine().any(|r| r.elsewhere)
                 && !mine().any(|r| {
@@ -288,7 +314,7 @@ impl Messaging {
             checking: locked
                 && !checked
                 && !matches!(outcome, Some("release" | "refund"))
-                && invite.step["deal"]["beneficiary"] == self.owner.to_hex(),
+                && beneficiary_key == Some(self.owner),
             stopped: trouble.is_some_and(|trouble| {
                 trouble != Trouble::Return
                     || order.status == crate::orders::OrderStatus::Accepted
@@ -297,7 +323,40 @@ impl Messaging {
             released,
         }
     }
+
+    pub(crate) fn summaries(&self) -> Vec<Value> {
+        self.rows
+            .iter()
+            .map(|row| row.summary(self.receipts.for_invite(row, &self.owner_hex)))
+            .collect()
+    }
+
+    pub(crate) fn only_trades_with(&self, conversation: &super::Conversation) -> bool {
+        conversation.messages.is_empty() && self.peers.contains(&conversation.id)
+    }
+}
+
+impl Messaging {
+    pub(crate) fn trade_step_index(&self) -> TradeStepIndex<'_> {
+        TradeStepIndex::new(&self.state.trade_steps, self.owner)
+    }
+    pub(crate) fn trade_has_order(&self, trade: &Value) -> bool {
+        self.orders().iter().any(|view| {
+            view.order.escrow.escrow_trade_id.as_deref() == trade.as_str() && !trade.is_null()
+        })
+    }
+    /// `other_device`: another of this person's devices has taken part in the order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn protected_payment(
+        &self,
+        order: &crate::orders::Order,
+        other_device: bool,
+    ) -> ProtectedPayment {
+        self.trade_step_index()
+            .protected_payment(order, other_device)
+    }
     /// Someone who only takes part in a trade, with nothing to read yet, is no conversation.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn only_trades_with(&self, conversation: &super::Conversation) -> bool {
         conversation.messages.is_empty()
             && self
@@ -311,10 +370,7 @@ impl Messaging {
         if private {
             return rows.iter().map(|row| json!(row)).collect();
         }
-        let receipts = receipts::Receipts::new(rows, self.owner);
-        rows.iter()
-            .map(|row| row.summary(receipts.for_invite(row, self.owner)))
-            .collect()
+        self.trade_step_index().summaries()
     }
     pub(crate) fn send_trade_step(
         &mut self,

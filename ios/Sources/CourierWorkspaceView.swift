@@ -29,7 +29,7 @@ struct CourierWorkspaceView: View {
         return store.snapshot.listings.filter { listing in
             listing.status == "active" && (listing.expiresAt ?? .max) > now &&
             (service ? listing.side == "offer" && listing.author == owner : listing.side == "request" && listing.author != owner) &&
-            (service ? NativeTransportType.classify(listing.tags ?? []) != nil : serviceType.includes(listing.tags ?? []) && (appliedArea.isEmpty || listing.location.localizedStandardContains(appliedArea)))
+            (service ? listing.transportType != nil : serviceType.matches(listing.transportType) && (appliedArea.isEmpty || listing.location.localizedStandardContains(appliedArea)))
         }.sorted { $0.createdAt > $1.createdAt }
     }
     var body: some View {
@@ -43,9 +43,11 @@ struct CourierWorkspaceView: View {
                         let jobs = self.jobs
                         HStack { Label("\(jobs.lazy.filter { $0.isOpenJob }.count) active", systemImage: "car.fill"); Spacer(); Text("\(jobs.lazy.filter { $0.status == "delivered" }.count) completed") }.font(.subheadline).foregroundStyle(MarketTheme.muted)
                         if jobs.isEmpty { MarketEmptyState(symbol: "car.fill", title: "No jobs yet", description: "When someone books you, the job appears here. Offer your service, or look under Find work.") }
-                        ForEach(jobs) { job in
-                            // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
-                            if job.seller == store.snapshot.publicKey { Button { order = TransportOrderSelection(id: job.id) } label: { OrderRow(order: job, person: store.snapshot.people[job.other(store.snapshot.publicKey)]?.displayName ?? "") }.buttonStyle(.plain) } else { jobCard(job) }
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(jobs) { job in
+                                // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
+                                if job.seller == store.snapshot.publicKey { Button { order = TransportOrderSelection(id: job.id) } label: { OrderRow(order: job, person: store.snapshot.people[job.other(store.snapshot.publicKey)]?.displayName ?? "") }.buttonStyle(.plain) } else { jobCard(job) }
+                            }
                         }
                     } else {
                         if section == "service" {
@@ -65,14 +67,16 @@ struct CourierWorkspaceView: View {
                         }
                         let listings = self.listings
                         if listings.isEmpty { MarketEmptyState(symbol: "mappin.and.ellipse", title: section == "service" ? "No service listings" : "No matching requests", description: section == "service" ? "Tell people where and when you can help." : "Try another area or service type.") }
-                        ForEach(listings) { listing in
-                            Button { selected = listing } label: {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack { Text(listing.title).font(.headline); Spacer(); Image(systemName: "chevron.right") }
-                                    Label(listing.location.isEmpty ? "Area not specified" : listing.location, systemImage: "mappin.circle.fill").font(.subheadline).foregroundStyle(MarketTheme.muted)
-                                    Text(listing.formattedPrice).font(.title3.weight(.semibold))
-                                }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
-                            }.buttonStyle(.plain)
+                        LazyVStack(alignment: .leading, spacing: 20) {
+                            ForEach(listings) { listing in
+                                Button { selected = listing } label: {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack { Text(listing.title).font(.headline); Spacer(); Image(systemName: "chevron.right") }
+                                        Label(listing.location.isEmpty ? "Area not specified" : listing.location, systemImage: "mappin.circle.fill").font(.subheadline).foregroundStyle(MarketTheme.muted)
+                                        Text(listing.formattedPrice).font(.title3.weight(.semibold))
+                                    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+                                }.buttonStyle(.plain)
+                            }
                         }
                     }
                     if store.demo { Text("Preview stays offline. Sample jobs are not real work.").font(.footnote).foregroundStyle(MarketTheme.muted) }

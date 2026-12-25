@@ -2,7 +2,16 @@ use crate::model::{AiSettings, Listing, Relevance};
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
+
+static AI_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .timeout(Duration::from_secs(35))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(Policy::none())
+        .build()
+        .expect("ai http client")
+});
 
 pub fn validate(settings: &AiSettings) -> Result<()> {
     if is_local(settings) {
@@ -143,12 +152,7 @@ async fn send_value(
     endpoint: &str,
     body: Value,
 ) -> Result<Value> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(35))
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(Policy::none())
-        .build()?;
-    let mut request = client.post(endpoint).json(&body);
+    let mut request = AI_CLIENT.post(endpoint).json(&body);
     if !key.is_empty() {
         request = if settings.provider == "anthropic" {
             request.header("x-api-key", key)

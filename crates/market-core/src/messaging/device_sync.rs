@@ -45,6 +45,8 @@ pub(super) struct Exchange {
     handled: VecDeque<nostr::EventId>,
     greetings: BTreeMap<String, Greeting>,
     polled: u64,
+    /// Cached `(valid_until, oldest_timestamp)` across orders, trade steps, and messages.
+    oldest_history: std::cell::Cell<Option<(u64, Option<u64>)>>,
 }
 impl Default for Exchange {
     fn default() -> Self {
@@ -54,6 +56,7 @@ impl Default for Exchange {
             handled: VecDeque::new(),
             greetings: BTreeMap::new(),
             polled: 0,
+            oldest_history: std::cell::Cell::new(None),
         }
     }
 }
@@ -301,13 +304,45 @@ impl Messaging {
         news
     }
 
+    pub(super) fn invalidate_oldest_history(&self) {
+        self.exchange.oldest_history.set(None);
+    }
+
+    fn oldest_history_at(&self, at: u64) -> Option<u64> {
+        if let Some((valid_until, oldest)) = self.exchange.oldest_history.get()
+            && at < valid_until
+        {
+            return oldest;
+        }
+        let mut oldest = self.state.orders.oldest_created_at();
+        if let Some(step_min) = self.state.trade_steps.iter().map(|r| r.created_at).min() {
+            oldest = Some(oldest.map_or(step_min, |o| o.min(step_min)));
+        }
+        let policy = self.retention();
+        let mut valid_until = u64::MAX;
+        for chat in self.state.conversations.values() {
+            for m in &chat.messages {
+                if is_key(&m.id)
+                    && m.escrow.is_none()
+                    && !(m.mine && matches!(m.delivery.as_str(), "pending" | "failed"))
+                    && policy.visible(m.created_at, m.expires_at, at)
+                {
+                    oldest = Some(oldest.map_or(m.created_at, |o| o.min(m.created_at)));
+                    if let Some(deadline) = policy.deadline(m.created_at, m.expires_at) {
+                        valid_until = valid_until.min(deadline);
+                    }
+                }
+            }
+        }
+        self.exchange
+            .oldest_history
+            .set(Some((valid_until, oldest)));
+        oldest
+    }
+
     fn has_history_before(&self, since: u64) -> bool {
-        self.state
-            .orders
-            .shared_entries()
-            .any(|(_, at, _)| at < since)
-            || self.shared_steps().any(|(_, at, _)| at < since)
-            || self.shared_messages().any(|(_, m)| m.created_at < since)
+        self.oldest_history_at(now())
+            .is_some_and(|oldest| oldest < since)
     }
 
     /// Follows the signed device list. An unclear list, or one without this device, says nothing.

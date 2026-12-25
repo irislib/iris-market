@@ -247,7 +247,9 @@ impl OrderBook {
         owner: &str,
         device: &Keys,
         account: Option<&Keys>,
+        derived_pubkeys: &std::cell::RefCell<std::collections::HashMap<String, String>>,
     ) {
+        let account_hex = account.map(|keys| keys.public_key().to_hex());
         for view in views {
             let Some(record) = self.records.get(&view.order.id) else {
                 continue;
@@ -260,13 +262,24 @@ impl OrderBook {
                 let Some(p) = record.handoff(owner, item.kind) else {
                     return false;
                 };
-                let key = if p.courier_signature {
-                    account.map(|keys| keys.public_key().to_hex())
+                let matches = if p.courier_signature {
+                    account_hex.as_deref() == Some(p.key)
                 } else {
-                    let keys = recipient_keys(device, p.id).ok();
-                    keys.map(|keys| keys.public_key().to_hex())
+                    let cached = derived_pubkeys.borrow().get(p.id).cloned();
+                    let derived = cached.or_else(|| {
+                        let hex = recipient_keys(device, p.id)
+                            .ok()
+                            .map(|keys| keys.public_key().to_hex())?;
+                        let mut cache = derived_pubkeys.borrow_mut();
+                        if cache.len() >= 512 {
+                            cache.clear();
+                        }
+                        cache.insert(p.id.to_owned(), hex.clone());
+                        Some(hex)
+                    });
+                    derived.as_deref() == Some(p.key)
                 };
-                if key.as_deref() == Some(p.key) {
+                if matches {
                     return true;
                 }
                 elsewhere = Some((item.kind, p.courier_signature));

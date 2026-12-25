@@ -47,14 +47,18 @@ pub(crate) fn begin(state: &mut State) -> Result<()> {
     let interests = state
         .curation_prompt()
         .context("Enable home-feed filtering or enter an AI search")?;
-    let mut listings = state.snapshot()?.listings;
+    let mut listings = state.filtered_listings(listing::now())?;
     listings.retain(|listing| listing.external_order.is_none() && listing.relevance.is_none());
     crate::search_plan::prioritize(&mut listings, &state.search_terms);
     let candidates = listings
         .into_iter()
         .take(24)
         .map(|listing| {
-            let event_id = state.store.event(&listing.id)?.id.to_hex();
+            let event_id = if !listing.event_id.is_empty() {
+                listing.event_id.clone()
+            } else {
+                state.store.event(&listing.id)?.id.to_hex()
+            };
             Ok(Candidate { listing, event_id })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -125,14 +129,10 @@ pub(crate) fn apply(
             .iter()
             .find(|candidate| candidate.event_id == decision.event_id)
             .context("Unknown model result; listings remain visible")?;
-        if let Ok(event) = state.store.event(&candidate.listing.id)
-            && event.id.to_hex() == candidate.event_id
-            && listing::parse(&event, listing::now()).is_ok_and(|listing| {
-                listing.status == "active"
-                    && listing
-                        .expires_at
-                        .is_none_or(|expiry| expiry > crate::listing::now())
-            })
+        let now = listing::now();
+        if let Ok(Some(listing)) = state.store.verified_listing(&candidate.listing.id, now)
+            && listing.event_id == candidate.event_id
+            && listing.visible_at(now)
         {
             accepted.push((
                 candidate.listing.id.clone(),

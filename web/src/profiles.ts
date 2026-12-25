@@ -66,15 +66,31 @@ const newer = (a, b) => !b || a.created_at > b.created_at || (a.created_at === b
 const abortError = () => new DOMException('Profile lookup cancelled.', 'AbortError')
 const caches = new Map<string, ProfileStore>()
 const metadataObservers = new Map<string, Set<(profile: PublicProfile) => void>>()
-const relayKey = (relays:readonly string[]) => JSON.stringify(validateRelays(relays))
-let startupHeads:ReturnType<typeof createProfileHeadCache>|undefined,headFlush:ReturnType<typeof setTimeout>|undefined;
+const relayKeyMemo = new WeakMap<readonly string[], { snapshot: readonly string[]; key: string }>()
+function relayKey(relays: readonly string[]): string {
+  const cached = relayKeyMemo.get(relays)
+  if (cached && cached.snapshot.length === relays.length && cached.snapshot.every((v, i) => v === relays[i])) {
+    return cached.key
+  }
+  const key = JSON.stringify(validateRelays(relays))
+  relayKeyMemo.set(relays, { snapshot: [...relays], key })
+  return key
+}
+let startupHeads:ReturnType<typeof createProfileHeadCache>|undefined,headFlush:ReturnType<typeof setTimeout>|undefined,pagehideBound=false;
+function flushProfileHeads(){clearTimeout(headFlush);headFlush=undefined;startupHeads?.flush();}
 function profileHeads(){
   if(startupHeads)return startupHeads;
-  try{const storage=globalThis.window?.localStorage;if(storage)startupHeads=createProfileHeadCache({storage,validate:event=>verifyProfileRecord(event)});}catch{/* Memory and shared worker cache still work. */}
+  try{
+    const storage=globalThis.window?.localStorage;
+    if(storage){
+      startupHeads=createProfileHeadCache({storage,validate:event=>verifyProfileRecord(event)});
+      if(!pagehideBound&&typeof globalThis.window?.addEventListener==='function'){pagehideBound=true;globalThis.window.addEventListener('pagehide',flushProfileHeads);}
+    }
+  }catch{/* Memory and shared worker cache still work. */}
   return startupHeads;
 }
 function rememberProfile(event:NostrEvent){
-  try{if(profileHeads()?.observe(event)&&!headFlush)headFlush=setTimeout(()=>{headFlush=undefined;startupHeads?.flush();},250);}catch{/* Oversized profile heads stay in the worker cache. */}
+  try{if(profileHeads()?.observe(event)&&!headFlush){headFlush=setTimeout(flushProfileHeads,2000);headFlush.unref?.();}}catch{/* Oversized profile heads stay in the worker cache. */}
 }
 
 /** Observe verified cache changes without opening another network subscription. */

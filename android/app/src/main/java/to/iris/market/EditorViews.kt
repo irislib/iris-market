@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -35,7 +36,7 @@ import org.json.JSONObject
 }
 
 @Composable fun SettingsView(state:MarketSnapshot,model:MarketModel,busy:Boolean,done:()->Unit) {
-    val aiTest by model.aiTest.collectAsState()
+    val aiTest by model.aiTest.collectAsStateWithLifecycle()
     val testFocus=LocalFocusManager.current
     var testQuery by remember { mutableStateOf("bicycle") }
     var testListing by remember { mutableStateOf("City bicycle in working condition.") }
@@ -51,7 +52,7 @@ import org.json.JSONObject
     val compact = provider == CompactSearchFiles.PROVIDER
     val downloadBytes = if(compact) CompactSearchFiles.bytes else LocalModelManifest.BYTES
     val downloadSize = if(compact) "96 MB" else LocalModelManifest.SIZE_LABEL
-    val localModel by model.localStateFor(provider).collectAsState()
+    val localModel by model.localStateFor(provider).collectAsStateWithLifecycle()
     var endpoint by remember { mutableStateOf(ai.optString("base_url","https://api.openai.com/v1")) }
     var modelName by remember { mutableStateOf(ai.optString("model")) }
     var currency by remember { mutableStateOf(initial.optString("currency", "EUR")) }
@@ -64,16 +65,20 @@ import org.json.JSONObject
     var key by remember { mutableStateOf("") };var replaceKey by remember { mutableStateOf(false) }
     var providerMenu by remember { mutableStateOf(false) };var advanced by remember { mutableStateOf(false) }
     var servers by remember { mutableStateOf((initial.optJSONArray("relays") ?: JSONArray()).let { a -> (0 until a.length()).joinToString("\n"){a.getString(it)} }) }
-    val settings={ JSONObject(initial.toString()).put("ai",JSONObject().put("enabled",enabled).put("provider",provider)
-        .put("base_url",if(local) "" else endpoint.trim()).put("model",if(compact) CompactSearchFiles.ID else if(local) LocalModelManifest.ID else modelName.trim()).put("interests",initial.optJSONObject("ai")?.optString("interests") ?: "").put("curate_feed",initial.optJSONObject("ai")?.optBoolean("curate_feed",true) ?: true))
-        .put("currency", currency)
-        .put("relays",JSONArray(servers.lines().map{it.trim()}.filter{it.isNotEmpty()}))
-        .put("image_proxy",JSONObject(imageProxy.toString()).put("enabled",proxyEnabled).put("url",proxyURL.trim())) }
-    val settingsJSON = settings().toString()
+    val settings = remember(initial, imageProxy, enabled, provider, local, compact, endpoint, modelName, currency, servers, proxyEnabled, proxyURL) {
+        JSONObject(initial.toString()).put("ai", JSONObject().put("enabled", enabled).put("provider", provider)
+            .put("base_url", if (local) "" else endpoint.trim()).put("model", if (compact) CompactSearchFiles.ID else if (local) LocalModelManifest.ID else modelName.trim())
+            .put("interests", initial.optJSONObject("ai")?.optString("interests") ?: "")
+            .put("curate_feed", initial.optJSONObject("ai")?.optBoolean("curate_feed", true) ?: true))
+            .put("currency", currency)
+            .put("relays", JSONArray(servers.lines().map { it.trim() }.filter { it.isNotEmpty() }))
+            .put("image_proxy", JSONObject(imageProxy.toString()).put("enabled", proxyEnabled).put("url", proxyURL.trim()))
+    }
+    val settingsJSON = remember(settings) { settings.toString() }
     val originalSettingsJSON = remember { settingsJSON }
     val owner = remember { state.publicKey }
     var aiIntentEpoch by remember { mutableStateOf(model.aiIntentEpoch) }
-    val latestSave by rememberUpdatedState(newValue = { if(owner == model.state.value.publicKey && (settingsJSON != originalSettingsJSON || replaceKey)) model.saveSettings(settings(), provider, key, replaceKey, expectedAIIntent=aiIntentEpoch,onIntentCommitted={committed -> aiIntentEpoch=maxOf(aiIntentEpoch,committed)}) {} })
+    val latestSave by rememberUpdatedState(newValue = { if(owner == model.state.value.publicKey && (settingsJSON != originalSettingsJSON || replaceKey)) model.saveSettings(JSONObject(settingsJSON), provider, key, replaceKey, expectedAIIntent=aiIntentEpoch,onIntentCommitted={committed -> aiIntentEpoch=maxOf(aiIntentEpoch,committed)}) {} })
     DisposableEffect(Unit) { model.aiPreferencesEditing = true; onDispose { model.clearAITest(); latestSave(); model.aiPreferencesEditing = false } }
     LaunchedEffect(settingsJSON,key,testQuery,testListing) { model.clearAITest() }
     LaunchedEffect(settingsJSON, key, replaceKey) { delay(650); if(settingsJSON != originalSettingsJSON || replaceKey) { latestSave(); replaceKey = false } }
@@ -155,7 +160,7 @@ import org.json.JSONObject
             Button(enabled=!busy&&!aiTest.busy&&!state.demo&&NativeAITestInput(testQuery,testListing).validationError==null&&NativeAIReadiness.canEnable(provider,modelName,endpoint,localModel.available),onClick={
                 testFocus.clearFocus()
                 val runTest={model.testAI(NativeAITestInput(testQuery,testListing))}
-                if(settingsJSON!=originalSettingsJSON||replaceKey) model.saveSettings(settings(),provider,key,replaceKey,expectedAIIntent=aiIntentEpoch,done=runTest) else runTest()
+                if(settingsJSON!=originalSettingsJSON||replaceKey) model.saveSettings(JSONObject(settingsJSON),provider,key,replaceKey,expectedAIIntent=aiIntentEpoch,done=runTest) else runTest()
                 replaceKey=false
             },modifier=Modifier.testTag("aiSandboxTest")) { Text("Test") }
             if(aiTest.busy) { Text("Testing…",color=Muted);TextButton(onClick={model.clearAITest()},modifier=Modifier.testTag("aiSandboxStop")){Text("Stop")} }

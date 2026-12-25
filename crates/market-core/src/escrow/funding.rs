@@ -10,8 +10,36 @@ use nostr::EventId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    sync::LazyLock,
     time::Duration,
 };
+
+static FUNDING_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("funding https client")
+});
+
+static CODE_CHECK_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("code check https client")
+});
+
+static CODE_CHECK_DEV_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(false)
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("code check dev client")
+});
 
 impl Terms {
     pub fn payment_request(
@@ -33,12 +61,8 @@ impl Terms {
 
     /// The caller explicitly selects the private proposal before contacting its mint.
     pub async fn check_funding(&self, trade_id: [u8; 32], encoded: &str) -> Result<FundingCheck> {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .timeout(Duration::from_secs(8))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        self.check_at(trade_id, encoded, &client, &self.mint).await
+        self.check_at(trade_id, encoded, &FUNDING_HTTPS_CLIENT, &self.mint)
+            .await
     }
 
     pub(crate) async fn check_at(
@@ -190,11 +214,11 @@ pub(crate) async fn code_used_at(encoded: &str, developer_mint: Option<&str>) ->
         !ys.is_empty() && ys.len() <= 1000,
         "Unexpected payment code"
     );
-    let client = reqwest::Client::builder()
-        .https_only(developer_mint != Some(mint))
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = if developer_mint == Some(mint) {
+        &*CODE_CHECK_DEV_CLIENT
+    } else {
+        &*CODE_CHECK_HTTPS_CLIENT
+    };
     let asked: HashSet<_> = ys.iter().copied().collect();
     let answer: CheckStateResponse = response(
         client

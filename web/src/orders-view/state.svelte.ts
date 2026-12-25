@@ -66,6 +66,9 @@ export interface OrdersOptions {
 type View = 'history'|'detail'|'review'|'route'|'delivery'|'payment'|'pickup-place';
 interface Sharing {orderId:string;stopId:string;owner:string;until:number;awake?:WakeLockSentinel;lastAt:number;sending:boolean;send:()=>void;latest?:{coordinates:[number,number];at:number};watch?:number;repeat?:ReturnType<typeof setInterval>;timeout?:ReturnType<typeof setTimeout>}
 const formViews = ['route', 'delivery', 'payment'];
+const numberFormat = new Intl.NumberFormat();
+const LOOKED_FOR_TTL_MS = 30_000;
+const MAX_PAYMENT_CACHE = 256;
 
 /** Order history, the open order and its forms. Account data lives outside Svelte; `renders` re-reads it. */
 export class OrdersState {
@@ -125,6 +128,7 @@ export class OrdersState {
   renderVersion = 0;
   /** Place editors for the form being rendered; they mount their own components, so are built before a flush. */
   editors:ReturnType<typeof createDeliveryPlaceInput>[] = [];
+  private arrivalTimer: ReturnType<typeof setInterval> | undefined;
   #cleanup:(()=>void)[] = [];
 
   constructor(options:OrdersOptions) {
@@ -162,7 +166,7 @@ export class OrdersState {
   /** What stands beside an order's item. A price that was open is what they agreed on, once that is known. */
   shownPrice(order:OrderView, item:OrderView['items'][number]) {
     if (item.price !== '' || order.items.length > 1 || item.quantity > 1 || Number(order.deliveryCost?.price) > 0) return this.price(item);
-    if (order.payment) return `${new Intl.NumberFormat().format(BigInt(order.payment.amount))} ${mintUnitLabel(order.payment.mint)}`;
+    if (order.payment) return `${numberFormat.format(BigInt(order.payment.amount))} ${mintUnitLabel(order.payment.mint)}`;
     return order.escrowTradeId ? this.escrow?.amount?.(order) ?? '' : this.price(item);
   }
   /** The job of the courier who dropped out last. */
@@ -216,7 +220,7 @@ export class OrdersState {
   }
   askedTooMuch = (order:OrderView) => {
     const agreed = this.agreedSats(order);
-    return agreed ? `This order comes to ${new Intl.NumberFormat().format(agreed)} ${mintUnitLabel(order.payment!.mint)}. You are asked for more than that.` : '';
+    return agreed ? `This order comes to ${numberFormat.format(agreed)} ${mintUnitLabel(order.payment!.mint)}. You are asked for more than that.` : '';
   };
   takenBack(order:OrderView) { return takenBack(order, this.messages(order)); }
   paymentTitle(order:OrderView) { return paymentTitle({...order, money:this.money(order).money}, this.role(order)); }
@@ -226,15 +230,19 @@ export class OrdersState {
   private async payment(text:string, mint:string) {
     return (await cashuParts(text)).find(part => part.type === 'cashu' && part.mint === mint.replace(/\/+$/, '') && part.unit === 'sat');
   }
+  private setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_PAYMENT_CACHE) {
+    if (!map.has(key) && map.size >= limit) map.delete(map.keys().next().value);
+    map.set(key, value);
+  }
   /** Reading a payment code takes a moment; until then it counts, so nobody is invited to pay twice. */
   private pays(text:string, due:{mint:string;amount:string}, refund = false) {
     const mint = due.mint.replace(/\/+$/, ''), least = refund ? String(leastRefund(Number(due.amount))) : due.amount, key = [mint, least, text].join(' '), known = this.whole.get(key);
     if (known !== undefined) return known;
-    this.whole.set(key, true);
+    this.setBounded(this.whole, key, true);
     void this.payment(text, mint).then(sent => {
       if (sent?.amount === due.amount) return;
-      if (sent) this.worth.set(text, sent.amount);
-      if (!sent || BigInt(sent.amount) < BigInt(least)) this.whole.set(key, false);
+      if (sent) this.setBounded(this.worth, text, sent.amount);
+      if (!sent || BigInt(sent.amount) < BigInt(least)) this.setBounded(this.whole, key, false);
       this.syncUnread(); if (this.dialog.open) this.render();
     }).catch(() => {});
     return true;
@@ -322,6 +330,7 @@ export class OrdersState {
     if (order) this.showDetail(order); else { this.showHistory(); if (id) { this.error = 'This order is not available on this device yet.'; this.render(); } }
     if (!this.dialog.open) this.dialog.showModal();
     this.syncUnread();
+    this.syncArrivalTimer();
   }
   buy(value, basketSelection?: {items: BasketItem[]; owner: string}, withEscrow = false) {
     this.data = this.account.state();
@@ -463,15 +472,16 @@ export class OrdersState {
   }
   toggleLocation(order, leg) { if (this.sharing) { this.stopLocation(); this.render(); } else this.startLocation(order, leg); }
   /** Rebuild the page from account data, keeping the scroll position. */
-  /** Payment codes already looked for since this order was opened. */
-  private lookedFor = new Set<string>();
+  /** Payment codes already looked for recently (30s TTL) while this order is open. */
+  private lookedFor = new Map<string, number>();
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
     const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
     if (!order || !due || !look || this.nextStep(order)?.key !== 'collect-payment') return;
     const text = this.money(order).message?.text ?? '';
-    if (!text || this.lookedFor.has(text)) return;
-    this.lookedFor.add(text);
+    const now = Date.now();
+    if (!text || (now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) return;
+    this.setBounded(this.lookedFor, text, now, 64);
     void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token); }).catch(() => {});
   }
   /** What went wrong was about the order as it was then. */
@@ -509,10 +519,11 @@ export class OrdersState {
     flushSync();
     this.dialog.scrollTop = scrollTop;
     this.lookForMoney();
+    this.syncArrivalTimer();
   }
   refresh(value = this.account.state()) {
     const previousOwner = this.data.ownerPubkey; this.data = value;
-    if (previousOwner && (previousOwner !== this.data.ownerPubkey || this.data.status !== 'ready')) { this.stopLocation({ publish: false }); this.dropMap(); if (this.dialog.open) this.dialog.close(); }
+    if (previousOwner && (previousOwner !== this.data.ownerPubkey || this.data.status !== 'ready')) { this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation({ publish: false }); this.dropMap(); if (this.dialog.open) this.dialog.close(); }
     this.courierUI?.refresh();
     this.syncUnread();
     const order = this.current(), sharing = this.sharing;
@@ -532,18 +543,32 @@ export class OrdersState {
     if (this.dialog.open && this.view === 'delivery') { this.providers++; flushSync(); return; }
     if (this.dialog.open && this.view === 'history' && this.tab === 'deliveries') this.courierUI?.refresh();
   }
-  refreshArrival() {
-    if (this.destroyed || !this.dialog.open || this.view !== 'detail' || document.visibilityState === 'hidden') return;
+  private needsArrivalTimer(): boolean {
+    if (this.destroyed || !this.dialog.open || this.view !== 'detail' || document.visibilityState === 'hidden') return false;
     const order = this.current();
-    if (order && (orderArrival(order) || this.live(order)?.map.location)) { this.clock++; flushSync(); }
+    return Boolean(order && (orderArrival(order) || this.live(order)?.map.location));
+  }
+  private syncArrivalTimer() {
+    if (this.needsArrivalTimer()) {
+      if (!this.arrivalTimer) {
+        this.arrivalTimer = setInterval(() => this.refreshArrival(), 15000);
+        (this.arrivalTimer as unknown as { unref?: () => void }).unref?.();
+      }
+    } else if (this.arrivalTimer) {
+      clearInterval(this.arrivalTimer);
+      this.arrivalTimer = undefined;
+    }
+  }
+  refreshArrival() {
+    if (!this.needsArrivalTimer()) { this.syncArrivalTimer(); return; }
+    this.clock++; flushSync();
   }
   #listen() {
     const {dialog} = this;
-    dialog.addEventListener('close', () => { this.clearEditors(); this.renderVersion++; this.courierUI?.hide(); this.stopLocation(); this.dropMap(); this.syncUnread(); });
-    const arrivalTimer = setInterval(() => this.refreshArrival(), 15000);
-    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') this.pauseLocation(); else { this.resumeLocation(); this.refreshArrival(); } };
+    dialog.addEventListener('close', () => { this.clearEditors(); this.renderVersion++; this.courierUI?.hide(); this.stopLocation(); this.dropMap(); this.syncArrivalTimer(); this.syncUnread(); });
+    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') { this.pauseLocation(); this.syncArrivalTimer(); } else { this.resumeLocation(); this.syncArrivalTimer(); this.refreshArrival(); } };
     const focused = () => { this.syncUnread(); this.refreshArrival(); if (dialog.open && this.view === 'history') this.render(); };
-    const uncovered = () => queueMicrotask(focused);
+    const uncovered = (event: Event) => { if (dialog.open && event.target !== dialog) queueMicrotask(focused); };
     const theme = () => { this.map?.setDark(dark()).catch(() => {}); };
     const appearance = matchMedia('(prefers-color-scheme: dark)');
     const settingsChanged = () => { if (!dialog.open) return; if (this.view === 'review') { this.tools++; flushSync(); } else if (this.view === 'history' || this.view === 'detail') this.render(); };
@@ -551,7 +576,7 @@ export class OrdersState {
     appearance.addEventListener('change', theme);
     window.addEventListener('market-tools-change', settingsChanged);
     const unsubscribe = this.account.onState?.(value => this.refresh(value)); this.syncUnread();
-    this.#cleanup.push(() => { window.removeEventListener('market-tools-change', settingsChanged); clearInterval(arrivalTimer); this.stopLocation(); this.dropMap(); this.courierUI?.destroy(); this.destroyed = true; unsubscribe?.(); window.removeEventListener('focus', focused); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('close', uncovered, true); window.removeEventListener('market-themechange', theme); appearance.removeEventListener('change', theme); });
+    this.#cleanup.push(() => { window.removeEventListener('market-tools-change', settingsChanged); clearInterval(this.arrivalTimer); this.arrivalTimer = undefined; this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation(); this.dropMap(); this.courierUI?.destroy(); this.destroyed = true; unsubscribe?.(); window.removeEventListener('focus', focused); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('close', uncovered, true); window.removeEventListener('market-themechange', theme); appearance.removeEventListener('change', theme); });
   }
   destroy() { for (const stop of this.#cleanup.splice(0)) stop(); }
 }

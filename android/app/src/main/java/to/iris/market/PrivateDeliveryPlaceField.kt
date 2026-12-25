@@ -114,6 +114,7 @@ private class PrivatePlaceBridge {
     bridge.locate={id->pending?.let {finish(it,null)};pending=id
         if(ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED||ContextCompat.checkSelfPermission(context,Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)locate(id)
         else permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION))}
+    WebViewLifecycle { bridge.web }
     DisposableEffect(bridge){onDispose {bridge.closed=true;listener?.let {runCatching {manager.removeUpdates(it)}};handler.removeCallbacksAndMessages(null);bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         PageBars()

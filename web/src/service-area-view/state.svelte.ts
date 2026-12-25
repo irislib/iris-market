@@ -1,5 +1,5 @@
 import {setLoadingStatus} from '../loading-status.ts'
-import {createPlaceSearch} from '../places/search.ts'
+import type {createPlaceSearch} from '../places/search.ts'
 import {serviceAreaCircle, validateServiceArea, MIN_SERVICE_AREA_RADIUS_KM, MAX_SERVICE_AREA_RADIUS_KM} from '../service-area.ts'
 import type {ServiceAreaPoint, ServiceAreas} from '../service-area.ts'
 import type {createMarketMap} from '../map/index.ts'
@@ -45,7 +45,8 @@ export class ServiceAreaPickerState {
   overlay: ReturnType<typeof createServiceAreaOverlay> | null = null
 
   private readonly options: PickerOptions
-  private readonly placeSource: ReturnType<typeof createPlaceSearch> | null
+  private placeSource: ReturnType<typeof createPlaceSearch> | null = null
+  private placeSourcePromise: Promise<ReturnType<typeof createPlaceSearch>> | null = null
   private readonly themeEvents = globalThis.window
   private readonly systemDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')
   private searchTicket = 0
@@ -62,7 +63,6 @@ export class ServiceAreaPickerState {
     this.root = root
     this.options = options
     this.readOnly = options.readOnly ?? false
-    this.placeSource = options.searchPlaces ? null : createPlaceSearch()
     this.themeEvents?.addEventListener('market-themechange', this.themeChanged)
     this.systemDark?.addEventListener('change', this.themeChanged)
     this.setValue(options.value ?? null)
@@ -121,6 +121,19 @@ export class ServiceAreaPickerState {
     } catch (cause) { this.error = cause.message || 'Choose a different area.' }
   }
 
+  private async loadPlaceSource() {
+    if (this.placeSource) return this.placeSource
+    if (!this.placeSourcePromise) {
+      this.placeSourcePromise = import('../places/search.ts').then(({createPlaceSearch}) => {
+        const instance = createPlaceSearch()
+        if (this.destroyed) { void instance.close(); throw new Error('Destroyed') }
+        this.placeSource = instance
+        return instance
+      })
+    }
+    return this.placeSourcePromise
+  }
+
   onSearch() {
     const search = this.search
     this.cancelSearch()
@@ -129,7 +142,9 @@ export class ServiceAreaPickerState {
     const version = this.searchTicket, role = this.active
     this.searchTimer = setTimeout(async () => {
       try {
-        const values = await (this.options.searchPlaces ?? this.placeSource.search)(search.value)
+        const values = this.options.searchPlaces
+          ? await this.options.searchPlaces(search.value)
+          : await (await this.loadPlaceSource()).search(search.value)
         if (this.destroyed || !this.visible || version !== this.searchTicket || role !== this.active) return
         this.searchStatus = values.length ? '' : 'No matching places. Choose a point on the map.'
         this.suggestions = values.slice(0, 8).map(place => ({

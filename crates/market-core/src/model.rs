@@ -157,6 +157,8 @@ pub struct Relevance {
 pub struct Listing {
     #[serde(skip)]
     pub search_text_cache: SearchTextCache,
+    #[serde(skip)]
+    pub(crate) normalized_title: Option<(Arc<str>, Arc<str>)>,
     #[serde(default)]
     pub event_id: String,
     pub id: String,
@@ -308,7 +310,7 @@ impl Default for AiSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageProxySettings {
     pub enabled: bool,

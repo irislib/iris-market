@@ -8,12 +8,43 @@ const watches = new Set<ReturnType<typeof watchProfileMetadata>>(), activeKeys=n
 // Rows still showing a placeholder when their watch ends are asked again, this many times at most.
 const MAX_REASKS=2,reasks=new Map<string,number>();
 let watchMetadata=watchProfileMetadata,bootstrapGeneration=-1,bootstrapController:AbortController|undefined;
+let refreshTimer:ReturnType<typeof setTimeout>|undefined,refreshFrame:number|undefined,pendingRefreshAll=false;
+const pendingRefreshKeys=new Set<string>();
+function cancelScheduledRefresh(){
+  if(refreshTimer!==undefined){clearTimeout(refreshTimer);refreshTimer=undefined;}
+  if(refreshFrame!==undefined&&typeof cancelAnimationFrame==='function'){cancelAnimationFrame(refreshFrame);refreshFrame=undefined;}
+  pendingRefreshAll=false;pendingRefreshKeys.clear();
+}
+function flushScheduledRefresh(run:number){
+  refreshTimer=undefined;refreshFrame=undefined;
+  if(run!==generation){pendingRefreshAll=false;pendingRefreshKeys.clear();return;}
+  if(pendingRefreshAll||pendingRefreshKeys.size>16){
+    pendingRefreshAll=false;pendingRefreshKeys.clear();
+    refreshPeople();onChange();
+    return;
+  }
+  const keys=[...pendingRefreshKeys];pendingRefreshKeys.clear();
+  if(!keys.length)return;
+  for(const key of keys)refreshPerson(key);
+  onChange();
+}
+function scheduleRefreshPeople(run:number,pubkey?:string){
+  if(run!==generation)return;
+  if(pubkey)pendingRefreshKeys.add(pubkey);else pendingRefreshAll=true;
+  if(refreshTimer!==undefined||refreshFrame!==undefined)return;
+  if(typeof requestAnimationFrame==='function'){
+    refreshFrame=requestAnimationFrame(()=>flushScheduledRefresh(run));
+  }else{
+    refreshTimer=setTimeout(()=>flushScheduledRefresh(run),50);
+    refreshTimer.unref?.();
+  }
+}
 type BootstrapOptions={relays:readonly string[];signal:AbortSignal;onProgress:()=>void};
 const defaultBootstrap=async(options:BootstrapOptions)=>{const module=await import('./profile-bootstrap.ts');await module.seedProfileMetadata(options);};
 let loadBootstrap=defaultBootstrap;
 function seedProfiles(){
   if(isPreview()||bootstrapGeneration===generation)return;const run=generation;bootstrapGeneration=run;bootstrapController=new AbortController();
-  void loadBootstrap({relays:getRelays(),signal:bootstrapController.signal,onProgress:()=>{if(run===generation){refreshPeople();onChange();}}}).catch(()=>{/* Live metadata remains available if startup hints cannot load. */});
+  void loadBootstrap({relays:getRelays(),signal:bootstrapController.signal,onProgress:()=>scheduleRefreshPeople(run)}).catch(()=>{/* Live metadata remains available if startup hints cannot load. */});
 }
 interface PeopleOptions { getRelays:()=>string[]; isPreview:()=>boolean; onChange?:()=>void; relationshipFor?:(key:string)=>SocialConnection|undefined; makeRelationshipBadge?:(relation:SocialConnection)=>HTMLElement|null; watchMetadata?:typeof watchProfileMetadata;loadBootstrap?:(options:BootstrapOptions)=>Promise<void> }
 export function setupPeople(options:PeopleOptions) { resetPeople();watchMetadata=options.watchMetadata??watchProfileMetadata;loadBootstrap=options.loadBootstrap??defaultBootstrap;getRelays = options.getRelays; isPreview = options.isPreview; onChange = options.onChange || (() => {}); relationshipFor = options.relationshipFor || (() => undefined); makeRelationshipBadge = options.makeRelationshipBadge || (() => null);seedProfiles(); }
@@ -23,13 +54,13 @@ export const nameFor = key => personFor(key).name;
 export const isConnected = (key:string) => relationshipFor(key)?.distance != null;
 const identicon = key => `data:image/svg+xml,${encodeURIComponent(minidenticon(key, 65, 55))}`;
 function paintAvatar(image, person) {
-  const fallback = identicon(person.pubkey), config = readImageSettings(), size = image.width || 28;
-  const source = imageUrl(person.pictureUrl, { width: size, square: true, static: true }, config)
-    || (config.useProxy ? null : imageUrl(person.pictureUrl, { width: size, square: true }, config))
-    || fallback;
+  const config = readImageSettings(), size = image.width || 28;
+  const proxied = imageUrl(person.pictureUrl, { width: size, square: true, static: true }, config)
+    || (config.useProxy ? null : imageUrl(person.pictureUrl, { width: size, square: true }, config));
+  const source = proxied || identicon(person.pubkey);
   if (image.dataset.source === source) return;
   image.dataset.source = source; image.src = source;
-  image.onerror = () => { image.onerror = null; image.src = fallback; };
+  image.onerror = proxied ? () => { image.onerror = null; image.src = identicon(person.pubkey); } : null;
 }
 export function createAvatar(key, { size = 28 } = {}) {
   const image = document.createElement('img'); image.className = 'user-avatar'; image.dataset.personAvatar = key;
@@ -56,6 +87,14 @@ export function createUserRow(key, { onClick, href, size = 28, className = '', l
   }
   warmProfiles([key]); return row;
 }
+function refreshPerson(pubkey:string) {
+  if(!/^[0-9a-f]{64}$/.test(pubkey)){refreshPeople();return;}
+  const person = personFor(pubkey);
+  for (const image of document.querySelectorAll<HTMLImageElement>(`[data-person-avatar="${pubkey}"]`)) paintAvatar(image, person);
+  for (const label of document.querySelectorAll<HTMLElement>(`[data-person-name="${pubkey}"]`)) label.textContent = person.name;
+  for (const row of document.querySelectorAll<HTMLButtonElement>(`button[data-person="${pubkey}"]:not([data-own-label]),a[data-person="${pubkey}"]:not([data-own-label])`)) row.setAttribute('aria-label', `View profile: ${person.name}`);
+  for (const row of document.querySelectorAll<HTMLElement>(`.user-row[data-person="${pubkey}"]`)) paintRelationship(row);
+}
 export function refreshPeople() {
   for (const image of document.querySelectorAll<HTMLImageElement>('[data-person-avatar]')) paintAvatar(image, personFor(image.dataset.personAvatar));
   for (const label of document.querySelectorAll<HTMLElement>('[data-person-name]')) label.textContent = nameFor(label.dataset.personName);
@@ -72,7 +111,7 @@ function paintRelationship(row:HTMLElement) {
   const badge = makeRelationshipBadge(relation);
   if (badge) { badge.dataset.personRelationship = ''; row.prepend(badge); }
 }
-export function resetPeople() { generation++;bootstrapController?.abort();bootstrapController=undefined; pending.clear(); attempted.clear();activeKeys.clear();reasks.clear(); queued = false; for (const watch of watches) watch.close(); watches.clear(); }
+export function resetPeople() { generation++;cancelScheduledRefresh();bootstrapController?.abort();bootstrapController=undefined; pending.clear(); attempted.clear();activeKeys.clear();reasks.clear(); queued = false; for (const watch of watches) watch.close(); watches.clear(); }
 export function warmProfiles(keys) {
   if (isPreview()) return;
   seedProfiles();
@@ -90,8 +129,8 @@ function drain(run:number) {
     for (const key of batch) { pending.delete(key); activeKeys.add(key);attempted.set(key, Date.now()); }
     while (attempted.size > 512) attempted.delete(attempted.keys().next().value);
     let watch:ReturnType<typeof watchProfileMetadata>,closed=false;
-    watch = watchMetadata(batch, { relays:getRelays(), onChange() {
-      if (generation === run) { refreshPeople(); onChange(); }
+    watch = watchMetadata(batch, { relays:getRelays(), onChange(profile) {
+      if (generation === run) scheduleRefreshPeople(run, profile?.pubkey);
     }, onClose() { closed=true;watches.delete(watch);if(generation===run){for(const key of batch)activeKeys.delete(key);reask(batch);schedule();} } });
     if(!closed)watches.add(watch);
   }

@@ -15,8 +15,55 @@ private struct InboxThread: Identifiable {
     let key: String
     let context: MarketMessageContext?
     let messages: [MarketMessage]
-    var id: String { conversation.id + "|" + key }
-    var latestActivity: Int64 { messages.map(\.createdAt).max() ?? 0 }
+    let id: String
+    let latestActivity: Int64
+    let hasUnread: Bool
+    init(conversation: MarketConversation, key: String, context: MarketMessageContext?, messages: [MarketMessage]) {
+        self.conversation = conversation
+        self.key = key
+        self.context = context
+        self.messages = messages
+        self.id = conversation.id + "|" + key
+        self.latestActivity = messages.reduce(Int64(0)) { max($0, $1.createdAt) }
+        self.hasUnread = messages.hasUnread
+    }
+}
+
+private struct InboxContextTitles {
+    let orderTitles: [String: String]
+    let listingTitles: [String: String]
+    init(snapshot: MarketSnapshot) {
+        var orders: [String: String] = [:]
+        orders.reserveCapacity(snapshot.orders.count)
+        for order in snapshot.orders where orders[order.id] == nil {
+            orders[order.id] = order.items.map(\.title)
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .joined(separator: ", ")
+        }
+        orderTitles = orders
+
+        var listings: [String: String] = [:]
+        listings.reserveCapacity(snapshot.listings.count + (snapshot.savedListings?.count ?? 0) + (snapshot.profileListings?.listings.count ?? 0))
+        func record(_ items: [MarketListing]) {
+            for listing in items where listings[listing.id] == nil {
+                listings[listing.id] = listing.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        record(snapshot.listings)
+        if let saved = snapshot.savedListings { record(saved) }
+        if let profile = snapshot.profileListings?.listings { record(profile) }
+        listingTitles = listings
+    }
+    func title(for context: MarketMessageContext?) -> String {
+        if let id = context?.orderId {
+            let title = orderTitles[id] ?? ""
+            return title.isEmpty ? "Order" : "Order · " + title
+        }
+        guard let address = context?.listing else { return "Conversation" }
+        let coordinate = address.hasPrefix("30402:") ? String(address.dropFirst(6)) : address
+        let title = listingTitles[coordinate] ?? ""
+        return title.isEmpty ? "Listing inquiry" : title
+    }
 }
 
 /// Resolve only already available titles; opening the inbox never fetches a listing.
@@ -27,8 +74,9 @@ private func inboxContextTitle(_ context: MarketMessageContext?, snapshot: Marke
     }
     guard let address = context?.listing else { return "Conversation" }
     let coordinate = address.hasPrefix("30402:") ? String(address.dropFirst(6)) : address
-    let listings = snapshot.listings + (snapshot.savedListings ?? []) + (snapshot.profileListings?.listings ?? [])
-    let title = listings.first(where: { $0.id == coordinate })?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let title = (snapshot.listings.first(where: { $0.id == coordinate })
+        ?? snapshot.savedListings?.first(where: { $0.id == coordinate })
+        ?? snapshot.profileListings?.listings.first(where: { $0.id == coordinate }))?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return title.isEmpty ? "Listing inquiry" : title
 }
 
@@ -64,12 +112,13 @@ struct InboxView: View {
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     /// Threads matching the search by person name, thread title or message text.
-    private var shownThreads: [InboxThread] {
+    private func filteredThreads(_ all: [InboxThread], titles: InboxContextTitles) -> [InboxThread] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return threads }
-        return threads.filter { thread in
+        guard !query.isEmpty else { return all }
+        return all.filter { thread in
             let name = store.snapshot.people[thread.conversation.id]?.displayName ?? thread.conversation.name
-            return ([name, title(thread)] + thread.messages.map(\.text)).contains { $0.localizedCaseInsensitiveContains(query) }
+            if name.localizedCaseInsensitiveContains(query) || titles.title(for: thread.context).localizedCaseInsensitiveContains(query) { return true }
+            return thread.messages.contains { $0.text.localizedCaseInsensitiveContains(query) }
         }
     }
     private var threads: [InboxThread] {
@@ -79,11 +128,12 @@ struct InboxView: View {
             if groups.isEmpty { return [InboxThread(conversation: conversation, key: "general", context: nil, messages: [])] }
             return groups.map { key, messages in
                 InboxThread(conversation: conversation, key: key, context: messages.first?.context ?? messages.first?.orderId.map(MarketMessageContext.order), messages: messages)
-            }.sorted { $0.latestActivity == $1.latestActivity ? $0.id < $1.id : $0.latestActivity > $1.latestActivity }
+            }
         }.sorted { $0.latestActivity == $1.latestActivity ? $0.id < $1.id : $0.latestActivity > $1.latestActivity }
     }
-    private func title(_ thread: InboxThread) -> String { inboxContextTitle(thread.context, snapshot: store.snapshot) }
     var body: some View {
+        let titles = InboxContextTitles(snapshot: store.snapshot)
+        let visibleThreads = store.snapshot.conversations.isEmpty ? [] : filteredThreads(threads, titles: titles)
         ScrollView {
             VStack(alignment: .leading, spacing: 23) {
                 HStack(alignment: .firstTextBaseline) { Text("Inbox").marketFont(size: 30, weight: .medium).tracking(-1); Spacer(); Button { showInvitation = true } label: { Image(systemName: "square.and.pencil").marketFont(size: 20) }.accessibilityLabel("Connect with an invitation") }
@@ -112,8 +162,8 @@ struct InboxView: View {
                     MarketEmptyState(symbol: "bubble.left.and.bubble.right", title: "No conversations", description: store.snapshot.deviceHistory?.waiting == true ? "New messages appear here. " + DeviceHistory.elsewhere : "Send a private enquiry from a listing or exchange an invitation.")
                     Button { showInvitation = true } label: { Text("Connect with an invitation") }.buttonStyle(PrimaryButton())
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(shownThreads) { thread in
+                    LazyVStack(spacing: 0) {
+                        ForEach(visibleThreads) { thread in
                             Button { selected = thread } label: {
                                 HStack(alignment: .top, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -122,11 +172,11 @@ struct InboxView: View {
                                     } else {
                                     UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.line ?? "No messages", size: 48)
                                     }
-                                    if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(title(thread)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
+                                    if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(titles.title(for: thread.context)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
                                 }
                                 VStack(alignment: .trailing, spacing: 9) {
                                     if thread.latestActivity > 0 { Text(messageTime(thread.latestActivity)).marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
-                                    if thread.messages.hasUnread { Circle().fill(MarketTheme.action).frame(width: 9, height: 9).accessibilityElement().accessibilityLabel("Unread messages") }
+                                    if thread.hasUnread { Circle().fill(MarketTheme.action).frame(width: 9, height: 9).accessibilityElement().accessibilityLabel("Unread messages") }
                                 }.padding(.top, 5)
                                 }.padding(.vertical, 17).contentShape(Rectangle())
                             }.buttonStyle(.plain)
@@ -220,16 +270,12 @@ struct ConversationView: View {
     @State private var reactionMessageID: String?
     @State private var markedIDs = Set<String>()
     @State private var markingRead = false
+    @State private var draftText = ""
+    @State private var loadedDraftKey: NativeMessageDrafts.Key?
     var context: MarketMessageContext? = nil
     var threadKey = "*"
     private var draftKey: NativeMessageDrafts.Key {
         .init(account: displayedAccount, peer: conversation.id, context: context?.key ?? threadKey)
-    }
-    private var text: Binding<String> {
-        Binding(get: { store.messageDrafts[draftKey] }, set: { value in
-            guard displayedAccount == store.snapshot.publicKey else { return }
-            store.messageDrafts[draftKey] = value
-        })
     }
     @State private var orderID: String?
     @State private var photos: [ChatPhotoDraft] = []
@@ -237,13 +283,13 @@ struct ConversationView: View {
     @State private var photoProblem: String?
     /// Pictures from somebody you never answered wait for a tap.
     private var answered: Bool { current.messages.contains(where: \.mine) }
-    private var nothingToSend: Bool { text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photos.isEmpty }
+    private var nothingToSend: Bool { draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photos.isEmpty }
     private var current: MarketConversation { store.snapshot.conversations.first(where: { $0.id == conversation.id }) ?? MarketConversation(id:conversation.id, name:conversation.name, messages:[]) }
     private var person: MarketPerson { store.snapshot.people[current.id] ?? .unnamed(current.id) }
     /// Alias chats have no account behind them: no profile, timers, escrow or reactions.
     private var isMatch: Bool { isPrivateMatch(conversation.id) }
     private var visibleMessages: [MarketMessage] { threadKey == "*" ? current.messages : current.messages.filter { $0.threadKey == threadKey } }
-    private var incomingIDs: [String] { visibleMessages.filter { !$0.mine && viewportIncoming.contains($0.id) }.map(\.id) }
+    private var incomingIDs: [String] { visibleMessages.filter { !$0.mine && $0.unread == true && viewportIncoming.contains($0.id) }.map(\.id) }
     var body: some View {
         MarketNavigationContainer {
             VStack(spacing: 0) {
@@ -309,12 +355,18 @@ struct ConversationView: View {
                                         .foregroundStyle(MarketTheme.ink).background(message.mine ? MarketTheme.mint : MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
                                     if !message.mine { Spacer(minLength: 42) }
                                 }.id(message.id)
-                                    .background { GeometryReader { row in Color.clear.preference(key: MessageFramesKey.self, value: [message.id: row.frame(in: .named("messageViewport"))]) } }
+                                    .background {
+                                        if !message.mine && message.unread == true && !markedIDs.contains(message.id) {
+                                            GeometryReader { row in Color.clear.preference(key: MessageFramesKey.self, value: [message.id: row.frame(in: .named("messageViewport"))]) }
+                                        }
+                                    }
                             }
                         }.padding(.horizontal, 21).padding(.bottom, 16)
                     }.coordinateSpace(name: "messageViewport")
                         .onPreferenceChange(MessageFramesKey.self) { frames in
-                            viewportIncoming = NativeMessagePresentation.visibleIncoming(frames: frames, viewport: viewport.size, incoming: Set(visibleMessages.filter { !$0.mine }.map(\.id)))
+                            let unreadIncoming = Set(visibleMessages.lazy.filter { !$0.mine && $0.unread == true && !markedIDs.contains($0.id) }.map(\.id))
+                            let next = frames.isEmpty || unreadIncoming.isEmpty ? Set<String>() : NativeMessagePresentation.visibleIncoming(frames: frames, viewport: viewport.size, incoming: unreadIncoming)
+                            if next != viewportIncoming { viewportIncoming = next }
                         }
                         .marketStartsAtEnd()
                         .onAppear { if let last = visibleMessages.last { proxy.scrollTo(last.id, anchor: .bottom) } }
@@ -326,7 +378,7 @@ struct ConversationView: View {
                 if !photos.isEmpty { ChatPhotoStrip(photos: $photos, sending: sendingPhotos) }
                 HStack(spacing: 10) {
                     if !isMatch { ChatPhotoButton(photos: $photos, problem: $photoProblem).disabled(sendingPhotos || store.demo) }
-                    TextField("Write a message…", text: text, prompt: Text("Write a message…").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...5).padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("messageInput")
+                    TextField("Write a message…", text: $draftText, prompt: Text("Write a message…").foregroundColor(MarketTheme.muted), axis: .vertical).lineLimit(1...5).padding(14).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20)).accessibilityIdentifier("messageInput")
                     Button { send() } label: { Image(systemName: "arrow.up").marketFont(size: 18, weight: .semibold).foregroundStyle(MarketTheme.onAction).frame(width: 44, height: 44).background(MarketTheme.action, in: Circle()).opacity(nothingToSend ? 0.4 : 1) }.disabled(nothingToSend || sendingPhotos || store.busy || store.demo).accessibilityLabel("Send message")
                 }.padding(16)
             }.background(MarketTheme.paper).navigationTitle("").marketInlineTitle()
@@ -342,8 +394,16 @@ struct ConversationView: View {
                 }
                 #endif
                 .marketPage(isPresented: Binding(get: { orderID != nil }, set: { if !$0 { orderID = nil } })) { if let orderID { OrderDetailView(orderID: orderID).marketSheetScope() } }
-                .onAppear { displayedAccount = store.snapshot.publicKey; appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
-                .onDisappear { appeared = false; foreground = false; clearActiveContext() }
+                .onAppear { displayedAccount = store.snapshot.publicKey; loadDraft(); appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
+                .onDisappear { persistDraft(); appeared = false; foreground = false; clearActiveContext() }
+                .onChange(of: draftText) { value in
+                    guard let key = loadedDraftKey, key == draftKey, displayedAccount == store.snapshot.publicKey else { return }
+                    store.messageDrafts[key] = value
+                }
+                .onChange(of: conversation.id) { _ in
+                    persistDraft()
+                    if appeared { loadDraft() }
+                }
                 .onChange(of: store.activeSheetID) { _ in updateVisibleReadState() }
                 .onChange(of: store.profileSetupRequested) { _ in updateVisibleReadState() }
                 .onChange(of: incomingIDs) { _ in updateVisibleReadState() }
@@ -401,13 +461,30 @@ struct ConversationView: View {
             if success { updateVisibleReadState() } else { markedIDs.subtract(batch) }
         }
     }
+    private func loadDraft() {
+        let key = draftKey
+        guard !key.account.isEmpty else { return }
+        loadedDraftKey = key
+        draftText = store.messageDrafts[key]
+    }
+    private func persistDraft() {
+        guard let key = loadedDraftKey, displayedAccount == store.snapshot.publicKey else { return }
+        store.messageDrafts[key] = draftText
+    }
     private func send() {
-        let pending = text.wrappedValue
+        let pending = draftText
         let key = draftKey
         guard !key.account.isEmpty, key.account == store.snapshot.publicKey else { return }
+        store.messageDrafts[key] = pending
         var request: [String: Any] = ["type": "send_message", "peer_id": conversation.id, "text": pending]
         if let context, let value = try? MarketJSON.object(context) { request["context"] = value }
-        guard !photos.isEmpty else { store.command(request) { store.messageDrafts.sent(pending, for: key, success: $0) }; return }
+        guard !photos.isEmpty else {
+            store.command(request) { sent in
+                store.messageDrafts.sent(pending, for: key, success: sent)
+                if sent && draftText == pending && loadedDraftKey == key { draftText = "" }
+            }
+            return
+        }
         sendingPhotos = true; photoProblem = nil
         Task {
             do {
@@ -418,6 +495,7 @@ struct ConversationView: View {
                 request["text"] = ([pending.trimmingCharacters(in: .whitespacesAndNewlines)] + photos.compactMap(\.link)).filter { !$0.isEmpty }.joined(separator: "\n")
                 store.command(request) { sent in
                     store.messageDrafts.sent(pending, for: key, success: sent)
+                    if sent && draftText == pending && loadedDraftKey == key { draftText = "" }
                     if sent { photos = [] }
                     sendingPhotos = false
                 }

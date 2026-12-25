@@ -42,8 +42,8 @@
       try{do{again=false;const {owner,ids}=await call('trades');await run(owner,ids);}while(again);}catch{}
       finally{busy=false;}
     };
-    setInterval(go,60000);void go();
-    return {refresh:()=>void go(),close(){}};
+    const timer=setInterval(go,60000);void go();
+    return {refresh:()=>void go(),close(){clearInterval(timer);}};
   }
   void call('selection').then(selection=>{
     if(selection.background){screen=tend();return;}
@@ -69,5 +69,6 @@
     screen=window.IrisEscrow.mount(host,call,selection,selection.inline?{inline:true,reveal}:{});
   }).catch(()=>{host.textContent='Reopen this trade to continue.';});
   window.escrowRefresh=()=>{textSize();screen?.refresh();};
+  window.escrowClose=()=>{screen?.close();pending.clear();};
   window.addEventListener('pagehide',()=>{screen?.close();pending.clear();});
 })();

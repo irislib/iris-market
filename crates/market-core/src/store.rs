@@ -77,6 +77,61 @@ mod snapshot_cpu_tests {
     }
 
     #[test]
+    fn ingest_batch_dedups_tiebreaks_warms_cache_and_matches_single_ingest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("market.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let seller = Keys::generate();
+        let owner = seller.public_key().to_hex();
+        let at = listing::now();
+        let make = |title: &str, d: &str, ts: u64| {
+            let draft: Draft = serde_json::from_value(serde_json::json!({
+                "title": title, "description": "Batch test", "side": "offer"
+            }))
+            .unwrap();
+            listing::build(&seller, &draft, d, ts, false).unwrap()
+        };
+
+        // Older + newer revision for the same coordinate in one batch, plus equal-ts tie-break.
+        let older = make("Old Bike", "bike", at - 20);
+        let newer = make("New Bike", "bike", at - 5);
+        let tie_a = make("Tie A", "lamp", at - 10);
+        let tie_b = make("Tie B", "lamp", at - 10);
+        let expected_tie_id = tie_a.id.to_hex().min(tie_b.id.to_hex());
+
+        let batch = [&older, &newer, &tie_a, &tie_b]
+            .into_iter()
+            .map(|e| PreparedListing::parse(e, at).unwrap())
+            .collect();
+        let inserted = store.ingest_batch(batch).unwrap();
+        assert_eq!(inserted, 2);
+
+        // Cache was warmed by ingest_batch: listings() and verified_listing() do 0 extra verifies.
+        let verifications_after_batch = store.verified_listings.borrow().verifications;
+        assert_eq!(verifications_after_batch, 2);
+        let all = store.listings(&owner, at).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            store.verified_listings.borrow().verifications,
+            verifications_after_batch
+        );
+        let bike_coord = format!("{owner}:bike");
+        let bike = store.verified_listing(&bike_coord, at).unwrap().unwrap();
+        assert_eq!(bike.title, "New Bike");
+        assert_eq!(
+            store.verified_listings.borrow().verifications,
+            verifications_after_batch
+        );
+        let lamp_coord = format!("{owner}:lamp");
+        let lamp = store.verified_listing(&lamp_coord, at).unwrap().unwrap();
+        assert_eq!(lamp.event_id, expected_tie_id);
+
+        // Re-ingesting older/equal revisions returns 0 changes.
+        let stale = vec![PreparedListing::parse(&older, at).unwrap()];
+        assert_eq!(store.ingest_batch(stale).unwrap(), 0);
+    }
+
+    #[test]
     fn warm_listing_polls_do_not_repeat_signature_verification() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("market.sqlite");
@@ -173,33 +228,67 @@ struct VerifiedListing {
     // The UI uses normalized topics. Nostr filters require the exact signed spelling.
     relay_tags: Vec<String>,
 }
+
+pub(crate) struct PreparedListing {
+    pub(crate) raw: String,
+    pub(crate) kind: nostr::Kind,
+    pub(crate) listing: Listing,
+    pub(crate) relay_tags: Vec<String>,
+}
+
+fn extract_relay_tags(event: &Event) -> Vec<String> {
+    event
+        .tags
+        .iter()
+        .map(|tag| tag.as_slice())
+        .filter(|tag| tag.first().is_some_and(|name| name == "t"))
+        .filter_map(|tag| tag.get(1))
+        .filter(|tag| tag.trim() == tag.as_str() && crate::search_plan::valid(tag))
+        .take(24)
+        .cloned()
+        .collect()
+}
+
+fn populate_normalized_title(listing: &mut Listing) {
+    let normalized = crate::literal_search::normalize(&listing.title);
+    listing.normalized_title = Some((
+        Arc::from(listing.title.as_str()),
+        Arc::from(normalized.as_str()),
+    ));
+}
+
+impl PreparedListing {
+    pub(crate) fn parse(event: &Event, at: u64) -> Result<Self> {
+        let raw = event.as_json();
+        let mut listing = listing::parse_with_raw(event, &raw, at)?;
+        populate_normalized_title(&mut listing);
+        let relay_tags = extract_relay_tags(event);
+        Ok(Self {
+            raw,
+            kind: event.kind,
+            listing,
+            relay_tags,
+        })
+    }
+}
+
 impl VerifiedListings {
-    fn parse(&mut self, raw: &str, at: u64) -> Result<Arc<VerifiedListing>> {
-        if let Some(listing) = self.entries.get(raw) {
-            anyhow::ensure!(
-                listing.listing.created_at <= at.saturating_add(300),
-                "Listing timestamp is too far in the future"
-            );
-            return Ok(listing.clone());
+    fn insert_verified(
+        &mut self,
+        raw: &str,
+        kind: nostr::Kind,
+        listing: Listing,
+        relay_tags: Vec<String>,
+    ) -> Arc<VerifiedListing> {
+        if let Some(existing) = self.entries.get(raw) {
+            return existing.clone();
         }
         #[cfg(test)]
         {
             self.verifications += 1;
         }
-        let event = Event::from_json(raw)?;
-        let listing = listing::parse(&event, at)?;
-        let relay_tags = event
-            .tags
-            .iter()
-            .map(|tag| tag.as_slice())
-            .filter(|tag| tag.first().is_some_and(|name| name == "t"))
-            .filter_map(|tag| tag.get(1))
-            .filter(|tag| tag.trim() == tag.as_str() && crate::search_plan::valid(tag))
-            .take(24)
-            .cloned()
-            .collect();
-        let listing = Arc::new(VerifiedListing {
-            kind: event.kind,
+        let verified = Arc::new(VerifiedListing {
+            kind,
             listing,
             relay_tags,
         });
@@ -216,8 +305,23 @@ impl VerifiedListings {
         self.bytes += size;
         let key: Arc<str> = raw.into();
         self.order.push_back(key.clone());
-        self.entries.insert(key, listing.clone());
-        Ok(listing)
+        self.entries.insert(key, verified.clone());
+        verified
+    }
+
+    fn parse(&mut self, raw: &str, at: u64) -> Result<Arc<VerifiedListing>> {
+        if let Some(listing) = self.entries.get(raw) {
+            anyhow::ensure!(
+                listing.listing.created_at <= at.saturating_add(300),
+                "Listing timestamp is too far in the future"
+            );
+            return Ok(listing.clone());
+        }
+        let event = Event::from_json(raw)?;
+        let mut listing = listing::parse_with_raw(&event, raw, at)?;
+        populate_normalized_title(&mut listing);
+        let relay_tags = extract_relay_tags(&event);
+        Ok(self.insert_verified(raw, event.kind, listing, relay_tags))
     }
 }
 
@@ -250,7 +354,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         protect_file(path);
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=3000; PRAGMA cache_size=-8000; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS events (coordinate TEXT PRIMARY KEY, event_id TEXT NOT NULL, created_at INTEGER NOT NULL, raw TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS events_created_at ON events(created_at DESC, event_id);
             CREATE TABLE IF NOT EXISTS saved (coordinate TEXT PRIMARY KEY);
@@ -265,6 +369,12 @@ impl Store {
             verified_collections: RefCell::default(),
             verified_listings: RefCell::default(),
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.db
+            .query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as u64
     }
     pub fn settings(&self) -> Result<Settings> {
         let raw: Option<String> = self
@@ -382,13 +492,11 @@ impl Store {
         Ok(())
     }
     pub(crate) fn review_events(&self, target: &str) -> Result<Vec<Event>> {
-        let raw: Option<String> = self
-            .db
-            .query_row(
-                "SELECT value FROM preferences WHERE key=?1 AND length(value)<=1048576",
-                [format!("reviews:{target}")],
-                |row| row.get(0),
-            )
+        let mut stmt = self.db.prepare_cached(
+            "SELECT value FROM preferences WHERE key=?1 AND length(value)<=1048576",
+        )?;
+        let raw: Option<String> = stmt
+            .query_row([format!("reviews:{target}")], |row| row.get(0))
             .optional()?;
         Ok(raw
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -397,11 +505,14 @@ impl Store {
     pub(crate) fn save_review_events(&self, target: &str, events: &[Event]) -> Result<()> {
         let raw = serde_json::to_string(events)?;
         anyhow::ensure!(raw.len() <= 1048576, "Review cache is full");
-        self.db.execute(
-            "INSERT OR REPLACE INTO preferences VALUES (?1,?2)",
-            params![format!("reviews:{target}"), raw],
-        )?;
-        self.db.execute("DELETE FROM preferences WHERE key LIKE 'reviews:%' AND rowid NOT IN (SELECT rowid FROM preferences WHERE key LIKE 'reviews:%' ORDER BY rowid DESC LIMIT 16)",[])?;
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO preferences VALUES (?1,?2)")?
+            .execute(params![format!("reviews:{target}"), raw])?;
+        self.db
+            .prepare_cached(
+                "DELETE FROM preferences WHERE key >= 'reviews:' AND key < 'reviews;' AND rowid NOT IN (SELECT rowid FROM preferences WHERE key >= 'reviews:' AND key < 'reviews;' ORDER BY rowid DESC LIMIT 16)",
+            )?
+            .execute([])?;
         Ok(())
     }
     pub(crate) fn show_all_results(&self) -> Result<bool> {
@@ -445,7 +556,8 @@ impl Store {
         Ok(())
     }
     pub fn ingest(&mut self, event: &Event, at: u64, outgoing: bool) -> Result<bool> {
-        self.ingest_listing(event, at, outgoing, None)
+        let prepared = PreparedListing::parse(event, at)?;
+        self.ingest_prepared(prepared, outgoing, None)
     }
 
     pub(crate) fn ingest_with_contact(
@@ -455,61 +567,164 @@ impl Store {
         contact: &Event,
     ) -> Result<bool> {
         contact.verify()?;
-        self.ingest_listing(event, at, true, Some(contact))
+        let prepared = PreparedListing::parse(event, at)?;
+        self.ingest_prepared(prepared, true, Some(contact))
     }
 
-    fn ingest_listing(
+    pub(crate) fn ingest_prepared(
         &mut self,
-        event: &Event,
-        at: u64,
+        prepared: PreparedListing,
         outgoing: bool,
         contact: Option<&Event>,
     ) -> Result<bool> {
-        let parsed = listing::parse(event, at)?;
         anyhow::ensure!(
-            !outgoing || parsed.external_order.is_none(),
+            !outgoing || prepared.listing.external_order.is_none(),
             "External Bitcoin quotes are read-only"
         );
         let tx = self.db.transaction()?;
-        let previous: Option<(u64, String)> = tx
-            .query_row(
-                "SELECT created_at,event_id FROM events WHERE coordinate=?1",
-                [&parsed.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let id = event.id.to_hex();
+        let previous: Option<(u64, String)> = {
+            let mut stmt =
+                tx.prepare_cached("SELECT created_at,event_id FROM events WHERE coordinate=?1")?;
+            stmt.query_row([&prepared.listing.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?
+        };
         if let Some((created, previous_id)) = previous
-            && (created > parsed.created_at || (created == parsed.created_at && previous_id <= id))
+            && (created > prepared.listing.created_at
+                || (created == prepared.listing.created_at
+                    && previous_id <= prepared.listing.event_id))
         {
             return Ok(false);
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO events VALUES (?1,?2,?3,?4)",
-            params![parsed.id, id, parsed.created_at, event.as_json()],
-        )?;
-        tx.execute("DELETE FROM relevance WHERE coordinate=?1", [&parsed.id])?;
+        tx.prepare_cached("INSERT OR REPLACE INTO events VALUES (?1,?2,?3,?4)")?
+            .execute(params![
+                prepared.listing.id,
+                prepared.listing.event_id,
+                prepared.listing.created_at,
+                prepared.raw
+            ])?;
+        tx.prepare_cached("DELETE FROM relevance WHERE coordinate=?1")?
+            .execute([&prepared.listing.id])?;
         if outgoing {
-            tx.execute(
-                "INSERT OR REPLACE INTO outbox VALUES (?1,?2)",
-                params![id, event.as_json()],
-            )?;
+            tx.prepare_cached("INSERT OR REPLACE INTO outbox VALUES (?1,?2)")?
+                .execute(params![prepared.listing.event_id, prepared.raw])?;
         }
         if let Some(contact) = contact {
-            tx.execute(
-                "INSERT OR REPLACE INTO outbox VALUES (?1,?2)",
-                params![contact.id.to_hex(), contact.as_json()],
-            )?;
+            tx.prepare_cached("INSERT OR REPLACE INTO outbox VALUES (?1,?2)")?
+                .execute(params![contact.id.to_hex(), contact.as_json()])?;
         }
         tx.commit()?;
+        self.verified_listings.borrow_mut().insert_verified(
+            &prepared.raw,
+            prepared.kind,
+            prepared.listing,
+            prepared.relay_tags,
+        );
         Ok(true)
     }
+
+    /// Persist a batch of pre-verified public listings in a single SQLite transaction
+    /// and warm the verified-listing projection cache for accepted winners.
+    pub(crate) fn ingest_batch(&mut self, prepared: Vec<PreparedListing>) -> Result<usize> {
+        if prepared.is_empty() {
+            return Ok(0);
+        }
+        let mut winners: HashMap<String, PreparedListing> = HashMap::with_capacity(prepared.len());
+        for item in prepared {
+            match winners.entry(item.listing.id.clone()) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(item);
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let current = slot.get();
+                    if item.listing.created_at > current.listing.created_at
+                        || (item.listing.created_at == current.listing.created_at
+                            && item.listing.event_id < current.listing.event_id)
+                    {
+                        slot.insert(item);
+                    }
+                }
+            }
+        }
+        let tx = self.db.transaction()?;
+        let mut accepted = Vec::with_capacity(winners.len());
+        {
+            let mut select_prev =
+                tx.prepare_cached("SELECT created_at,event_id FROM events WHERE coordinate=?1")?;
+            let mut upsert_event =
+                tx.prepare_cached("INSERT OR REPLACE INTO events VALUES (?1,?2,?3,?4)")?;
+            let mut delete_relevance =
+                tx.prepare_cached("DELETE FROM relevance WHERE coordinate=?1")?;
+            for (_, item) in winners {
+                let previous: Option<(u64, String)> = select_prev
+                    .query_row([&item.listing.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if let Some((created, previous_id)) = previous
+                    && (created > item.listing.created_at
+                        || (created == item.listing.created_at
+                            && previous_id <= item.listing.event_id))
+                {
+                    continue;
+                }
+                upsert_event.execute(params![
+                    item.listing.id,
+                    item.listing.event_id,
+                    item.listing.created_at,
+                    item.raw
+                ])?;
+                delete_relevance.execute([&item.listing.id])?;
+                accepted.push(item);
+            }
+        }
+        tx.commit()?;
+        let count = accepted.len();
+        if count > 0 {
+            let mut cache = self.verified_listings.borrow_mut();
+            for item in accepted {
+                cache.insert_verified(&item.raw, item.kind, item.listing, item.relay_tags);
+            }
+        }
+        Ok(count)
+    }
     pub(crate) fn has_listing(&self, coordinate: &str) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE coordinate=?1)",
-            [coordinate],
-            |r| r.get(0),
-        )?)
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM events WHERE coordinate=?1)")?;
+        Ok(stmt.query_row([coordinate], |r| r.get(0))?)
+    }
+    pub(crate) fn verified_listing(&self, coordinate: &str, at: u64) -> Result<Option<Listing>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT raw FROM events WHERE coordinate=?1")?;
+        let raw: Option<String> = stmt.query_row([coordinate], |r| r.get(0)).optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.verified_listings
+                .borrow_mut()
+                .parse(&raw, at)?
+                .listing
+                .clone(),
+        ))
+    }
+    /// Lightweight check used by background exchange-rate sync without cloning any `Listing`.
+    pub(crate) fn has_foreign_currency_listing(&self, preferred: &str, at: u64) -> Result<bool> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut cache = self.verified_listings.borrow_mut();
+        for raw in rows {
+            let verified = cache.parse(&raw?, at)?;
+            let listing = &verified.listing;
+            if listing.visible_at(at)
+                && !listing.price.is_empty()
+                && crate::rates::normalize_currency(&listing.currency).as_deref() != Some(preferred)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     pub fn listings(&self, owner: &str, at: u64) -> Result<Vec<Listing>> {
         Ok(self.listings_for_scope(owner, at, None)?.0)
@@ -524,9 +739,9 @@ impl Store {
     /// Select metadata peers from the same verified, visible winners as the feed.
     pub(crate) fn listing_authors(&self) -> Result<Vec<String>> {
         let at = listing::now();
-        let mut stmt = self
-            .db
-            .prepare("SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000")?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000",
+        )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut cache = self.verified_listings.borrow_mut();
         let mut seen = HashSet::new();
@@ -549,9 +764,9 @@ impl Store {
         keys: &std::collections::HashSet<String>,
     ) -> Result<HashMap<String, HashMap<String, usize>>> {
         let mut counts: HashMap<String, HashMap<String, usize>> = HashMap::new();
-        let mut stmt = self
-            .db
-            .prepare("SELECT event_id FROM events ORDER BY created_at DESC,event_id LIMIT 5000")?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT event_id FROM events ORDER BY created_at DESC,event_id LIMIT 5000",
+        )?;
         let winners = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
@@ -587,40 +802,61 @@ impl Store {
         at: u64,
         author: Option<&str>,
     ) -> Result<(Vec<Listing>, Option<u64>)> {
-        let lower = author.map(|author| format!("{author}:"));
-        let upper = author.map(|author| format!("{author};"));
-        let mut stmt = self.db.prepare("SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id WHERE (?1 IS NULL OR (e.coordinate >= ?1 AND e.coordinate < ?2)) ORDER BY e.created_at DESC,e.event_id LIMIT 5000")?;
-        let rows = stmt.query_map(params![lower, upper], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, bool>(1)?,
-                r.get::<_, bool>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })?;
         let mut listings = Vec::new();
         let mut next_expiration: Option<u64> = None;
-        for row in rows {
-            let (raw, saved, queued, relevance) = row?;
-            let mut l = self
-                .verified_listings
-                .borrow_mut()
-                .parse(&raw, at)?
-                .listing
-                .clone();
-            if !l.visible_at(at) {
-                continue;
+        let mut cache = self.verified_listings.borrow_mut();
+        let mut push_row =
+            |raw: String, saved: bool, queued: bool, relevance: Option<String>| -> Result<()> {
+                let mut l = cache.parse(&raw, at)?.listing.clone();
+                if !l.visible_at(at) {
+                    return Ok(());
+                }
+                if let Some(exp) = l.expires_at {
+                    next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
+                }
+                l.saved = saved;
+                l.mine = l.author == owner;
+                if queued {
+                    l.delivery = "queued".into();
+                }
+                l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
+                listings.push(l);
+                Ok(())
+            };
+        if let Some(author) = author {
+            let lower = format!("{author}:");
+            let upper = format!("{author};");
+            let mut stmt = self.db.prepare_cached(
+                "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id WHERE e.coordinate >= ?1 AND e.coordinate < ?2 ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
+            )?;
+            let rows = stmt.query_map(params![lower, upper], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (raw, saved, queued, relevance) = row?;
+                push_row(raw, saved, queued, relevance)?;
             }
-            if let Some(exp) = l.expires_at {
-                next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
+        } else {
+            let mut stmt = self.db.prepare_cached(
+                "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (raw, saved, queued, relevance) = row?;
+                push_row(raw, saved, queued, relevance)?;
             }
-            l.saved = saved;
-            l.mine = l.author == owner;
-            if queued {
-                l.delivery = "queued".into();
-            }
-            l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
-            listings.push(l);
         }
         Ok((listings, next_expiration))
     }
@@ -656,18 +892,17 @@ impl Store {
     }
 
     pub fn event(&self, coordinate: &str) -> Result<Event> {
-        let raw: String = self.db.query_row(
-            "SELECT raw FROM events WHERE coordinate=?1",
-            [coordinate],
-            |r| r.get(0),
-        )?;
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT raw FROM events WHERE coordinate=?1")?;
+        let raw: String = stmt.query_row([coordinate], |r| r.get(0))?;
         Ok(Event::from_json(raw)?)
     }
     /// Basket lines in the order they were added. Nothing here is published.
     pub fn basket(&self) -> Result<Vec<(String, u16)>> {
         let mut stmt = self
             .db
-            .prepare("SELECT coordinate, quantity FROM basket ORDER BY added_at, rowid")?;
+            .prepare_cached("SELECT coordinate, quantity FROM basket ORDER BY added_at, rowid")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u16>(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -777,11 +1012,10 @@ impl Store {
         Ok(())
     }
     pub fn is_saved(&self, coordinate: &str) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM saved WHERE coordinate=?1)",
-            [coordinate],
-            |r| r.get(0),
-        )?)
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM saved WHERE coordinate=?1)")?;
+        Ok(stmt.query_row([coordinate], |r| r.get(0))?)
     }
     pub(crate) fn home_linear_json(&self, scope: &str) -> Result<Option<String>> {
         Ok(self
@@ -844,13 +1078,14 @@ impl Store {
         Ok(())
     }
     pub fn pending(&self) -> Result<Vec<Event>> {
-        let mut stmt = self.db.prepare("SELECT raw FROM outbox LIMIT 100")?;
+        let mut stmt = self.db.prepare_cached("SELECT raw FROM outbox LIMIT 100")?;
         let raws = stmt.query_map([], |r| r.get::<_, String>(0))?;
         raws.map(|r| Ok(Event::from_json(r?)?)).collect()
     }
     pub fn acknowledge(&self, event_id: &str) -> Result<()> {
         self.db
-            .execute("DELETE FROM outbox WHERE event_id=?1", [event_id])?;
+            .prepare_cached("DELETE FROM outbox WHERE event_id=?1")?
+            .execute([event_id])?;
         Ok(())
     }
     pub fn relevance(&self, coordinate: &str, event_id: &str, decision: &Relevance) -> Result<()> {

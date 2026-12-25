@@ -47,8 +47,23 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONObject
 
-private fun clock(date:java.util.Date)=java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(date)
-private fun shortDay(date:java.util.Date)=java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(),"dMMM"),java.util.Locale.getDefault()).format(date)
+private val clockFormat = object : ThreadLocal<Pair<java.util.Locale, java.text.DateFormat>>() {}
+private val shortDayFormat = object : ThreadLocal<Pair<java.util.Locale, java.text.SimpleDateFormat>>() {}
+
+private fun clock(date:java.util.Date):String {
+    val locale = java.util.Locale.getDefault()
+    val cached = clockFormat.get()
+    val fmt = if (cached != null && cached.first == locale) cached.second
+        else java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, locale).also { clockFormat.set(locale to it) }
+    return fmt.format(date)
+}
+private fun shortDay(date:java.util.Date):String {
+    val locale = java.util.Locale.getDefault()
+    val cached = shortDayFormat.get()
+    val fmt = if (cached != null && cached.first == locale) cached.second
+        else java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale,"dMMM"),locale).also { shortDayFormat.set(locale to it) }
+    return fmt.format(date)
+}
 /** For lists: the clock today, the date before that. */
 internal fun messageTime(seconds:Long)=java.util.Date(seconds*1000).let {if(android.text.format.DateUtils.isToday(it.time))clock(it) else shortDay(it)}
 /** Beside a message: the clock, with the date in front when it is not from today. */
@@ -97,16 +112,44 @@ internal class VisibleThreadReads(
     fun close(){update(false,emptyList());closed=true}
 }
 
-/** Available snapshot data only: no profile, listing or relay request on inbox open. */
-private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):String {
-    context?.orderId?.let {id->
-        val title=state.orders.firstOrNull {it.id==id}?.items?.map {it.title.trim()}?.filter {it.isNotEmpty()}?.joinToString(", ").orEmpty()
-        return if(title.isEmpty()) "Order" else "Order · $title"
+/** Pre-indexed order & listing titles so inbox thread rendering is O(1) per row. */
+private class InboxContextTitles(
+    private val orderTitles: Map<String, String>,
+    private val listingTitles: Map<String, String>,
+) {
+    fun titleFor(context: MessageContext?): String {
+        context?.orderId?.let { id ->
+            val title = orderTitles[id].orEmpty()
+            return if (title.isEmpty()) "Order" else "Order · $title"
+        }
+        val address = context?.listing ?: return "Conversation"
+        val coordinate = address.removePrefix("30402:")
+        return listingTitles[coordinate]?.takeIf { it.isNotEmpty() } ?: "Listing inquiry"
     }
-    val address=context?.listing ?: return "Conversation"
-    val coordinate=address.removePrefix("30402:")
-    val title=(state.listings+(state.savedListings ?: emptyList())+(state.profileListings?.listings ?: emptyList())).firstOrNull {it.id==coordinate}?.title?.trim().orEmpty()
-    return title.ifEmpty {"Listing inquiry"}
+
+    companion object {
+        fun build(state: MarketSnapshot): InboxContextTitles {
+            val orders = HashMap<String, String>(state.orders.size)
+            for (order in state.orders) {
+                val title = order.items.map { it.title.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+                if (title.isNotEmpty()) orders[order.id] = title
+            }
+            val listings = HashMap<String, String>(state.listings.size + (state.savedListings?.size ?: 0) + (state.profileListings?.listings?.size ?: 0))
+            for (listing in state.listings) {
+                val title = listing.title.trim()
+                if (title.isNotEmpty()) listings.putIfAbsent(listing.id, title)
+            }
+            state.savedListings?.forEach { listing ->
+                val title = listing.title.trim()
+                if (title.isNotEmpty()) listings.putIfAbsent(listing.id, title)
+            }
+            state.profileListings?.listings?.forEach { listing ->
+                val title = listing.title.trim()
+                if (title.isNotEmpty()) listings.putIfAbsent(listing.id, title)
+            }
+            return InboxContextTitles(orders, listings)
+        }
+    }
 }
 
 @Composable fun InboxView(state:MarketSnapshot,model:MarketModel,busy:Boolean,openOrder:(String)->Unit,visible:Boolean=true,openProfile:(String)->Unit={}) {
@@ -115,14 +158,25 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     var selectedContext by remember(state.publicKey) { mutableStateOf<MessageContext?>(null) }
     val preferences=androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("market-display",android.content.Context.MODE_PRIVATE)
     var groupByThreads by remember { mutableStateOf(preferences.getBoolean("message-threads",true)) }
-    val threads=state.conversations.flatMap { c ->
-        if(!groupByThreads)listOf(InboxThread(c,"*",null,c.messages))
-        else if(c.messages.isEmpty())listOf(InboxThread(c,"general",null,emptyList()))
-        else c.messages.groupBy { it.threadKey }.map { (key,messages) -> InboxThread(c,key,messages.first().context?:messages.first().orderId?.let(MessageContext::order),messages) }
-    }.sortedWith(compareByDescending<InboxThread> {it.latestActivity}.thenBy {it.id})
+    val contextTitles = remember(state.orders, state.listings, state.savedListings, state.profileListings) {
+        InboxContextTitles.build(state)
+    }
+    val threads = remember(state.conversations, groupByThreads) {
+        state.conversations.flatMap { c ->
+            if(!groupByThreads)listOf(InboxThread(c,"*",null,c.messages))
+            else if(c.messages.isEmpty())listOf(InboxThread(c,"general",null,emptyList()))
+            else c.messages.groupBy { it.threadKey }.map { (key,messages) -> InboxThread(c,key,messages.first().context?:messages.first().orderId?.let(MessageContext::order),messages) }
+        }.sortedWith(compareByDescending<InboxThread> {it.latestActivity}.thenBy {it.id})
+    }
     // Search by person name or message text.
     var search by remember { mutableStateOf("") }
-    val shownThreads = search.trim().let { query -> if (query.isEmpty()) threads else threads.filter { thread -> (listOf(state.people[thread.conversation.id]?.displayName ?: thread.conversation.name) + thread.messages.map { it.text }).any { it.contains(query, ignoreCase = true) } } }
+    val shownThreads = remember(threads, search, state.people) {
+        val query = search.trim()
+        if (query.isEmpty()) threads else threads.filter { thread ->
+            val name = state.people[thread.conversation.id]?.displayName ?: thread.conversation.name
+            name.contains(query, ignoreCase = true) || thread.messages.any { it.text.contains(query, ignoreCase = true) }
+        }
+    }
     var pasted by remember { mutableStateOf("") };var showConnect by remember { mutableStateOf(false) }
     val clipboard=LocalClipboardManager.current
     val route by model.pushRoute.collectAsStateWithLifecycle()
@@ -144,7 +198,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     val conversation=state.conversations.firstOrNull{it.id==selected}
     if(conversation != null) {
         BackHandler { selected=null }
-        ConversationView(if(selectedThread=="*")conversation else conversation.copy(messages=conversation.messages.filter { it.threadKey==selectedThread }),state.people[conversation.id] ?: PublicPerson.unnamed(conversation.id),model,busy,openOrder,selectedContext,state.publicKey,selectedThread,visible,inboxContextTitle(selectedContext,state),openProfile){selected=null};return
+        ConversationView(if(selectedThread=="*")conversation else conversation.copy(messages=conversation.messages.filter { it.threadKey==selectedThread }),state.people[conversation.id] ?: PublicPerson.unnamed(conversation.id),model,busy,openOrder,selectedContext,state.publicKey,selectedThread,visible,contextTitles.titleFor(selectedContext),openProfile){selected=null};return
     }
     Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
         Row(Modifier.padding(top=15.dp,bottom=8.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -209,7 +263,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         if(isPrivateMatch(c.id)) PrivateMatchRow(c.name,thread.messages.lastOrNull()?.line ?: "No messages")
                         else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.line ?: "No messages",47.dp)
-                        if(groupByThreads&&!isPrivateMatch(c.id))Text(inboxContextTitle(thread.context,state),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=59.dp))
+                        if(groupByThreads&&!isPrivateMatch(c.id))Text(contextTitles.titleFor(thread.context),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=59.dp))
                     }
                     Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(top=3.dp)) {
                         if(thread.latestActivity>0)Text(messageTime(thread.latestActivity),color=Muted,style=MaterialTheme.typography.labelSmall)
@@ -249,9 +303,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     }
     LaunchedEffect(visible,reactionTarget,visibleIncoming,reads){reads.update(visible&&reactionTarget==null&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),visibleIncoming)}
     fun react(id:String,emoji:String){if(!visible||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||model.state.value.publicKey!=accountID)return;model.command(JSONObject().put("type","toggle_reaction").put("peer_id",c.id).put("message_id",id).put("emoji",emoji));reactionTarget=null}
-    val drafts by model.messageDrafts.collectAsState()
     val draftKey=NativeMessageDrafts.key(accountID.ifBlank {model.state.value.publicKey},c.id,context?.key ?: "general")
-    val message=drafts[draftKey].orEmpty()
     Column(Modifier.fillMaxSize().padding(horizontal=18.dp).imePadding()) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             IconButton(onClick=back){Icon(Icons.Filled.ArrowBack,"Back to inbox")}
@@ -304,32 +356,55 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             // Somebody reading further up is left alone.
             if(newest?.mine==true||listState.firstVisibleItemIndex<=1)listState.animateScrollToItem(0)
         }
-        val photos=remember(draftKey){mutableStateListOf<ChatPhotoDraft>()}
-        var sendingPhotos by remember(draftKey){mutableStateOf(false)}
-        var photoProblem by remember(draftKey){mutableStateOf<String?>(null)}
-        val sender=rememberCoroutineScope()
-        photoProblem?.let {Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
-        if(photos.isNotEmpty())ChatPhotoStrip(photos,sendingPhotos)
-        Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            if(!isMatch)ChatPhotoButton(photos,!sendingPhotos&&!escrowState.demo){photoProblem=it}
-            OutlinedTextField(value=message,onValueChange={model.setMessageDraft(draftKey,it)},placeholder={Text("Write a message")},modifier=Modifier.weight(1f),
-                shape=RoundedCornerShape(23.dp),maxLines=4,colors=OutlinedTextFieldDefaults.colors(unfocusedBorderColor=Line))
-            FilledIconButton(enabled=(message.isNotBlank()||photos.isNotEmpty())&&!sendingPhotos&&!busy&&draftKey.account==model.state.value.publicKey,onClick=send@{
-                if(draftKey.account!=model.state.value.publicKey)return@send
-                val pending=model.messageDrafts.value[draftKey].orEmpty()
-                fun deliver(text:String,sent:()->Unit)=model.command(JSONObject().put("type","send_message").put("peer_id",c.id).put("text",text).apply { context?.let { put("context",it.json()) } }){model.finishMessageDraft(draftKey,pending,true);sent()}
-                if(photos.isEmpty()){deliver(pending.trim()){};return@send}
-                sendingPhotos=true;photoProblem=null
-                sender.launch {
-                    try {
-                        photos.forEachIndexed {index,photo->if(photo.link==null)photo.link=model.sendPrivatePhoto(photo.file,index+1,draftKey.account)}
-                        deliver((listOf(pending.trim())+photos.mapNotNull {it.link}).filter {it.isNotEmpty()}.joinToString("\n")){photos.clear()}
-                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
-                    catch(_:Exception){photoProblem="Could not send the photo. It is still here, so try again."}
-                    finally{sendingPhotos=false}
-                }
-            }) { Icon(Icons.Filled.ArrowUpward,"Send message") }
-        }
+        ConversationComposer(
+            peerId = c.id,
+            draftKey = draftKey,
+            context = context,
+            isMatch = isMatch,
+            demo = escrowState.demo,
+            busy = busy,
+            model = model,
+        )
+    }
+}
+
+/** Isolated composer scope so collecting messageDrafts never recomposes the message list. */
+@Composable private fun ConversationComposer(
+    peerId: String,
+    draftKey: NativeMessageDrafts.Key,
+    context: MessageContext?,
+    isMatch: Boolean,
+    demo: Boolean,
+    busy: Boolean,
+    model: MarketModel,
+) {
+    val drafts by model.messageDrafts.collectAsStateWithLifecycle()
+    val message = drafts[draftKey].orEmpty()
+    val photos = remember(draftKey) { mutableStateListOf<ChatPhotoDraft>() }
+    var sendingPhotos by remember(draftKey) { mutableStateOf(false) }
+    var photoProblem by remember(draftKey) { mutableStateOf<String?>(null) }
+    val sender = rememberCoroutineScope()
+    photoProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    if (photos.isNotEmpty()) ChatPhotoStrip(photos, sendingPhotos)
+    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (!isMatch) ChatPhotoButton(photos, !sendingPhotos && !demo) { photoProblem = it }
+        OutlinedTextField(value = message, onValueChange = { model.setMessageDraft(draftKey, it) }, placeholder = { Text("Write a message") }, modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(23.dp), maxLines = 4, colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line))
+        FilledIconButton(enabled = (message.isNotBlank() || photos.isNotEmpty()) && !sendingPhotos && !busy && draftKey.account == model.state.value.publicKey, onClick = send@{
+            if (draftKey.account != model.state.value.publicKey) return@send
+            val pending = model.messageDrafts.value[draftKey].orEmpty()
+            fun deliver(text: String, sent: () -> Unit) = model.command(JSONObject().put("type", "send_message").put("peer_id", peerId).put("text", text).apply { context?.let { put("context", it.json()) } }) { model.finishMessageDraft(draftKey, pending, true); sent() }
+            if (photos.isEmpty()) { deliver(pending.trim()) {}; return@send }
+            sendingPhotos = true; photoProblem = null
+            sender.launch {
+                try {
+                    photos.forEachIndexed { index, photo -> if (photo.link == null) photo.link = model.sendPrivatePhoto(photo.file, index + 1, draftKey.account) }
+                    deliver((listOf(pending.trim()) + photos.mapNotNull { it.link }).filter { it.isNotEmpty() }.joinToString("\n")) { photos.clear() }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { photoProblem = "Could not send the photo. It is still here, so try again." }
+                finally { sendingPhotos = false }
+            }
+        }) { Icon(Icons.Filled.ArrowUpward, "Send message") }
     }
 }
 
@@ -349,7 +424,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
     val context = LocalContext.current
     var mapCacheMiB by remember(context) { mutableIntStateOf(MapStoragePreferences.cacheMiB(context)) }
     var mapCleared by remember { mutableStateOf(false) }
-    val ai=remember(state.settings){JSONObject(state.settings).optJSONObject("ai")?:JSONObject()}
+    val parsed = state.parsedSettings
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=35.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Spacer(Modifier.height(7.dp))
         Text("Settings",style=MaterialTheme.typography.headlineMedium)
@@ -367,7 +442,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         SettingsRow(Icons.Filled.DirectionsCar,"Transport","Find work, manage jobs and offer your service",open=openTransport)
         SettingsRow(Icons.Filled.AccountCircle,"My listings",open=openProfile)
         key(state.publicKey) { PrivateMatchingSettings(state, model, busy) }
-        val escrowEnabled=remember(state.settings){JSONObject(state.settings).optBoolean("escrow_ui")}
+        val escrowEnabled = state.escrowUi
         Row(
             modifier=Modifier.fillMaxWidth().toggleable(value=escrowEnabled, enabled=!busy, role=Role.Switch) { enabled ->
                 model.command(JSONObject().put("type","set_settings").put("settings",JSONObject(state.settings).put("escrow_ui",enabled)))
@@ -419,13 +494,13 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {Text(label,Modifier.weight(1f));Switch(checked=receiptSettings.optBoolean(key,true),enabled=!busy&&!state.demo,onCheckedChange={value->model.command(JSONObject().put("type","set_settings").put("settings",JSONObject(state.settings).put(key,value)))})}
         }
 
-        val localModel by model.localModelState.collectAsState()
-        if(ai.optBoolean("enabled")) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            if(NativeAIReadiness.isLocal(ai.optString("provider")) && localModel.phase in setOf(LocalModelPhase.VERIFYING,LocalModelPhase.LOADING,LocalModelPhase.REVIEWING)) {
+        val localModel by model.localModelState.collectAsStateWithLifecycle()
+        if(parsed.aiEnabled) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(NativeAIReadiness.isLocal(parsed.aiProvider) && localModel.phase in setOf(LocalModelPhase.VERIFYING,LocalModelPhase.LOADING,LocalModelPhase.REVIEWING)) {
                 TextButton(onClick=model::cancelLocalAI){Text("Stop")}
-            } else TextButton(enabled=!busy&&!state.demo,onClick={model.ai("check_ai")}){Text(if(NativeAIReadiness.isLocal(ai.optString("provider"))) "Check model" else "Test connection")}
+            } else TextButton(enabled=!busy&&!state.demo,onClick={model.ai("check_ai")}){Text(if(NativeAIReadiness.isLocal(parsed.aiProvider)) "Check model" else "Test connection")}
         }
-        if(NativeAIReadiness.isLocal(ai.optString("provider")) && localModel.phase==LocalModelPhase.REVIEWING) {
+        if(NativeAIReadiness.isLocal(parsed.aiProvider) && localModel.phase==LocalModelPhase.REVIEWING) {
             Text("Reviewing ${localModel.reviewed} of ${localModel.total}",color=Muted,style=MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.fillMaxWidth().padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {

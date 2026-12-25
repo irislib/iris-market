@@ -123,7 +123,14 @@ private struct MarketMapContent: MarketMapRepresentable {
         private var ready = false
         private var closed = false
         private var callback: ((MarketListing) -> Void)?
+        private struct SentState: Equatable {
+            let listings: [MarketListing]
+            let dark: Bool
+            let cacheMiB: Int
+            let fitKey: String
+        }
         private var lastPayload = ""
+        private var lastSentState: SentState?
         func update(listings: [MarketListing], dark: Bool, cacheMiB: Int, fitKey: String, onSelect: @escaping (MarketListing) -> Void) {
             self.listings = listings; self.dark = dark; self.cacheMiB = cacheMiB; self.fitKey = fitKey; callback = onSelect
         }
@@ -135,6 +142,8 @@ private struct MarketMapContent: MarketMapRepresentable {
         private func trusted(_ url: URL?) -> Bool { url?.scheme == "https" && url?.host == "market.iris.to" && url?.port == nil && url?.user == nil && url?.password == nil && ["/native-map", "/native-map.html"].contains(url?.path ?? "") }
         func send() {
             guard !closed, ready, let web, trusted(web.url) else { return }
+            let currentState = SentState(listings: listings, dark: dark, cacheMiB: cacheMiB, fitKey: fitKey)
+            guard currentState != lastSentState else { return }
             var areaBytes = 0
             let markers: [[String: Any]] = listings.prefix(1000).compactMap { listing in
                 var row: [String: Any] = ["id": listing.id, "title": String(listing.title.prefix(160))]
@@ -151,6 +160,7 @@ private struct MarketMapContent: MarketMapRepresentable {
             let shouldFit = lastFitKey != fitKey
             let options = shouldFit ? ",{fit:true}" : ""
             let script = "document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings(\(json)\(options));window.marketMap?.setDark(\(dark ? "true" : "false"));window.marketMap?.setCacheMiB?.(\(cacheMiB));"
+            lastSentState = currentState
             guard shouldFit || script != lastPayload else { return }
             lastFitKey = fitKey
             lastPayload = script
@@ -159,7 +169,7 @@ private struct MarketMapContent: MarketMapRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url), let value = message.body as? [String: Any] else { return }
             if value["type"] as? String == "discover", let cells = value["cells"] as? [String], cells.count <= 256, cells.allSatisfy({ $0.utf8.count <= 8 }) { onArea?(cells) }
-            if value["type"] as? String == "ready" { ready = true; lastPayload = ""; send() }
+            if value["type"] as? String == "ready" { ready = true; lastPayload = ""; lastSentState = nil; send() }
             if value["type"] as? String == "select", let id = value["id"] as? String, let listing = listings.first(where: { $0.id == id }) { callback?(listing) }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -169,7 +179,7 @@ private struct MarketMapContent: MarketMapRepresentable {
                 decisionHandler(.cancel)
             }
         }
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { ready = false; lastPayload = ""; lastFitKey = nil }
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { ready = false; lastPayload = ""; lastFitKey = nil; lastSentState = nil }
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             if !closed, navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse, response.statusCode >= 400 {
                 failed(); decisionHandler(.cancel)
@@ -178,14 +188,14 @@ private struct MarketMapContent: MarketMapRepresentable {
         private func failed(_ error: Error? = nil) {
             guard !closed else { return }
             if let error = error as NSError?, error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
-            ready = false; lastPayload = ""; onFailure?()
+            ready = false; lastPayload = ""; lastSentState = nil; onFailure?()
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
         func close(_ view: WKWebView) {
             onArea?([]); onArea = nil
-            closed = true; ready = false; listings = []; callback = nil; onFailure = nil; lastPayload = ""; lastFitKey = nil
+            closed = true; ready = false; listings = []; callback = nil; onFailure = nil; lastPayload = ""; lastFitKey = nil; lastSentState = nil
             view.stopLoading(); view.configuration.userContentController.removeScriptMessageHandler(forName: "marketMap")
             view.navigationDelegate = nil; web = nil
         }

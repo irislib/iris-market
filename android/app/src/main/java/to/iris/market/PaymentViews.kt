@@ -21,7 +21,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** A bearer payment is never redeemed or placed on the clipboard without an explicit action. */
-data class CashuPayment(val token: String, val amount: String, val mint: String, val unit: String, val status: String, val testOnly:Boolean=false) {
+@Immutable data class CashuPayment(val token: String, val amount: String, val mint: String, val unit: String, val status: String, val testOnly:Boolean=false) {
     val displayAmount: String get() {
         val value = amount.toLongOrNull()
         return if (value != null && unit.lowercase() in listOf("sat", "sats")) MarketMoney.whole(value, testOnly || isTestMint(mint)) else "$amount ${unit.uppercase()}"

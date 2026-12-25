@@ -80,8 +80,17 @@ struct AddMoneyView: View {
         .marketSheetFrame()
     }
     private func open() {
-        guard !wallet.opened else { return }
-        do { wallet.open(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
+        guard !wallet.opened, !wallet.busy else { return }
+        let owner = store.snapshot.publicKey
+        Task {
+            do {
+                let creds = try await store.loadWalletCredentials()
+                guard store.snapshot.publicKey == owner, !wallet.opened else { return }
+                wallet.open(creds)
+            } catch {
+                if store.snapshot.publicKey == owner { wallet.error = error.localizedDescription }
+            }
+        }
     }
     private func ask(_ sats: UInt64) { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: sats) }
     @ViewBuilder private var choose: some View {

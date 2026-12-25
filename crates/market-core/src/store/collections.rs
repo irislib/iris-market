@@ -128,19 +128,35 @@ impl Store {
         at: u64,
     ) -> Result<Vec<CollectionRow>> {
         PublicKey::from_hex(author)?;
-        let mut statement = self.db.prepare("SELECT raw,EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id)
-            FROM collections c WHERE author=?1 AND (?2 IS NULL OR identifier=?2)
-            AND (c.author=?4 OR NOT EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id))
-            AND NOT EXISTS(SELECT 1 FROM collection_deletions d WHERE d.author=c.author AND d.created_at>=c.created_at
-                AND d.target IN (c.event_id, '30405:' || c.author || ':' || c.identifier))
-            ORDER BY c.created_at DESC,c.event_id LIMIT ?3")?;
+        let raw_rows: Vec<(String, bool)> = if let Some(id) = id {
+            let mut statement = self.db.prepare_cached(
+                "SELECT raw,EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id)
+                FROM collections c WHERE author=?1 AND identifier=?2
+                AND (c.author=?3 OR NOT EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id))
+                AND NOT EXISTS(SELECT 1 FROM collection_deletions d WHERE d.author=c.author AND d.created_at>=c.created_at
+                    AND d.target IN (c.event_id, '30405:' || c.author || ':' || c.identifier))",
+            )?;
+            let rows = statement.query_map(params![author, id, owner], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        } else {
+            let mut statement = self.db.prepare_cached(
+                "SELECT raw,EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id)
+                FROM collections c WHERE author=?1
+                AND (c.author=?3 OR NOT EXISTS(SELECT 1 FROM outbox WHERE event_id=c.event_id))
+                AND NOT EXISTS(SELECT 1 FROM collection_deletions d WHERE d.author=c.author AND d.created_at>=c.created_at
+                    AND d.target IN (c.event_id, '30405:' || c.author || ':' || c.identifier))
+                ORDER BY c.created_at DESC,c.event_id LIMIT ?2",
+            )?;
+            let rows = statement.query_map(
+                params![author, crate::collections::PROFILE_LIMIT, owner],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         let mut collections = Vec::new();
-        let rows = statement.query_map(
-            params![author, id, crate::collections::PROFILE_LIMIT, owner],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-        )?;
-        for row in rows {
-            let (raw, queued) = row?;
+        for (raw, queued) in raw_rows {
             let (event, data) = self.verified_collection(&raw, at)?;
             if let Some(data) = data
                 && event.pubkey.to_hex() == author
@@ -164,20 +180,16 @@ impl Store {
             .map(|(event, _, _)| (*event).clone()))
     }
 
-    pub(crate) fn collection_member(
-        &self,
+    fn project_collection_member(
+        cache: &mut VerifiedListings,
         id: &str,
+        raw: &str,
+        saved: bool,
+        queued: bool,
         owner: &str,
         at: u64,
     ) -> Result<Option<Listing>> {
-        let row: Option<(String,bool,bool)> = self.db.query_row(
-            "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox WHERE event_id=e.event_id)
-            FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate WHERE e.coordinate=?1",
-            [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        let Some((raw, saved, queued)) = row else {
-            return Ok(None);
-        };
-        let verified = self.verified_listings.borrow_mut().parse(&raw, at)?;
+        let verified = cache.parse(raw, at)?;
         if verified.kind.as_u16() != listing::LISTING_KIND {
             return Ok(None);
         }
@@ -196,39 +208,115 @@ impl Store {
         }
         Ok(Some(listing))
     }
-    pub(crate) fn profile_collections(
+
+    pub(crate) fn collection_member(
+        &self,
+        id: &str,
+        owner: &str,
+        at: u64,
+    ) -> Result<Option<Listing>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox WHERE event_id=e.event_id)
+            FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate WHERE e.coordinate=?1",
+        )?;
+        let row: Option<(String, bool, bool)> = stmt
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((raw, saved, queued)) = row else {
+            return Ok(None);
+        };
+        Self::project_collection_member(
+            &mut self.verified_listings.borrow_mut(),
+            id,
+            &raw,
+            saved,
+            queued,
+            owner,
+            at,
+        )
+    }
+
+    fn collection_members_batch(
+        &self,
+        ids: &[String],
+        owner: &str,
+        at: u64,
+    ) -> Result<HashMap<String, Listing>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = (1..=ids.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT e.coordinate, e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox WHERE event_id=e.event_id)
+            FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate WHERE e.coordinate IN ({placeholders})"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?;
+        let mut cache = self.verified_listings.borrow_mut();
+        let mut found = HashMap::with_capacity(ids.len());
+        for row in rows {
+            let (id, raw, saved, queued) = row?;
+            if let Some(listing) =
+                Self::project_collection_member(&mut cache, &id, &raw, saved, queued, owner, at)?
+            {
+                found.insert(id, listing);
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn profile_collections_with_expiry(
         &self,
         author: &str,
         owner: &str,
         selected: Option<&str>,
         at: u64,
-    ) -> Result<Vec<ProductCollection>> {
-        self.collection_rows(author, None, owner, at)?
-            .into_iter()
-            .map(|(event, data, queued)| {
-                let members = data
-                    .ids
-                    .iter()
-                    .map(|id| {
-                        Ok(Member {
-                            id: id.clone(),
-                            listing: if selected == Some(&data.identifier) {
-                                self.collection_member(id, owner, at)?
-                            } else {
-                                None
-                            },
-                        })
-                    })
-                    .collect::<Result<_>>()?;
-                Ok(ProductCollection {
-                    identifier: data.identifier.clone(),
-                    event_id: event.id.to_hex(),
-                    title: data.title.clone(),
-                    delivery: if queued { "queued" } else { "published" },
-                    members,
+    ) -> Result<(Vec<ProductCollection>, Option<u64>)> {
+        let mut next_expiry: Option<u64> = None;
+        let rows = self.collection_rows(author, None, owner, at)?;
+        let mut collections = Vec::with_capacity(rows.len());
+        for (event, data, queued) in rows {
+            if let Some(exp) = data.expiration {
+                next_expiry = Some(next_expiry.map_or(exp, |cur| cur.min(exp)));
+            }
+            let mut batch = if selected == Some(data.identifier.as_str()) {
+                self.collection_members_batch(&data.ids, owner, at)?
+            } else {
+                HashMap::new()
+            };
+            let members = data
+                .ids
+                .iter()
+                .map(|id| {
+                    let listing = batch.remove(id);
+                    if let Some(exp) = listing.as_ref().and_then(|l| l.expires_at) {
+                        next_expiry = Some(next_expiry.map_or(exp, |cur| cur.min(exp)));
+                    }
+                    Member {
+                        id: id.clone(),
+                        listing,
+                    }
                 })
-            })
-            .collect()
+                .collect();
+            collections.push(ProductCollection {
+                identifier: data.identifier.clone(),
+                event_id: event.id.to_hex(),
+                title: data.title.clone(),
+                delivery: if queued { "queued" } else { "published" },
+                members,
+            });
+        }
+        Ok((collections, next_expiry))
     }
     pub(crate) fn collection_targets(
         &self,

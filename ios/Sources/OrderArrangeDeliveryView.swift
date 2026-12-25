@@ -19,7 +19,7 @@ struct OrderArrangeDeliveryView: View {
         let distance = { (service: MarketListing) in dropped(service) ? Int.max : used(service) ? 0 : store.snapshot.people[service.author]?.connection.followDistance ?? .max - 1 }
         return store.snapshot.listings.filter { service in
             service.side == "offer" && service.status == "active" && (service.expiresAt ?? .max) > now &&
-                service.author != order.seller && service.author != order.buyer && NativeTransportType.parcel.includes(service.tags ?? [])
+                service.author != order.seller && service.author != order.buyer && NativeTransportType.parcel.matches(service.transportType)
         }.enumerated().sorted { (distance($0.element), $0.offset) < (distance($1.element), $1.offset) }.map(\.element)
     }
     private func used(_ service: MarketListing) -> Bool { store.snapshot.used?.couriers.contains(service.author) == true }
@@ -54,11 +54,13 @@ struct OrderArrangeDeliveryView: View {
                             Button { store.command(["type": "refresh"]) } label: { Label("Look again", systemImage: "arrow.clockwise") }.buttonStyle(.bordered).disabled(store.busy)
                         }
                     }
-                    ForEach(options) { service in
-                        Button { selected = service.id } label: {
-                            HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.displayName ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").marketFont(size: 22).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
-                                .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        ForEach(options) { service in
+                            Button { selected = service.id } label: {
+                                HStack(spacing: 12) { VStack(alignment: .leading, spacing: 6) { Text(service.title).font(.headline); Text([store.snapshot.people[service.author]?.displayName ?? "", service.formattedPrice].filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline).foregroundStyle(MarketTheme.muted); familiarity(service) }; Spacer(); Image(systemName: selected == service.id ? "checkmark.circle.fill" : "circle").marketFont(size: 22).foregroundStyle(selected == service.id ? MarketTheme.action : MarketTheme.muted) }
+                                    .padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 17))
+                            }.buttonStyle(.plain).accessibilityAddTraits(selected == service.id ? .isSelected : [])
+                        }
                     }
                     Text(merchant ? "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." : "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.").font(.caption).foregroundStyle(MarketTheme.muted)
                     MarketInlineError()

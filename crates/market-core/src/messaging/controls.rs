@@ -381,15 +381,20 @@ impl Messaging {
         if ids.len() > MAX_TARGETS {
             return Err("Choose up to 256 messages".into());
         }
-        self.transaction(|this| {
-            let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for thread in this.state.conversations.values() {
-                for message in &thread.messages {
-                    if !message.mine
-                        && !message.read
-                        && ids.contains(&message.id)
-                        && !this.state.controls.read.contains(&message.id)
-                    {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if self.read_index.len() != self.state.controls.read.len() {
+            self.read_index = self.state.controls.read.iter().cloned().collect();
+        }
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut known_incoming: HashSet<&str> = HashSet::new();
+        for thread in self.state.conversations.values() {
+            for message in &thread.messages {
+                if !message.mine && wanted.contains(message.id.as_str()) {
+                    known_incoming.insert(message.id.as_str());
+                    if !message.read && !self.read_index.contains(&message.id) {
                         grouped
                             .entry(thread.id.clone())
                             .or_default()
@@ -397,31 +402,62 @@ impl Messaging {
                     }
                 }
             }
-            for (peer, ids) in grouped {
-                this.queue_receipt(&peer, ids.clone(), true)?;
-                this.state.controls.read.extend(ids);
+        }
+        let policy_needs_write = if known_incoming.is_empty() {
+            false
+        } else {
+            self.notification_policy_needs_read(ids, &known_incoming)?
+        };
+        if grouped.is_empty() && !policy_needs_write {
+            return Ok(());
+        }
+        self.transaction(|this| {
+            for (peer, peer_ids) in grouped {
+                this.queue_receipt(&peer, peer_ids.clone(), true)?;
+                for id in peer_ids {
+                    this.read_index.insert(id.clone());
+                    this.state.controls.read.push(id);
+                }
             }
             this.trim_read();
-            this.mark_notification_messages_read(ids)
+            if policy_needs_write {
+                this.mark_notification_messages_read(ids)?;
+            }
+            Ok(())
         })
     }
     /// Another device of this profile opened these messages: they are no longer new here.
     fn read_elsewhere(&mut self, peer: &str, mut ids: Vec<String>) -> MessagingResult<()> {
+        if self.read_index.len() != self.state.controls.read.len() {
+            self.read_index = self.state.controls.read.iter().cloned().collect();
+        }
         let Some(thread) = self.state.conversations.get(peer) else {
             return Ok(());
         };
-        ids.retain(|id| {
-            !self.state.controls.read.contains(id)
-                && thread.messages.iter().any(|m| !m.mine && m.id == *id)
-        });
-        self.state.controls.read.extend(ids.iter().cloned());
+        let incoming: HashSet<&str> = thread
+            .messages
+            .iter()
+            .filter(|m| !m.mine)
+            .map(|m| m.id.as_str())
+            .collect();
+        ids.retain(|id| !self.read_index.contains(id) && incoming.contains(id.as_str()));
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in &ids {
+            self.read_index.insert(id.clone());
+            self.state.controls.read.push(id.clone());
+        }
         self.trim_read();
         self.mark_notification_messages_read(&ids)
     }
     fn trim_read(&mut self) {
         let read = &mut self.state.controls.read;
         if read.len() > MAX_SEEN {
-            read.drain(..read.len() - MAX_SEEN);
+            let excess = read.len() - MAX_SEEN;
+            for removed in read.drain(..excess) {
+                self.read_index.remove(&removed);
+            }
         }
     }
     pub(super) fn accept_control(
@@ -654,10 +690,21 @@ impl Messaging {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn reactions_for(&self, peer: &str, target: &str) -> Vec<Reaction> {
+        self.reactions_for_with_owner(peer, target, &self.owner.to_hex())
+    }
+    pub(super) fn reactions_for_with_owner(
+        &self,
+        peer: &str,
+        target: &str,
+        owner: &str,
+    ) -> Vec<Reaction> {
+        if self.state.controls.heads.is_empty() {
+            return Vec::new();
+        }
         let mut result: BTreeMap<String, Reaction> = BTreeMap::new();
-        let owner = self.owner.to_hex();
-        for author in [peer, owner.as_str()] {
+        for author in [peer, owner] {
             if let Some(head) = self
                 .state
                 .controls
@@ -979,5 +1026,42 @@ mod tests {
         bad.ensure_id();
         deliver(&mut m, peer.public_key(), &bad).unwrap();
         assert_eq!(m.reactions_for(&p, &id)[0].emoji, "🎉");
+    }
+
+    #[test]
+    fn no_op_contact_event_and_mark_read_skip_encrypted_writes() {
+        let (_dir, _owner, peer, mut m) = fixture();
+        let p = peer.public_key().to_hex();
+
+        // First public_contact_event initializes and persists the public invite.
+        let first = m.public_contact_event().unwrap();
+        first.verify().unwrap();
+        let writes_after_init = m.write_count();
+        for _ in 0..5 {
+            let ev = m.public_contact_event().unwrap();
+            ev.verify().unwrap();
+        }
+        assert_eq!(
+            m.write_count(),
+            writes_after_init,
+            "repeated public_contact_event must not rewrite encrypted PrivateState"
+        );
+
+        // First mark_messages_read persists read state and notification policy.
+        let id = "ab".repeat(32);
+        m.transaction(|m| m.append(&p, message(&id, false)))
+            .unwrap();
+        m.mark_messages_read(std::slice::from_ref(&id)).unwrap();
+        let writes_after_read = m.write_count();
+
+        // Re-marking the same message, unknown IDs, or empty slices must perform 0 writes.
+        m.mark_messages_read(std::slice::from_ref(&id)).unwrap();
+        m.mark_messages_read(&["cd".repeat(32)]).unwrap();
+        m.mark_messages_read(&[]).unwrap();
+        assert_eq!(
+            m.write_count(),
+            writes_after_read,
+            "no-op mark_messages_read must not write encrypted PrivateState or notification policy"
+        );
     }
 }

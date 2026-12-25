@@ -2,6 +2,8 @@ package to.iris.market
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** A protected payment this person takes part in. Participants are the buyer, the seller and the provider. */
-data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false, val testMoney: Boolean = false) {
+@Immutable data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false, val testMoney: Boolean = false) {
     fun matches(order: MarketOrder) = id == order.escrowTradeId && orderId == order.id && listing == order.items.firstOrNull()?.id &&
         participants == listOf(order.buyer, order.seller, order.escrowProvider)
     val status: String get() = when (outcome) { "release" -> "Payment released"; "refund" -> "Payment refunded"; "declined" -> "Declined"; "disputed" -> "Help requested"; else -> if (joined) "In progress" else "Invitation" }
@@ -45,17 +47,6 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
     return cards.values.reversed().map { it.copy(joined = it.id in joined) }
 }
 
-/** An order in Orders keeps its payment usable whatever the setting says. */
-internal val MarketSnapshot.escrowCards: List<EscrowInboxCard> get() = if (escrowUi) escrowInvites else {
-    val linked = orders.mapNotNullTo(mutableSetOf()) { it.escrowTradeId }
-    escrowInvites.filter { it.joined || it.id in linked }
-}
-/** Trades this person settles for others, the ones that need them first. */
-internal val MarketSnapshot.escrowJobs: List<EscrowInboxCard> get() = escrowCards.filter { it.participants[2] == publicKey }.sortedByDescending { it.needsProvider }
-/** This person already has a listing where people find them as a provider. */
-internal val MarketSnapshot.offersEscrow: Boolean get() = listings.any { it.mine && "escrow-provider" in it.tags }
-/** How many orders and escrow jobs wait for this person. */
-internal val MarketSnapshot.waitingForMe: Int get() = orders.count { it.waitsForMe } + escrowJobs.count { it.needsProvider }
 /** Trades whose automatic steps may still be ahead. */
 internal val MarketSnapshot.unattendedTrades: List<String> get() = if (demo || !messagingReady) emptyList() else escrowCards.filter { card ->
     card.joined && when (card.outcome) {
@@ -74,8 +65,10 @@ internal val MarketSnapshot.escrowPageRevision: Int get() = 31 * escrowRevision 
     var active by remember(state.publicKey) { mutableStateOf<String?>(null) }
     val coordinate = listing?.removePrefix("30402:")
     // Orders and Escrow jobs already show their own.
-    val ordered = state.orders.mapNotNullTo(mutableSetOf()) { it.escrowTradeId }
-    val cards = state.escrowCards.filter { it.id !in ordered && (if (peer == null) it.participants[2] != state.publicKey else peer in it.participants) && (coordinate == null || coordinate == it.listing) }
+    val cards = remember(state.escrowCards, state.orders, state.publicKey, peer, coordinate) {
+        val ordered = state.orders.mapNotNullTo(mutableSetOf()) { it.escrowTradeId }
+        state.escrowCards.filter { it.id !in ordered && (if (peer == null) it.participants[2] != state.publicKey else peer in it.participants) && (coordinate == null || coordinate == it.listing) }
+    }
     if (cards.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         cards.forEach { card -> OutlinedButton(onClick = { active = card.id }) {
             Icon(Icons.Filled.Lock, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(listOfNotNull("Escrow", card.title, card.amount, card.status).joinToString(" · "))
@@ -84,18 +77,30 @@ internal val MarketSnapshot.escrowPageRevision: Int get() = 31 * escrowRevision 
     active?.let { id -> EscrowDialog(model, null, id) { active = null } }
 }
 
-/** What a provider settles for others: what needs them first, then the rest. */
-@Composable internal fun EscrowJobsList(state: MarketSnapshot, model: MarketModel) {
-    var active by remember(state.publicKey) { mutableStateOf<String?>(null) }
+/** Lazily emits what a provider settles for others into a parent [LazyColumn]: what needs them first, then the rest. */
+internal fun LazyListScope.escrowJobsItems(state: MarketSnapshot, openJob: (String) -> Unit) {
     val jobs = state.escrowJobs
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (jobs.isEmpty()) EmptyView("No escrow jobs yet", "Private invitations to provide escrow appear here. You choose which jobs to accept.", Icons.Filled.Lock)
-        listOf("Invitations" to jobs.filter { !it.joined && !it.past }, "In progress" to jobs.filter { it.joined && !it.past }, "Past jobs" to jobs.filter { it.past }).forEach { (title, rows) ->
-            if (rows.isNotEmpty()) Text(title, color = Muted, style = MaterialTheme.typography.bodyMedium)
-            rows.forEach { job -> EscrowJobRow(job, state) { active = job.id } }
+    if (jobs.isEmpty()) {
+        item(key = "escrow-empty") {
+            EmptyView("No escrow jobs yet", "Private invitations to provide escrow appear here. You choose which jobs to accept.", Icons.Filled.Lock)
+        }
+        return
+    }
+    val sections = listOf(
+        "Invitations" to jobs.filter { !it.joined && !it.past },
+        "In progress" to jobs.filter { it.joined && !it.past },
+        "Past jobs" to jobs.filter { it.past },
+    )
+    sections.forEach { (title, rows) ->
+        if (rows.isNotEmpty()) {
+            item(key = "escrow-header-$title") {
+                Text(title, color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            items(rows, key = { "escrow-job-${it.id}" }) { job ->
+                EscrowJobRow(job, state) { openJob(job.id) }
+            }
         }
     }
-    active?.let { id -> EscrowDialog(model, null, id) { active = null } }
 }
 
 @Composable private fun EscrowJobRow(job: EscrowInboxCard, state: MarketSnapshot, open: () -> Unit) = Surface(Modifier.fillMaxWidth().clickable(onClick = open), color = White, shape = RoundedCornerShape(20.dp)) {

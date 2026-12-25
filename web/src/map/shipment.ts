@@ -1,5 +1,5 @@
 import * as maplibre from 'maplibre-gl'
-import { createMarketMap } from './index.ts'
+import { createMarketMap, ensureMapStyles } from './index.ts'
 import { LOCATION_TTL, isCurrent } from '../live-delivery.ts'
 
 type Point = [number, number]
@@ -243,6 +243,7 @@ export function createShipmentOverlay(map, {
 
 /** Only public basemap blocks are fetched. Shipment fields never leave this adapter. */
 export async function setupShipmentMap(container: HTMLElement, { dark = false, onError = () => {} }: ShipmentMapOptions = {}) {
+  ensureMapStyles(container?.ownerDocument)
   let overlay: ReturnType<typeof createShipmentOverlay>
   const map = await createMarketMap(container, { dark, onError, createOverlay: (instance, appearance) => overlay = createShipmentOverlay(instance, { dark: appearance }) })
   return { setShipment: (value: Shipment) => overlay.setShipment(value), setDark: value => map.setDark(value), resize: () => map.resize(), destroy: () => map.destroy() }

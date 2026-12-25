@@ -13,7 +13,7 @@ struct ProfileView: View {
     @State private var wallet = false
     @State private var backup = false
     /// This device holds the profile's own key.
-    @State private var canBackUp = false
+    private var canBackUp: Bool { store.ready && store.hasBackupKey }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 25) {
@@ -85,7 +85,6 @@ struct ProfileView: View {
                 if store.demo { Label("Preview mode uses sample listings and stays offline.", systemImage: "eye").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             }.padding(23)
         }.marketPage(isPresented: $wallet) { WalletView().marketSheetScope() }
-            .onAppear { checkBackup() }.onChange(of: store.snapshot.publicKey) { _ in checkBackup() }
             .marketPage(isPresented: $backup) { ProfileBackupView().marketSheetScope() }
             .marketPage(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
             .sheet(isPresented: $signIn) { if store.snapshot.profileNameRequired == true { ProfileNameEntryView().marketSheetFrame() } else { AccountSignInView().marketSheetScope().marketSheetFrame() } }
@@ -93,7 +92,6 @@ struct ProfileView: View {
             .marketPage(isPresented: $publicProfile) { AuthorProfileView(author: store.snapshot.publicKey).marketSheetScope() }
             .marketPage(isPresented: $connectionSettings) { ConnectionSettingsView(settings: store.snapshot.settings).marketSheetScope() }
     }
-    private func checkBackup() { canBackUp = (try? store.profileBackupKey()) != nil }
     private func profileRow(_ title: String, subtitle: String? = nil, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 13) {
@@ -117,6 +115,7 @@ struct AISettingsView: View {
     @State private var owner = ""
     @State private var aiIntentEpoch = 0
     @State private var autosave: Task<Void, Never>?
+    @State private var keyLoadTask: Task<Void, Never>?
     @State private var testInput = NativeAITestInput()
     private enum TestField: Hashable { case query, listing }
     @FocusState private var testField: TestField?
@@ -163,7 +162,7 @@ struct AISettingsView: View {
                         }
                         if customModel || preset.models.isEmpty { TextField("Model name", text: $settings.ai.model).marketNoAutocapitalization().autocorrectionDisabled() }
                         if settings.ai.provider != "ollama" {
-                            SecureField("API key", text: Binding(get: { apiKey }, set: { apiKey = $0; store.clearAITest(); saved.keyChanged(); scheduleSave() })).marketNoAutocapitalization().autocorrectionDisabled()
+                            SecureField("API key", text: Binding(get: { apiKey }, set: { keyLoadTask?.cancel(); apiKey = $0; store.clearAITest(); saved.keyChanged(); scheduleSave() })).marketNoAutocapitalization().autocorrectionDisabled()
                             if let value = preset.keyURL, let url = URL(string: value) { Link(presetID == "systemone" ? "Service details" : "Get an API key", destination: url) }
                         }
                         Text(settings.ai.provider == "ollama" ? "Sends your search and public listing text to your Ollama server. Install the selected model on that server first." : "Sends your search and public listing text to this provider.").font(.caption).foregroundStyle(MarketTheme.muted)
@@ -199,15 +198,40 @@ struct AISettingsView: View {
                     settings.ai.model = choice.models.first?.id ?? ""; customModel = choice.models.isEmpty
                     loadKey(); scheduleSave()
                 }
-                .onChange(of: settings.ai.baseUrl) { _ in if initialized { loadKey() } }
+                .onChange(of: settings.ai.baseUrl) { _ in if initialized { scheduleLoadKey() } }
                 .onChange(of: testInput) { _ in store.clearAITest() }
                 .onChange(of: settings) { _ in if initialized { store.clearAITest(); scheduleSave() } }
-                .onDisappear { store.clearAITest(); autosave?.cancel(); save(); store.aiPreferencesEditing = false }
+                .onDisappear { keyLoadTask?.cancel(); store.clearAITest(); autosave?.cancel(); save(); store.aiPreferencesEditing = false }
         }
     }
     private func loadKey() {
+        keyLoadTask?.cancel()
         saved.keyLoaded()
-        apiKey = store.demo ? "" : ((try? SecureStore.read(SecureStore.aiAccount(settings.ai))) ?? "")
+        if store.demo { apiKey = ""; return }
+        let account = SecureStore.aiAccount(settings.ai)
+        keyLoadTask = Task {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                (try? SecureStore.read(account)) ?? ""
+            }.value
+            guard !Task.isCancelled, SecureStore.aiAccount(settings.ai) == account else { return }
+            saved.keyLoaded()
+            apiKey = loaded
+        }
+    }
+    private func scheduleLoadKey() {
+        keyLoadTask?.cancel()
+        if store.demo { saved.keyLoaded(); apiKey = ""; return }
+        let account = SecureStore.aiAccount(settings.ai)
+        keyLoadTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            let loaded = await Task.detached(priority: .userInitiated) {
+                (try? SecureStore.read(account)) ?? ""
+            }.value
+            guard !Task.isCancelled, SecureStore.aiAccount(settings.ai) == account else { return }
+            saved.keyLoaded()
+            apiKey = loaded
+        }
     }
     private func scheduleSave() {
         autosave?.cancel()

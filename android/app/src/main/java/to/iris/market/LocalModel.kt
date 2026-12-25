@@ -4,6 +4,7 @@ import android.app.Application
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructTimespec
+import androidx.compose.runtime.Immutable
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -46,7 +47,7 @@ object LocalModelManifest {
 }
 
 enum class LocalModelPhase { ABSENT, DOWNLOADING, DOWNLOADED, VERIFYING, LOADING, REVIEWING, DELETING }
-data class LocalModelState(
+@Immutable data class LocalModelState(
     val phase: LocalModelPhase = LocalModelPhase.ABSENT,
     val bytes: Long = 0,
     val reviewed: Int = 0,
@@ -56,10 +57,10 @@ data class LocalModelState(
     val busy get() = phase !in setOf(LocalModelPhase.ABSENT, LocalModelPhase.DOWNLOADED)
     val available get() = phase == LocalModelPhase.DOWNLOADED
 }
-data class LocalCurationCandidate(val eventId: String, val listing: Listing)
-data class LocalCurationBatch(val id: String, val interests: String, val candidates: List<LocalCurationCandidate>, val homeFeed: Boolean = false)
-data class LocalSearchPlanInput(val query: String, val observedTags: List<String>)
-data class LocalCurationDecision(val eventId: String, val show: Boolean, val reason: String, val score: Double? = null, val unavailable: Boolean = false)
+@Immutable data class LocalCurationCandidate(val eventId: String, val listing: Listing)
+@Immutable data class LocalCurationBatch(val id: String, val interests: String, val candidates: List<LocalCurationCandidate>, val homeFeed: Boolean = false)
+@Immutable data class LocalSearchPlanInput(val query: String, val observedTags: List<String>)
+@Immutable data class LocalCurationDecision(val eventId: String, val show: Boolean, val reason: String, val score: Double? = null, val unavailable: Boolean = false)
 
 internal object LocalModelContract {
     const val MAX_DECISION_CHARS = 1_200
@@ -230,6 +231,23 @@ class LocalModel(application: Application, private val scope: CoroutineScope) : 
         val context = currentCoroutineContext()
         file.inputStream().use { input ->
             LocalModelContract.copyVerified(input, null, LocalModelManifest.BYTES, LocalModelManifest.SHA256) { context.ensureActive() }
+        }
+    }
+
+    /** Fast cold-start availability probe (file mode & byte length only). Cryptographic SHA-256 verification runs inside LocalEngineSession.use() before engine load. */
+    suspend fun checkInstalledQuick(): Boolean = withContext(Dispatchers.IO) {
+        if (state.value.busy) return@withContext state.value.available
+        if (!file.exists()) { mutable.value = LocalModelState(); return@withContext false }
+        val ok = runCatching {
+            val stat = Os.lstat(file.absolutePath)
+            OsConstants.S_ISREG(stat.st_mode) && stat.st_size == LocalModelManifest.BYTES
+        }.getOrDefault(false)
+        if (ok) {
+            mutable.value = LocalModelState(LocalModelPhase.DOWNLOADED, LocalModelManifest.BYTES)
+            true
+        } else {
+            mutable.value = LocalModelState(error = "Installed model failed verification. Download it again.")
+            false
         }
     }
 

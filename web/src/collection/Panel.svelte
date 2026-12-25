@@ -2,6 +2,7 @@
   import {onDestroy} from 'svelte'
   import {applyEvent, isNewer, LISTING_KIND, type MarketListing} from '../market.ts'
   import {cachedCollections, loadCollections, type ProductCollection} from '../collections.ts'
+  import {disposeCard} from '../listing-card/card.ts'
   import Editor from './Editor.svelte'
   import type {PanelOptions} from './types.ts'
 
@@ -51,9 +52,24 @@
   }
 
   function cards(node: HTMLElement, rows: MarketListing[]) {
-    const draw = (list: MarketListing[]) => node.replaceChildren(...list.map(options.makeCard))
+    let mounted: HTMLElement[] = []
+    const clear = () => {
+      for (const el of mounted) disposeCard(el)
+      mounted = []
+    }
+    const draw = (list: MarketListing[]) => {
+      clear()
+      mounted = list.map(options.makeCard)
+      node.replaceChildren(...mounted)
+    }
     draw(rows)
-    return {update: draw}
+    return {
+      update: draw,
+      destroy() {
+        clear()
+        node.replaceChildren()
+      },
+    }
   }
 
   function toggle(collection: ProductCollection) {

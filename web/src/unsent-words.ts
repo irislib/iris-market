@@ -1,4 +1,4 @@
-import {createVault, indexedDbVaultBackend, type Vault} from './messaging/vault.ts'
+import {createVault, indexedDbVaultBackend, type Vault, type VaultBackend} from './messaging/vault.ts'
 
 /** Words somebody typed and has not sent yet, so a reload does not lose them. Locked in this browser, as messages are. */
 export interface UnsentWords {
@@ -8,11 +8,15 @@ export interface UnsentWords {
   flush(): Promise<void>
 }
 const PAUSE = 400
+let defaultUnsentBackend: VaultBackend | undefined
+let defaultAccountBackend: VaultBackend | undefined
+const unsentBackend = () => defaultUnsentBackend ??= indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-unsent')
+const accountBackend = () => defaultAccountBackend ??= indexedDbVaultBackend(globalThis.indexedDB)
 
-export function unsentWords({vault = () => createVault({backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-unsent')}), account = () => createVault()}: {vault?: () => Vault; account?: () => Vault} = {}): UnsentWords {
+export function unsentWords({vault = () => createVault({backend: unsentBackend()}), account = () => createVault({backend: accountBackend()})}: {vault?: () => Vault; account?: () => Vault} = {}): UnsentWords {
   const waiting = new Map<string, string>()
   let timer: ReturnType<typeof setTimeout> | undefined, saving = Promise.resolve()
-  /** Opened anew each time, so other tabs' words stay. Nothing is kept beside messages that need a password. */
+  /** Reuses the single IDB handle while reading fresh state so other tabs' words stay. Nothing is kept beside messages that need a password. */
   async function open(create: boolean) {
     if ((await account().status()).password) return null
     const kept = vault()
@@ -24,8 +28,14 @@ export function unsentWords({vault = () => createVault({backend: indexedDbVaultB
     return saving = saving.then(async () => {
       if (!waiting.size) return
       const rows = [...waiting], kept = await open(rows.some(([, words]) => words))
-      if (kept) for (const [name, words] of rows) {
-        if (words) await kept.put(name, words); else if (await kept.get(name) !== undefined) await kept.del(name)
+      if (kept) {
+        const puts: [string, string][] = [], dels: string[] = []
+        for (const [name, words] of rows) {
+          if (words) puts.push([name, words])
+          else if (await kept.get(name) !== undefined) dels.push(name)
+        }
+        if (puts.length) await kept.putMany(puts)
+        if (dels.length) await kept.delMany(dels)
       }
       for (const [name, words] of rows) if (waiting.get(name) === words) waiting.delete(name)
     }).catch(() => {})

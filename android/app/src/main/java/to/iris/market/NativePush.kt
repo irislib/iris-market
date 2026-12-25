@@ -153,13 +153,20 @@ class NativePushRuntime private constructor(private val application:android.app.
     private val tokenLock=Any()
     private var tokenPending=false
     private var lastTokenAttempt:Long?=null
-    init {
+    private var hydrated=false
+    @Synchronized private fun ensureHydrated() {
+        if(hydrated)return
+        hydrated=true
         state.recordToken(secure.get("token"))
         for(owner in knownOwners()) {
             state.setIntent(owner,secure.get("desired-$owner")=="true")
             state.publish(owner,secure.get("filters-$owner"),android.os.SystemClock.elapsedRealtime())
         }
+    }
+    init {
         scope.launch {
+            ensureHydrated()
+            ensureToken()
             while(isActive) {
                 val work=state.next()
                 if(work==null){wake.receive();continue}
@@ -171,15 +178,16 @@ class NativePushRuntime private constructor(private val application:android.app.
                 if(current&&success&&!work.enabled)forgetDisabled(work.owner)
             }
         }
-        ensureToken()
     }
     /** Account activation / settings only. Callbacks and polling never set intent. */
     @Synchronized fun activate(owner:String,enabled:Boolean) {
+        ensureHydrated()
         val previous=secure.get("active-owner")
         if(previous.isNotBlank()&&previous!=owner)setEnabled(previous,false)
         secure.put("active-owner",owner);setEnabled(owner,enabled)
     }
     @Synchronized fun setEnabled(owner:String,enabled:Boolean) {
+        ensureHydrated()
         if(owner.isBlank())return
         val owners=knownOwners()
         if(owner !in owners&&owners.size>=64)return
@@ -190,12 +198,14 @@ class NativePushRuntime private constructor(private val application:android.app.
     }
     /** Save retrieval scopes even when Firebase has not returned a token yet. */
     @Synchronized fun publish(owner:String,filters:String) {
+        ensureHydrated()
         if(owner.isBlank()||filters.length>4*1024*1024)return
         if(secure.get("filters-$owner")!=filters)secure.put("filters-$owner",filters)
         state.publish(owner,filters,android.os.SystemClock.elapsedRealtime())
         wake.trySend(Unit);ensureToken()
     }
     @Synchronized fun recordToken(token:String) {
+        ensureHydrated()
         secure.put("token",token);state.recordToken(token);wake.trySend(Unit)
     }
     private fun ensureToken() {
@@ -214,6 +224,7 @@ class NativePushRuntime private constructor(private val application:android.app.
         } catch(_:Exception){synchronized(tokenLock){tokenPending=false}}
     }
     @Synchronized private fun recordFetchedToken(token:String,revision:Long) {
+        ensureHydrated()
         if(!state.recordFetchedToken(token,revision))return
         secure.put("token",token);wake.trySend(Unit)
     }

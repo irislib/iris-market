@@ -300,8 +300,10 @@ struct OrderRow: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 15) {
                 if let image = order.displayImage, let url = URL(string: image) {
-                    AsyncImage(url: url) { phase in
-                        if let picture = phase.image { picture.resizable().scaledToFill() } else { MarketTheme.paper }
+                    CachedAsyncImage(url: url, targetSize: CGSize(width: 56, height: 56)) { picture in
+                        picture.resizable().scaledToFill()
+                    } placeholder: {
+                        MarketTheme.paper
                     }.frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
                 }
                 Text(order.title.isEmpty ? "Order" : order.title).marketFont(size: 17, weight: .semibold).multilineTextAlignment(.leading)
@@ -408,10 +410,10 @@ struct OrderReviewView: View {
     private var canUseEscrow: Bool { !store.demo && listing.offersOrderEscrow }
     private var protected: Bool { canUseEscrow && payment.protected }
     /// Somebody who takes both has to know what to come with.
-    private var either: Bool { NativeTransportType.classify(listing.tags ?? []) == .both }
+    private var either: Bool { listing.transportType == .both }
     private var submitLabel: String {
         if protected && payment.choosesProvider { return payment.nextTitle }
-        return NativeTransportType.classify(listing.tags ?? [])?.requestLabel ?? "Send order request"
+        return listing.transportType?.requestLabel ?? "Send order request"
     }
     var body: some View {
         MarketNavigationContainer {

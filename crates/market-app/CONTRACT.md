@@ -8,6 +8,7 @@ UniFFI module `IrisMarketCore` (Swift) / package `to.iris.market.core` (Kotlin),
 - `publicKeyForSecret(secret)` resolves a pasted Nostr secret locally. `registerIdentityDevice(ownerSecret, deviceSecret, relaysJson)` requires completed signed roster discovery, merges the device without replacing siblings, rejects conflicts and requires relay acknowledgement. Native stores the returned public proof with the secure per-owner credential bundle.
 - `MarketDeviceLink(deviceSecret, restoredBootstrap?, approvalRelay)` creates or resumes the canonical nostr-identity / Iris Chat approval flow. `invitation()` is the shareable bootstrap; `bootstrap()` is private checkpoint data and belongs in secure storage. `poll(accountRoot)` returns optional public `{owner_public_key, authorization}` after exact current device and approver authorization, with the pairing imported under `accountRoot/<owner>`. Persist `bootstrap()` after each poll. No owner secret is transferred.
 - `snapshot() -> String` returns JSON or throws a storage error.
+- `snapshotIfChanged(sinceRevision: UInt64) -> String?` returns `null`/`nil` without rebuilding or cloning JSON when the cached snapshot is still valid for `sinceRevision`, or returns the fresh snapshot JSON otherwise.
 - `command(request: String) -> String` throws and returns the new snapshot. Run blocking commands off UI thread. Poll snapshot every 2 seconds while active.
 - `shutdown()` stops network resources.
 

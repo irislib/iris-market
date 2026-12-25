@@ -8,7 +8,34 @@ use nostr_pubsub::{EventBus, QueryOptions};
 use nostr_pubsub_relay::RelayEventBus;
 use nostr_social_graph::{NostrEvent, SocialGraph};
 use serde::Serialize;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
+
+const MAX_RELATION_CACHE: usize = 4096;
+
+#[derive(Debug, Clone)]
+struct ParsedMetadata {
+    name: String,
+    picture_url: Option<String>,
+    about: String,
+    website: Option<String>,
+}
+
+impl ParsedMetadata {
+    fn from_content(content: &str) -> Self {
+        let value: serde_json::Value = serde_json::from_str(content).unwrap_or_default();
+        Self {
+            name: Profiles::display_name(&value),
+            picture_url: safe_url(&value, "picture"),
+            about: text(&value, "about", 2000).unwrap_or_default(),
+            website: safe_url(&value, "website"),
+        }
+    }
+}
 
 pub const DEFAULT_ROOT: &str = "336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b";
 const MAX_FOLLOWS: usize = 4096;
@@ -57,10 +84,13 @@ const UNNAMED: &str = "Unnamed user";
 #[derive(Clone)]
 pub struct Profiles {
     events: BTreeMap<(String, u16), Event>,
-    event_sizes: std::collections::HashMap<(String, u16), usize>,
+    event_sizes: HashMap<(String, u16), usize>,
+    parsed_metadata: HashMap<String, Arc<ParsedMetadata>>,
     graph: SocialGraph,
     viewer: Option<String>,
-    home_graph: std::sync::OnceLock<std::sync::Arc<SocialGraph>>,
+    home_graph: std::sync::OnceLock<Arc<SocialGraph>>,
+    connection_cache: RefCell<HashMap<String, (u32, usize)>>,
+    home_relation_cache: RefCell<HashMap<String, (Option<u32>, usize)>>,
     bytes: usize,
     pub context_loaded: bool,
     public_cache: Option<PublicEventCache>,
@@ -71,10 +101,13 @@ impl Default for Profiles {
     fn default() -> Self {
         Self {
             events: BTreeMap::new(),
-            event_sizes: std::collections::HashMap::new(),
+            event_sizes: HashMap::new(),
+            parsed_metadata: HashMap::new(),
             graph: SocialGraph::new(DEFAULT_ROOT),
             viewer: None,
             home_graph: Default::default(),
+            connection_cache: RefCell::default(),
+            home_relation_cache: RefCell::default(),
             bytes: 0,
             context_loaded: false,
             public_cache: None,
@@ -110,6 +143,7 @@ impl Profiles {
         }
         self.public_cache_revision = revision;
         let mut graph_dirty = false;
+        let mut home_dirty = false;
         self.events.retain(|key, event| {
             let keep = crate::public_cache::current(event, now)
                 && backing
@@ -119,14 +153,19 @@ impl Profiles {
                 if let Some(size) = self.event_sizes.remove(key) {
                     self.bytes = self.bytes.saturating_sub(size);
                 }
-                if key.1 == 3 {
+                if key.1 == 0 {
+                    self.parsed_metadata.remove(&key.0);
+                } else if key.1 == 3 {
                     graph_dirty = true;
                 } else if key.1 == 10000 {
-                    self.home_graph.take();
+                    home_dirty = true;
                 }
             }
             keep
         });
+        if home_dirty {
+            self.invalidate_home_graph();
+        }
         if let Some(cache) = backing {
             for event in cache.profile_records(512).unwrap_or_default() {
                 let kind = event.kind.as_u16();
@@ -302,12 +341,16 @@ impl Profiles {
             self.next_expiration = Some(self.next_expiration.map_or(at, |old| old.min(at)));
         }
         self.event_sizes.insert(key.clone(), size);
+        if kind == 0 {
+            let parsed = Arc::new(ParsedMetadata::from_content(&event.content));
+            self.parsed_metadata.insert(key.0.clone(), parsed);
+        }
         self.events.insert(key, event);
         if kind == 3 && rebuild {
             self.rebuild_graph();
         }
         if kind == 10000 {
-            self.home_graph.take();
+            self.invalidate_home_graph();
         }
         if unsupported {
             bail!("Public list is too large");
@@ -323,8 +366,13 @@ impl Profiles {
     pub(crate) fn set_viewer(&mut self, viewer: String) {
         if self.viewer.as_ref() != Some(&viewer) {
             self.viewer = Some(viewer);
-            self.home_graph.take();
+            self.invalidate_home_graph();
         }
+    }
+
+    fn invalidate_home_graph(&mut self) {
+        self.home_graph.take();
+        self.home_relation_cache.borrow_mut().clear();
     }
 
     pub(super) fn home_root(&self) -> &str {
@@ -335,7 +383,8 @@ impl Profiles {
     }
 
     fn rebuild_graph(&mut self) {
-        self.home_graph.take();
+        self.invalidate_home_graph();
+        self.connection_cache.borrow_mut().clear();
         let mut graph = SocialGraph::new(DEFAULT_ROOT);
         self.overlay_lists(&mut graph, false);
         self.graph = graph;
@@ -424,6 +473,9 @@ impl Profiles {
     }
 
     pub(crate) fn home_relation(&self, author: &str) -> (Option<u32>, usize) {
+        if let Some(&cached) = self.home_relation_cache.borrow().get(author) {
+            return cached;
+        }
         let graph = self.discovery_graph();
         let distance = graph.get_follow_distance(author);
         let known = graph
@@ -431,17 +483,33 @@ impl Profiles {
             .iter()
             .filter(|p| graph.get_follow_distance(p) == 1)
             .count();
-        ((distance < 1000).then_some(distance), known)
+        let result = ((distance < 1000).then_some(distance), known);
+        let mut cache = self.home_relation_cache.borrow_mut();
+        if cache.len() >= MAX_RELATION_CACHE {
+            cache.clear();
+        }
+        cache.insert(author.to_owned(), result);
+        result
     }
 
     pub fn connection(&self, author: &str) -> Connection {
-        let distance = self.graph.get_follow_distance(author);
-        let known = self
-            .graph
-            .get_followers_by_user(author)
-            .iter()
-            .filter(|p| self.graph.get_follow_distance(p) == 1)
-            .count();
+        let (distance, known) = if let Some(&cached) = self.connection_cache.borrow().get(author) {
+            cached
+        } else {
+            let distance = self.graph.get_follow_distance(author);
+            let known = self
+                .graph
+                .get_followers_by_user(author)
+                .iter()
+                .filter(|p| self.graph.get_follow_distance(p) == 1)
+                .count();
+            let mut cache = self.connection_cache.borrow_mut();
+            if cache.len() >= MAX_RELATION_CACHE {
+                cache.clear();
+            }
+            cache.insert(author.to_owned(), (distance, known));
+            (distance, known)
+        };
         let badge = match distance {
             0 | 1 => Some("following"),
             2 if known > 10 => Some("trusted"),
@@ -465,19 +533,19 @@ impl Profiles {
             description,
         }
     }
-    fn metadata(&self, author: &str) -> serde_json::Value {
-        self.events
-            .get(&(author.into(), 0))
-            .and_then(|e| serde_json::from_str(&e.content).ok())
-            .unwrap_or_default()
+    fn parsed_metadata(&self, author: &str) -> Option<&ParsedMetadata> {
+        self.parsed_metadata.get(author).map(Arc::as_ref)
     }
     /// The name the apps show, also for people who have not chosen one.
     pub fn called(&self, author: &str) -> String {
-        let name = self.person(author).name;
+        let name = self
+            .parsed_metadata(author)
+            .map(|m| m.name.as_str())
+            .unwrap_or(UNNAMED);
         if name == UNNAMED {
             crate::profile_names::name(author)
         } else {
-            name
+            name.to_owned()
         }
     }
     fn display_name(metadata: &serde_json::Value) -> String {
@@ -515,20 +583,26 @@ impl Profiles {
             .union(&mutual)
             .filter(|key| **key != buyer && **key != merchant)
             .map(|key| {
+                let name = self
+                    .parsed_metadata(key)
+                    .map(|m| m.name.as_str())
+                    .unwrap_or(UNNAMED);
                 serde_json::json!({
-                    "id": key, "name": Self::display_name(&self.metadata(key)),
+                    "id": key, "name": name,
                     "advertised": advertised.contains(key), "mutual": mutual.contains(key)
                 })
             })
             .collect()
     }
     pub fn person(&self, author: &str) -> Person {
-        let metadata = self.metadata(author);
-        let name = Self::display_name(&metadata);
+        let (name, picture_url) = match self.parsed_metadata(author) {
+            Some(meta) => (meta.name.clone(), meta.picture_url.clone()),
+            None => (UNNAMED.into(), None),
+        };
         Person {
             author: author.into(),
             name,
-            picture_url: safe_url(&metadata, "picture"),
+            picture_url,
             connection: self.connection(author),
         }
     }
@@ -541,9 +615,12 @@ impl Profiles {
             .filter(|p| self.graph.get_follow_distance(p) == 1)
             .cloned()
             .collect();
-        let metadata = self.metadata(author);
+        let (about, website) = match self.parsed_metadata(author) {
+            Some(meta) => (meta.about.clone(), meta.website.clone()),
+            None => (String::new(), None),
+        };
         Profile {
-            person: self.person(author), about: text(&metadata, "about", 2000).unwrap_or_default(), website: safe_url(&metadata, "website"),
+            person: self.person(author), about, website,
             following_count: follows.len(), following_loaded: self.events.get(&(author.into(), 3)).is_some_and(supported_contacts),
             following: follows.into_iter().take(DISPLAY_LIMIT).map(|p| self.person(&p)).collect(),
             followers_loaded: false, followers_loading: false, followers_error: None,

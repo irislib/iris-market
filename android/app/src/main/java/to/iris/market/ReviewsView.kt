@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
@@ -15,7 +16,7 @@ internal data class MarketReview(val id:String,val author:String,val body:String
     companion object { fun parse(raw:String):List<MarketReview> {val rows=JSONArray(raw);return (0 until rows.length()).map {val r=rows.getJSONObject(it);MarketReview(r.getString("id"),r.getString("author"),r.getString("body"),r.getDouble("rating"),r.getInt("ratingMax"),PublicPerson.parse(r.getJSONObject("person")))}} }
 }
 @Composable internal fun ReviewsView(target:String,model:MarketModel,product:Boolean=false) {
-    val state by model.state.collectAsState()
+    val state by model.state.collectAsStateWithLifecycle()
     key(target,state.publicKey,state.demo) { ReviewsContent(target,model,product,state) }
 }
 @Composable private fun ReviewsContent(target:String,model:MarketModel,product:Boolean,state:MarketSnapshot) {

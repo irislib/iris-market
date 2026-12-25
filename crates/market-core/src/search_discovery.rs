@@ -8,6 +8,8 @@ use nostr_pubsub::{
 use nostr_pubsub_relay::RelayEventBus;
 use nostr_sdk::{RelayMessage, RelayPoolNotification};
 use serde::Serialize;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -17,6 +19,28 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, Semaphore};
+
+#[derive(Default)]
+struct WakeProbe {
+    #[cfg(test)]
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl WakeProbe {
+    fn record(&self) {
+        #[cfg(test)]
+        if let Some(counter) = &self.counter {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    fn counting(counter: Arc<AtomicUsize>) -> Self {
+        Self {
+            counter: Some(counter),
+        }
+    }
+}
 
 const PAGE_SIZE: usize = 300;
 const MAX_EVENTS: usize = 1800;
@@ -114,7 +138,7 @@ fn ingest_locked(s: &mut State, budget: &mut Budget, event: &Event) {
     }
     budget.seen.insert(event.id);
     if let Ok(true) = s.store.ingest(event, listing::now(), false) {
-        s.revision += 1;
+        s.note_listings_changed();
     }
 }
 fn literal_tags(query: &str) -> Vec<String> {
@@ -416,25 +440,43 @@ async fn relay_window(
     bus.client().shutdown().await;
 }
 pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: Arc<AtomicBool>) {
+    run_inner(state, notify, stopped, WakeProbe::default()).await;
+}
+
+async fn run_inner(
+    state: Arc<Mutex<State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+    wake_count: WakeProbe,
+) {
     let mut previous: Option<Request> = None;
     let mut branches = Arc::new(Vec::new());
     while !stopped.load(Ordering::Acquire) {
-        let request = {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
+        let (request, current) = {
             let s = state.lock().unwrap();
-            Request {
+            let request = Request {
                 generation: s.search_request,
                 attempt: s.search_discovery.attempt,
                 query: s.query.clone(),
                 relays: s.settings.relays.clone(),
                 terms: s.search_terms.clone(),
-            }
+            };
+            let current = request.current(&s);
+            (request, current)
         };
         if request.query.trim().is_empty()
             || request.relays.is_empty()
-            || !request.current(&state.lock().unwrap())
+            || !current
             || previous.as_ref() == Some(&request)
         {
-            tokio::select! {_=notify.notified()=>{},_=tokio::time::sleep(Duration::from_millis(250))=>{}}
+            notified.await;
             continue;
         }
         // Freeze each submitted query/plan across Load more windows so its cursor keys stay stable.
@@ -621,6 +663,36 @@ mod tests {
         }
         assert!(budget.lock().unwrap().exhausted);
         assert_eq!(budget.lock().unwrap().seen.len(), 1);
+        app.shutdown();
+    }
+
+    #[tokio::test]
+    async fn idle_search_discovery_does_not_spin_and_wakes_on_notify() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = nostr::Keys::generate();
+        let app =
+            crate::Market::open(dir.path(), &owner.secret_key().to_secret_hex(), true).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let notify = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(run_inner(
+            app.state.clone(),
+            notify.clone(),
+            stopped.clone(),
+            WakeProbe::counting(wakes.clone()),
+        ));
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            wakes.load(Ordering::Acquire),
+            1,
+            "idle search_discovery loop must sleep on Notify instead of polling every 250ms"
+        );
+        stopped.store(true, Ordering::Release);
+        notify.notify_waiters();
+        tokio::time::timeout(Duration::from_millis(250), task)
+            .await
+            .expect("search_discovery must exit promptly on shutdown")
+            .unwrap();
         app.shutdown();
     }
 }

@@ -117,6 +117,17 @@ impl Messaging {
             )
             .map_err(storage_error)
     }
+    pub(super) fn notification_policy_needs_read(
+        &self,
+        ids: &[String],
+        known: &HashSet<&str>,
+    ) -> MessagingResult<bool> {
+        let policy = self.notification_policy()?;
+        let existing: HashSet<&str> = policy.read.iter().map(String::as_str).collect();
+        Ok(ids
+            .iter()
+            .any(|id| known.contains(id.as_str()) && !existing.contains(id.as_str())))
+    }
     pub(super) fn mark_notification_messages_read(
         &mut self,
         ids: &[String],
@@ -124,19 +135,32 @@ impl Messaging {
         if ids.len() > 256 {
             return Err("Choose up to 256 messages".into());
         }
-        let known: BTreeSet<_> = self
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let known: HashSet<&str> = self
             .state
             .conversations
             .values()
             .flat_map(|thread| thread.messages.iter())
-            .filter(|m| !m.mine)
+            .filter(|m| !m.mine && wanted.contains(m.id.as_str()))
             .map(|m| m.id.as_str())
             .collect();
+        if known.is_empty() {
+            return Ok(());
+        }
         let mut policy = self.notification_policy()?;
+        let mut existing: HashSet<String> = policy.read.iter().cloned().collect();
+        let mut changed = false;
         for id in ids.iter().filter(|id| known.contains(id.as_str())) {
-            if !policy.read.contains(id) {
+            if existing.insert(id.clone()) {
                 policy.read.push(id.clone());
+                changed = true;
             }
+        }
+        if !changed {
+            return Ok(());
         }
         if policy.read.len() > MAX_READ {
             policy.read.drain(..policy.read.len() - MAX_READ);
@@ -152,11 +176,20 @@ impl Messaging {
         if ids.len() > 256 || ids.iter().any(|id| nostr::EventId::from_hex(id).is_err()) {
             return Err("Invalid notification receipts".into());
         }
+        if ids.is_empty() {
+            return Ok(());
+        }
         let mut policy = self.notification_policy()?;
+        let mut existing: HashSet<String> = policy.presented.iter().cloned().collect();
+        let mut changed = false;
         for id in ids {
-            if !policy.presented.contains(id) {
+            if existing.insert(id.clone()) {
                 policy.presented.push(id.clone());
+                changed = true;
             }
+        }
+        if !changed {
+            return Ok(());
         }
         if policy.presented.len() > MAX_PRESENTED {
             policy

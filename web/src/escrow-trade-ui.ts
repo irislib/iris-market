@@ -43,6 +43,17 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   /** Trades on screen, and which trade each one is on. */
   const showing=new Map<ReturnType<typeof engine.mount>,()=>string|undefined>();
   let screen:ReturnType<typeof createSurface>;
+  type ListedTrade=ReturnType<typeof engine.list>[number];
+  let cachedSteps:unknown, cachedStepsLen=-1, cachedOwner:string|undefined;
+  let cachedList:ListedTrade[]=[], cachedById=new Map<string,ListedTrade>();
+  function listedTrades(steps:unknown[]|undefined,owner:string|undefined):ListedTrade[]{
+    const source=steps??[];
+    if(source===cachedSteps&&source.length===cachedStepsLen&&owner===cachedOwner)return cachedList;
+    cachedSteps=source;cachedStepsLen=source.length;cachedOwner=owner;
+    cachedList=owner?engine.list(source,owner):[];
+    cachedById=new Map(cachedList.map(t=>[t.id,t]));
+    return cachedList;
+  }
   const enabled=()=>marketplaceToolEnabled('escrow')&&!isPreview();
   const canProvide=()=>{const s=account()?.state();return s?.status==='ready'&&s.canSign&&s.mode==='local';};
   /**
@@ -123,7 +134,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         }
         case 'openPhoto':return a.openPhoto(String(args.nhash));
         case 'contact':{
-          const trade=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade);
+          const trade=listedTrades(s.tradeSteps,owner).find(t=>t.id===activeTrade);
           if(!trade||args.peer===owner||![trade.deal.buyer,trade.deal.seller,trade.deal.provider].includes(args.peer))throw Error('Choose a participant in this trade.');
           // Added after anything already typed to them, so neither is lost.
           leave();await a.openChat(args.peer);if(args.text)a.composeMessage(String(args.text));return true;
@@ -136,7 +147,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'sent':leave();return true;
         case 'chooseProvider':onAnother?.();return true;
         case 'openWallet':{
-          const orderId=engine.list(s.tradeSteps??[],owner).find(t=>t.id===activeTrade)?.deal.order_id, sats=Number(args?.sats);
+          const orderId=listedTrades(s.tradeSteps,owner).find(t=>t.id===activeTrade)?.deal.order_id, sats=Number(args?.sats);
           leave();wallet().open(Number.isSafeInteger(sats)&&sats>0&&args.mint?{sats,mint:args.mint,then:()=>{if(orderId)openOrder(orderId);}}:undefined);return true;
         }
         case 'rate':return a.messaging.publishEvent(buildReviewDraft({target:args.profile,author:owner,rating:args.rating}));
@@ -181,7 +192,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const coordinate=listing?.replace(/^30402:/,'');
     // Orders and Escrow jobs already show their own.
     const s=a.state(), ordered=new Set((s.orders??[]).map(o=>o.escrowTradeId));
-    const trades=engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>!ordered.has(t.id)&&(peer||t.deal.provider!==s.ownerPubkey)&&(enabled()||t.joined)&&(!peer||[t.deal.buyer,t.deal.seller,t.deal.provider].includes(peer))&&(!coordinate||coordinate===t.deal.listing_id));
+    const trades=listedTrades(s.tradeSteps,s.ownerPubkey).filter(t=>!ordered.has(t.id)&&(peer||t.deal.provider!==s.ownerPubkey)&&(enabled()||t.joined)&&(!peer||[t.deal.buyer,t.deal.seller,t.deal.provider].includes(peer))&&(!coordinate||coordinate===t.deal.listing_id));
     if(!trades.length)return;
     const group=document.createElement('section');group.dataset.escrowTrades='true';group.setAttribute('aria-label','Escrow trades');
     for(const t of trades)group.append(entry('Escrow · '+t.title+' · '+Number(t.deal.sats).toLocaleString()+' sats · '+(jobStatus[t.status]??t.status),{trade_id:t.id}));
@@ -190,7 +201,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function providerJobs(){
     const s=account()?.state();
     if(isPreview()||s?.status!=='ready')return [];
-    return engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>t.deal.provider===s.ownerPubkey&&(enabled()||t.joined));
+    return listedTrades(s.tradeSteps,s.ownerPubkey).filter(t=>t.deal.provider===s.ownerPubkey&&(enabled()||t.joined));
   }
   const jobStatus:Record<string,string>={'Release receipt':'Seller paid','Refund receipt':'Buyer refunded'};
   const offerServices=()=>{if(enabled()&&canProvide())onOffer({title:'Escrow services',side:'offer',category:'services',tags:['escrow-provider']});};
@@ -270,9 +281,11 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     return rows.some(r=>r.step.action==='cosign'&&r.step.direction==='refund'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.beneficiary)&&!rows.some(r=>['return','dispute'].includes(r.step.action));
   }
   function matchingTrade(order:OrderView,state){
-    return engine.list(state.tradeSteps??[],state.ownerPubkey).find(t=>t.id===order.escrowTradeId&&t.deal.order_id===order.id&&
+    listedTrades(state.tradeSteps,state.ownerPubkey);
+    const t=order.escrowTradeId?cachedById.get(order.escrowTradeId):undefined;
+    return t&&t.deal.order_id===order.id&&
       t.deal.provider===order.escrowProvider&&t.deal.seller===order.seller&&t.deal.buyer===order.buyer&&
-      t.deal.listing_id===order.items[0].id&&Number(t.deal.quantity)===order.items[0].quantity);
+      t.deal.listing_id===order.items[0].id&&Number(t.deal.quantity)===order.items[0].quantity?t:undefined;
   }
   /** Sends an unpaid order again with somebody else to help, then cancels the first one. */
   async function another(id:string){
@@ -337,7 +350,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   /** Trades whose automatic steps may still be ahead, except those a page already looks after. */
   function unattended(){
     const s=account()?.state();if(isPreview()||s?.status!=='ready'||!s.canSend)return [];
-    return engine.list(s.tradeSteps??[],s.ownerPubkey).filter(t=>t.joined&&![...showing.values()].some(trade=>trade()===t.id)&&(!['Release receipt','Refund receipt','Declined'].includes(t.status)||
+    return listedTrades(s.tradeSteps,s.ownerPubkey).filter(t=>t.joined&&![...showing.values()].some(trade=>trade()===t.id)&&(!['Release receipt','Refund receipt','Declined'].includes(t.status)||
       // The money has settled it, and the order still has to say so.
       s.orders?.some(o=>o.id===t.deal.order_id&&!['delivered','cancelled'].includes(o.status)&&['refunded','decided'].includes(trouble(o)??'')))).map(t=>t.id);
   }
@@ -361,10 +374,16 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     if(!ids.length||mark===last)return;last=mark;
     clearTimeout(soon);soon=setTimeout(()=>void tend().then(schedule),1500);
   }
-  setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
+  const tendInterval=setInterval(()=>{if(!document.hidden&&unattended().length)void tend();},60000);
+  (tendInterval as unknown as {unref?:()=>void}).unref?.();
+  const destroy=()=>{
+    clearInterval(tendInterval);clearTimeout(soon);soon=undefined;
+    if(typeof window!=='undefined')window.removeEventListener('offer-escrow-services',offerServices);
+  };
+  if(typeof window!=='undefined')window.addEventListener('pagehide',destroy,{once:true});
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!['Release receipt','Refund receipt','Declined'].includes(t.status)).length;
-  return {schedule,inbox,jobs,attention,amount,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),
+  return {schedule,inbox,jobs,attention,amount,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),destroy,
     canCheckout:(l:any)=>enabled() && offersOrderEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();

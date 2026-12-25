@@ -69,11 +69,13 @@ async fn subscribe(
                     _ => return,
                 };
                 if matches!(result, Ok(true)) {
-                    state.revision += 1;
-                    if event.kind.as_u16() != listing::LISTING_KIND
-                        && let Some(feed) = &state.profile_listings
-                    {
-                        feed.collection_changed();
+                    if event.kind.as_u16() == listing::LISTING_KIND {
+                        state.note_listings_changed();
+                    } else {
+                        state.revision += 1;
+                        if let Some(feed) = &state.profile_listings {
+                            feed.collection_changed();
+                        }
                     }
                 }
             }),

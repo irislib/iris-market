@@ -2,6 +2,7 @@ package to.iris.market
 
 import android.app.Application
 import android.system.Os
+import android.system.OsConstants
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,21 +49,28 @@ internal class CompactSearchModel(app: Application, private val scope: Coroutine
                 } }
             } catch (e: Exception) { mutable.value = invalid; throw e }
         },
-        verify = { verifyFiles() },
+        verify = {
+            mutable.value = LocalModelState(LocalModelPhase.VERIFYING)
+            verifyFiles()
+        },
         create = { CompactSearchWebView(app, dir) },
         initialize = {},
         afterUse = {
-            if (mutable.value.phase in setOf(LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)) mutable.value = installed
+            if (mutable.value.phase in setOf(LocalModelPhase.VERIFYING, LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)) mutable.value = installed
         },
     )
 
     init {
+        // Fast cold-start availability probe (file stat/size only); full SHA-256 verification runs in engines.use() on engine load.
         if (dir.isDirectory) {
-            mutable.value = LocalModelState(LocalModelPhase.VERIFYING)
             transfer = scope.launch(Dispatchers.IO) {
-                try { verifyFiles(); mutable.value = installed }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { mutable.value = invalid }
+                val ok = runCatching {
+                    CompactSearchFiles.assets.all { asset ->
+                        val stat = Os.stat(File(dir, asset.name).path)
+                        OsConstants.S_ISREG(stat.st_mode) && stat.st_size == asset.bytes
+                    }
+                }.getOrDefault(false)
+                mutable.value = if (ok) installed else invalid
             }
         }
     }

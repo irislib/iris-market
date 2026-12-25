@@ -28,14 +28,17 @@ mkdir -p "$TASK_IOS/Frameworks" "$TASK_DERIVED/headers"
 cp "${TASK_HEADERS[@]}" "$TASK_DERIVED/headers/"
 cp "${TASK_MODULES[0]}" "$TASK_DERIVED/headers/module.modulemap"
 # This script owns only the generated framework under this repository.
-if [[ -d "$TASK_FRAMEWORK" ]]; then
-  if [[ "$TASK_LIB" -nt "$TASK_FRAMEWORK/Info.plist" || "${TASK_MODULES[0]}" -nt "$TASK_FRAMEWORK/Info.plist" || ! -d "$TASK_FRAMEWORK/ios-arm64-simulator/IrisMarketCoreFFI.framework" ]]; then
-    mv "$TASK_FRAMEWORK" "$TASK_DERIVED/previous-framework-$(date +%s).xcframework"
-  fi
-fi
+rm -rf "$TASK_DERIVED"/previous-framework-*.xcframework "$TASK_DERIVED/IrisMarketCore.next.xcframework"
+TASK_REBUILD_FRAMEWORK=0
 if [[ ! -d "$TASK_FRAMEWORK" ]]; then
+  TASK_REBUILD_FRAMEWORK=1
+elif [[ "$TASK_LIB" -nt "$TASK_FRAMEWORK/Info.plist" || "${TASK_MODULES[0]}" -nt "$TASK_FRAMEWORK/Info.plist" || ! -d "$TASK_FRAMEWORK/ios-arm64-simulator/IrisMarketCoreFFI.framework" ]]; then
+  TASK_REBUILD_FRAMEWORK=1
+fi
+if [[ "$TASK_REBUILD_FRAMEWORK" -eq 1 ]]; then
   TASK_FMWK="$TASK_DERIVED/IrisMarketCoreFFI.framework"
-  rm -rf "$TASK_FMWK"
+  TASK_NEXT_FRAMEWORK="$TASK_DERIVED/IrisMarketCore.next.xcframework"
+  rm -rf "$TASK_FMWK" "$TASK_NEXT_FRAMEWORK"
   mkdir -p "$TASK_FMWK/Headers" "$TASK_FMWK/Modules"
   cp "$TASK_LIB" "$TASK_FMWK/IrisMarketCoreFFI"
   chmod 755 "$TASK_FMWK/IrisMarketCoreFFI"
@@ -65,7 +68,16 @@ EOF
 </dict>
 </plist>
 EOF
-  xcodebuild -create-xcframework -framework "$TASK_FMWK" -output "$TASK_FRAMEWORK"
+  xcodebuild -create-xcframework -framework "$TASK_FMWK" -output "$TASK_NEXT_FRAMEWORK"
+  rm -rf "$TASK_FMWK"
+  if [[ -d "$TASK_FRAMEWORK" ]]; then
+    TASK_OLD_FRAMEWORK="$TASK_DERIVED/previous-framework-$$.xcframework"
+    mv "$TASK_FRAMEWORK" "$TASK_OLD_FRAMEWORK"
+    mv "$TASK_NEXT_FRAMEWORK" "$TASK_FRAMEWORK"
+    rm -rf "$TASK_OLD_FRAMEWORK"
+  else
+    mv "$TASK_NEXT_FRAMEWORK" "$TASK_FRAMEWORK"
+  fi
 fi
 [[ "$TASK_ACTION" == "framework" ]] && exit 0
 [[ "$TASK_ACTION" == "build" ]] || { echo 'Unknown action. Use project, framework or build.' >&2; exit 2; }

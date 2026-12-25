@@ -158,6 +158,10 @@ internal class CameraPhoto(private val context: Context) {
 }
 
 @Composable private fun ListingPhoto(url: String, listing: Listing) {
-    val photo by produceState<Bitmap?>(null, url) { value = withContext(Dispatchers.IO) { loadPhoto(url, 1400) } }
+    val cached = MarketPhotoCache.peek(url, 1280)
+    val photo by produceState<Bitmap?>(cached, url) {
+        value = cached
+        if (value == null) value = loadPhoto(url, 1280)
+    }
     photo?.let { Image(remember(it) { it.asImageBitmap() }, listing.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ListingPlaceholder(listing, Modifier.fillMaxSize())
 }

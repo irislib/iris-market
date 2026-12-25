@@ -49,12 +49,14 @@ struct AuthorProfileView: View {
                         if !known.isEmpty {
                             KnownFollowersLine(people: Array(known.prefix(3)), total: max(known.count, profile.person.connection.followedByFriends), open: { history.append(author); switchAuthor($0) }, showFollowers: { selectFollowers() })
                         }
+                        let followers: [MarketPerson]? = selection == "followers" ? orderedFollowers(profile) : nil
+                        let followersCount: Int? = profile.followersLoaded == true ? (followers?.count ?? uniqueFollowersCount(profile)) : nil
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 connectionControl("Listings", count: nil, value: "listings")
                                 connectionControl("Collections", count: nil, value: "collections")
                                 connectionControl("Following", count: profile.followingCount, value: "following")
-                                connectionControl("Followers", count: profile.followersLoaded == true ? orderedFollowers(profile).count : nil, value: "followers")
+                                connectionControl("Followers", count: followersCount, value: "followers")
                             }
                         }
                         if selection == "collections" {
@@ -75,12 +77,14 @@ struct AuthorProfileView: View {
                                     Button("Retry") { store.command(["type": "load_profile", "author": author]) }.font(.caption)
                                 }
                             }
-                            let people = selection == "following" ? profile.following : orderedFollowers(profile)
+                            let people = selection == "following" ? profile.following : (followers ?? [])
                             if people.isEmpty { Text("No connections to show yet.").font(.subheadline).foregroundStyle(MarketTheme.muted).padding(.vertical, 12) }
-                            ForEach(people) { person in
-                                Button { history.append(author); switchAuthor(person.author) } label: {
-                                    UserRow(person: person, subtitle: person.connection.description)
-                                }.buttonStyle(.plain)
+                            LazyVStack(alignment: .leading, spacing: 20) {
+                                ForEach(people) { person in
+                                    Button { history.append(author); switchAuthor(person.author) } label: {
+                                        UserRow(person: person, subtitle: person.connection.description)
+                                    }.buttonStyle(.plain)
+                                }
                             }
                         } else {
                             let feed = store.snapshot.profileListings.flatMap { $0.author == author ? $0 : nil }
@@ -115,6 +119,13 @@ struct AuthorProfileView: View {
     private func uniqueKnown(_ profile: PublicMarketProfile) -> [MarketPerson] {
         var seen = Set<String>()
         return profile.followedByKnown.filter { seen.insert($0.author).inserted }
+    }
+    private func uniqueFollowersCount(_ profile: PublicMarketProfile) -> Int {
+        var seen = Set<String>()
+        seen.reserveCapacity(profile.followedByKnown.count + profile.followers.count)
+        for person in profile.followedByKnown { seen.insert(person.author) }
+        for person in profile.followers { seen.insert(person.author) }
+        return seen.count
     }
     private func orderedFollowers(_ profile: PublicMarketProfile) -> [MarketPerson] {
         let people = profile.followedByKnown + profile.followers
@@ -203,10 +214,10 @@ private struct ProfileInlineLayout: Layout {
 
 /// Profile descriptions show web addresses and Nostr profile ids as links.
 enum ProfileText {
+    private static let linkPattern = try! NSRegularExpression(pattern: #"https?://[^\s<>"']+[^\s<>"'.,;:!?)\]]|(?:nostr:)?(?:npub|nprofile)1[02-9ac-hj-np-z]{20,}"#, options: [.caseInsensitive])
     static func linked(_ text: String) -> AttributedString {
         var result = AttributedString(text)
-        let pattern = try! NSRegularExpression(pattern: #"https?://[^\s<>"']+[^\s<>"'.,;:!?)\]]|(?:nostr:)?(?:npub|nprofile)1[02-9ac-hj-np-z]{20,}"#, options: [.caseInsensitive])
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        for match in linkPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text), let attributed = Range(range, in: result) else { continue }
             let value = String(text[range])
             let target = value.lowercased().hasPrefix("http") ? value : "https://market.iris.to/" + value.replacingOccurrences(of: "nostr:", with: "", options: .caseInsensitive)

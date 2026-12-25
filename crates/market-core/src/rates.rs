@@ -6,14 +6,48 @@ use nostr_pubsub::{EventBus, QueryOptions};
 use nostr_pubsub_relay::RelayEventBus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
+use tokio::sync::Notify;
+
+static COINBASE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("coinbase http client")
+});
+
+#[derive(Default)]
+struct WakeProbe {
+    #[cfg(test)]
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl WakeProbe {
+    fn record(&self) {
+        #[cfg(test)]
+        if let Some(counter) = &self.counter {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    fn counting(counter: Arc<AtomicUsize>) -> Self {
+        Self {
+            counter: Some(counter),
+        }
+    }
+}
 
 pub const CURRENCIES: &[&str] = &[
     "EUR", "USD", "GBP", "SEK", "NOK", "DKK", "CHF", "CAD", "AUD", "JPY", "CNY", "INR", "SATS",
@@ -200,6 +234,27 @@ impl RateBook {
                         || rate.source == "Coinbase" && now.saturating_sub(rate.updated_at) >= 300
                 })
             })
+    }
+    fn next_refresh_delay(&self, now: u64) -> Duration {
+        let mut earliest: Option<u64> = None;
+        for code in CURRENCIES
+            .iter()
+            .filter(|code| !["BTC", "SATS"].contains(code))
+        {
+            let Some(rate) = self.rates.get(*code).filter(|r| r.fresh(now)) else {
+                return Duration::from_secs(300);
+            };
+            let due = if rate.source == "Coinbase" {
+                rate.updated_at.saturating_add(300)
+            } else {
+                rate.updated_at.saturating_add(FRESH_SECONDS + 1)
+            };
+            if due <= now {
+                return Duration::from_secs(300);
+            }
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+        }
+        Duration::from_secs(earliest.map_or(300, |due| due.saturating_sub(now)).max(60))
     }
     pub fn convert(&self, amount: &str, from: &str, to: &str, now: u64) -> Option<DisplayPrice> {
         let amount = number(&Value::String(amount.into()))?;
@@ -435,12 +490,7 @@ fn parse_coinbase(body: &Value, now: u64) -> Result<BTreeMap<String, ExchangeRat
 }
 
 async fn fetch_coinbase(endpoint: &str, now: u64) -> Result<BTreeMap<String, ExchangeRate>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .connect_timeout(Duration::from_secs(3))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut response = client
+    let mut response = COINBASE_CLIENT
         .get(endpoint)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
@@ -518,50 +568,123 @@ async fn fetch_snort(relays: &[String], now: u64) -> Vec<Event> {
     }
 }
 
-pub(crate) async fn run(state: Arc<Mutex<crate::State>>, stopped: Arc<AtomicBool>) {
+pub(crate) async fn run(
+    state: Arc<Mutex<crate::State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+) {
+    run_inner(state, notify, stopped, WakeProbe::default()).await;
+}
+
+async fn run_inner(
+    state: Arc<Mutex<crate::State>>,
+    notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+    wake_count: WakeProbe,
+) {
+    let mut last_relays: Option<Vec<String>> = None;
+    let mut last_check: Option<(u64, String)> = None;
+    let mut cached_needed = false;
+    let mut next_refresh: Option<tokio::time::Instant> = None;
+
     while !stopped.load(Ordering::Acquire) {
-        let (relays, mut book, needed) = {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
+
+        let step = {
             let s = state.lock().unwrap();
-            let needed = s
-                .store
-                .listings(&s.owner.to_hex(), crate::listing::now())
-                .unwrap_or_default()
-                .iter()
-                .any(|listing| {
-                    !listing.price.is_empty()
-                        && normalize_currency(&listing.currency).as_deref()
-                            != Some(&s.settings.currency)
-                });
-            (s.settings.relays.clone(), s.rates.clone(), needed)
-        };
-        // An explicitly offline profile must remain offline; cached prices still work.
-        if !relays.is_empty() && needed {
-            let now = crate::listing::now();
-            for event in fetch_snort(&relays, now).await {
-                book.ingest_snort(&event, crate::listing::now());
-            }
-            if book.needs_http(crate::listing::now())
-                && !stopped.load(Ordering::Acquire)
-                && let Ok(rates) = fetch_coinbase(COINBASE_URL, crate::listing::now()).await
-            {
-                book.ingest_coinbase(rates, crate::listing::now());
-            }
-            if !stopped.load(Ordering::Acquire) {
-                let mut s = state.lock().unwrap();
-                if s.settings.relays == relays {
-                    book.prune(crate::listing::now());
-                    let _ = s.store.save_exchange_rates(&book);
-                    s.rates = book;
-                    s.revision += 1;
+            let relays = s.settings.relays.clone();
+            if relays.is_empty() {
+                None
+            } else {
+                let relays_changed = last_relays.as_deref() != Some(relays.as_slice());
+                if relays_changed {
+                    last_relays = Some(relays.clone());
+                    next_refresh = None;
+                }
+                let generation = s.listings_generation;
+                let currency = s.settings.currency.clone();
+                if last_check
+                    .as_ref()
+                    .is_none_or(|(g, c)| *g != generation || *c != currency)
+                {
+                    cached_needed = s
+                        .store
+                        .has_foreign_currency_listing(&currency, crate::listing::now())
+                        .unwrap_or(false);
+                    last_check = Some((generation, currency));
+                }
+                if !cached_needed {
+                    None
+                } else {
+                    Some((relays, s.rates.clone()))
                 }
             }
+        };
+
+        // An explicitly offline profile or single-currency feed sleeps until notified.
+        let Some((relays, mut book)) = step else {
+            next_refresh = None;
+            notified.await;
+            continue;
+        };
+
+        let now_instant = tokio::time::Instant::now();
+        if let Some(deadline) = next_refresh
+            && now_instant < deadline
+        {
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+            continue;
         }
-        tokio::time::sleep(Duration::from_secs(if needed && !relays.is_empty() {
-            300
-        } else {
-            5
-        }))
-        .await;
+
+        let now = crate::listing::now();
+        if next_refresh.is_none() && !book.needs_http(now) {
+            let deadline = tokio::time::Instant::now() + book.next_refresh_delay(now);
+            next_refresh = Some(deadline);
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+            continue;
+        }
+
+        for event in fetch_snort(&relays, now).await {
+            book.ingest_snort(&event, crate::listing::now());
+        }
+        if book.needs_http(crate::listing::now())
+            && !stopped.load(Ordering::Acquire)
+            && let Ok(rates) = fetch_coinbase(COINBASE_URL, crate::listing::now()).await
+        {
+            book.ingest_coinbase(rates, crate::listing::now());
+        }
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let finished_at = crate::listing::now();
+        let delay = book.next_refresh_delay(finished_at);
+        {
+            let mut s = state.lock().unwrap();
+            if s.settings.relays == relays {
+                book.prune(finished_at);
+                let _ = s.store.save_exchange_rates(&book);
+                s.rates = book;
+                s.revision += 1;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + delay;
+        next_refresh = Some(deadline);
+        tokio::select! {
+            _ = &mut notified => {}
+            _ = tokio::time::sleep_until(deadline) => {}
+        }
     }
 }
 
@@ -702,5 +825,41 @@ mod tests {
         assert_eq!(less("35", "TESTSAT", 35), None);
         assert_eq!(less("5", "EUR", 9_000), None);
         assert_eq!(less("5", "EUR", 8_999), Some(10_000));
+    }
+
+    #[tokio::test]
+    async fn idle_rates_loop_does_not_spin_and_wakes_immediately_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = nostr::Keys::generate();
+        crate::Market::seed_new_profile_relays(dir.path(), &[]).unwrap();
+        let app =
+            crate::Market::open(dir.path(), &owner.secret_key().to_secret_hex(), false).unwrap();
+        // Even with relays set, an empty/single-currency store must sleep on Notify without polling.
+        {
+            let mut s = app.state.lock().unwrap();
+            s.settings.relays = vec!["wss://relay.example.invalid".into()];
+        }
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let notify = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(run_inner(
+            app.state.clone(),
+            notify.clone(),
+            stopped.clone(),
+            WakeProbe::counting(wakes.clone()),
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            wakes.load(Ordering::Acquire),
+            1,
+            "idle rates loop must sleep on Notify instead of polling every 5s"
+        );
+        stopped.store(true, Ordering::Release);
+        notify.notify_one();
+        tokio::time::timeout(Duration::from_millis(250), task)
+            .await
+            .expect("rates loop must exit promptly on shutdown")
+            .unwrap();
+        app.shutdown();
     }
 }

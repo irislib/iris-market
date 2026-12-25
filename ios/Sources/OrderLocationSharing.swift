@@ -39,7 +39,9 @@ import CoreLocation
         guard let store, let next = target.shareTo else { return }
         wanted = nil; owner = store.snapshot.publicKey; stop = next; sentAt = .distantPast; latest = nil
         ends = Date().addingTimeInterval(3600); order = target.id; manager?.startUpdatingLocation()
-        clock = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in Task { @MainActor in self?.follow() } }
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in Task { @MainActor in self?.follow() } }
+        timer.tolerance = 1.0
+        clock = timer
     }
     func end(_ problem: String? = nil) {
         let id = order

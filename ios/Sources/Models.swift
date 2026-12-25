@@ -103,7 +103,13 @@ extension MarketSnapshot {
     /// How many orders and escrow jobs wait for this person.
     /// Conversations whose newest message from the other person has not been opened.
     var unreadThreads: Int {
-        conversations.reduce(0) { count, conversation in count + Dictionary(grouping: conversation.messages, by: \.threadKey).values.filter(\.hasUnread).count }
+        conversations.reduce(0) { count, conversation in
+            var latestUnread: [String: Bool] = [:]
+            for message in conversation.messages where !message.mine {
+                latestUnread[message.threadKey] = (message.unread == true)
+            }
+            return count + latestUnread.values.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
     }
     var waitingForMe: Int { orders.filter(\.waitsForMe).count + escrowJobs.filter(\.needsProvider).count }
     var escrowCards: [EscrowCard] {
@@ -153,8 +159,9 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     }
     var externalOrder: ExternalOrder? = nil
     var isBitcoinOffer: Bool { externalOrder != nil || escrow?.trade == "bitcoin_fiat" }
-    private var categoryKey: String { category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-    var isTransportService: Bool { categoryKey == "transport" || NativeTransportType.classify(tags ?? []) != nil }
+    private let categoryKey: String
+    let transportType: NativeTransportType?
+    let isTransportService: Bool
     var offersOrderEscrow: Bool {
         side == "offer" && !mine && status == "active" && (expiresAt ?? .max) > Int64(Date().timeIntervalSince1970)
             && externalOrder == nil && escrow?.trade == "goods"
@@ -193,6 +200,49 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     var isVariable: Bool? = nil
     var variationOf: String? = nil
     var specs: [MarketListingSpec]? = nil
+    private enum CodingKeys: String, CodingKey {
+        case id, author, title, description, externalOrder, escrow, side, price, currency, location, category, tags,
+             imageUrl, photos, createdAt, expiresAt, status, saved, mine, delivery, coordinates, serviceAreas,
+             displayPrice, deliveryCost, displayDelivery, relevance, directMatch, isVariable, variationOf, specs
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        author = try c.decode(String.self, forKey: .author)
+        title = try c.decode(String.self, forKey: .title)
+        description = try c.decode(String.self, forKey: .description)
+        externalOrder = try c.decodeIfPresent(ExternalOrder.self, forKey: .externalOrder)
+        escrow = try c.decodeIfPresent(EscrowOffer.self, forKey: .escrow)
+        side = try c.decode(String.self, forKey: .side)
+        price = try c.decode(String.self, forKey: .price)
+        currency = try c.decode(String.self, forKey: .currency)
+        location = try c.decode(String.self, forKey: .location)
+        category = try c.decode(String.self, forKey: .category)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        photos = try c.decodeIfPresent([String].self, forKey: .photos)
+        createdAt = try c.decode(Int64.self, forKey: .createdAt)
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt)
+        status = try c.decode(String.self, forKey: .status)
+        saved = try c.decode(Bool.self, forKey: .saved)
+        mine = try c.decode(Bool.self, forKey: .mine)
+        delivery = try c.decode(String.self, forKey: .delivery)
+        coordinates = try c.decodeIfPresent([Double].self, forKey: .coordinates)
+        serviceAreas = try c.decodeIfPresent(MarketServiceAreas.self, forKey: .serviceAreas)
+        displayPrice = try c.decodeIfPresent(MarketDisplayPrice.self, forKey: .displayPrice)
+        deliveryCost = try c.decodeIfPresent(MarketDeliveryCost.self, forKey: .deliveryCost)
+        displayDelivery = try c.decodeIfPresent(MarketOrderDisplayPrice.self, forKey: .displayDelivery)
+        relevance = try c.decodeIfPresent(Relevance.self, forKey: .relevance)
+        directMatch = try c.decodeIfPresent(Bool.self, forKey: .directMatch)
+        isVariable = try c.decodeIfPresent(Bool.self, forKey: .isVariable)
+        variationOf = try c.decodeIfPresent(String.self, forKey: .variationOf)
+        specs = try c.decodeIfPresent([MarketListingSpec].self, forKey: .specs)
+        let normalizedCategory = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let classified = NativeTransportType.classify(tags ?? [])
+        categoryKey = normalizedCategory
+        transportType = classified
+        isTransportService = normalizedCategory == "transport" || classified != nil
+    }
     var variationGroupID: String? { variationOf ?? (isVariable == true ? id : nil) }
     var matchesSearch: Bool { externalOrder != nil || relevance?.show == true }
     var justPosted: Bool { mine && createdAt > Int64(Date().timeIntervalSince1970) - 600 }
@@ -205,7 +255,7 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     }
     /// Location words, or a note that the listing has a map area without words.
     /// The kind of thing it is, as the listing page names it.
-    var kindLabel: String { categoryKey == "transport" ? NativeTransportType.classify(tags ?? [])?.offer ?? category : category }
+    var kindLabel: String { categoryKey == "transport" ? transportType?.offer ?? category : category }
     var placeLabel: String { location.isEmpty ? (coordinates != nil || serviceAreas != nil ? "On the map" : "Anywhere") : location }
     var formattedPrice: String {
         if let order = externalOrder { return order.amounts.joined(separator: "–") + " " + currency }

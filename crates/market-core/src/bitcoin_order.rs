@@ -86,6 +86,7 @@ pub fn parse(event: &Event, id: &str) -> Result<Listing> {
     }
     Ok(Listing {
         search_text_cache: Default::default(),
+        normalized_title: None,
         event_id: event.id.to_hex(),
         id: format!("38383:{}:{id}", event.pubkey),
         author: event.pubkey.to_hex(),

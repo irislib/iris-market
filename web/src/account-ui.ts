@@ -28,7 +28,7 @@ export function setupAccount(options:AccountOptions) {
   flushNow();
   c.account.addEventListener('close',()=>{if(c.state.status!=='ready')c.controller?.abort();});
   c.inbox.addEventListener('close',()=>c.inboxClosed());
-  const uncovered=()=>queueMicrotask(c.refreshUnread);
+  const uncovered=(event:Event)=>{if(c.inbox.open&&event.target!==c.inbox)queueMicrotask(c.uncovered);};
   window.addEventListener('resize',c.scheduleSeen);
   document.addEventListener('visibilitychange',c.refreshUnread);document.addEventListener('close',uncovered,true);window.addEventListener('focus',c.refreshUnread);
   const showAccount=(settings?:{posting?:boolean})=>c.showAccount(settings);
@@ -104,7 +104,7 @@ export function setupAccount(options:AccountOptions) {
       // Bridge blocked, offline, or slow: keep guest browsing or restored session usable.
     }
   }).catch(()=>{});
-  window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();void messaging.destroy().finally(()=>c.turn?.close());});
+  window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);c.forgetPhotos();if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();void messaging.destroy().finally(()=>c.turn?.close());});
   const api={ messaging, restored:c.restored, refreshGuestHistory:async()=>{await c.loadGuest();if(c.state.status==='signed-out')c.renderInbox();}, state:()=>c.state, backup:()=>c.backup(), shareHistory:c.shareHistory, showAccount, showInbox, showMessages:()=>{c.leaveChat();return c.showInbox();}, openChat:(pubkey:string,settings?:Parameters<AccountController['openChat']>[1])=>c.openChat(pubkey,settings), composeMessage:(text:string)=>c.composeMessage(text), sendPhoto:(file:File,settings?:{number?:number})=>c.photos.send(file,settings), openPhoto:(nhash:string)=>c.openPhoto(nhash), orderOpened:(id:string)=>c.orderOpened(id), hideInbox:()=>c.inbox.hide(), closeAccount:()=>c.account.hide(), hideAccount:()=>c.account.hide(), onReady:(listener:()=>void)=>c.readyListeners.add(listener), onState:(listener:(state:AccountState)=>void)=>{c.stateListeners.add(listener);return()=>c.stateListeners.delete(listener)} };
   setupMarketplaceFlags(api);
   setupPrivateMatches(api,options.getMatchListings??(()=>[]),c.inbox);

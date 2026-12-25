@@ -1,13 +1,17 @@
 package to.iris.market
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 /** Projection of the shared, authenticated order model. Android never decides wire authorization. */
-data class OrderItem(val id: String, val title: String, val price: String, val currency: String, val quantity: Int, val eventId: String? = null) {
+@Immutable data class OrderItem(val id: String, val title: String, val price: String, val currency: String, val quantity: Int, val eventId: String? = null) {
     val displayPrice: String get() {
         if (price.isBlank()) return "Negotiable"
         val amount = price.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return "$price $currency"
@@ -17,7 +21,7 @@ data class OrderItem(val id: String, val title: String, val price: String, val c
     val lineDisplayPrice: String get() = price.toBigDecimalOrNull()?.takeIf { quantity > 1 }?.let { copy(price = (it * quantity.toBigDecimal()).stripTrailingZeros().toPlainString(), quantity = 1).displayPrice } ?: displayPrice
 }
 /** What the seller charges to bring an order: as they wrote it, and in the person's own currency when that is known. */
-data class DeliveryCost(val price: String, val currency: String, val shown: PriceDisplay? = null) {
+@Immutable data class DeliveryCost(val price: String, val currency: String, val shown: PriceDisplay? = null) {
     val item: OrderItem get() = OrderItem("", "Delivery", price, currency, 1)
     val free: Boolean get() = price.toDoubleOrNull() == 0.0
     val label: String get() = if (free) "Free" else shown?.formatted ?: item.displayPrice
@@ -40,15 +44,15 @@ internal fun Listing.totalWith(delivery: DeliveryCost, quantity: Int): String {
     return if (each != null && cost != null && each.currency == cost.currency) each.copy(amount = each.amount * quantity + cost.amount, stale = each.stale || cost.stale).formatted
         else linesTotal(listOf(OrderItem(id, title, price, currency, quantity), delivery.item)) ?: displayPrice
 }
-data class DeliveryStop(val id: String, val label: String, val address: String, val coordinates: List<Double>?, val courierPubkey: String?, val status: String) {
+@Immutable data class DeliveryStop(val id: String, val label: String, val address: String, val coordinates: List<Double>?, val courierPubkey: String?, val status: String) {
     fun json(): JSONObject = JSONObject().put("id", id).put("label", label).put("address", address).put("status", status).apply {
         coordinates?.let { put("coordinates", JSONArray(it)) }
         courierPubkey?.takeIf(String::isNotBlank)?.let { put("courierPubkey", it) }
     }
 }
-data class Shipment(val stops: List<DeliveryStop>, val trackingUrl: String?, val eta: Long?)
+@Immutable data class Shipment(val stops: List<DeliveryStop>, val trackingUrl: String?, val eta: Long?)
 /** A delivery under way, worded by the core. [map] is all the separate map page may know: no address, person or order. */
-data class LiveDelivery(val map: String, val located: Boolean, val title: String?, val detail: String?) {
+@Immutable data class LiveDelivery(val map: String, val located: Boolean, val title: String?, val detail: String?) {
     companion object {
         fun parse(value: JSONObject): LiveDelivery? = value.optJSONObject("map")?.let { LiveDelivery(it.toString(), it.has("location"), value.textOrNull("title"), value.textOrNull("detail")) }
     }
@@ -62,7 +66,7 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     val last = named.lastOrNull(); val next = typed.getOrNull(named.length)
     return last == null || next == null || !(last.isDigit() && next.isDigit() || last.isLetter() && next.isLetter())
 }
-data class OrderDeliveryPlace(val label:String,val address:String="",val coordinates:List<Double>?=null,
+@Immutable data class OrderDeliveryPlace(val label:String,val address:String="",val coordinates:List<Double>?=null,
     /** The map did not know the house number, so the point is only near it. Stays on this screen. */
     val approximate:Boolean=false) {
     /** The same place under the name other people see, or nothing when no address was given. */
@@ -72,15 +76,15 @@ data class OrderDeliveryPlace(val label:String,val address:String="",val coordin
     fun json():JSONObject { require(address.trim().isNotEmpty()&&address.length<=500&&label.length<=120){"Enter an address or meeting point."};return JSONObject().put("label",label).put("address",address.trim()).apply {coordinates?.let {require(it.size==2&&it.all(Double::isFinite)&&kotlin.math.abs(it[0])<=180&&kotlin.math.abs(it[1])<=90){"Choose a valid map point."};put("coordinates",JSONArray(it))}} }
     companion object {fun parse(value:JSONObject)=OrderDeliveryPlace(value.optString("label"),value.optString("address"),value.optJSONArray("coordinates")?.let {if(it.length()==2)listOf(it.optDouble(0),it.optDouble(1))else null},value.optBoolean("approximate"))}
 }
-data class OrderDeliveryCollection(val merchant:String,val reference:String)
-data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null) {
+@Immutable data class OrderDeliveryCollection(val merchant:String,val reference:String)
+@Immutable data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null) {
     fun json()=JSONObject().put("pickup",pickup.json()).put("destination",destination.json()).apply {collection?.let {put("collection",JSONObject().put("merchant",it.merchant).put("reference",it.reference))}}
     companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))})}
 }
-data class ProtectedPay(val mint: String, val sats: Long)
-data class OrderPayment(val mint:String,val amount:String,val unit:String,val status:String)
+@Immutable data class ProtectedPay(val mint: String, val sats: Long)
+@Immutable data class OrderPayment(val mint:String,val amount:String,val unit:String,val status:String)
 /** What this person does or waits for next, worded by the core. */
-data class OrderNextStep(val key: String, val yours: Boolean, val title: String, val detail: String,
+@Immutable data class OrderNextStep(val key: String, val yours: Boolean, val title: String, val detail: String,
     /** A protected payment's own card already says this. */
     val protected: Boolean = false) {
     companion object {
@@ -88,14 +92,14 @@ data class OrderNextStep(val key: String, val yours: Boolean, val title: String,
     }
 }
 /** A button the core offers for this order now. */
-data class OrderAction(val id: String, val label: String, val primary: Boolean = false, val other: Boolean = false) {
+@Immutable data class OrderAction(val id: String, val label: String, val primary: Boolean = false, val other: Boolean = false) {
     companion object {
         fun parse(rows: JSONArray?): List<OrderAction> = (0 until (rows?.length() ?: 0)).mapNotNull { rows?.optJSONObject(it) }
             .map { OrderAction(it.optString("id"), it.optString("label"), it.optBoolean("primary"), it.optBoolean("other")) }
     }
 }
 /** Addresses and couriers from this person's own orders, to choose again. */
-data class UsedPlaces(
+@Immutable data class UsedPlaces(
     val delivery: OrderDeliveryPlace? = null, val pickup: OrderDeliveryPlace? = null, val couriers: List<String> = emptyList(),
     /** Whoever turned down or cancelled the last trip they were booked for, within a day. */
     val dropped: List<String> = emptyList(),
@@ -109,7 +113,7 @@ data class UsedPlaces(
             value.optJSONObject("trip")?.let { OrderDeliveryPlace.parse(it.getJSONObject("pickup")) to OrderDeliveryPlace.parse(it.getJSONObject("destination")) })
     }
 }
-data class PickupAuthorization(val courierPubkey:String,val reference:String)
+@Immutable data class PickupAuthorization(val courierPubkey:String,val reference:String)
 enum class OrderFulfillment(val wire: String, val statusLabel: String, val checkoutLabel: String = statusLabel, val checkoutNote: String? = null) {
     MERCHANT_DELIVERY("merchant-delivery", "Seller arranges delivery", checkoutNote = "Only the seller, and the courier they book, see your address."),
     PICKUP("pickup", "Pickup"),
@@ -122,13 +126,13 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
         else -> statusLabel
     }
 }
-data class PickupReceipt(val state: String, val collectedAt: Long, val confirmedAt: Long?) {
+@Immutable data class PickupReceipt(val state: String, val collectedAt: Long, val confirmedAt: Long?) {
     companion object {
         fun parse(value: JSONObject) = PickupReceipt(value.getString("state"), value.getLong("collectedAt"), value.optLong("confirmedAt").takeIf { it > 0 })
     }
 }
 
-data class PreviousPickupReceipt(val reference: String, val collectedAt: Long, val confirmedAt: Long) {
+@Immutable data class PreviousPickupReceipt(val reference: String, val collectedAt: Long, val confirmedAt: Long) {
     companion object {
         fun parse(rows: JSONArray?): List<PreviousPickupReceipt> = buildList {
             for (i in 0 until (rows?.length() ?: 0)) {
@@ -139,7 +143,7 @@ data class PreviousPickupReceipt(val reference: String, val collectedAt: Long, v
     }
 }
 
-data class OrderHandoff(val kind: String, val action: String) {
+@Immutable data class OrderHandoff(val kind: String, val action: String) {
     val codeName: String get() = if (kind == "pickup") "pickup code" else "drop-off code"
     val buttonLabel: String get() = when (action) {
         "show" -> "Show $codeName"
@@ -164,7 +168,7 @@ data class OrderHandoff(val kind: String, val action: String) {
 /** The job of the courier who dropped out of this order last. */
 internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? = filter { it.sourceOrderId == order.id && it.status == "cancelled" }.maxByOrNull { it.createdAt }
 
-data class MarketOrder(
+@Immutable data class MarketOrder(
     val id: String, val buyer: String, val seller: String, val items: List<OrderItem>, val note: String,
     val status: String, val createdAt: Long, val updatedAt: Long, val shipment: Shipment,
     val archived: Boolean, val sync: String, val role: String?,
@@ -342,7 +346,25 @@ data class MarketOrder(
     }
 }
 internal fun JSONObject.textOrNull(name: String): String? = if (isNull(name)) null else optString(name).takeIf(String::isNotBlank)
-internal fun orderDate(seconds: Long): String = runCatching { Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).let { DateTimeFormatter.ofPattern("d MMM").format(it) + ", " + DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).format(it) } }.getOrDefault("")
+
+private val ORDER_DAY_FMT = DateTimeFormatter.ofPattern("d MMM")
+private val ORDER_TIME_FMT = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val CSV_DAY_FMT = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC)
+@Volatile private var cachedOrderFmt: Triple<Locale, DateTimeFormatter, DateTimeFormatter>? = null
+private fun orderFormatters(): Pair<DateTimeFormatter, DateTimeFormatter> {
+    val locale = Locale.getDefault()
+    val current = cachedOrderFmt
+    if (current != null && current.first == locale) return current.second to current.third
+    val day = ORDER_DAY_FMT.withLocale(locale)
+    val time = ORDER_TIME_FMT.withLocale(locale)
+    cachedOrderFmt = Triple(locale, day, time)
+    return day to time
+}
+
+internal fun orderDate(seconds: Long): String = runCatching {
+    val (day, time) = orderFormatters()
+    Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).let { day.format(it) + ", " + time.format(it) }
+}.getOrDefault("")
 
 
 /** The lists on the Orders tab. */
@@ -379,8 +401,7 @@ object OrderHistory {
     fun summary(orders: List<MarketOrder>): String {
         val totals = sortedMapOf<String, Double>()
         orders.filter { it.status !in setOf("requested", "cancelled") && !it.isRefunded }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
-        val format = java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 }
-        return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> format.format(amount) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
+        return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> MarketMoney.decimal(amount, 2) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
     }
     /** A spreadsheet-safe CSV, one row per item; formula-like text stays text. */
     fun csv(orders: List<MarketOrder>, owner: String, name: (String) -> String): String {
@@ -389,13 +410,12 @@ object OrderHistory {
             if (!formula && value.none { it in ",\"\n\r" }) return value
             return "\"" + (if (formula) "'" else "") + value.replace("\"", "\"\"") + "\""
         }
-        val day = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE.withZone(java.time.ZoneOffset.UTC)
         val rows = mutableListOf(listOf("Date", "Order", "Type", "Item", "Quantity", "Unit price", "Currency", "Total", "Status", "Other person", "Other person ID", "Listing", "Listing revision"))
         for (order in orders) {
             val sale = order.seller == owner; val other = if (sale) order.buyer else order.seller
             for (item in order.lines) {
                 val total = item.price.toDoubleOrNull()?.let { java.math.BigDecimal(it * item.quantity).stripTrailingZeros().toPlainString() } ?: ""
-                rows.add(listOf(day.format(java.time.Instant.ofEpochSecond(order.createdAt)), order.id, if (sale) "Sale" else "Purchase", item.title, item.quantity.toString(), item.price, item.currency, total, if (order.isRefunded) "refunded" else order.status, name(other), other, item.id, item.eventId ?: ""))
+                rows.add(listOf(CSV_DAY_FMT.format(java.time.Instant.ofEpochSecond(order.createdAt)), order.id, if (sale) "Sale" else "Purchase", item.title, item.quantity.toString(), item.price, item.currency, total, if (order.isRefunded) "refunded" else order.status, name(other), other, item.id, item.eventId ?: ""))
             }
         }
         return rows.joinToString("\r\n") { row -> row.joinToString(",") { cell(it) } } + "\r\n"

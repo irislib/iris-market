@@ -44,11 +44,14 @@ import org.json.JSONObject
     val person=profile?.person ?: state.people[author] ?: PublicPerson.unnamed(author)
     val feed=state.profileListings?.takeIf { it.author==author }
     val authorListings=feed?.listings ?: emptyList()
-    val known=profile?.known?.distinctBy { it.author } ?: emptyList()
-    val allPeople=(known + (profile?.followers ?: emptyList())).associateBy { it.author }
-    val followers=NativeProfileConnections.ordered(known.map { it.author },profile?.followers?.map { it.author } ?: emptyList()).mapNotNull { allPeople[it] }
-    val people=when(selection) { 1->profile?.following;2->followers;else->null } ?: emptyList()
+    val known = remember(profile) { profile?.known?.distinctBy { it.author } ?: emptyList() }
+    val followers = remember(profile, known) {
+        val allPeople = (known + (profile?.followers ?: emptyList())).associateBy { it.author }
+        NativeProfileConnections.ordered(known.map { it.author }, profile?.followers?.map { it.author } ?: emptyList()).mapNotNull { allPeople[it] }
+    }
+    val people = remember(selection, profile, followers) { when(selection) { 1->profile?.following;2->followers;else->null } ?: emptyList() }
     val retryListings={model.command(JSONObject().put("type",if(feed==null) "load_profile" else "load_more_profile_listings").put("author",author));Unit}
+    val collectionsState = rememberProfileCollectionsState(author, state.publicKey)
     LazyVerticalGrid(columns=GridCells.Fixed(2),state=gridState,modifier=Modifier.fillMaxWidth(),
         horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(18.dp),
         contentPadding=PaddingValues(start=23.dp,end=23.dp,bottom=32.dp)) {
@@ -71,7 +74,7 @@ import org.json.JSONObject
                 if(!state.demo && author!=state.publicKey) OutlinedButton(onClick={message(author)}) {
                     Icon(Icons.Filled.ChatBubble,null);Spacer(Modifier.width(8.dp));Text("Message")
                 }
-                if (!profile?.about.isNullOrBlank()) TranslatedText(profile!!.about) { Text(linkedProfileText(it), style = MaterialTheme.typography.bodyMedium) }
+                if (!profile?.about.isNullOrBlank()) TranslatedText(profile!!.about) { val linked = remember(it) { linkedProfileText(it) }; Text(linked, style = MaterialTheme.typography.bodyMedium) }
                 profile?.website?.let { url -> TextButton(onClick={runCatching{uri.openUri(url)}}) { Text(url,maxLines=2) } }
                 if(known.isNotEmpty()) KnownFollowersLine(known.take(3),maxOf(known.size,person.connection.knownFollowers),open={history=history+author;author=it},showFollowers={
                     if (selection == 3) model.openCollection(author, null)
@@ -112,11 +115,7 @@ import org.json.JSONObject
                 }
             }
         } else if(selection==3) {
-            item(span={GridItemSpan(maxLineSpan)}) {
-                key(author,state.publicKey) {
-                    ProfileCollectionsView(author, feed, state, model, openListing)
-                }
-            }
+            profileCollectionsItems(author, feed, state, model, collectionsState, openListing)
         } else {
             if(selection==2 && profile?.followersError!=null) item(span={GridItemSpan(maxLineSpan)}) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text(profile.followersError,color=Muted,modifier=Modifier.weight(1f)); TextButton(onClick={model.command(JSONObject().put("type","load_profile_followers").put("author",author))}){Text("Retry")} }

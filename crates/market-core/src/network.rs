@@ -139,12 +139,14 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             .subscribe(
                 listing::filters(filter.clone().since(live_since)),
                 Arc::new(move |received| {
-                    let mut s = consumer.lock().unwrap();
-                    if let Ok(true) =
-                        s.store
-                            .ingest(received.event.as_event(), listing::now(), false)
-                    {
-                        s.revision += 1;
+                    if let Ok(prepared) = crate::store::PreparedListing::parse(
+                        received.event.as_event(),
+                        listing::now(),
+                    ) {
+                        let mut s = consumer.lock().unwrap();
+                        if let Ok(true) = s.store.ingest_prepared(prepared, false, None) {
+                            s.note_listings_changed();
+                        }
                     }
                 }),
             )
@@ -165,17 +167,23 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             )
             .await
         {
-            let mut s = state.lock().unwrap();
-            for event in report.events {
-                if let Ok(true) = s
-                    .store
-                    .ingest(event.event.as_event(), listing::now(), false)
-                {
-                    s.revision += 1;
+            let now = listing::now();
+            let prepared: Vec<_> = report
+                .events
+                .into_iter()
+                .filter_map(|event| {
+                    crate::store::PreparedListing::parse(event.event.as_event(), now).ok()
+                })
+                .collect();
+            if !prepared.is_empty() {
+                let mut s = state.lock().unwrap();
+                if s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
+                    s.note_listings_changed();
                 }
             }
         }
         let mut metadata_queried = std::collections::HashSet::new();
+        let mut metadata_listings_gen: Option<u64> = None;
         let mut buying_request = 0;
         let mut queried_cells = Vec::new();
         loop {
@@ -207,23 +215,32 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                         .query(listing::filters(filter), QueryOptions { limit: Some(128) })
                         .await
                     {
-                        let mut s = state.lock().unwrap();
-                        if s.map_cells == queried_cells && s.settings.relays == relays {
-                            for received in report.events.into_iter().take(128) {
-                                let event = received.event.as_event();
-                                if event.tags.iter().any(|tag| {
+                        let now = listing::now();
+                        let prepared: Vec<_> = report
+                            .events
+                            .into_iter()
+                            .take(128)
+                            .filter(|received| {
+                                received.event.as_event().tags.iter().any(|tag| {
                                     let parts = tag.as_slice();
                                     parts[0] == "g"
                                         && parts.get(1).is_some_and(|cell| {
                                             queried_cells.binary_search(cell).is_ok()
                                         })
-                                }) && s
-                                    .store
-                                    .ingest(event, listing::now(), false)
-                                    .unwrap_or(false)
-                                {
-                                    s.revision += 1;
-                                }
+                                })
+                            })
+                            .filter_map(|received| {
+                                crate::store::PreparedListing::parse(received.event.as_event(), now)
+                                    .ok()
+                            })
+                            .collect();
+                        if !prepared.is_empty() {
+                            let mut s = state.lock().unwrap();
+                            if s.map_cells == queried_cells
+                                && s.settings.relays == relays
+                                && s.store.ingest_batch(prepared).unwrap_or(0) > 0
+                            {
+                                s.note_listings_changed();
                             }
                         }
                     }
@@ -232,16 +249,24 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             // These are authors of the public marketplace feed, never inbox peers.
             let (authors, public_cache) = {
                 let s = state.lock().unwrap();
-                let authors = s
-                    .store
-                    .listing_authors()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|author| nostr::PublicKey::from_hex(&author).ok())
-                    .filter(|author| metadata_queried.insert(*author))
-                    .take(64)
-                    .collect::<Vec<_>>();
-                (authors, s.public_cache.clone())
+                let current_gen = s.listings_generation;
+                if metadata_listings_gen == Some(current_gen) {
+                    (Vec::new(), None)
+                } else {
+                    let authors = s
+                        .store
+                        .listing_authors()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|author| nostr::PublicKey::from_hex(&author).ok())
+                        .filter(|author| metadata_queried.insert(*author))
+                        .take(64)
+                        .collect::<Vec<_>>();
+                    if authors.len() < 64 {
+                        metadata_listings_gen = Some(current_gen);
+                    }
+                    (authors, s.public_cache.clone())
+                }
             };
             if !authors.is_empty()
                 && let Ok(report) = bus
@@ -350,22 +375,34 @@ async fn backfill_buying(
         };
         let count = report.events.len();
         let mut oldest = None;
-        let mut s = state.lock().unwrap();
-        if s.settings.relays != relays || s.buying_request != request || s.side != "request" {
-            return;
-        }
+        let now = listing::now();
+        let mut prepared = Vec::with_capacity(count.min(300));
+        let mut exceeded = false;
         for received in report.events.into_iter().take(300) {
             let event = received.event.as_event();
             bytes = bytes.saturating_add(event.as_json().len());
             if bytes > 8 * 1024 * 1024 {
-                return;
+                exceeded = true;
+                break;
             }
             oldest = Some(oldest.map_or(event.created_at.as_secs(), |at: u64| {
                 at.min(event.created_at.as_secs())
             }));
-            if let Ok(true) = s.store.ingest(event, listing::now(), false) {
-                s.revision += 1;
+            if let Ok(parsed) = crate::store::PreparedListing::parse(event, now) {
+                prepared.push(parsed);
             }
+        }
+        {
+            let mut s = state.lock().unwrap();
+            if s.settings.relays != relays || s.buying_request != request || s.side != "request" {
+                return;
+            }
+            if !prepared.is_empty() && s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
+                s.note_listings_changed();
+            }
+        }
+        if exceeded {
+            return;
         }
         if page == 0 {
             continue;

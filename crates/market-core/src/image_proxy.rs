@@ -8,8 +8,14 @@ use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use std::sync::OnceLock;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    sync::OnceLock,
+};
 use url::{Origin, Url};
+
+const MAX_CACHED_URLS: usize = 2048;
 
 pub const DEFAULT_URL: &str = "https://imgproxy.iris.to";
 // Public client credentials shared with Iris Chat. These are not account keys.
@@ -57,24 +63,62 @@ enum Mode {
         prefix: String,
     },
 }
-pub(crate) struct ProxySigner(Mode);
+#[derive(Default)]
+struct UrlCache {
+    entries: HashMap<(String, u32, u32, bool), Option<String>>,
+    order: VecDeque<(String, u32, u32, bool)>,
+}
+
+impl UrlCache {
+    fn get(&self, key: &(String, u32, u32, bool)) -> Option<Option<String>> {
+        self.entries.get(key).cloned()
+    }
+    fn insert(&mut self, key: (String, u32, u32, bool), value: Option<String>) {
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = value;
+            return;
+        }
+        while self.entries.len() >= MAX_CACHED_URLS {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
+pub(crate) struct ProxySigner {
+    settings: ImageProxySettings,
+    mode: Mode,
+    cache: RefCell<UrlCache>,
+}
 impl ProxySigner {
     pub(crate) fn new(settings: &ImageProxySettings) -> Self {
-        if !settings.enabled {
-            return Self(Mode::Direct);
-        }
-        if validate(settings).is_err() {
-            return Self(Mode::Invalid);
-        }
-        let trimmed = settings.url.trim();
-        let Ok(proxy) = Url::parse(trimmed) else {
-            return Self(Mode::Invalid);
+        let mode = if !settings.enabled {
+            Mode::Direct
+        } else if validate(settings).is_err() {
+            Mode::Invalid
+        } else if let Ok(proxy) = Url::parse(settings.url.trim()) {
+            let trimmed = settings.url.trim();
+            Mode::Proxy {
+                base: trimmed.trim_end_matches('/').to_owned(),
+                prefix: proxy.path().trim_end_matches('/').to_owned(),
+                origin: proxy.origin(),
+            }
+        } else {
+            Mode::Invalid
         };
-        Self(Mode::Proxy {
-            base: trimmed.trim_end_matches('/').to_owned(),
-            prefix: proxy.path().trim_end_matches('/').to_owned(),
-            origin: proxy.origin(),
-        })
+        Self {
+            settings: settings.clone(),
+            mode,
+            cache: RefCell::default(),
+        }
+    }
+    pub(crate) fn matches(&self, settings: &ImageProxySettings) -> bool {
+        &self.settings == settings
     }
     pub(crate) fn url(
         &self,
@@ -83,13 +127,22 @@ impl ProxySigner {
         height: u32,
         square: bool,
     ) -> Option<String> {
-        if matches!(self.0, Mode::Invalid) {
+        if matches!(self.mode, Mode::Invalid) {
             return None;
         }
         let source = source.trim();
         if let Some(demo) = crate::private_files::demo_photo(source) {
             return Some(demo);
         }
+        let key = (source.to_owned(), width, height, square);
+        if let Some(cached) = self.cache.borrow().get(&key) {
+            return cached;
+        }
+        let computed = self.compute_url(source, width, height, square);
+        self.cache.borrow_mut().insert(key, computed.clone());
+        computed
+    }
+    fn compute_url(&self, source: &str, width: u32, height: u32, square: bool) -> Option<String> {
         let original = Url::parse(source).ok()?;
         if original.scheme() != "https"
             || original.host_str().is_none()
@@ -102,7 +155,7 @@ impl ProxySigner {
             base,
             origin,
             prefix,
-        } = &self.0
+        } = &self.mode
         else {
             return Some(source.into());
         };

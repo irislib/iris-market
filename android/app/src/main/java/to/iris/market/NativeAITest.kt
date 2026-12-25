@@ -1,5 +1,6 @@
 package to.iris.market
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 
 data class NativeAITestInput(val query: String = "bicycle", val listing: String = "City bicycle in working condition.") {
@@ -9,7 +10,7 @@ data class NativeAITestInput(val query: String = "bicycle", val listing: String 
         else -> null
     }
 }
-data class NativeAITestResult(val matched: Boolean?, val elapsedMs: Long, val provider: String, val model: String, val error: String? = null) {
+@Immutable data class NativeAITestResult(val matched: Boolean?, val elapsedMs: Long, val provider: String, val model: String, val error: String? = null) {
     val summary: String get() = summary(if(NativeAIReadiness.isLocal(provider)) "On-device" else provider)
     fun summary(providerLabel: String): String = "${matched?.let { if(it) "Match" else "No match" } ?: "Test failed"} · $providerLabel · $model · $elapsedMs ms"
     companion object {
@@ -23,7 +24,7 @@ class NativeAITestSession {
     fun invalidate(): Long = counter.incrementAndGet()
     fun accepts(submitted: Long, context: NativeAITestContext, current: NativeAITestContext): Boolean = submitted == revision && context == current
 }
-data class NativeAITestUI(val busy: Boolean = false, val result: NativeAITestResult? = null, val error: String? = null)
+@Immutable data class NativeAITestUI(val busy: Boolean = false, val result: NativeAITestResult? = null, val error: String? = null)
 
 object NativeAITestRunner {
     suspend fun run(sample: NativeAITestInput, classify: suspend (LocalCurationBatch) -> List<LocalCurationDecision>): Boolean {

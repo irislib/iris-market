@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
@@ -77,13 +78,14 @@ import to.iris.market.core.clearEmptyNativeWallet
 import to.iris.market.core.restoreNativeWalletBackup
 import to.iris.market.core.walletHasData
 
-val LocalWalletAmountFormatter = staticCompositionLocalOf<(String,String,Boolean)->String> { { amount,_,test -> "$amount ${if(test)"test sats" else "sats"}" } }
-internal fun displayWalletAmount(sats:String,mint:String,profile:MarketSnapshot,testOnly:Boolean=false):String {
+val LocalWalletAmountFormatter = compositionLocalOf<(String,String,Boolean)->String> { { amount,_,test -> "$amount ${if(test)"test sats" else "sats"}" } }
+internal fun displayWalletAmount(sats:String,mint:String,currency:String,rate:PriceDisplay?,testOnly:Boolean=false):String {
     val amount=sats.toLongOrNull()?:return "$sats sats"
-    val currency=runCatching {JSONObject(profile.settings).optString("currency","USD")}.getOrDefault("USD")
-    return MarketMoney.display(amount,currency,testOnly||isTestMint(mint),profile.satsDisplayPrice)
+    return MarketMoney.display(amount,currency,testOnly||isTestMint(mint),rate)
 }
-val LocalWalletOpener = staticCompositionLocalOf<(String?) -> Unit> { {} }
+internal fun displayWalletAmount(sats:String,mint:String,profile:MarketSnapshot,testOnly:Boolean=false):String =
+    displayWalletAmount(sats,mint,profile.currency,profile.satsDisplayPrice,testOnly)
+val LocalWalletOpener = compositionLocalOf<(String?) -> Unit> { {} }
 internal fun walletServiceName(mint:String)=if(isTestMint(mint))"Testnut · test money" else mintLabel(mint)
 private const val TOKEN_REVIEW_ERROR = "This payment code could not be read. Check that you copied all of it."
 internal fun mintLabel(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull()?:"Mint"
@@ -105,7 +107,58 @@ internal fun MarketModel.hasWallet(owner:String):Boolean {
 internal class WalletProblem(message:String):Exception(message)
 /** The wallet has one writer. Pages and protected payments take turns. */
 internal val walletGate=Mutex()
-internal fun missingSats(reason:String?):Long?=reason?.let {Regex("Not enough money in this wallet\\. Add ([0-9]{1,13}) sats").find(it)}?.groupValues?.get(1)?.toLongOrNull()?.takeIf {it>0}
+
+/** Short-lived pooled wallet handle for escrow bridge calls, avoiding a fresh Tokio runtime + SQLite open per call. */
+internal object EscrowWalletPool {
+    private data class Key(val dir: String, val owner: String, val device: String, val seed: String)
+    private const val IDLE_CLOSE_MS = 15_000L
+    private val poolScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var key: Key? = null
+    private var handle: MarketWallet? = null
+    private var idleJob: Job? = null
+
+    /** Must be called while holding [walletGate]. */
+    fun closeLocked() {
+        idleJob?.cancel(); idleJob = null
+        handle?.close(); handle = null; key = null
+    }
+
+    suspend fun close() {
+        walletGate.withLock { closeLocked() }
+    }
+
+    suspend fun <T> withWallet(material: WalletCredentials.Material, block: (MarketWallet) -> T): T =
+        withContext(Dispatchers.IO) {
+            walletGate.withLock {
+                val target = Key(material.baseDirectory.absolutePath, material.owner, material.device, material.seed)
+                idleJob?.cancel(); idleJob = null
+                if (key != target || handle == null) {
+                    closeLocked()
+                    handle = MarketWallet(target.dir, target.owner, target.device, target.seed)
+                    key = target
+                }
+                try {
+                    block(requireNotNull(handle))
+                } catch (e: Throwable) {
+                    closeLocked()
+                    throw e
+                } finally {
+                    if (handle != null) {
+                        val expected = handle
+                        idleJob = poolScope.launch {
+                            delay(IDLE_CLOSE_MS)
+                            walletGate.withLock {
+                                if (isActive && handle === expected) closeLocked()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+}
+
+private val MISSING_SATS_REGEX = Regex("Not enough money in this wallet\\. Add ([0-9]{1,13}) sats")
+internal fun missingSats(reason:String?):Long?=reason?.let {MISSING_SATS_REGEX.find(it)}?.groupValues?.get(1)?.toLongOrNull()?.takeIf {it>0}
 /** One serialized session, separate from profile snapshots and messaging. */
 internal class NativeWalletSession(private val model:MarketModel,private val owner:String) {
     val state=MutableStateFlow(NativeWalletState())
@@ -128,7 +181,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         }
     }
     private var holding=false
-    private suspend fun hold(){if(!holding){walletGate.lock();holding=true}}
+    private suspend fun hold(){if(!holding){walletGate.lock();holding=true;EscrowWalletPool.closeLocked()}}
     private fun release(){wallet?.close();wallet=null;if(holding){holding=false;walletGate.unlock()}}
     suspend fun open(){
         hold()
@@ -230,7 +283,7 @@ private enum class WalletStep(val title: String) { HOME("Wallet"), SEND("Send"),
 private class WalletMoneyText(private val profile: MarketSnapshot) {
     fun shown(sats: Long, mint: String, test: Boolean = false) = displayWalletAmount(sats.toString(), mint, profile, test)
     fun exact(sats: Long, mint: String, test: Boolean = false) = MarketMoney.whole(sats, test || isTestMint(mint))
-    val currency get() = runCatching { JSONObject(profile.settings).optString("currency", "USD") }.getOrDefault("USD")
+    val currency get() = profile.currency
     val rate get() = profile.satsDisplayPrice
 }
 /** Somebody looked around or made a code, but no money ever came. */
@@ -265,7 +318,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         return
     }
     val session = remember { NativeWalletSession(model, profile.publicKey) }
-    val wallet by session.state.collectAsState()
+    val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
     var attempt by remember { mutableIntStateOf(0) }
     var slow by remember { mutableStateOf(false) }
@@ -308,22 +361,51 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     fun refresh() = session.run { refresh(true) }
     /** Whoever pastes or scans a whole code wants the money, not another button. Each code is tried once by itself. */
     var taken by remember { mutableStateOf("") }
-    val code = remember(incoming) { paymentCodeIn(incoming) }
-    fun take(text: String) { session.clearPreview(); taken = ""; incoming = paymentCodeIn(text) ?: text }
+    var code by remember(initialToken) { mutableStateOf<String?>(null) }
+    var checkingCode by remember(initialToken) { mutableStateOf(initialToken.isNotBlank()) }
+    fun take(text: String) {
+        session.clearPreview(); taken = ""; incoming = text
+        if (text != code) { code = null; checkingCode = text.isNotBlank() }
+    }
+    LaunchedEffect(incoming) {
+        if (incoming.isBlank()) { code = null; checkingCode = false; return@LaunchedEffect }
+        if (incoming == code) { checkingCode = false; return@LaunchedEffect }
+        checkingCode = true
+        if (incoming.length < 20) delay(120)
+        val found = withContext(Dispatchers.Default) { paymentCodeIn(incoming) }
+        code = found
+        checkingCode = false
+        if (found != null && found != incoming) incoming = found
+    }
     LaunchedEffect(step, code, taken, wallet.busy, wallet.ready, wallet.untouched) {
         if (step != WalletStep.RECEIVE || code == null || taken == code || wallet.busy || !wallet.ready && !wallet.untouched && wallet.error.isBlank()) return@LaunchedEffect
-        taken = code; session.take(code) { incoming = ""; step = WalletStep.HOME }
+        taken = code!!; session.take(code!!) { incoming = ""; step = WalletStep.HOME }
     }
     /** What a whole invoice costs is looked up at once, again when it is paid from somewhere else. */
     var priced by remember { mutableStateOf("") }
-    val bill = remember(invoice) { invoiceIn(invoice) }
+    var bill by remember { mutableStateOf<String?>(null) }
+    var checkingBill by remember { mutableStateOf(false) }
     // A developer's own test service can pay its own invoices.
     val pays = ready && !checkFirst && sources.isNotEmpty() && (!isTestMint(payer) || payer == PaymentMints.all.first())
-    fun pay(text: String) { session.clearReviews(); priced = ""; invoice = invoiceIn(text) ?: text }
+    fun pay(text: String) {
+        session.clearReviews(); priced = ""; invoice = text
+        if (text != bill) { bill = null; checkingBill = text.isNotBlank() }
+    }
+    LaunchedEffect(invoice) {
+        if (invoice.isBlank()) { bill = null; checkingBill = false; return@LaunchedEffect }
+        if (invoice == bill) { checkingBill = false; return@LaunchedEffect }
+        checkingBill = true
+        if (invoice.length < 20) delay(120)
+        val found = withContext(Dispatchers.Default) { invoiceIn(invoice) }
+        bill = found
+        checkingBill = false
+        if (found != null && found != invoice) invoice = found
+    }
     LaunchedEffect(step, bill, payer, priced, pays) {
         if (step != WalletStep.SEND) priced = ""
-        if (step != WalletStep.SEND || bill == null || !pays || priced == payer + bill) return@LaunchedEffect
-        priced = payer + bill; session.run { clearReviews(); reviewLightning(payer, bill) }
+        val currentBill = bill
+        if (step != WalletStep.SEND || currentBill == null || !pays || priced == payer + currentBill) return@LaunchedEffect
+        priced = payer + currentBill; session.run { clearReviews(); reviewLightning(payer, currentBill) }
     }
 
     BackHandler(step != WalletStep.HOME) { go(WalletStep.HOME) }
@@ -345,7 +427,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         when {
             step == WalletStep.RECEIVE -> {
                 checkCard()
-                ReceiveMoney(incoming, code, wallet, money, ::take, { scanning = true }) { mint -> if (code != null) session.run { accept(code, mint); incoming = ""; step = WalletStep.HOME } }
+                ReceiveMoney(incoming, code, checkingCode, wallet, money, ::take, { scanning = true }) { mint -> val currentCode = code; if (currentCode != null) session.run { accept(currentCode, mint); incoming = ""; step = WalletStep.HOME } }
             }
             !wallet.ready && !wallet.untouched && !wallet.busy && wallet.error.isNotBlank() -> {
                 Text("Your wallet could not open. Nothing in it has changed.")
@@ -405,7 +487,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     Text("Paste or scan a Lightning invoice", style = MaterialTheme.typography.titleMedium)
                     WalletField(invoice, ::pay, "Lightning invoice", Modifier.testTag("walletInvoice"), lines = 2)
                     PasteOrScan(true, ::pay) { scanning = true }
-                    SmallText(if (invoice.isBlank()) "You see the amount and the fee before you pay." else "This is not a whole Lightning invoice. Those start with “lnbc”. Check that you copied all of it.")
+                    SmallText(if (invoice.isBlank() || checkingBill) "You see the amount and the fee before you pay." else "This is not a whole Lightning invoice. Those start with “lnbc”. Check that you copied all of it.")
                 }
                 if (review != null) {
                     PaymentReview(review, money, atMost = true)
@@ -581,7 +663,7 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
 @Composable private fun ChoiceRow(text: String, chosen: Boolean, enabled: Boolean = true, choose: () -> Unit) =
     Row(Modifier.fillMaxWidth().selectable(chosen, enabled, Role.RadioButton, onClick = choose).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(chosen, onClick = null, enabled = enabled); Spacer(Modifier.width(10.dp)); Text(text) }
 
-@Composable private fun ReceiveMoney(text: String, code: String?, wallet: NativeWalletState, money: WalletMoneyText, take: (String) -> Unit, scan: () -> Unit, accept: (String) -> Unit) {
+@Composable private fun ReceiveMoney(text: String, code: String?, checking: Boolean, wallet: NativeWalletState, money: WalletMoneyText, take: (String) -> Unit, scan: () -> Unit, accept: (String) -> Unit) {
     val preview = wallet.preview
     if (preview == null) {
         if (code == null || wallet.error == TOKEN_REVIEW_ERROR) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -590,7 +672,7 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
             if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
             WalletField(text, take, "Payment code", Modifier.testTag("walletCode"), lines = 3)
             PasteOrScan(true, take, scan)
-            if (wallet.error.isBlank()) SmallText(if (text.isBlank()) "The money goes straight into your wallet." else TOKEN_REVIEW_ERROR)
+            if (wallet.error.isBlank()) SmallText(if (text.isBlank() || checking) "The money goes straight into your wallet." else TOKEN_REVIEW_ERROR)
         } else if (wallet.busy || wallet.error.isBlank()) Text("Adding the money to your wallet…", color = Muted)
         else {
             Text(wallet.error, color = MaterialTheme.colorScheme.error)
@@ -655,6 +737,7 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backup by remember { mutableStateOf("") }
+    var fromBrowser by remember { mutableStateOf(false) }
     var pasting by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var stopped by remember { mutableStateOf(false) }
@@ -662,16 +745,20 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { source: Uri? ->
         if (source != null) scope.launch {
             withContext(Dispatchers.IO) { runCatching { readBackup(context, source) } }
-                .onSuccess { backup = it; pasting = false; problem = "" }.onFailure { problem = "Choose a wallet backup file under 64 MB." }
+                .onSuccess { (raw, browser) -> backup = raw; fromBrowser = browser; pasting = false; problem = "" }.onFailure { problem = "Choose a wallet backup file under 64 MB." }
+        }
+    }
+    LaunchedEffect(backup, pasting) {
+        if (pasting) {
+            fromBrowser = if (backup.isBlank()) false else withContext(Dispatchers.Default) { isBrowserWalletBackup(backup) }
         }
     }
     Fold("Restore a backup", open, { password = ""; toggle() }) {
         val chosen = backup.isNotBlank()
-        val fromBrowser = remember(backup) { chosen && isBrowserWalletBackup(backup) }
         val finished = orders.filter { it.past }.map { it.id }
         val keeps = if (wallet.untouched) "" else wallet.snapshot.optString("keeps").takeUnless { it == "protected" && finished.isNotEmpty() && orders.none { order -> order.joined && !order.past } }.orEmpty()
         MarketButton(if (backup.isBlank() || pasting) "Choose backup file" else "Backup file selected", primary = false, enabled = !wallet.busy) { file.launch(arrayOf("application/json", "application/octet-stream", "text/*")) }
-        if (pasting) WalletField(backup, { backup = it }, "Copied backup", enabled = !wallet.busy, lines = 2) else QuietButton("Paste a copied backup instead", enabled = !wallet.busy) { backup = ""; pasting = true }
+        if (pasting) WalletField(backup, { backup = it }, "Copied backup", enabled = !wallet.busy, lines = 2) else QuietButton("Paste a copied backup instead", enabled = !wallet.busy) { backup = ""; fromBrowser = false; pasting = true }
         when {
             !chosen -> SmallText("A backup from the app or from a browser opens here.")
             fromBrowser -> SmallText("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
@@ -684,23 +771,24 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
         if (chosen && (fromBrowser || keeps.isEmpty())) WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
         if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {
             val data = backup; val secret = password; password = ""; problem = ""
-            session.run { collectBackup(data, secret); backup = "" }
+            session.run { collectBackup(data, secret); backup = ""; fromBrowser = false }
         } else if (chosen && keeps.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(stopped, onCheckedChange = null, enabled = !wallet.busy); Spacer(Modifier.width(10.dp)); Text("I stopped using the original wallet and want to restore on this device")
         }
         if (chosen && !fromBrowser && keeps.isEmpty()) MarketButton("Restore wallet", enabled = !wallet.busy && stopped && password.toByteArray().size >= 12) {
             val data = backup; val secret = password; password = ""; problem = ""
-            session.run { restoreBackup(data, secret, finished); backup = "" }
+            session.run { restoreBackup(data, secret, finished); backup = ""; fromBrowser = false }
         }
         if (wallet.busy) SmallText("Working…")
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
     }
 }
-private fun readBackup(context: Context, source: Uri): String = requireNotNull(context.contentResolver.openInputStream(source)).use { input ->
+private fun readBackup(context: Context, source: Uri): Pair<String, Boolean> = requireNotNull(context.contentResolver.openInputStream(source)).use { input ->
     val bytes = ByteArrayOutputStream(); val chunk = ByteArray(65_536)
     while (true) { val count = input.read(chunk); if (count < 0) break; require(bytes.size() + count <= BACKUP_BYTES); bytes.write(chunk, 0, count) }
     require(bytes.size() > 0)
-    bytes.toByteArray().decodeToString()
+    val text = bytes.toByteArray().decodeToString()
+    text to isBrowserWalletBackup(text)
 }
 
 @Composable private fun WalletPlaces(places: List<WalletWords.Money>, money: WalletMoneyText, keeper: String, choose: (String) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -735,14 +823,17 @@ internal fun paymentCodeModules(code: String): BitMatrix? = if (code.isEmpty() |
     QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 1, 1, mapOf(EncodeHintType.MARGIN to 4, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L))
 }.getOrNull()
 @Composable private fun PaymentCodeQr(code: String) {
-    val picture = remember(code) {
-        paymentCodeModules(shortPaymentCode(code))?.let { qr ->
-            val dots = IntArray(qr.width * qr.height) { if (qr[it % qr.width, it / qr.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
-            android.graphics.Bitmap.createBitmap(dots, qr.width, qr.height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, code) {
+        value = withContext(Dispatchers.Default) {
+            paymentCodeModules(shortPaymentCode(code))?.let { qr ->
+                val dots = IntArray(qr.width * qr.height) { if (qr[it % qr.width, it / qr.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+                android.graphics.Bitmap.createBitmap(dots, qr.width, qr.height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
         }
-    } ?: return
+    }
+    val shown = picture ?: return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Image(picture, "Payment code", Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).testTag("walletCodeQR"), filterQuality = FilterQuality.None)
+        Image(shown, "Payment code", Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).testTag("walletCodeQR"), filterQuality = FilterQuality.None)
         SmallText("The other person can scan this, or you can send it to them.")
     }
 }

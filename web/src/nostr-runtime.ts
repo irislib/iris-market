@@ -37,13 +37,14 @@ interface RuntimeOptions {
   createClient?: (failed: (error?:Error) => void) => Promise<PublicWorkerClient>;
   retryMs?: number;
   storeName?: string;
+  graphBootstrap?: boolean;
 }
 const cancelled = () => new DOMException('Public request cancelled', 'AbortError');
 
 /** Shared worker initializes a graph even for anonymous reads; its root must be a public key. */
-export function publicWorkerConfig(relays:readonly string[],storeName='iris-market-public-events-v1') {
+export function publicWorkerConfig(relays:readonly string[],storeName='iris-market-public-events-v1',graphBootstrap=usesDefaultPublicRelays(relays)) {
   return {relays:[...relays],blossomServers:[],pubkey:GRAPH_BOOTSTRAP.root,storeName,
-    graphBootstrap:usesDefaultPublicRelays(relays),reconciliation:{lookbackSeconds:7*86400}};
+    graphBootstrap,reconciliation:{lookbackSeconds:7*86400}};
 }
 
 function publicFilters(filters: Filter[]): Filter[] {
@@ -97,7 +98,7 @@ export function rejectPublicSigning(event: MessageEvent, worker: Pick<Worker, 'p
   return true;
 }
 
-export async function createPublicWorkerClient(relays: readonly string[], failed: (error?:Error) => void, {WorkerImpl=globalThis.Worker,workerURL=assetUrl('nostr.worker.js'),storeName='iris-market-public-events-v1'}={}): Promise<PublicWorkerClient> {
+export async function createPublicWorkerClient(relays: readonly string[], failed: (error?:Error) => void, {WorkerImpl=globalThis.Worker,workerURL=assetUrl('nostr.worker.js'),storeName='iris-market-public-events-v1',graphBootstrap}:{WorkerImpl?:typeof Worker;workerURL?:string;storeName?:string;graphBootstrap?:boolean}={}): Promise<PublicWorkerClient> {
   const { RelayWorkerClient } = await import('@hashtree/worker/relay-client');
   const workers=new Set<Worker>();let disposed=false,closing:Promise<void>|undefined,workerReady=false;
   // The shared client accepts a Worker constructor. Install the public-only
@@ -117,7 +118,7 @@ export async function createPublicWorkerClient(relays: readonly string[], failed
       return worker;
     }
   } as unknown as new () => Worker;
-  const client=new RelayWorkerClient(PublicWorker, publicWorkerConfig(relays,storeName));
+  const client=new RelayWorkerClient(PublicWorker, publicWorkerConfig(relays,storeName,graphBootstrap));
   return {
     async init(){
       await client.init();
@@ -153,7 +154,7 @@ export async function createPublicWorkerClient(relays: readonly string[], failed
 }
 
 /** One shared worker, with bounded crash recovery. Relay reconnects belong to pubsub. */
-export function createPublicRuntime({relays,createClient,retryMs=500,storeName}: RuntimeOptions): PublicEventRuntime {
+export function createPublicRuntime({relays,createClient,retryMs=500,storeName,graphBootstrap}: RuntimeOptions): PublicEventRuntime {
   let client: PublicWorkerClient | null = null, initializing:PublicWorkerClient|null=null, starting: Promise<PublicWorkerClient> | null = null;
   let closed = false, generation = 0, retries = 0, restart: ReturnType<typeof setTimeout> | null = null,closing:Promise<void>|undefined;
   let source: RuntimeSource | null = null;
@@ -187,7 +188,7 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
     if (starting) return starting;
     const version=generation;
     const task=(async()=>{
-      const next=await (createClient ? createClient(failed) : createPublicWorkerClient(relays,failed,{storeName}));
+      const next=await (createClient ? createClient(failed) : createPublicWorkerClient(relays,failed,{storeName,graphBootstrap}));
       if(closed || version!==generation) { await next.close().catch(()=>{}); throw cancelled(); }
       initializing=next;
       try { await next.init(); }
@@ -278,10 +279,51 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName}:
 const shared = new Map<string,PublicEventRuntime>();
 const indexes = new Map<string,ReturnType<typeof createPublicIndex>>();
 const fipsHandles = new Map<string,Promise<PublicFipsHandle | null>>();
+const fipsCancel = new Map<string,()=>void>();
 let closingPublicRuntimes:Promise<void>=Promise.resolve();
+
+function scheduleIdleFips(run: () => void): () => void {
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let idleId: number | undefined;
+  const start = () => {
+    if (cancelled) return;
+    const ric = (globalThis as typeof globalThis & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void }).requestIdleCallback;
+    if (typeof ric === 'function') {
+      idleId = ric(() => { idleId = undefined; if (!cancelled) run(); }, { timeout: 5000 });
+    } else {
+      run();
+    }
+  };
+  const schedule = () => {
+    if (cancelled) return;
+    timer = setTimeout(start, 4000);
+    timer.unref?.();
+  };
+  const win = typeof window !== 'undefined' ? window : undefined;
+  const doc = typeof document !== 'undefined' ? document : undefined;
+  if (win && doc && doc.readyState !== 'complete') {
+    const onLoad = () => { win.removeEventListener('load', onLoad); schedule(); };
+    win.addEventListener('load', onLoad, { once: true });
+    return () => {
+      cancelled = true;
+      win.removeEventListener('load', onLoad);
+      clearTimeout(timer);
+      if (idleId !== undefined) (globalThis as typeof globalThis & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId);
+    };
+  }
+  schedule();
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+    if (idleId !== undefined) (globalThis as typeof globalThis & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId);
+  };
+}
 
 /** Relay settings changed: terminate old workers and their pending bootstrap requests. */
 export function closePublicRuntimes() {
+  for (const cancel of fipsCancel.values()) cancel();
+  fipsCancel.clear();
   const stops=[...fipsHandles.values()].map(pending=>pending.then(handle=>handle?.stop()).catch(()=>{}));
   fipsHandles.clear();
   closingPublicRuntimes=Promise.all([closingPublicRuntimes,...stops,...[...shared.values()].map(runtime=>runtime.close())]).then(()=>{});
@@ -299,24 +341,29 @@ export function getPublicRuntime(relays: readonly string[]): PublicEventRuntime 
     const index=createPublicIndex({queryRoots:(filters,options)=>owner.query(filters,{...options,relays:normalized})});
     indexes.set(key,index);void owner.setSources([index.source]).catch(()=>{});
     if(normalized.length>0&&typeof WebSocket!=='undefined'&&typeof RTCPeerConnection!=='undefined') {
-      const fipsTask=(async()=>{
-        await previous;
-        if(shared.get(key)!==owner)return null;
-        const localStore=await localPublicBlockStore();
-        const handle=await startPublicFips({
-          relays:normalized,
-          allowedKinds:[...PUBLIC_KINDS],
-          localStore,
-          observeRootEvent:event=>index.observeRootEvent(event),
-        });
-        if(!handle)return null;
-        if(shared.get(key)!==owner){await handle.stop().catch(()=>{});return null;}
-        owner.setP2PProvider?.(handle.provider);
-        index.setP2PFetch((hashHex,signal)=>handle.provider.fetch(hashHex,undefined,undefined,signal));
-        await owner.setNamedSource?.('fips',handle.nostrSource).catch(()=>{});
-        return handle;
-      })().catch(()=>null);
-      fipsHandles.set(key,fipsTask);
+      const cancel=scheduleIdleFips(()=>{
+        fipsCancel.delete(key);
+        if(shared.get(key)!==owner)return;
+        const fipsTask=(async()=>{
+          await previous;
+          if(shared.get(key)!==owner)return null;
+          const localStore=await localPublicBlockStore();
+          const handle=await startPublicFips({
+            relays:normalized,
+            allowedKinds:[...PUBLIC_KINDS],
+            localStore,
+            observeRootEvent:event=>index.observeRootEvent(event),
+          });
+          if(!handle)return null;
+          if(shared.get(key)!==owner){await handle.stop().catch(()=>{});return null;}
+          owner.setP2PProvider?.(handle.provider);
+          index.setP2PFetch((hashHex,signal)=>handle.provider.fetch(hashHex,undefined,undefined,signal));
+          await owner.setNamedSource?.('fips',handle.nostrSource).catch(()=>{});
+          return handle;
+        })().catch(()=>null);
+        fipsHandles.set(key,fipsTask);
+      });
+      fipsCancel.set(key,cancel);
     }
   }
   return runtime;

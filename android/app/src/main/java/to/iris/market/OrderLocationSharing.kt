@@ -11,11 +11,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** Starts and stops sharing the way with the people in [order]. */
 @Composable internal fun OrderLocationSharing(order: MarketOrder, model: MarketModel, active: Boolean) {
     val share = model.locationShare
-    val state by share.state.collectAsState()
+    val state by share.state.collectAsStateWithLifecycle()
     val sharing = state.order == order.id
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (share.allowed()) share.start(order) else share.refused(order.id) }
     if (order.shareTo == null) return

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
@@ -32,7 +33,32 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Bulk-copies the Y luminance plane from a YUV_420_888 buffer into a reusable byte array. */
+internal fun copyYPlane(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int, dest: ByteArray) {
+    val src = buffer.duplicate()
+    if (pixelStride == 1) {
+        if (rowStride == width) {
+            src.position(0)
+            src.get(dest, 0, width * height)
+        } else {
+            for (y in 0 until height) {
+                src.position(y * rowStride)
+                src.get(dest, y * width, width)
+            }
+        }
+    } else {
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            val destOffset = y * width
+            for (x in 0 until width) {
+                dest[destOffset + x] = src.get(rowOffset + x * pixelStride)
+            }
+        }
+    }
+}
 
 /** Decode a single luminance frame using the same reader for successive camera frames. */
 internal class CameraQRDecoder {
@@ -41,13 +67,15 @@ internal class CameraQRDecoder {
     }
 
     fun decode(bytes: ByteArray, width: Int, height: Int): String? {
-        var source: LuminanceSource = PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false)
-        repeat(if (source.isRotateSupported) 4 else 1) {
-            try { return reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text }
-            catch (_: ReaderException) { if (source.isRotateSupported) source = source.rotateCounterClockwise() }
-            finally { reader.reset() }
+        // QR codes are rotation-invariant via finder patterns; a single pass suffices.
+        val source = PlanarYUVLuminanceSource(bytes, width, height, 0, 0, width, height, false)
+        return try {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+        } catch (_: ReaderException) {
+            null
+        } finally {
+            reader.reset()
         }
-        return null
     }
 }
 
@@ -63,6 +91,8 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
     private var reader:ImageReader?=null
     private var preview:Surface?=null
     private val decoder = CameraQRDecoder()
+    private var yBuffer = ByteArray(0)
+    private var lastDecodeMs = 0L
     override fun onSurfaceTextureAvailable(texture:SurfaceTexture,width:Int,height:Int){
         handler.post {
             if(closed.get())return@post
@@ -76,9 +106,14 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
                     val image=runCatching{source.acquireLatestImage()}.getOrNull()?:return@setOnImageAvailableListener
                     try {
                         if(closed.get()||delivered.get())return@setOnImageAvailableListener
-                        val plane=image.planes[0];val bytes=ByteArray(image.width*image.height)
-                        for(y in 0 until image.height)for(x in 0 until image.width)bytes[y*image.width+x]=plane.buffer.get(y*plane.rowStride+x*plane.pixelStride)
-                        val value = decoder.decode(bytes, image.width, image.height)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastDecodeMs < 100L) return@setOnImageAvailableListener
+                        lastDecodeMs = now
+                        val plane = image.planes[0]
+                        val needed = image.width * image.height
+                        if (yBuffer.size != needed) yBuffer = ByteArray(needed)
+                        copyYPlane(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride, yBuffer)
+                        val value = decoder.decode(yBuffer, image.width, image.height)
                         value?.let{if(delivered.compareAndSet(false,true))main.post{if(!closed.get())result(it)}}
                     } finally {image.close()}
                 },handler)}

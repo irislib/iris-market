@@ -1,7 +1,7 @@
 <script lang="ts">
   import {deliveryCostOf, deliveryLabel} from '../delivery-cost.ts'
-  import {place} from '../svelte/place.ts'
   import {insert, collect} from './actions.ts'
+  import type {OrderView} from '../orders.ts'
   import type {OrdersState} from './state.svelte.ts'
   import {ORDER_PERIODS, ORDER_STATUS_FILTERS, orderTotals} from './summary.ts'
   import {linePrice, orderPrice} from './summary.ts'
@@ -28,65 +28,76 @@
     ui.show()
     return {destroy() { ui.element.remove() }}
   }
+
+  function orderCard(anchor: HTMLElement, initial: {order: OrderView; rev: number; tab: string}) {
+    let current: HTMLElement | null = null
+    function draw(order: OrderView) {
+      const next = s.card(order)
+      if (current) current.replaceWith(next)
+      else anchor.before(next)
+      current = next
+    }
+    draw(initial.order)
+    return {
+      update(next: {order: OrderView; rev: number; tab: string}) { draw(next.order) },
+      destroy() { current?.remove(); current = null },
+    }
+  }
 </script>
 
 {#if ['purchases', 'sales', 'deliveries'].includes(tab)}
   <DeviceHistory history={history} share={s.account.shareHistory} />
   {#if !history?.asking.length}<BackupReminder orders={s} />{/if}
 {/if}
-{#key s.renders + ':' + s.basketVersion}
-  {#if groups.length || gone.length}
-    <section class="order-basket" aria-label="Basket">
-      <h3>Basket</h3>
-      {#each gone as listing (listing.id)}
-        <p class="order-basket-row"><span>{listing.title} is no longer available.</span><button type="button" class="text-button" onclick={() => { s.basket!.remove(listing.id); s.basketChanged() }}>Remove</button></p>
-      {/each}
-      {#each groups as group (group.seller)}
-        <div class="order-basket-group">
-          <Person orders={s} pubkey={group.seller} label="Seller" />
-          {#each group.items as item (item.listing.id)}
-            <div class="order-basket-row">
-              <span>{item.listing.title}</span>
-              <span class="order-basket-quantity">
-                <button type="button" class="icon-button" aria-label="One fewer {item.listing.title}" onclick={() => { s.basket!.setQuantity(item.listing.id, item.quantity - 1); s.basketChanged() }}>−</button>
-                <span>{item.quantity}</span>
-                <button type="button" class="icon-button" aria-label="One more {item.listing.title}" onclick={() => { s.basket!.setQuantity(item.listing.id, item.quantity + 1); s.basketChanged() }}>+</button>
-              </span>
-              <span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span>
-            </div>
-            <!-- A protected payment covers one item; checkout already offers it when the basket holds only that. -->
-            {#if group.items.length > 1 && s.escrow && item.listing.author !== s.owner() && offersOrderEscrow(item.listing)}
-              <button type="button" class="text-button" onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {item.listing.title} with protected payment</button>
-            {/if}
-          {/each}
-          {#if deliveryCostOf(group.items.map(item => item.listing))}<p class="small muted">{deliveryLabel(deliveryCostOf(group.items.map(item => item.listing))!, value => s.price(value))}, if the seller brings it</p>{/if}
-          {#if group.items.length > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice({items: group.items.map(item => ({...item.listing, quantity: item.quantity}))}, value => s.price(value))}</span></p>{/if}
-          <button type="button" class="button primary" onclick={() => s.checkoutBasket(group.seller)}>Request order</button>
-        </div>
-      {/each}
-    </section>
-  {/if}
-{/key}
-{#key s.renders}
-  {#if tab === 'escrow' && s.escrow}
-    <span hidden use:insert={() => collect(host => s.escrow.jobs(host))}></span>
-  {:else if tab === 'deliveries' && s.courierUI}
-    <span hidden use:courierWorkspace></span>
-  {:else if filterable && !rows.length}
-    {@render tools()}
-    <div class="orders-empty"><h3>No orders match</h3><p class="muted">Try another period or status.</p></div>
-  {:else if !rows.length}
-    <div class="orders-empty">
-      <h3>{tab === 'archived' ? 'Nothing archived' : tab === 'deliveries' ? 'No deliveries yet' : tab === 'sales' ? 'No sales yet' : 'No purchases yet'}</h3>
-      <p class="muted">{(tab === 'sales' || tab === 'purchases') && history?.waiting ? 'New orders will appear here. If you used Iris Market on another device, open it there to bring your earlier ones over.' : tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
-    </div>
-  {:else}
-    {#if filterable}{@render tools()}{/if}
-    <div class="orders-list">
-      {#each rows as order}<span hidden use:place={() => s.card(order)}></span>{/each}
-    </div>
-  {/if}
-{/key}
+{#if groups.length || gone.length}
+  <section class="order-basket" aria-label="Basket">
+    <h3>Basket</h3>
+    {#each gone as listing (listing.id)}
+      <p class="order-basket-row"><span>{listing.title} is no longer available.</span><button type="button" class="text-button" onclick={() => { s.basket!.remove(listing.id); s.basketChanged() }}>Remove</button></p>
+    {/each}
+    {#each groups as group (group.seller)}
+      <div class="order-basket-group">
+        <Person orders={s} pubkey={group.seller} label="Seller" />
+        {#each group.items as item (item.listing.id)}
+          <div class="order-basket-row">
+            <span>{item.listing.title}</span>
+            <span class="order-basket-quantity">
+              <button type="button" class="icon-button" aria-label="One fewer {item.listing.title}" onclick={() => { s.basket!.setQuantity(item.listing.id, item.quantity - 1); s.basketChanged() }}>−</button>
+              <span>{item.quantity}</span>
+              <button type="button" class="icon-button" aria-label="One more {item.listing.title}" onclick={() => { s.basket!.setQuantity(item.listing.id, item.quantity + 1); s.basketChanged() }}>+</button>
+            </span>
+            <span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span>
+          </div>
+          <!-- A protected payment covers one item; checkout already offers it when the basket holds only that. -->
+          {#if group.items.length > 1 && s.escrow && item.listing.author !== s.owner() && offersOrderEscrow(item.listing)}
+            <button type="button" class="text-button" onclick={() => s.buy(item.listing, {items:[item], owner:s.owner() || ''}, true)}>Buy {item.listing.title} with protected payment</button>
+          {/if}
+        {/each}
+        {#if deliveryCostOf(group.items.map(item => item.listing))}<p class="small muted">{deliveryLabel(deliveryCostOf(group.items.map(item => item.listing))!, value => s.price(value))}, if the seller brings it</p>{/if}
+        {#if group.items.length > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice({items: group.items.map(item => ({...item.listing, quantity: item.quantity}))}, value => s.price(value))}</span></p>{/if}
+        <button type="button" class="button primary" onclick={() => s.checkoutBasket(group.seller)}>Request order</button>
+      </div>
+    {/each}
+  </section>
+{/if}
+{#if tab === 'escrow' && s.escrow}
+  {#key s.renders}<span hidden use:insert={() => collect(host => s.escrow.jobs(host))}></span>{/key}
+{:else if tab === 'deliveries' && s.courierUI}
+  <span hidden use:courierWorkspace></span>
+{:else if filterable && !rows.length}
+  {@render tools()}
+  <div class="orders-empty"><h3>No orders match</h3><p class="muted">Try another period or status.</p></div>
+{:else if !rows.length}
+  <div class="orders-empty">
+    <h3>{tab === 'archived' ? 'Nothing archived' : tab === 'deliveries' ? 'No deliveries yet' : tab === 'sales' ? 'No sales yet' : 'No purchases yet'}</h3>
+    <p class="muted">{(tab === 'sales' || tab === 'purchases') && history?.waiting ? 'New orders will appear here. If you used Iris Market on another device, open it there to bring your earlier ones over.' : tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
+  </div>
+{:else}
+  {#if filterable}{@render tools()}{/if}
+  <div class="orders-list">
+    {#each rows as order (order.id)}<span hidden use:orderCard={{order, rev: s.renders, tab}}></span>{/each}
+  </div>
+{/if}
 
 {#snippet tools()}
   <div class="orders-tools">

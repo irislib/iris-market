@@ -28,9 +28,28 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    sync::LazyLock,
     time::Duration,
 };
 use zeroize::Zeroizing;
+
+static ESCROW_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("escrow https client")
+});
+
+static ESCROW_DEV_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .https_only(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("escrow dev client")
+});
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -347,11 +366,11 @@ impl Wallet {
             "This trade already has different terms"
         );
         row.terms = Some(terms.clone());
-        let client = reqwest::Client::builder()
-            .https_only(self.developer_mint.as_deref() != Some(&terms.mint))
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()?;
+        let client = if self.developer_mint.as_deref() == Some(&terms.mint) {
+            &*ESCROW_DEV_CLIENT
+        } else {
+            &*ESCROW_HTTPS_CLIENT
+        };
         let wallet = CdkWallet::new(
             &terms.mint,
             CurrencyUnit::Sat,
@@ -382,7 +401,7 @@ impl Wallet {
             }
             let raw = f.token.clone().context("Mint confirmation is pending")?;
             if !f.checked {
-                terms.check_at(trade_id, &raw, &client, &terms.mint).await?;
+                terms.check_at(trade_id, &raw, client, &terms.mint).await?;
                 f.checked = true;
                 self.escrow_save(id, &row).await?;
             }
@@ -399,7 +418,7 @@ impl Wallet {
                 ..Default::default()
             };
             let result = self
-                .fund_escrow(&a, terms, &client, &wallet, opts, &mut row)
+                .fund_escrow(&a, terms, client, &wallet, opts, &mut row)
                 .await?;
             return Ok(result.to_string());
         }
@@ -439,7 +458,7 @@ impl Wallet {
                 choice.output_secrets.is_some()
                     && choice.direction == direction
                     && choice.recipient == key
-                    && matches_token(token, &choice.swap, &terms.mint, &client).await?,
+                    && matches_token(token, &choice.swap, &terms.mint, client).await?,
                 "Different recipient or payment"
             );
             let signed = a.swap.as_ref().context("Missing signed payout")?;
@@ -453,7 +472,7 @@ impl Wallet {
                 "A second participant must sign this payout"
             );
             let credited = self
-                .complete_escrow(terms, &client, &wallet, &choice, signed)
+                .complete_escrow(terms, client, &wallet, &choice, signed)
                 .await?;
             let first = row.received.replace(credited).is_none();
             self.escrow_save(id, &row).await?;
@@ -463,9 +482,7 @@ impl Wallet {
             }
             return Ok(json!({"received":credited}).to_string());
         }
-        let checked = terms
-            .check_at(trade_id, token, &client, &terms.mint)
-            .await?;
+        let checked = terms.check_at(trade_id, token, client, &terms.mint).await?;
         if a.op == "check" {
             return Ok(json!({"amount":checked.sats,"fee":checked.input_fee_sats}).to_string());
         }
@@ -499,7 +516,7 @@ impl Wallet {
             ensure!(
                 chosen.direction == direction
                     && chosen.recipient == recipient
-                    && matches_token(token, &chosen.swap, &terms.mint, &client).await?,
+                    && matches_token(token, &chosen.swap, &terms.mint, client).await?,
                 "This wallet already signed a different payout"
             );
             if a.op == "cosign" {
@@ -512,7 +529,7 @@ impl Wallet {
             }
             return Ok(json!({"swap":chosen.swap}).to_string());
         }
-        let inputs = decode_token(token, &terms.mint, &client).await?;
+        let inputs = decode_token(token, &terms.mint, client).await?;
         let active = wallet.active_keyset().await?;
         let (mut swap, secrets) = if a.op == "prepare" {
             let amounts = wallet.get_keyset_fees_and_amounts_by_id(active.id).await?;

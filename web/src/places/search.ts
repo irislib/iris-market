@@ -1,5 +1,6 @@
-import {PMTiles,SharedPromiseCache} from 'pmtiles';
+import {PMTiles} from 'pmtiles';
 import {MapBlockCache} from '../map/cache.ts';
+import {ArchiveCache,createPatience} from '../map/patience.ts';
 import {createPmtilesSource} from '../map/source.ts';
 import {findAddress,parseAddress,townPoint,type Tile,type TileReader} from './address.ts';
 import {createAsyncCache} from './asyncCache.ts';
@@ -10,8 +11,8 @@ import manifest from './manifest.json' with {type:'json'};
 import labels from './labels.json' with {type:'json'};
 
 /** House numbers come from the same map the order pages show. */
-function mapTiles(cache:MapBlockCache):TileReader {
-  const archive=new PMTiles(createPmtilesSource(cache,'place-search'),new SharedPromiseCache(32));
+function mapTiles(cache:MapBlockCache,patient:ReturnType<typeof createPatience>):TileReader {
+  const archive=new PMTiles(createPmtilesSource(cache,'place-search',patient),new ArchiveCache(32));
   return createAsyncCache(async({z,x,y}:Tile)=>{
     const tile=await archive.getZxy(z,x,y);
     if(!tile?.data)return null;
@@ -29,13 +30,15 @@ export interface PlaceSearchHint {near?:readonly [number,number];active?:()=>boo
 /** Search runs locally over verified public catalog and map blocks; no user query or GPS is uploaded. */
 export function createPlaceSearch({source,readTile,timeoutMs=15000}:{source?:{search(query:string,limit:number):Promise<SearchResult[]>};readTile?:TileReader;timeoutMs?:number}={}) {
   let cache:MapBlockCache|null=null,closed=false;
+  // A short drop in the connection makes a search slower, not wrong: each block is waited for.
+  const closing=new AbortController(),patient=createPatience({signal:closing.signal});
   const local=(query:string)=>labels.labels.filter(place=>matchesMapSearchQuery({name:place.name,type:place.kind,displayName:place.name} as SearchResult,query)).slice(0,8).map(place=>({name:place.name,displayName:place.name,lat:place.lat,lng:place.lng,type:place.kind,class:'place'}));
   return {
     async search(input:string,{near,active=()=>true}:PlaceSearchHint={}):Promise<SearchResult[]> {
       const query=input.trim().slice(0,160);if(closed||query.length<2)return[];
       let timer:ReturnType<typeof setTimeout>;
       try {
-        if(!source){cache??=new MapBlockCache({cacheMiB:64});const blocks=cache;source=createMapPlaceSearchSource(manifest as MapPlaceSearchManifest,{store:{get:hash=>blocks.get(hash),has:async()=>false,put:async()=>false,delete:async()=>false}});readTile??=mapTiles(cache);}
+        if(!source){cache??=new MapBlockCache({cacheMiB:64});const blocks=cache;source=createMapPlaceSearchSource(manifest as MapPlaceSearchManifest,{store:{get:hash=>patient(()=>blocks.get(hash)),has:async()=>false,put:async()=>false,delete:async()=>false}});readTile??=mapTiles(cache,patient);}
         const catalog=source,address=readTile&&parseAddress(query);
         const lookup=async()=>{
           const addresses=address?await findAddress(address,{streets:street=>catalog.search(street,8),readTile,near:near&&[...near],guess:homeTown(),active:()=>!closed&&active()}):[];
@@ -50,6 +53,6 @@ export function createPlaceSearch({source,readTile,timeoutMs=15000}:{source?:{se
         throw error;
       }finally{clearTimeout(timer);}
     },
-    async close(){closed=true;await cache?.close();},
+    async close(){closed=true;closing.abort();await cache?.close();},
   };
 }

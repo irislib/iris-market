@@ -2,7 +2,8 @@ import { art } from '../art.ts'
 import { createStaticImage, type ImageSettings } from '../media.ts'
 import { assetUrl as browserAssetUrl } from '../asset-url.ts'
 import * as maplibre from 'maplibre-gl'
-import { PMTiles, Protocol, SharedPromiseCache } from 'pmtiles'
+import { PMTiles, Protocol } from 'pmtiles'
+import { ArchiveCache, createPatience } from './patience.ts'
 import { MapBlockCache } from './cache.ts'
 import { createPmtilesSource } from './source.ts'
 import { MAP_ROOT, GLYPH_ROOT, ATTRIBUTION, DEFAULT_CACHE_MIB } from './config.ts'
@@ -310,6 +311,9 @@ export function createListingInteractions(map, { getListings = () => [], getPric
   }
 }
 
+/** How long to try for the first look of the map, and then for its first tiles, before going on. */
+const OPEN_MS = 35_000, SETTLE_MS = 8_000
+
 /** Construct only after the user explicitly opens the map. */
 export async function createMarketMap(container, { listings = [], dark = false, onSelect = () => {}, onError = () => {}, onViewport = () => {}, cacheMiB = DEFAULT_CACHE_MIB, createOverlay, getPriceLabel, translateTitle, thumbnailSettings }: MarketMapOptions = {}) {
   if (!registered) { maplibre.addProtocol('pmtiles', protocol.tile); registered = true }
@@ -318,11 +322,15 @@ export async function createMarketMap(container, { listings = [], dark = false, 
   const scheme = `marketmap${++sequence}`
   const archiveKey = `${scheme}://archive`
   const cache = new MapBlockCache({ cacheMiB })
-  const archiveCache = new SharedPromiseCache(32)
-  const archive = new PMTiles(createPmtilesSource(cache, archiveKey), archiveCache)
+  const lifecycle = new AbortController()
+  // A drop in the connection heals by itself; until then the map says what it waits for.
+  const waiting = container.ownerDocument.createElement('p')
+  waiting.className = 'map-waiting'; waiting.setAttribute('role', 'status'); waiting.textContent = 'Waiting for a connection to load the map…'
+  const patient = createPatience({ signal: lifecycle.signal, onWaiting: away => { if (away && !lifecycle.signal.aborted) container.append(waiting); else waiting.remove() } })
+  const archiveCache = new ArchiveCache(32)
+  const archive = new PMTiles(createPmtilesSource(cache, archiveKey, patient), archiveCache)
   protocol.add(archive)
   let map, overlay, interactions, destroyed = false, fittedListings = false, styleVersion = 0, currentListings = listings, currentDark = !!dark, desiredDark = !!dark
-  const lifecycle = new AbortController()
   const report = error => { if (!destroyed && error?.name !== 'AbortError') onError(error instanceof Error ? error : new Error(String(error))) }
   const assetUrl = (root, path) => `${scheme}://${root}/${path}`
   maplibre.addProtocol(scheme, async (request, controller) => {
@@ -330,11 +338,11 @@ export async function createMarketMap(container, { listings = [], dark = false, 
     const slash = raw.indexOf('/')
     const root = raw.slice(0, slash)
     const path = raw.slice(slash + 1).split('?')[0].split('/').map(decodeURIComponent).join('/')
-    const data = await cache.read(root, path, { signal: controller.signal })
+    const data = await patient(() => cache.read(root, path, { signal: controller.signal }), controller.signal)
     return { data: request.type === 'json' ? JSON.parse(decoder.decode(data)) : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) }
   })
   async function style(isDark) {
-    const data = await cache.read(MAP_ROOT, isDark ? 'ofm/fiord.json' : 'ofm/positron.json', { signal: lifecycle.signal })
+    const data = await patient(() => cache.read(MAP_ROOT, isDark ? 'ofm/fiord.json' : 'ofm/positron.json', { signal: lifecycle.signal }), AbortSignal.timeout(OPEN_MS))
     const result = JSON.parse(decoder.decode(data))
     result.glyphs = assetUrl(GLYPH_ROOT, 'ofm/{fontstack}/{range}.pbf')
     result.sprite = assetUrl(MAP_ROOT, 'ofm_f384/ofm')
@@ -377,7 +385,12 @@ export async function createMarketMap(container, { listings = [], dark = false, 
     map.on('movestart', event => { if (event.originalEvent) fittedListings = true })
     map.on('moveend', reportViewport)
     fitFirstListings()
-    await Promise.race([map.once('load'), new Promise((_, reject) => { const timeout = setTimeout(() => reject(new Error('Map loading timed out')), 35000); map.once('load').then(() => clearTimeout(timeout)); lifecycle.signal.addEventListener('abort', () => { clearTimeout(timeout); reject(new DOMException('Map closed', 'AbortError')) }, { once: true }) })])
+    // On a slow connection the map opens as it is and fills in, rather than being thrown away.
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(resolve, SETTLE_MS)
+      void map.once('load').then(() => { clearTimeout(timeout); resolve() })
+      lifecycle.signal.addEventListener('abort', () => { clearTimeout(timeout); reject(new DOMException('Map closed', 'AbortError')) }, { once: true })
+    })
     reportViewport()
     return {
       viewport: () => mapViewport(map),

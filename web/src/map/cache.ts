@@ -1,5 +1,6 @@
 import { HashTree, nhashDecode, toHex, sha256, type Hash, type CID } from '@hashtree/core'
 import { DexieStore } from '@hashtree/dexie'
+import { MapAway } from './patience.ts'
 import { BLOB_SERVER, DATABASE_NAME, DEFAULT_CACHE_MIB, cacheBytes, validatePath } from './config.ts'
 
 export interface MapCacheStats { items: number; bytes: number; maxBytes: number }
@@ -9,10 +10,12 @@ export interface MapReadOptions { start?: number; length?: number; signal?: Abor
 
 const MAX_BLOCK_BYTES = 4 * 1024 * 1024
 const MAX_READ_BYTES = 8 * 1024 * 1024
+/** A connection that says nothing for this long is dead; a slow one that has answered may take its time. */
+const ANSWER_MS = 10_000, DOWNLOAD_MS = 45_000
 const abortError = () => new DOMException('Map request cancelled', 'AbortError')
 
 export async function readBounded(response: Response, maxBytes = MAX_BLOCK_BYTES) {
-  if (!response.ok) throw new Error(`Map data unavailable (${response.status})`)
+  if (!response.ok) throw new (response.status === 429 || response.status >= 500 ? MapAway : Error)(`Map data unavailable (${response.status})`)
   if (Number(response.headers.get('content-length')) > maxBytes) { await response.body?.cancel(); throw new Error('Map block is too large') }
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Empty map response')
@@ -87,9 +90,7 @@ export class MapBlockCache {
       if (local && local.byteLength <= MAX_BLOCK_BYTES && toHex(await sha256(local)) === key) return local
       if (local) await this.mutate(() => this.store.delete(hash))
       if (generation !== this.generation) throw abortError()
-      const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)])
-      const response = await this.fetch(`${BLOB_SERVER}/${key}.bin`, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' })
-      const data = await readBounded(response)
+      const data = await this.download(key)
       if (toHex(await sha256(data)) !== key) throw new Error('Map block failed its integrity check')
       await this.mutate(async () => {
         if (this.closed || generation !== this.generation) throw abortError()
@@ -103,6 +104,19 @@ export class MapBlockCache {
     })
     this.inflight.set(key, task)
     try { return await task } finally { if (this.inflight.get(key) === task) this.inflight.delete(key) }
+  }
+  private async download(key: string): Promise<Uint8Array> {
+    const closing = this.controller.signal, silent = new AbortController()
+    const timer = setTimeout(() => silent.abort(new DOMException('No answer from the map server', 'TimeoutError')), ANSWER_MS)
+    try {
+      const signal = AbortSignal.any([closing, silent.signal, AbortSignal.timeout(DOWNLOAD_MS)])
+      const response = await this.fetch(`${BLOB_SERVER}/${key}.bin`, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' })
+      clearTimeout(timer)
+      return await readBounded(response)
+    } catch (error) {
+      if (!closing.aborted && (error instanceof TypeError || (error as Error)?.name === 'TimeoutError')) throw new MapAway('Map data did not arrive', { cause: error })
+      throw error
+    } finally { clearTimeout(timer) }
   }
   async resolve(root: string, path: string, signal?: AbortSignal): Promise<CID> {
     validatePath(root, path)

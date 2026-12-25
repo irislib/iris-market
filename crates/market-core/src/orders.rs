@@ -2,6 +2,7 @@
 //! The caller commits this book and the ratchet checkpoint in one encrypted
 //! transaction. A relay acknowledgement is delivery to a relay, never payment.
 
+mod device_sync;
 mod handoff;
 pub(crate) mod pickup_receipt;
 pub use handoff::{HandoffAction, HandoffKind, HandoffView, RecipientHandoff};
@@ -19,6 +20,7 @@ pub const LOCATION_TTL: u64 = 120;
 /// The stop a seller's delivery goes to when the order has no route of its own: the buyer's address.
 pub const DELIVER_TO: &str = "deliver-to";
 const MAX_ORDERS: usize = 256;
+const PENDING_TTL: u64 = 7 * 86_400;
 const MAX_JOBS: usize = 512;
 type Result<T> = std::result::Result<T, String>;
 
@@ -266,6 +268,9 @@ pub struct OrderView {
     pub held: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pickup_code: Option<String>,
+    /// Where to find a code that this device cannot make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_order_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1297,6 +1302,7 @@ impl OrderBook {
                         actions: vec![],
                         held: false,
                         pickup_code: None,
+                        code_hint: None,
                         source_order_id: r.source_order_id.clone(),
                         delivery_order_id: r.delivery_order_id.clone(),
                         other_device: r
@@ -2021,7 +2027,6 @@ impl OrderBook {
             now,
             self.developer_mint.as_deref(),
         );
-        const PENDING_TTL: u64 = 7 * 86_400;
         const MAX_PENDING: usize = 64;
         const MAX_PENDING_PER_PEER: usize = 8;
         const MAX_UNSOLICITED_REQUESTS: usize = 32;
@@ -2037,7 +2042,7 @@ impl OrderBook {
                 && r.source_order_id.is_none()
                 && r.checked_handoffs.is_empty()
         };
-        let Ok((mut record, changed)) = applied else {
+        let Ok((record, changed)) = applied else {
             if previous.is_none()
                 && !matches!(event.action.as_str(), "request" | "location")
                 && event.at <= now.saturating_add(300)
@@ -2134,12 +2139,17 @@ impl OrderBook {
                 self.records.remove(&drop_id);
             }
         }
+        self.keep(event.id.clone(), record, owner, now);
+        Some((event.id, event.action == "location"))
+    }
+    /// Stores an order after the steps that came in before it.
+    fn keep(&mut self, id: String, mut record: Record, owner: &str, now: u64) {
         self.pending
             .retain(|p| now.saturating_sub(p.event.at) <= PENDING_TTL);
         let mut pending: Vec<_> = self
             .pending
             .iter()
-            .filter(|p| p.event.id == event.id)
+            .filter(|p| p.event.id == id)
             .cloned()
             .collect();
         pending.sort_by(|a, b| {
@@ -2162,20 +2172,19 @@ impl OrderBook {
                 record = next;
             }
         }
-        self.pending.retain(|p| p.event.id != event.id);
+        self.pending.retain(|p| p.event.id != id);
         if record.order.status.terminal() {
             let retired = self
                 .jobs
                 .iter()
-                .filter(|job| job.order_id == event.id && job.action == "location")
+                .filter(|job| job.order_id == id && job.action == "location")
                 .map(|job| job.id.clone())
                 .collect::<Vec<_>>();
             self.blocked.extend(retired);
             self.jobs
-                .retain(|job| job.order_id != event.id || job.action != "location");
+                .retain(|job| job.order_id != id || job.action != "location");
         }
-        self.records.insert(event.id.clone(), record);
-        Some((event.id, event.action == "location"))
+        self.records.insert(id, record);
     }
     pub(crate) fn can_publish(&self, id: &str) -> bool {
         self.can_publish_at(id, crate::listing::now())
@@ -2331,6 +2340,19 @@ mod tests {
             shopper
                 .show_handoff(&first, &buyer, kind, &wrong_device, None, at)
                 .is_err()
+        );
+        let offered = |keys| {
+            let mut views = shopper.views(&buyer, &buyer, at);
+            shopper.own_codes(&mut views, &buyer, keys, None);
+            let view = views.into_iter().find(|v| v.order.id == first).unwrap();
+            (view.handoffs.len(), view.code_hint)
+        };
+        assert_eq!(offered(&device), (1, None));
+        let (codes, hint) = offered(&wrong_device);
+        assert_eq!(codes, 0, "a code this device cannot make is not offered");
+        assert_eq!(
+            hint.as_deref(),
+            Some("Your code is on the device you ordered with.")
         );
         assert!(
             merchant

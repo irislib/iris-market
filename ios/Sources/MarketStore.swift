@@ -209,7 +209,9 @@ final class MarketStore: ObservableObject {
                 let app: MarketApp
                 var publicDirectory = baseFolder
                 var notificationDeviceSecret = secret
-                if NativeTestStorage.enabled {
+                let ownKeyOnly = demo || (NativeTestStorage.enabled && NativeTestStorage.localRelay == nil)
+                let account = ownKeyOnly ? nil : try SecureStore.read("active.account")
+                if NativeTestStorage.enabled && account == nil {
                     #if DEBUG
                     if !demo, let relay = ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_RELAY"] {
                         app = try MarketApp.localTestProfile(dataDir: baseFolder.path, secretKey: secret, relay: relay)
@@ -219,7 +221,7 @@ final class MarketStore: ObservableObject {
                     #else
                     app = try MarketApp(dataDir: baseFolder.path, secretKey: secret, demo: true)
                     #endif
-                } else if !demo, let owner = try SecureStore.read("active.account") {
+                } else if let owner = account {
                     guard let bundle = try NativeAccountBundle.load(owner) else { throw SecureStore.StorageError.status(-25300) }
                     var folder = NativeAccountFolder.url(base: baseFolder, owner: bundle.ownerPublicKey, legacy: bundle.legacy)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -913,9 +915,10 @@ final class MarketStore: ObservableObject {
     }
 
     func signIn(secret: String? = nil, signerLink: String? = nil, completion: @escaping (Bool) -> Void) {
-        guard !NativeTestStorage.enabled, !demo, !busy else { return }
+        let testRelay = NativeTestStorage.localRelay
+        guard !NativeTestStorage.enabled || (testRelay != nil && secret != nil), !demo, !busy else { return }
         busy = true; alert = nil
-        let relays = snapshot.settings.relays
+        let relays = testRelay.map { [$0] } ?? snapshot.settings.relays
         let attempt = accountGeneration
         let observer = signerObserver()
         let request = signerLink.map { _ in MarketSignerPairing() }
@@ -951,6 +954,8 @@ final class MarketStore: ObservableObject {
                         // A profile is usable locally before any server replies.
                         self.pairing = nil; self.signerApprovalURL = nil
                         try saved.save(); try SecureStore.write(owner, account: "active.account")
+                        // Whoever types the key in has it saved already.
+                        if secret != nil { ProfileBackupReminder.saved(owner) }
                         self.busy = false; self.open()
                         let generation = self.accountGeneration
                         completion(true)

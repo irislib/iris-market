@@ -556,3 +556,31 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     t.receive(t.buyer, 6, &step(&t, "cosign", "release"));
     assert_eq!(state(&t), (true, true, false, None));
 }
+
+#[test]
+fn steps_handed_over_by_another_device_leave_that_device_in_charge() {
+    let mut t = Trade::new();
+    t.receive(t.buyer, 1, &t.step("invite"));
+    t.send_join();
+    let shared: Vec<_> = t
+        .chat
+        .shared_steps()
+        .map(|(_, _, row)| json!(row))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let mut laptop =
+        Messaging::open_identity(dir.path(), t.chat.owner, None, Keys::generate(), None).unwrap();
+    let mut forged = shared[0].clone();
+    forged["peer"] = json!(t.provider);
+    assert!(!laptop.import_step(&forged), "only the buyer can invite");
+    for row in shared.iter().rev() {
+        assert!(laptop.import_step(row) && !laptop.import_step(row));
+    }
+    let rows = laptop.trade_steps(false);
+    assert_eq!(rows.len(), 3);
+    for row in &rows {
+        assert_eq!(row["elsewhere"] == true, row["mine"] == true);
+    }
+    let times: Vec<_> = rows.iter().map(|r| r["created_at"].as_u64()).collect();
+    assert!(times.is_sorted());
+}

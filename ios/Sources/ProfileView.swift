@@ -130,7 +130,12 @@ struct AISettingsView: View {
     var body: some View {
         MarketNavigationContainer {
             Form {
-                Section("Messages") { ChatTimerControl() }
+                Section("Messages") {
+                    ChatTimerControl()
+                    if let declined = store.snapshot.deviceHistory?.declined, !declined.isEmpty {
+                        Button { store.shareHistory(with: declined, true) } label: { Label("Send earlier orders and messages to your other \(declined.count == 1 ? "device" : "devices")", systemImage: "laptopcomputer.and.iphone") }.disabled(store.busy).accessibilityIdentifier("sendHistory")
+                    }
+                }
                 Section {
                     Toggle("AI search", isOn: $settings.ai.enabled).accessibilityIdentifier("enableAI")
                     if !local && NativeAIReadiness.canSelectLocalOnTap(provider: settings.ai.provider, model: settings.ai.model, endpoint: settings.ai.baseUrl), let reason = store.appleAIUnavailableReason {

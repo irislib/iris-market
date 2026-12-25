@@ -28,7 +28,7 @@ struct ProfileBackupView: View {
                         Button("I saved it") { ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss() }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("profileBackupSaved")
                     }
                     if let error { Text(error).foregroundStyle(.red) }
-                    Text("Orders stay on this device, so keep it until they’re done. Money in your wallet has its own backup. Find it in Wallet.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.").font(.system(size: 13)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink)
                 .navigationTitle("Back up your profile").marketInlineTitle()
@@ -52,7 +52,7 @@ struct ProfileBackupReminderCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Don’t lose your profile", systemImage: "key.fill").font(.system(size: 16, weight: .semibold))
-            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews. Orders stay on this device, and money has its own backup in Wallet.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet.").font(.system(size: 14)).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button("Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
                 Button("Later") { ProfileBackupReminder.later(store.snapshot.publicKey); answered() }.buttonStyle(PrimaryButton(dark: false))

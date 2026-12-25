@@ -154,7 +154,8 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                 contentColor = OnInk, shape = CircleShape) { Icon(Icons.Filled.Add, "Create listing") }
         }
     ) { inset ->
-        Column(Modifier.fillMaxSize().padding(inset)) {
+        // What the keyboard covers starts below the tab bar, so only the rest is taken off.
+        Column(Modifier.fillMaxSize().padding(inset).consumeWindowInsets(inset)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 IrisMark(Modifier.size(27.dp)); Spacer(Modifier.width(9.dp))
                 Text("iris market", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)

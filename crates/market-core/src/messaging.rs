@@ -6,6 +6,7 @@
 //! listings or for receiving. Only acknowledge an outbound event after a relay OK.
 
 mod controls;
+mod device_sync;
 mod pickup_receipt;
 mod retention;
 pub use retention::Retention;
@@ -20,6 +21,7 @@ pub mod mobile_push;
 pub mod private_matches;
 mod trade_steps;
 pub use controls::Reaction;
+pub use device_sync::DeviceHistory;
 pub(crate) use trade_steps::ProtectedPayment;
 
 use std::{
@@ -88,6 +90,9 @@ pub struct Message {
     /// Written by an order as it moves along, not typed by a person.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub update: bool,
+    /// From before this device joined: history, never news.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read: bool,
 }
 
 /// Parsing establishes structure and amount, not mint solvency or unspentness.
@@ -231,6 +236,8 @@ struct PrivateState {
     #[serde(default)]
     trade_steps: Vec<trade_steps::Record>,
     #[serde(default)]
+    device_access: nostr_double_ratchet_sync::DeviceAccess,
+    #[serde(default)]
     pending_invites: BTreeMap<String, Invite>,
     #[serde(default)]
     pending_contact_messages: BTreeMap<String, PendingContactMessage>,
@@ -246,6 +253,7 @@ pub struct Messaging {
     store: Arc<EncryptedStore>,
     engine: ProtocolEngine,
     state: PrivateState,
+    exchange: device_sync::Exchange,
 }
 
 impl Messaging {
@@ -292,7 +300,12 @@ impl Messaging {
                 .authenticate_local_owner_for_sending(keys)
                 .map_err(protocol_error)?;
         }
-        let state = read_state(&store)?;
+        let mut state = read_state(&store)?;
+        // Earlier versions opened an empty chat with oneself for every further device.
+        let own = owner.to_hex();
+        if (state.conversations.get(&own)).is_some_and(|chat| chat.messages.is_empty()) {
+            state.conversations.remove(&own);
+        }
         let mut this = Self {
             owner,
             owner_keys,
@@ -300,7 +313,11 @@ impl Messaging {
             store,
             engine,
             state,
+            exchange: device_sync::Exchange::default(),
         };
+        if this.follow_devices() {
+            this.transaction(|_| Ok(()))?;
+        }
         let obsolete = this
             .state
             .outbox
@@ -725,6 +742,9 @@ impl Messaging {
                     }
                 }
             }
+            if event.pubkey == this.owner {
+                this.follow_devices();
+            }
             this.apply_batch(batch)
         })
     }
@@ -837,7 +857,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, reactions:Vec::new(), update:false });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -857,6 +877,7 @@ impl Messaging {
                     cashu: None,
                 reactions: Vec::new(),
                 update: false,
+                read: false,
                 },
             )?;
             this.queue_effects(effects)
@@ -1008,6 +1029,7 @@ impl Messaging {
             && !self.state.matches.expired(now())
             && !self.history_due(now())
             && !self.has_control_work()
+            && self.next_sync(now()).is_none_or(|due| due > now())
             && !self.state.pending_contact_messages.values().any(|queued| {
                 queued.expires_at.is_some_and(|deadline| deadline <= now())
                     || PublicKey::from_hex(&queued.peer_id)
@@ -1029,6 +1051,7 @@ impl Messaging {
                 .retry_pending_protocol(iris_chat_protocol::NdrUnixSeconds(now()))
                 .map_err(protocol_error)?;
             this.apply_batch(batch)?;
+            this.sync_devices()?;
             this.engine
                 .ack_pending_decrypted_deliveries()
                 .map_err(protocol_error)
@@ -1063,11 +1086,15 @@ impl Messaging {
             .filter_map(|queued| queued.expires_at)
             .filter(|&deadline| deadline > at)
             .min();
-        [self.next_expiry(at), next_contact_expiry]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|deadline| std::time::Duration::from_secs(deadline.saturating_sub(at).max(1)))
+        [
+            self.next_expiry(at),
+            next_contact_expiry,
+            self.next_sync(at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|deadline| std::time::Duration::from_secs(deadline.saturating_sub(at).max(1)))
     }
 
     fn contact_recipient_ready(&self, peer: PublicKey) -> bool {
@@ -1202,6 +1229,7 @@ impl Messaging {
                     escrow: None,
                     reactions: vec![],
                     update: false,
+                    read: false,
                 });
             }
             if let Some(thread) = threads.get_mut(peer) {
@@ -1242,11 +1270,12 @@ impl Messaging {
     }
 
     pub fn orders(&self) -> Vec<crate::orders::OrderView> {
-        self.state.orders.views(
-            &self.owner.to_hex(),
-            &self.keys.public_key().to_hex(),
-            now(),
-        )
+        let owner = self.owner.to_hex();
+        let device = self.keys.public_key().to_hex();
+        let mut views = self.state.orders.views(&owner, &device, now());
+        let account = self.owner_keys.as_ref();
+        (self.state.orders).own_codes(&mut views, &owner, &self.keys, account);
+        views
     }
 
     pub(crate) fn show_order_handoff(
@@ -1562,6 +1591,7 @@ impl Messaging {
                         cashu: None,
                         reactions: Vec::new(),
                         update: true,
+                        read: false,
                     },
                 )?;
             }
@@ -1869,7 +1899,10 @@ impl Messaging {
             .ingest_invite_response_owner_proof(&invite, event, owner, device)
             .map_err(protocol_error)?;
         self.apply_batch(proof)?;
-        self.ensure_conversation(&owner.to_hex())?;
+        // This person's other device introducing itself is not a chat.
+        if owner != self.owner {
+            self.ensure_conversation(&owner.to_hex())?;
+        }
         let outcome = self
             .engine
             .import_private_invite_session_once(
@@ -2031,6 +2064,14 @@ impl Messaging {
         if inner.pubkey != message.sender && Some(inner.pubkey) != message.sender_device {
             return Err("Private message author does not match the authenticated sender".into());
         }
+        if u32::from(inner.kind.as_u16()) == nostr_double_ratchet_sync::DEVICE_SYNC_KIND {
+            if message.sender == self.owner
+                && let Ok(device) = self.verify_sender_device(message.sender, message.sender_device)
+            {
+                self.receive_packet(device, &inner);
+            }
+            return Ok(());
+        }
         let friend_request = friend_posts::is_request(&inner);
         let private_match = private_matches::is_match(&inner);
         let trade_step = trade_steps::is_trade(&inner);
@@ -2127,8 +2168,12 @@ impl Messaging {
             return Err("Received message is too long".into());
         }
         let mine = message.sender == self.owner;
+        // A phone names the conversation around the message, a browser only inside it.
         let peer = if mine {
-            message.conversation_owner.unwrap_or(message.sender)
+            message
+                .conversation_owner
+                .or_else(|| inner.tags.public_keys().next().copied())
+                .unwrap_or(message.sender)
         } else {
             message.sender
         };
@@ -2197,6 +2242,7 @@ impl Messaging {
             cashu: None,
             reactions: Vec::new(),
             update,
+            read: false,
         };
         self.append(&peer.to_hex(), stored.clone())?;
         // Optional notification caching must never roll back a valid private message.
@@ -2568,6 +2614,7 @@ mod chronology_tests {
             cashu: None,
             reactions: Vec::new(),
             update: false,
+            read: false,
         }
     }
     #[test]

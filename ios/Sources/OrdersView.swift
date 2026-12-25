@@ -76,7 +76,8 @@ struct OrdersView: View {
                         Button { earning = OrderSelection(id: "service") } label: { Label("Offer deliveries", systemImage: "bicycle") }.accessibilityIdentifier("offerDeliveries")
                     }.font(.system(size: 14, weight: .semibold)).buttonStyle(.bordered)
                 }
-                if [.purchases, .sales, .deliveries].contains(section) && askForBackup && !store.snapshot.orders.isEmpty { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
+                if [.purchases, .sales, .deliveries].contains(section) { DeviceHistoryCard() }
+                if [.purchases, .sales, .deliveries].contains(section) && askForBackup && store.snapshot.deviceHistory?.asking.isEmpty != false && !store.snapshot.orders.isEmpty { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
                 // A few orders need no history tools.
                 if historySection && sectionOrders.count > 5 {
                     HStack {
@@ -97,7 +98,7 @@ struct OrdersView: View {
                 } else if orders.isEmpty && !sectionOrders.isEmpty {
                     MarketEmptyState(symbol: "calendar", title: "No orders in this period", description: "Choose another period to see earlier orders.")
                 } else if orders.isEmpty {
-                    MarketEmptyState(symbol: "shippingbox.fill", title: section == .archived ? "Nothing archived" : "No \(section.rawValue.lowercased()) yet", description: store.snapshot.otherDevices == true && [.purchases, .sales].contains(section) ? "New orders appear here. Orders from before you signed in on this device stay on your other one." : section == .purchases ? "Your orders appear here." : section == .sales ? "Order requests for your listings appear here." : section == .deliveries ? "Deliver parcels or drive people, with your own prices and hours. Jobs you take appear here." : "Finished orders can be kept here.")
+                    MarketEmptyState(symbol: "shippingbox.fill", title: section == .archived ? "Nothing archived" : "No \(section.rawValue.lowercased()) yet", description: store.snapshot.deviceHistory?.waiting == true && [.purchases, .sales].contains(section) ? "New orders appear here. " + DeviceHistory.elsewhere : section == .purchases ? "Your orders appear here." : section == .sales ? "Order requests for your listings appear here." : section == .deliveries ? "Deliver parcels or drive people, with your own prices and hours. Jobs you take appear here." : "Finished orders can be kept here.")
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(orders) { order in

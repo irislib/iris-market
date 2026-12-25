@@ -4,6 +4,7 @@ import {bytesToHex} from '@noble/hashes/utils.js';
 import type {Rumor} from 'nostr-double-ratchet';
 import '../../../shared/escrow/trade.js';
 import type {Vault} from './vault.ts';
+import type {Copies} from './device-sync.ts';
 
 export const TRADE_TAG = 'iris-market/escrow-trade';
 const legacyStore = 'market/private-trade-tools/v1';
@@ -186,7 +187,35 @@ export function createMarketTrades(vault:Vault, owner:string, device:string, che
     }
     await save({...data, rows:[...rows, row]});
   }
+  const stepKey = (row:Row) => `step\n${row.id}`;
+  /** A step another of this person's devices has kept. That device judged it when it arrived. */
+  function readCopy(value:unknown):Row | undefined {
+    const row = value as Row;
+    if (!validRecord(row) || row.peer === owner || row.created_at > now() + 300) return;
+    const step = parseStep(JSON.stringify(row.step));
+    if (!step || step.action === 'invite' && !invitation(step, row.mine ? owner : row.peer, owner)) return;
+    // Whoever did it holds the keys, so only that device goes on with it.
+    return {id:row.id, peer:row.peer, mine:row.mine, ...(row.mine ? {elsewhere:true as const} : {}), created_at:row.created_at, operation_id:row.operation_id, step};
+  }
+  const copies:Copies = {
+    list:() => data.rows.map(row => ({key:stepKey(row), at:row.created_at, value:() => row})),
+    read(value) { const row = readCopy(value); return row && {key:stepKey(row), at:row.created_at}; },
+    take:values => serial(async () => {
+      const rows = [...data.rows];
+      for (const value of values) {
+        const row = readCopy(value);
+        if (!row || rows.length >= maxRows || rows.some(r => r.id === row.id
+          || r.mine === row.mine && r.peer === row.peer && r.operation_id === row.operation_id)) continue;
+        const at = rows.findIndex(r => r.created_at > row.created_at);
+        rows.splice(at < 0 ? rows.length : at, 0, row);
+      }
+      const news = rows.length - data.rows.length;
+      if (news) await save({...data, rows});
+      return news;
+    }),
+  };
   return {
+    copies,
     load() {
       return serial(async () => {
         let stored = await vault.get<Data>(store), useLegacy = false;

@@ -37,6 +37,16 @@ enum NativeTestStorage {
         case invalidDirectory
         var errorDescription: String? { "UI testing requires a private, empty iris-market-ui- directory directly inside the system temporary directory." }
     }
+    /// The test server on this computer, if the run names one. An existing key may be used only with that.
+    static var localRelay: String? {
+        #if DEBUG
+        guard enabled, let relay = ProcessInfo.processInfo.environment["MARKET_ESCROW_TEST_RELAY"], let url = URLComponents(string: relay),
+              url.scheme == "ws", ["127.0.0.1", "localhost"].contains(url.host) else { return nil }
+        return relay
+        #else
+        return nil
+        #endif
+    }
     static func directory() throws -> URL? {
         #if DEBUG
         return try configuration.get()

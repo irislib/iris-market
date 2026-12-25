@@ -145,6 +145,8 @@ data class MarketOrder(
     val held: Boolean = false,
     /** What both people at the counter read aloud when a courier collects. */
     val pickupCode: String? = null,
+    /** Where to find a code that this device cannot make. */
+    val codeHint: String? = null,
     val live: LiveDelivery? = null,
     /** The stop to name when this person shares their own live location. */
     val shareTo: String? = null,
@@ -243,7 +245,7 @@ data class MarketOrder(
                 OrderHandoff.parse(value.optJSONArray("handoffs")), value.textOrNull("pickupReceiptRole"),
                 value.optJSONObject("pickupReceipt")?.let { PickupReceipt.parse(it) }, PreviousPickupReceipt.parse(value.optJSONArray("previousPickupReceipts")),
                 value.optLong("askSats").takeIf { it > 0 }, value.optJSONObject("deliverTo")?.let(OrderDeliveryPlace::parse),
-                value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"),
+                value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {finalizeEvent,generateSecretKey,getPublicKey} from 'nostr-tools';
 import {createOrderBook,decodeOrder,applyOrderEnvelope} from '../src/orders.ts';
-import {createRecipientKey,verifyHandoff} from '../src/order-handoff.ts';
+import {codeHint,createRecipientKey,verifyHandoff} from '../src/order-handoff.ts';
 import {createVault} from '../src/messaging/vault.ts';
 
 const vector=JSON.parse(await readFile(new URL('../../shared/handoff-vector.json',import.meta.url)));
@@ -52,6 +52,8 @@ test('self-pickup availability, legacy echoes, sibling device, replay across ord
   assert.deepEqual(actions(b,id),[{kind:'pickup',action:'scan'}]);
   const sibling=await open({...a,identity:keys(generateSecretKey())},a.vault);
   assert.deepEqual(actions(sibling,id),[]);await assert.rejects(sibling.book.showHandoff(id,'pickup'),/device used at checkout/);
+  const hint=person=>codeHint(person.book.state().find(item=>item.id===id),person.owner);
+  assert.deepEqual([hint(a),hint(b),hint(sibling)],['','','Your code is on the device you ordered with.']);
   const qr=await a.book.showHandoff(id,'pickup'),queue=b.book.jobs().length;
   await assert.rejects(b.book.checkHandoff(id,'dropoff',qr),/unavailable/);
   await assert.rejects(a.book.checkHandoff(id,'pickup',qr),/unavailable/);

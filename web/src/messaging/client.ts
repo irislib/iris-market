@@ -2,6 +2,8 @@ import {deadline,follow,validRetention,validSeconds,timerFromRumor,type Retentio
 import {merchantNotices,noticeMessageRow} from './merchant-notice.ts';
 import {createMatchBook,isPrivateMatch,type MatchAction} from '../private-matches.ts';
 import {createMarketTrades, TRADE_TAG} from './market-trades.ts';
+import {createChatCopies} from './chat-copies.ts';
+import type {DeviceHistory, DeviceHistorySync} from './device-sync.ts';
 import {schnorr} from '@noble/curves/secp256k1.js';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils.js';
 import {sha256} from '@noble/hashes/sha2.js';
@@ -32,8 +34,8 @@ import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, Orde
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
-export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
-export interface MessagingState {retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
+export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
+export interface MessagingState {/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
 interface MessagingOptions {turn?:Pick<TabTurn,'acquire'>;developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
@@ -144,10 +146,11 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   const wireDeadlines=new Map<string,{end:number;observed:number}>();
   let accountNotices:ReturnType<typeof merchantNotices>;
   let messageWrites = Promise.resolve(),lastChatMs=0;
+  let history:DeviceHistorySync,openingHistory:Promise<void>,waitingForgotten=false;
   const canSend = () => status === 'ready' && authorizationChecked && runtime?.getState().isCurrentDeviceRegistered === true;
   const state = ():MessagingState => ({ retention:{...retention},chatTimers:structuredClone(chatTimers),status, error, password: !!savedStatus?.password,
     ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
-    tradeSteps:tradeBook?.rows(false)??[],
+    tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),
     receiptPreferences:controls?.preferences()??{delivered:true,seen:true},
     displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
     profileEvent: account?.profileEvent ? structuredClone(account.profileEvent) : undefined,
@@ -250,6 +253,65 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     });
     messageWrites=operation.catch(()=>{});return operation;
   }
+  /** Runs a change to several chats at once, after the ones already under way. */
+  function changeChats(change:()=>Map<string,ChatMessage[]>) {
+    const attempt=generation;
+    const operation=messageWrites.then(async()=>{
+      check(attempt);const changes=change();
+      if(!changes.size)return;
+      await vault.putMany([...changes].map(([peer,rows])=>['market/messages/'+peer,rows] as [string,unknown]));
+      check(attempt);for(const [peer,rows] of changes)conversations.set(peer,rows);
+      scheduleExpiry();
+    });
+    messageWrites=operation.catch(()=>{});return operation;
+  }
+  /** `DEVICE_SYNC_KIND` of the library, which is only loaded for somebody with two devices. */
+  const DEVICE_SYNC_KIND=10470;
+  let lastPacketMs=0;
+  /** This person's signed device list without this device, once it is known. */
+  function otherDevices() {
+    const own=runtime?.getKnownAppKeysSnapshots().find(snapshot=>snapshot.ownerPubkey===account?.owner);
+    const devices=own?.appKeys.getAllDevices().map(device=>device.identityPubkey),me=runtime?.getState().currentDevicePubkey;
+    return devices?.includes(me)?{signedAt:own.createdAt,others:devices.filter(device=>device!==me)}:undefined;
+  }
+  /** NDR keeps copies for a device that may join one day. A new device gets what came before
+   * it only after a yes, so with a single device there is nobody to keep them for. */
+  const forNobody=(key:string)=>key.startsWith(WAITING)&&key.endsWith('/'+account?.owner)&&otherDevices()?.others.length===0;
+  const WAITING='v1/discovery-queue/';
+  async function forgetWaitingCopies() {
+    // An envelope from an older version may still need its original text to go out again.
+    if(waitingForgotten||(await vault.list('v1/runtime-outbox/')).length)return;
+    for(const key of await vault.list(WAITING))if(forNobody(key))await vault.del(key);
+    waitingForgotten=true;
+  }
+  /** Follows the signed device list. Somebody with one device never loads the rest. */
+  function followDevices() {
+    const own=otherDevices();
+    if(!own||!canSend()||openingHistory)return openingHistory;
+    const attempt=generation,me=runtime.getState().currentDevicePubkey,{others}=own;
+    openingHistory=(async()=>{
+      if(!others.length)await forgetWaitingCopies();
+      if(!history&&!others.length)return;
+      if(!history) {
+        const {createDeviceHistory}=await import('./device-sync.ts');check(attempt);
+        const opened=createDeviceHistory({vault,check:()=>check(attempt),changed:notify,
+          sources:{orders:orders.copies,steps:tradeBook.copies,messages:createChatCopies({chats:()=>conversations,change:changeChats,retention:()=>retention,owner:account.owner,
+            settle:(peer,message)=>(controls?.pendingFor(peer,message.id)??[]).reduce((result,control)=>applyChatControl(result,control,account.owner,peer),message)})},
+          deliver:async(device,content)=>{
+            check(attempt);
+            const at=lastPacketMs=Math.max(Date.now(),lastPacketMs+1),wire={kind:DEVICE_SYNC_KIND,pubkey:me,created_at:Math.floor(at/1000),content,tags:[['p',account.owner],['ms',String(at)]]};
+            const rumor={...wire,id:getEventHash(wire)};
+            // Nobody waits for an old packet: the comparison it belongs to simply starts again.
+            wireDeadlines.set(rumor.id,{end:now()+120,observed:now()});
+            return runtime.sendToOwnDevice(device,rumor,account.owner).catch(()=>false);
+          }});
+        await opened.load();check(attempt);history=opened;
+      }
+      await history.follow(others,own.signedAt);check(attempt);
+      await history.tick();
+    })().catch(report).finally(()=>{if(attempt===generation)openingHistory=undefined;});
+    return openingHistory;
+  }
   const orderQueueEntry = (key, value) => {
     if(key.startsWith('v1/message-queue/')||key.startsWith('v1/discovery-queue/'))return value?.event?.id;
     if(key.startsWith('v1/runtime-outbox/'))return value?.innerEventId;
@@ -263,6 +325,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     return id;
   }
   const privateStorage = { ...vault, async put(key,value){
+    if(forNobody(key))return vault.del(key);
     const id=learnDeadline(key,value);
     if(id && ((wireDeadlines.get(id)?.end??Infinity)<=now() || orders&&!orders.canPublish(id)))return vault.del(key);
     return vault.put(key,value);
@@ -511,6 +574,16 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
         if(!projection.message.mine&&senderOwner===projection.pubkey)await sendReceipt(projection.pubkey,[projection.message.id],'delivered').catch(report);
       }
     });
+    runtime.onSessionEvent((rumor, from, meta) => {
+      const device = meta?.senderDevicePubkey ?? meta?.fromDeviceId;
+      if (rumor.kind !== DEVICE_SYNC_KIND || attempt !== generation || meta?.senderOwnerPubkey !== account.owner
+        || device === runtime.getState().currentDevicePubkey) return;
+      void (async () => {
+        if (!await verifyAuthorizedSender(account.owner, device)) return;
+        await followDevices(); check(attempt);
+        await history?.receive(device, rumor.content, rumorMilliseconds(rumor) ?? rumor.created_at * 1000);
+      })().catch(report);
+    });
     await runtime.initManagers();
     check(attempt);
     const manager = await runtime.initSessionManager(account.owner);
@@ -646,13 +719,13 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       } else await startRuntime();
       check(attempt);
       for(const pubkey of new Set([...conversations.keys(),...(orders?.pickupPeers()??[])]))void runtime?.setupUser(pubkey).catch(report);
-      followDeliveries();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();
+      followDeliveries();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();void followDevices();
     })().catch(()=>{if(attempt===generation&&status==='ready'){chatStatus='pending';notify();}}).finally(()=>{if(attempt===generation)activation=undefined;});
     return activation;
   }
   function scheduleBackground() {
     if(status!=='ready'||controller?.signal.aborted)return;
-    void activateChat();void syncPublic();void syncProfile();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();
+    void activateChat();void syncPublic();void syncProfile();void syncOrders();void syncControls();void syncMatches();void syncTradeJobs();void followDevices();
     if(!retryTimer){retryTimer=setTimeout(()=>{retryTimer=undefined;scheduleBackground();},15000);retryTimer.unref?.();}
   }
   async function sendReceipt(peer:string,ids:string[],type:'delivered'|'seen'){
@@ -813,7 +886,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     // Writes from before another tab took over cannot be saved here; that tab has the newer data.
     await Promise.allSettled([closing, messageWrites, vault.flush(), orders?.flush(), controls?.flush(), matches?.flush(), tradeBook?.flush()]);
     ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined; messageWrites = Promise.resolve();
-    matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
+    history=undefined;openingHistory=undefined;waitingForgotten=false;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
     authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;
     if(!keepSigner){postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;}
   }
@@ -834,6 +907,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   const client = {
     state,
     sellerNotices:()=>accountNotices,
+    /** Sends another of this person's devices what came before it joined, or does not. */
+    async shareHistory(device:string,share:boolean){requireChat();await followDevices();if(!history)throw new Error('That device is not signed in to your profile.');await history.answer(device,share);void followDevices();},
     async refreshHistory(){if(status==='ready')await updateRetention();},
     async setRetention(policy:Retention) { requireReady();await updateRetention(policy); },
     async setChatTimer(peer:string,seconds:number|null) {
@@ -1108,12 +1183,12 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async destroy() { await this.lock(); },
   };
   // A click in a paused tab also brings it back; let that finish before acting on saved data.
-  for(const name of ['send','react','setChatTimer','requestOrder','requestDelivery','updateOrder','archiveOrder','acknowledgeOrderPickup','confirmOrderPickup','showPickupReceipt','verifyPickupReceipt','showOrderHandoff','checkOrderHandoff','publishSignedEvent','publishSignedEvents','publishEvent','updateProfile','sendTradeStep','privateMatch','privateMatchSend','open','setRetention','setReceiptPreferences'] as const) {
+  for(const name of ['send','react','setChatTimer','requestOrder','requestDelivery','updateOrder','archiveOrder','acknowledgeOrderPickup','confirmOrderPickup','showPickupReceipt','verifyPickupReceipt','showOrderHandoff','checkOrderHandoff','publishSignedEvent','publishSignedEvents','publishEvent','updateProfile','sendTradeStep','privateMatch','privateMatchSend','open','setRetention','setReceiptPreferences','shareHistory'] as const) {
     const run=client[name] as (...args:unknown[])=>Promise<unknown>;
     (client as Record<string,unknown>)[name]=async(...args:unknown[])=>{
       if(paused||resuming){
         await resume();
-        if(['send','react','sendTradeStep','setChatTimer'].includes(name))for(let waited=0;waited<5000&&!canSend();waited+=50)await new Promise(resolve=>setTimeout(resolve,50));
+        if(['send','react','sendTradeStep','setChatTimer','shareHistory'].includes(name))for(let waited=0;waited<5000&&!canSend();waited+=50)await new Promise(resolve=>setTimeout(resolve,50));
       }
       return run.apply(client,args);
     };

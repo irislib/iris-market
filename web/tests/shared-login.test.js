@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { window, settle } from './support/dom.mjs';
 import { flushSync } from 'svelte';
+import { backupReminder } from '../src/backup-reminder.ts';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import {
   applySharedLoginFlag,
@@ -417,6 +418,7 @@ test('controller delegates create, key login, extension login, and lock sign-out
   assert.equal(keyInput.value, '');
   assert.equal(fakeClient.calls.some(([name]) => name === 'importNsec'), true);
   assert.deepEqual(keyRun.calls.at(-1), ['loginWithShared', importedPk, false]);
+  assert.equal(backupReminder.due(importedPk), false, 'a key that was typed in is already saved');
 
   // 2. Lock on a shared account triggers sharedLogin.signOut(), notifies login.iris.to,
   // and surfaces saved shared accounts so the user can sign right back in with one click.
@@ -534,6 +536,7 @@ test('controller delegates create, key login, extension login, and lock sign-out
   fkSurface.querySelector('#account-key-form').requestSubmit();
   await settle();
   assert.deepEqual(fallbackKey.calls.at(-1), ['loginWithKey', importedPk]);
+  assert.equal(backupReminder.due(importedPk), false);
   assert.deepEqual(sharedLogin.readSelection(), { kind: 'local', pubkey: importedPk });
 
   const fallbackExt = setup({ ...base });
@@ -545,6 +548,7 @@ test('controller delegates create, key login, extension login, and lock sign-out
   feSurface.querySelector('#account-extension').click();
   await settle();
   assert.deepEqual(fallbackExt.calls.at(-1), ['loginWithExtension', extPk]);
+  assert.equal(backupReminder.due(extPk), true);
   assert.deepEqual(sharedLogin.readSelection(), { kind: 'local', pubkey: extPk });
 });
 

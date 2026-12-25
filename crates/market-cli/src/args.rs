@@ -24,6 +24,7 @@ pub const HELP: &str = "Iris Market
   iris-market settings <profile> [retention [follow|keep|expire <seconds>]]
   iris-market timer <profile> <peer-id> [off|<seconds>]
   iris-market inbox <profile> [peer-id] [--wait 0]
+  iris-market devices <profile> [<device> send|skip] [--wait 5]   Earlier orders and messages for your other devices
   iris-market notify-seller <profile> <listing-id> [--wait 5]
   iris-market notice-status <profile> <listing-id> [--wait 0]
   iris-market saved <profile>
@@ -67,6 +68,9 @@ pub enum Mode {
     },
     Inbox {
         peer: Option<String>,
+    },
+    Devices {
+        answer: Option<(String, bool)>,
     },
     Notice {
         id: String,
@@ -213,6 +217,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
         "settings",
         "timer",
         "inbox",
+        "devices",
         "notify-seller",
         "notice-status",
         "saved",
@@ -302,6 +307,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
     let expected = match command {
         "settings" => 1..=4,
         "inbox" | "search" => 1..=2,
+        "devices" => 1..=3,
         "timer" => 2..=3,
         "notify-seller" | "notice-status" | "listing" | "profile" | "reviews" => 2..=2,
         "publish" | "save" | "close" | "contact" | "accept" | "command" => 2..=2,
@@ -366,6 +372,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation> {
             }
             Mode::Inbox { peer }
         }
+        "devices" => Mode::Devices {
+            answer: match &positional[1..] {
+                [] => None,
+                [device, answer] if public_key(device) && answer == "send" => {
+                    Some((device.clone(), true))
+                }
+                [device, answer] if public_key(device) && answer == "skip" => {
+                    Some((device.clone(), false))
+                }
+                _ => bail!("Use devices <profile> <device> send|skip"),
+            },
+        },
         "notify-seller" | "notice-status" => {
             listing_author(&argument())?;
             Mode::Notice {
@@ -612,5 +630,31 @@ mod tests {
         assert!(p(&["order-archive", "profile", &order, "--wait", "1"]).is_err());
         assert!(p(&["order-update", "profile", "bad-order", "-"]).is_err());
         assert!(p(&["order-request", "profile", "bad-listing"]).is_err());
+    }
+    #[test]
+    fn another_device_gets_earlier_history_only_after_a_clear_answer() {
+        let device = "a".repeat(64);
+        let mode = |args: &[&str]| match p(args).unwrap() {
+            Invocation::Profile { mode, wait, .. } => (mode, wait),
+            other => panic!("{other:?}"),
+        };
+        let answer = |share| Mode::Devices {
+            answer: Some((device.clone(), share)),
+        };
+        assert_eq!(
+            mode(&["devices", "profile"]),
+            (Mode::Devices { answer: None }, 5)
+        );
+        assert_eq!(
+            mode(&["devices", "profile", &device, "send"]).0,
+            answer(true)
+        );
+        assert_eq!(
+            mode(&["devices", "profile", &device, "skip"]).0,
+            answer(false)
+        );
+        assert!(p(&["devices", "profile", &device]).is_err());
+        assert!(p(&["devices", "profile", "phone", "send"]).is_err());
+        assert!(p(&["devices", "profile", &device, "maybe"]).is_err());
     }
 }

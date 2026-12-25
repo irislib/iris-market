@@ -7,6 +7,7 @@
   import {offersOrderEscrow} from '../orders.ts'
   import Person from './Person.svelte'
   import BackupReminder from './BackupReminder.svelte'
+  import DeviceHistory from '../account/DeviceHistory.svelte'
 
   let {orders: s}: {orders: OrdersState} = $props()
 
@@ -14,6 +15,7 @@
   const rows = $derived.by(() => { void s.renders; void s.period; void s.statusFilter; return s.visibleOrders() })
   const totals = $derived(orderTotals(rows))
   const tab = $derived(s.tab)
+  const history = $derived.by(() => { void s.renders; return s.data.deviceHistory })
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basket?.groups() ?? [] : [] })
   // A handful of orders needs no filters or export.
   const filterable = $derived(['purchases', 'sales', 'archived'].includes(tab) && all.length > 5)
@@ -26,7 +28,10 @@
   }
 </script>
 
-{#if ['purchases', 'sales', 'deliveries'].includes(tab)}<BackupReminder orders={s} />{/if}
+{#if ['purchases', 'sales', 'deliveries'].includes(tab)}
+  <DeviceHistory history={history} share={s.account.shareHistory} />
+  {#if !history?.asking.length}<BackupReminder orders={s} />{/if}
+{/if}
 {#key s.renders + ':' + s.basketVersion}
   {#if groups.length}
     <section class="order-basket" aria-label="Basket">
@@ -67,7 +72,7 @@
   {:else if !rows.length}
     <div class="orders-empty">
       <h3>{tab === 'archived' ? 'Nothing archived' : tab === 'deliveries' ? 'No deliveries yet' : tab === 'sales' ? 'No sales yet' : 'No purchases yet'}</h3>
-      <p class="muted">{(tab === 'sales' || tab === 'purchases') && s.data.devices?.length > 1 ? 'New orders will appear here. Orders from before you signed in on this device stay on your other one.' : tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
+      <p class="muted">{(tab === 'sales' || tab === 'purchases') && history?.waiting ? 'New orders will appear here. If you used Iris Market on another device, open it there to bring your earlier ones over.' : tab === 'deliveries' ? 'Deliveries you handle appear here.' : tab === 'archived' ? 'Finished orders can be archived without removing their history.' : tab === 'sales' ? 'Order requests for your listings will appear here.' : 'Your orders will appear here.'}</p>
     </div>
   {:else}
     {#if filterable}{@render tools()}{/if}

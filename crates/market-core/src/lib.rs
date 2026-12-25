@@ -568,6 +568,7 @@ impl State {
                             // Reading is not recorded for match chats.
                             unread: !m.mine
                                 && !private_match
+                                && !m.read
                                 && read
                                     .as_ref()
                                     .is_some_and(|read| !read.contains(m.id.as_str())),
@@ -632,6 +633,10 @@ impl State {
                     .messaging
                     .as_ref()
                     .is_some_and(|messaging| messaging.has_other_devices()),
+                device_history: self
+                    .messaging
+                    .as_ref()
+                    .and_then(|messaging| messaging.device_history()),
                 needs_chat_device_approval: self.owner_keys.is_some()
                     && !self.profile_name_required
                     && self
@@ -1919,6 +1924,14 @@ impl Market {
                     .as_mut()
                     .context("Private storage unavailable")?
                     .set_retention(policy)
+                    .map_err(anyhow::Error::msg)?;
+                self.notify.notify_waiters();
+            }
+            Command::ShareHistory { device, share } => {
+                s.messaging
+                    .as_mut()
+                    .context("Private storage unavailable")?
+                    .share_history(&device, share)
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }

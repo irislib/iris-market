@@ -1915,9 +1915,9 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iris-chat-protocol"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df9e6037f116563763b8bd9dc12116f71f1f4786ca59aead9190a1b21dfe805"
+checksum = "79c7880b5fe4986879c0e2ba96454fee83fbc03ef80f3282ed15e288dea494d7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1984,6 +1984,7 @@ dependencies = [
  "nostr",
  "nostr-double-ratchet",
  "nostr-double-ratchet-pairwise-codec",
+ "nostr-double-ratchet-sync",
  "nostr-identity",
  "nostr-pubsub",
  "nostr-pubsub-reconcile",
@@ -2317,6 +2318,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "nostr-double-ratchet-sync"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72215491e2405aaf2da9ae4ef855830ad5d5995106ba7ba3cab515b79f03e8b5"
+dependencies = [
+ "nostr-pubsub-reconcile",
+ "rand 0.8.5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -3,6 +3,8 @@ import type { UnsignedEvent } from 'nostr-tools';
 import {courierListingType,isTransportService} from './transport-type.ts';
 import {localTestMint} from './wallet/mints.ts';
 import {DELIVER_TO,LOCATION_TTL} from './live-delivery.ts';
+import {mergeOrderCopy,orderKey,readOrderCopy,shareOrder} from './order-copies.ts';
+import type {Copies} from './messaging/device-sync.ts';
 import type { Vault } from './messaging/vault.ts';
 import {PICKUP_ACK,PICKUP_RECEIPT,parsePickupQR,pickupActive,pickupContext,pickupRole,pickupTag,readPickupTag,receiptQR,signCollection,signRelease,verifyPickup,type PickupContext,type PickupProof,type PickupView,type PickupRole} from './pickup-receipt.ts';
 import {checkId,createRecipientKey,expectedHandoffs,recipientKey,signHandoff,verifyHandoff,type HandoffAction,type HandoffKey,type HandoffKeys,type HandoffKind} from './order-handoff.ts';
@@ -49,7 +51,7 @@ type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:strin
 export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
 type PickupMatch={record:OrderRecord;ctx:PickupContext};
-type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
+export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
 type OrderRumor=UnsignedEvent&{id:string};
 interface OrderJob {id:string;orderId:string;recipient:string;rumor:OrderRumor;action:OrderEnvelope['action']|'pickup-ack'|'pickup-receipt';at:number;handed:boolean}
 interface PendingPickup {proof:PickupProof;sender:string;receivedAt:number}
@@ -525,6 +527,37 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     return false;
   };
   const prunePending=(pending:OrderData['pending'],at:number)=>pending.filter(item=>at-item.event.at<=PENDING_TTL);
+  /** Goes on with the steps that came in before the order itself did. */
+  const settle=(next:OrderData,record:OrderRecord)=>{
+    const id=record.order.id,at=now(),index=next.records.indexOf(record);
+    next.pending=prunePending(next.pending,at);
+    for(const pending of next.pending.filter(item=>item.event.id===id).sort((a,b)=>a.event.at-b.event.at||a.event.seq-b.event.seq||a.event.opId.localeCompare(b.event.opId))){
+      try{record=applyOrderEnvelope(record,pending.event,pending.sender,owner,at,pending.senderDevice,policy).record;}catch{/* An authenticated stale or invalid action is consumed. */}
+    }
+    next.pending=next.pending.filter(item=>item.event.id!==id);
+    next.records[index]=record;
+    if(terminal(record.order))next.jobs=next.jobs.filter(job=>job.orderId!==id||job.action!=='location');
+  };
+  /** Orders for this person's other devices. Their time is when they were placed: an order from
+   * before a device joined is earlier history, however recent its last step. */
+  const copies:Copies={
+    list:()=>data.records.map(record=>({key:orderKey(record.order.id,record.clocks),at:record.order.createdAt,value:()=>shareOrder(record)})),
+    read(value){const record=readOrderCopy(value,snapshot);return record&&{key:orderKey(record.order.id,record.clocks),at:record.order.createdAt};},
+    take:values=>serial(async()=>{
+      const next=copy(data);let news=0;
+      for(const value of values){
+        const incoming=readOrderCopy(value,snapshot);
+        if(!incoming||!orderRole(incoming.order,owner)||incoming.order.createdAt>now()+300)continue;
+        const index=next.records.findIndex(record=>record.order.id===incoming.order.id),known=next.records[index];
+        if(known?immutable(known.order)!==immutable(incoming.order):next.records.length>=MAX_ORDERS)continue;
+        const record=mergeOrderCopy(known,incoming);if(!record)continue;
+        if(known)next.records[index]=record;else next.records.push(record);
+        settle(next,record);news++;
+      }
+      if(news){retryPickups(next);await persist(next);}
+      return news;
+    }),
+  };
   return {
     pickupPeers:()=>new Set(data.records.flatMap(({order})=>{
       if(!pickupActive(order))return [];
@@ -541,6 +574,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       for(const record of data.records)for(const id of record.checkedHandoffs??[])checked.add(id);
     },
     flush:()=>writes,
+    copies,
     request(listing:OrderListing,{quantity=1,note='',deliveryRequest:delivery,fulfillment,deliverTo,basket,...selected}:OrderRequestOptions={}){
       if(!listing||listing.side==='request'||listing.status==='sold'||listing.expiration&&listing.expiration<=now())fail('Choose an available selling listing.');
       const escrow=escrowAttachment(selected,owner,listing.author);
@@ -717,14 +751,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         if(next.records.length>=MAX_ORDERS)return null;
         next.records.push(applied.record);
       }else next.records[index]=applied.record;
-      const at=now();
-      next.pending=prunePending(next.pending,at);
-      for(const pending of next.pending.filter(item=>item.event.id===event.id).sort((a,b)=>a.event.at-b.event.at||a.event.seq-b.event.seq||a.event.opId.localeCompare(b.event.opId))){
-        try{applied=applyOrderEnvelope(applied.record,pending.event,pending.sender,owner,at,pending.senderDevice,policy);}catch{/* An authenticated stale or invalid action is consumed. */}
-      }
-      next.pending=next.pending.filter(item=>item.event.id!==event.id);
-      next.records[next.records.findIndex(record=>record.order.id===event.id)]=applied.record;
-      if(terminal(applied.record.order))next.jobs=next.jobs.filter(job=>job.orderId!==event.id||job.action!=='location');
+      settle(next,applied.record);
       retryPickups(next);await persist(next);return {orderId:event.id,location:event.action==='location'};
     });},
     jobs:()=>copy(data.jobs.filter(publishableJob)),

@@ -6,6 +6,7 @@
   let {orders: s}: {orders: OrdersState} = $props()
   const owner = $derived.by(() => { void s.renders; return s.owner() })
   const backup = $derived.by(() => { void s.renders; return s.data.orders?.length ? s.account.backup?.() ?? null : null })
+  const alone = $derived.by(() => { void s.renders; return !s.data.deviceHistory })
   let answered = $state(''), saving = $state(false), error = $state('')
 
   function answer(saved: boolean) { backupReminder[saved ? 'saved' : 'later'](owner); answered = owner; saving = false }
@@ -18,7 +19,7 @@
 {#if backup && answered !== owner && backupReminder.due(owner)}
   <section class="order-next backup-reminder" aria-label="Back up your profile">
     <h3>Don’t lose your profile</h3>
-    <p class="small muted">{!saving ? 'Nobody can reset it for you. A backup brings back your name, listings and reviews. Orders stay on this device, and money has its own backup in Wallet.' : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
+    <p class="small muted">{!saving ? `Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${alone ? 'Sign in on a second device to keep a copy of those. ' : ''}Money has its own backup in Wallet.` : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
     <div class="order-actions">
       {#if saving}
         <button type="button" class="button primary" onclick={() => answer(true)}>I saved it</button>

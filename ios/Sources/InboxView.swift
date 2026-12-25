@@ -87,6 +87,7 @@ struct InboxView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 23) {
                 HStack(alignment: .firstTextBaseline) { Text("Inbox").font(.system(size: 30, weight: .medium)).tracking(-1); Spacer(); Button { showInvitation = true } label: { Image(systemName: "square.and.pencil").font(.system(size: 20)) }.accessibilityLabel("Connect with an invitation") }
+                DeviceHistoryCard()
                 PrivateMatchesLink().id(store.snapshot.publicKey)
                 EscrowInboxCards()
                 Picker("Group conversations", selection: $grouping) { Text("Threads").tag("threads"); Text("People").tag("people") }.pickerStyle(.segmented)
@@ -108,7 +109,7 @@ struct InboxView: View {
                         .padding(12).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 }
                 if store.snapshot.conversations.isEmpty {
-                    MarketEmptyState(symbol: "bubble.left.and.bubble.right", title: "No conversations", description: "Send a private enquiry from a listing or exchange an invitation.")
+                    MarketEmptyState(symbol: "bubble.left.and.bubble.right", title: "No conversations", description: store.snapshot.deviceHistory?.waiting == true ? "New messages appear here. " + DeviceHistory.elsewhere : "Send a private enquiry from a listing or exchange an invitation.")
                     Button { showInvitation = true } label: { Text("Connect with an invitation") }.buttonStyle(PrimaryButton())
                 } else {
                     VStack(spacing: 0) {
@@ -282,7 +283,7 @@ struct ConversationView: View {
                                         } else {
                                             MarketTranslation(fields: [AttributedString(message.text)]) { Text($0[0]).font(.system(size: 16)).lineSpacing(3) }
                                         }
-                                        if let id = message.orderId { Button("View order") { orderID = id }.font(.system(size: 13, weight: .semibold)) }
+                                        if let id = message.orderId, id != context?.orderId { Button("View order") { orderID = id }.font(.system(size: 13, weight: .semibold)) }
                                         messageFooter(message)
                                         if !(message.reactions ?? []).isEmpty {
                                             HStack(spacing: 6) {
@@ -302,6 +303,8 @@ struct ConversationView: View {
                         .onPreferenceChange(MessageFramesKey.self) { frames in
                             viewportIncoming = NativeMessagePresentation.visibleIncoming(frames: frames, viewport: viewport.size, incoming: Set(visibleMessages.filter { !$0.mine }.map(\.id)))
                         }
+                        .marketStartsAtEnd()
+                        .onAppear { if let last = visibleMessages.last { proxy.scrollTo(last.id, anchor: .bottom) } }
                         .onChange(of: visibleMessages.count) { _ in if let last = visibleMessages.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } } }
                     }
                 }

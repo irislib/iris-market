@@ -204,3 +204,10 @@ struct MarketSignerApprovalLink: View {
         }
     }
 }
+
+extension View {
+    /// A chat opens at its newest message and keeps it in view when the keyboard comes up.
+    @ViewBuilder func marketStartsAtEnd() -> some View {
+        if #available(iOS 17, macOS 14, *) { defaultScrollAnchor(.bottom) } else { self }
+    }
+}

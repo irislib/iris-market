@@ -314,6 +314,9 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
             peer,
             set: Some(seconds),
         } => json!({"type":"set_chat_timer","peer_id":peer,"seconds":seconds}),
+        Mode::Devices {
+            answer: Some((device, share)),
+        } => json!({"type":"share_history","device":device,"share":share}),
         Mode::Profile { author } => json!({"type":"load_profile","author":author}),
         Mode::Search { query, side } => json!({"type":"set_filter","query":query,"side":side}),
         Mode::Publish { source } => {
@@ -521,6 +524,10 @@ fn result(mode: &Mode, before: &Value, state: &Value) -> Value {
                 || state["conversations"].clone(),
                 |peer| thread(state, peer).cloned().unwrap_or(Value::Null),
             );
+        }
+        Mode::Devices { .. } => {
+            output["other_devices"] = state["other_devices"].clone();
+            output["history"] = state["device_history"].clone();
         }
         Mode::Saved => return state["saved_listings"].clone(),
         Mode::Profile { .. } => {

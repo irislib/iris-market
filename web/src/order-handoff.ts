@@ -59,6 +59,13 @@ export function expectedHandoffs(order:Order,owner:string,hasService:boolean):Ex
   return actions;
 }
 
+/** Where to find a code that this device cannot make, once the order changes hands. The phones say the same. */
+export function codeHint(order:Order & {handoffs?:HandoffAction[]},owner:string):string {
+  const missing=expectedHandoffs(order,owner,false).find(({kind,action})=>action==='show' && !order.handoffs?.some(item=>item.action==='show' && item.kind===kind));
+  if(!missing || (missing.kind==='dropoff'?order.status!=='in-transit':missing.account && order.status!=='accepted'))return '';
+  return missing.account?'The pickup code is on the device you set up your profile on.':'Your code is on the device you ordered with.';
+}
+
 export const checkId = (expected:Expected)=>[expected.kind,expected.id,expected.key].join(':');
 const draft = ({kind,id,key}:Expected,seconds:number):UnsignedEvent => ({
   pubkey:key,kind:27835,created_at:seconds,content:'',tags:[['iris-market/handoff','1',kind,id]]

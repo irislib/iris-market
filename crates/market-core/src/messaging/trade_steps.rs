@@ -30,6 +30,15 @@ pub struct Record {
     step: Value,
 }
 
+fn shared_text(id: &EventId) -> String {
+    format!("step\n{id}")
+}
+/// What makes a step from another of this person's devices the same step, and its time.
+pub(super) fn shared_identity(value: &Value) -> Option<(String, u64)> {
+    let row: Record = serde_json::from_value(value.clone()).ok()?;
+    Some((shared_text(&row.id), row.created_at))
+}
+
 pub fn is_trade(event: &UnsignedEvent) -> bool {
     event.kind == Kind::from(14) && event.tags.iter().any(|tag| tag.as_slice()[0] == TAG)
 }
@@ -378,6 +387,45 @@ impl Messaging {
             }
             Ok(())
         })
+    }
+    pub(super) fn shared_steps(&self) -> impl Iterator<Item = (String, u64, &Record)> {
+        self.state
+            .trade_steps
+            .iter()
+            .map(|row| (shared_text(&row.id), row.created_at, row))
+    }
+    /// Takes over a step another of this person's devices has kept. That device judged it
+    /// when it arrived. Returns whether it was news.
+    pub(super) fn import_step(&mut self, value: &Value) -> bool {
+        let Ok(mut row) = serde_json::from_value::<Record>(value.clone()) else {
+            return false;
+        };
+        let owner = self.owner.to_hex();
+        let (actor, participant) = if row.mine {
+            (owner.clone(), owner)
+        } else {
+            (row.peer.to_hex(), owner)
+        };
+        let rows = &mut self.state.trade_steps;
+        if !valid(&row.step)
+            || row.peer == self.owner
+            || row.created_at > now() + 300
+            || row.step["action"] == "invite" && !invite_matches(&row.step, &actor, &participant)
+            || rows.len() >= MAX_ROWS
+            || rows.iter().any(|r| {
+                r.id == row.id
+                    || r.mine == row.mine
+                        && r.peer == row.peer
+                        && r.operation_id == row.operation_id
+            })
+        {
+            return false;
+        }
+        // Whoever did it holds the keys, so only that device goes on with it.
+        row.elsewhere = row.mine;
+        let at = rows.partition_point(|r| r.created_at <= row.created_at);
+        rows.insert(at, row);
+        true
     }
     pub(super) fn receive_trade_step(&mut self, sender: PublicKey, rumor: &UnsignedEvent) {
         // A copy of what this person did on another of their devices names the recipient.

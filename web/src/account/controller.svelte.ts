@@ -8,9 +8,11 @@ import {visibleChatMessageIds} from '../chat-visibility.ts'
 import {configuredLocalTestMint} from '../wallet/mints.ts'
 import {groupMessageThreads, messageThreadKey, type MessageContext} from '../message-context.ts'
 import type {Surface} from '../surface.ts'
+import type {DeviceHistory} from '../messaging/device-sync.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
 import {createUnreadTracker, conversationNotifications, readingSurface} from '../notifications.ts'
 import {createChatDrafts} from '../chat-drafts.ts'
+import {backupReminder} from '../backup-reminder.ts'
 import {containsCashu, parsePaymentNote} from '../cashu-content.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
@@ -42,13 +44,13 @@ export type AccountView = {
   backupHidden: boolean; backupUrl?: string; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
   sharedAccounts: Array<{pubkey: string; label: string; name?: string}>
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
-  retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean
+  retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean; history?: DeviceHistory
 }
 export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string}
 export type InboxView = {
   revision: number; threadMode: boolean; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
-  messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean
+  messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
 }
 /** The newest message in one line. Money in a message is named, never shown as a code. */
 function messagePreview(message?: {text?: string; mine?: boolean}) {
@@ -232,7 +234,7 @@ export class AccountController {
       devices: state.devices.map((device, index) => ({pubkey: device.pubkey, label: device.current ? 'This device' : `Linked device ${index + 1}`, revocable: !device.current && !!state.canSign})),
       retentionDisabled: this.preview || !(ready || state.status === 'signed-out' && !!guestNotices),
       retentionText: 'Message history · ' + retentionLabel(ready ? state.retention ?? follow : this.guestPolicy),
-      receipts: {delivered: state.receiptPreferences?.delivered !== false, seen: state.receiptPreferences?.seen !== false}, receiptsDisabled: !ready,
+      receipts: {delivered: state.receiptPreferences?.delivered !== false, seen: state.receiptPreferences?.seen !== false}, receiptsDisabled: !ready, history: state.deviceHistory,
     }
     this.accountVersion++
     this.headerIdentity.render(state)
@@ -242,6 +244,8 @@ export class AccountController {
     if (context?.order_id) { const title = this.state.orders?.find(o => o.id === context.order_id)?.items.map(i => i.title).join(', '); return title ? `Order · ${title}` : 'Order' }
     return context?.listing ? (this.options.listingTitle(context.listing) || 'Listing inquiry') : 'Conversation'
   }
+
+  shareHistory = (device: string, share: boolean) => this.messaging.shareHistory(device, share)
 
   renderInbox() {
     const revision = ++this.inboxRevision
@@ -282,7 +286,7 @@ export class AccountController {
     this.previousProse = previousProse
     this.inboxView = {revision, threadMode, guest, rows, person, messages, nearBottom,
       escrow: guest || context?.order_id ? null : selected ? 'person' : 'inbox',
-      empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: ''}
+      empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
     this.sendHidden = !selected || guest; this.sendDisabled = !state.canSend
     flushNow()
     this.previousProse = new Map()
@@ -418,10 +422,13 @@ export class AccountController {
         const account = await sharedLogin.importNsec(key)
         if (account) {
           await this.messaging.loginWithShared({ pubkey: account.pubkey, name: account.name, persistSelection: false })
+          backupReminder.saved(account.pubkey)
           return
         }
       }
       const next = await this.messaging.loginWithKey({ key })
+      // Whoever types the key in has it saved already.
+      if (next?.ownerPubkey) backupReminder.saved(next.ownerPubkey)
       if (isSharedLoginEnabled() && next?.ownerPubkey) sharedLogin.selectLocalAccount(next.ownerPubkey)
     })
   }

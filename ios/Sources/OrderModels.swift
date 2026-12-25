@@ -44,6 +44,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let held: Bool?
     /// What both people at the counter read aloud when a courier collects.
     let pickupCode: String?
+    /// Where to find a code that this device cannot make.
+    var codeHint: String? = nil
     private var active: Bool { ["accepted", "in-transit"].contains(status) }
     /// The seller checks the collector's code, until the collector's receipt asks them to confirm instead.
     var scansPickup: Bool {

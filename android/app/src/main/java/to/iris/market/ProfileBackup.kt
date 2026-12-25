@@ -48,7 +48,7 @@ internal object ProfileBackupReminder {
             MarketButton("I saved it", Modifier.testTag("profileBackupSaved")) { ProfileBackupReminder.saved(context, owner); close() }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Text("Money in your wallet has its own backup. Find it in Wallet.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -60,13 +60,13 @@ internal object ProfileBackupReminder {
 }
 
 /** Shown with the orders of someone who has not saved their key yet. */
-@Composable internal fun ProfileBackupReminderCard(model: MarketModel, owner: String, answered: () -> Unit) {
+@Composable internal fun ProfileBackupReminderCard(model: MarketModel, owner: String, alone: Boolean, answered: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Surface(color = White, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Key, null, Modifier.size(20.dp)); Text("Don’t lose your profile", fontWeight = FontWeight.SemiBold) }
-            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews. Orders stay on this device, and money has its own backup in Wallet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${if (alone) "Sign in on a second device to keep a copy of those. " else ""}Money has its own backup in Wallet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MarketButton("Back up", Modifier.weight(1f).testTag("backUpProfile")) { open = true }
                 MarketButton("Later", Modifier.weight(1f), primary = false) { ProfileBackupReminder.later(context, owner); answered() }

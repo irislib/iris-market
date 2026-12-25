@@ -16,6 +16,7 @@ Source: [GitHub](https://github.com/irislib/iris-market) ·
 
 - **Listings and discovery:** Signed NIP-99 offers and requests (`kind 30402`) with grouped product variations, NIP-69 Bitcoin offers (`kind 38383`), public collections, saved items, and Web-of-Trust filtering (`nostr-social-graph`, with bounded NIP-77 catch-up).
 - **Private chat and orders:** End-to-end encrypted conversations via `nostr-double-ratchet` with delivery/seen receipts, reactions, disappearing-message timers, anonymous seller notices, private orders, courier/ride workspaces, and live shipment tracking.
+- **Several devices:** Someone signed in on more than one device sees the same orders, payment steps and chats on each. The devices compare what they have directly with each other, end-to-end encrypted, with Negentropy (`nostr-double-ratchet`'s device sync).
 - **Cashu wallet and escrow:** Opt-in Cashu wallet for ecash and Lightning payments, plus NUT-11 2-of-3 escrow trades coordinated inside encrypted chat.
 - **Maps and location privacy:** Hashtree-backed OpenFreeMap listing maps with approximate geohash areas by default and bounded local tile caches.
 - **On-device AI and translation:** Optional local AI search and curation (DeBERTa in the browser, Apple Foundation Models on Apple devices, Compact Search or Gemma 4 E2B on Android, or configured providers) and on-device inline translation ([Android translation and attribution](android/README.md#translation) · [Google Cloud Translation](https://cloud.google.com/translate)).
@@ -68,6 +69,7 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 - **Addresses are private:** A delivery needs an address, or the buyer chooses to agree on it in chat. Couriers get it only when they are booked. Addresses are looked up on the device from the map itself. Typed text never leaves it, and a home address is looked up only when the person asks.
 - **Live delivery:** A courier, driver or a seller who delivers can share their location by tapping a button. Sharing is visible the whole time and ends when they stop it, when the job is done or after an hour. No history is kept. The seller's app passes their courier's position on to the buyer, so it needs the seller's app to be online. Arrival times are marked as estimates. The rules in `shared/live-delivery` are the same everywhere.
 - **The profile stays with the person:** Orders and money depend on the profile key. Remind people to back it up when they have something to lose, and copy the key only when they tap to copy it.
+- **A person's devices stay level:** Whatever one device missed since it joined comes over from the others by itself. What came before it joined includes addresses, and a place on the device list only proves that somebody had the profile key. So a device that has that history sends it only after a yes given there, and the new device says where it is. History that arrives this way is never news: no alerts and no receipts. Money, payment codes, pickup codes and live locations are not shared. Only the device that joined a protected payment acts on it or can release it, and the others say so.
 
 **Architecture**
 
@@ -150,6 +152,7 @@ iris-market publish <profile-dir> draft.json --wait 10
 iris-market save <profile-dir> <listing-id>
 iris-market contact <profile-dir> <listing-id>
 iris-market send <profile-dir> <peer-id> - < message.txt
+iris-market devices <profile-dir> [<device> send|skip]
 iris-market mcp <profile-dir>
 iris-market update check <update-dir>
 ```

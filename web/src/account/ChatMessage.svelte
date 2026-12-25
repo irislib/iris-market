@@ -17,6 +17,8 @@
   const rawDate = Number.isFinite(message.createdAt) ? new Date(message.createdAt * 1000) : null
   const date = rawDate && Number.isFinite(rawDate.getTime()) ? rawDate : null
   const orderLink = typeof message.orderId === 'string' && message.orderId.length <= 160
+    // The chat's own heading already leads there.
+    && message.orderId !== c.selectedContext?.order_id
   const canSend = !!c.state.canSend
   let item: HTMLElement, picker: HTMLDetailsElement, options: HTMLElement
   const active = () => c.active(revision)

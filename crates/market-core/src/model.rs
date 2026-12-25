@@ -430,6 +430,9 @@ pub struct Snapshot {
     pub messaging_ready: bool,
     /// This profile is used on other devices too, which keep their own earlier orders.
     pub other_devices: bool,
+    /// Whether this person's other devices have, or lack, earlier orders and messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_history: Option<crate::messaging::DeviceHistory>,
     pub needs_chat_device_approval: bool,
     pub approving_chat_device: bool,
     pub live_location_supported: bool,
@@ -486,6 +489,11 @@ pub struct BasketGroup {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
     ApproveChatDevice,
+    /// Sends another of this person's devices what came before it joined, or does not.
+    ShareHistory {
+        device: String,
+        share: bool,
+    },
     PrivateMatch {
         action: crate::messaging::private_matches::Action,
     },

@@ -301,6 +301,67 @@ fn fresh_native_profile_orders_with_strict_js_peer() {
     }
 }
 
+/// A second device of one person, told what to do line by line. `js-device-sync.mjs`
+/// runs the browser on the same profile next to it.
+#[test]
+#[ignore = "requires the isolated localhost fixture of js-device-sync.mjs"]
+fn a_native_device_shares_a_profile_with_a_browser() {
+    use iris_market_core::{Market, model::Settings, store::Store};
+    use serde_json::{Value, json};
+    let relay = env::var("MARKET_NATIVE_RELAY").expect("local fixture relay");
+    assert_eq!(
+        url::Url::parse(&relay).unwrap().host_str(),
+        Some("127.0.0.1")
+    );
+    let directory = tempfile::tempdir().unwrap();
+    Store::open(&directory.path().join("market.sqlite"))
+        .unwrap()
+        .save_settings(&Settings {
+            relays: vec![relay.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    let owner = Keys::parse(&env::var("MARKET_SYNTHETIC_OWNER").unwrap()).unwrap();
+    let device = Keys::generate();
+    let secret = |keys: &Keys| keys.secret_key().to_secret_hex();
+    // What a phone does for "I already have a profile".
+    let list = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(iris_market_core::identity::register_device(
+            &secret(&owner),
+            &secret(&device),
+            std::slice::from_ref(&relay),
+        ))
+        .unwrap();
+    let market = Market::open_identity(
+        directory.path(),
+        owner.public_key(),
+        Some(owner),
+        device,
+        Some(list),
+        false,
+    )
+    .unwrap();
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        let result = match line.as_str() {
+            "state" => Ok(String::new()),
+            action => market.command(action),
+        };
+        let state: Value = serde_json::from_str(&market.snapshot().unwrap()).unwrap();
+        println!(
+            "\n@{}",
+            json!({
+                "error": result.err().map(|error| format!("{error:#}")),
+                "history": state["device_history"],
+                "orders": state["orders"],
+                "conversations": state["conversations"],
+            })
+        );
+    }
+    market.shutdown();
+}
+
 /// Explicit opt-in diagnostic: public discovery reads only; never start Market's sender.
 #[test]
 #[ignore = "requires an explicitly supplied public contact fixture; read-only relay access"]

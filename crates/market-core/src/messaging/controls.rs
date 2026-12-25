@@ -386,6 +386,7 @@ impl Messaging {
             for thread in this.state.conversations.values() {
                 for message in &thread.messages {
                     if !message.mine
+                        && !message.read
                         && ids.contains(&message.id)
                         && !this.state.controls.read.contains(&message.id)
                     {
@@ -627,6 +628,15 @@ impl Messaging {
         peer: &str,
         message: &Message,
     ) -> MessagingResult<()> {
+        self.apply_waiting_controls()?;
+        if !message.mine {
+            // Optional receipt pressure must never reject an otherwise valid incoming chat.
+            let _ = self.queue_receipt(peer, vec![message.id.clone()], false);
+        }
+        Ok(())
+    }
+    /// Reactions and receipts that came in before the message they belong to.
+    pub(super) fn apply_waiting_controls(&mut self) -> MessagingResult<()> {
         let pending = std::mem::take(&mut self.state.controls.pending);
         for control in pending {
             let mut missing = Vec::new();
@@ -641,10 +651,6 @@ impl Messaging {
                     ..control
                 });
             }
-        }
-        if !message.mine {
-            // Optional receipt pressure must never reject an otherwise valid incoming chat.
-            let _ = self.queue_receipt(peer, vec![message.id.clone()], false);
         }
         Ok(())
     }
@@ -701,6 +707,7 @@ mod tests {
             cashu: None,
             reactions: Vec::new(),
             update: false,
+            read: false,
         }
     }
     fn rumor(author: PublicKey, kind: u16, target: &str, content: &str, ms: u64) -> UnsignedEvent {

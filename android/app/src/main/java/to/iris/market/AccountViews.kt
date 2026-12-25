@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -198,8 +199,9 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                     Spacer(Modifier.height(6.dp))
                 }
             }
+            if(state.deviceHistory?.asking?.isNotEmpty()==true || state.deviceHistory?.receiving==true)item { DeviceHistoryCard(state.deviceHistory,model,busy) }
             if(state.escrowInvites.isNotEmpty())item { EscrowCardsView(state,model) }
-            if(state.conversations.isEmpty())item { EmptyView("No conversations","Open a listing to send a private enquiry, or connect with an invitation.",Icons.Filled.Forum) }
+            if(state.conversations.isEmpty())item { EmptyView("No conversations",if(state.deviceHistory?.waiting==true)"New messages appear here. "+DeviceHistory.ELSEWHERE else "Open a listing to send a private enquiry, or connect with an invitation.",Icons.Filled.Forum) }
             items(shownThreads,key={it.id}) { thread ->
                 val c=thread.conversation
                 Surface(color=White,shape=RoundedCornerShape(20.dp),modifier=Modifier.fillMaxWidth().clickable{selected=c.id;selectedThread=thread.key;selectedContext=thread.context}) {
@@ -263,9 +265,9 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         else if (chatMessages.isNotEmpty() && chatMessages.all { it.id.startsWith("notice-") }) {
             Text("New chat messages use your Market profile.",color=Muted,style=MaterialTheme.typography.bodySmall)
         } else { ChatTimerControl(escrowState,model,c.id) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,contentPadding=PaddingValues(vertical=18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(!isMatch && context?.orderId==null && escrowState.escrowInvites.isNotEmpty())item { EscrowCardsView(escrowState,model,c.id,context?.listing) }
-            items(c.messages,key={it.id}) { m ->
+        // Counted from the newest message, so it stays in view when the keyboard opens.
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,reverseLayout=true,contentPadding=PaddingValues(vertical=18.dp),verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.Top)) {
+            items(c.messages.asReversed(),key={it.id}) { m ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=if(m.mine) Arrangement.End else Arrangement.Start) {
                     Surface(color=if(m.mine) Action else White,contentColor=if(m.mine) OnInk else Ink,
                         shape=RoundedCornerShape(19.dp),modifier=Modifier.widthIn(max=290.dp)) {
@@ -274,7 +276,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                             else if (!m.mine && !m.id.startsWith("notice-") && !m.escrow)
                                 TranslatedText(m.text) { Text(it, style = MaterialTheme.typography.bodyLarge) }
                             else Text(m.text, style = MaterialTheme.typography.bodyLarge)
-                            m.orderId?.let { id -> TextButton(onClick={openOrder(id)},colors=ButtonDefaults.textButtonColors(contentColor=if(m.mine) OnInk else Ink)) { Text("View order") } }
+                            m.orderId?.takeIf { it != context?.orderId }?.let { id -> TextButton(onClick={openOrder(id)},colors=ButtonDefaults.textButtonColors(contentColor=if(m.mine) OnInk else Ink)) { Text("View order") } }
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                                 if(m.createdAt>0)Text(messageMoment(m.createdAt),style=MaterialTheme.typography.labelSmall)
                                 if(m.mine)Text(messageDeliveryLabel(m.delivery),style=MaterialTheme.typography.labelSmall)
@@ -291,6 +293,12 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                     }
                 }
             }
+            if(!isMatch && context?.orderId==null && escrowState.escrowInvites.isNotEmpty())item { EscrowCardsView(escrowState,model,c.id,context?.listing) }
+        }
+        val newest=c.messages.lastOrNull()
+        LaunchedEffect(newest?.id) {
+            // Somebody reading further up is left alone.
+            if(newest?.mine==true||listState.firstVisibleItemIndex<=1)listState.animateScrollToItem(0)
         }
         Row(Modifier.fillMaxWidth().padding(bottom=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             OutlinedTextField(value=message,onValueChange={model.setMessageDraft(draftKey,it)},placeholder={Text("Write a message")},modifier=Modifier.weight(1f),
@@ -408,6 +416,9 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
         }
         HorizontalDivider(color=Line)
         Column { ChatTimerControl(state,model) }
+        state.deviceHistory?.declined?.takeIf { it.isNotEmpty() }?.let { declined ->
+            TextButton(onClick = { model.shareHistory(declined, true) }, modifier = Modifier.testTag("sendHistory")) { Icon(Icons.Filled.Devices, null, Modifier.size(20.dp)); Spacer(Modifier.width(10.dp)); Text("Send earlier orders and messages to your other ${if (declined.size == 1) "device" else "devices"}") }
+        }
         HorizontalDivider(color=Line)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Map storage", style = MaterialTheme.typography.titleMedium)

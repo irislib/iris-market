@@ -8,8 +8,8 @@ struct MarketSnapshot: Decodable {
     var canSign = false
     var privateMatching: PrivateMatchInbox?
     var messagingReady = false
-    /// This profile is used on other devices too, which keep their own earlier orders.
-    var otherDevices: Bool? = nil
+    /// Set while this profile is also signed in on other devices.
+    var deviceHistory: DeviceHistory? = nil
     var needsChatDeviceApproval: Bool?
     var approvingChatDevice: Bool?
     var liveLocationSupported = false

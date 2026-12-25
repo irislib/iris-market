@@ -142,6 +142,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
                 show = { kind -> requireNotNull(model.orderHandoff(owner, order.id, kind)) },
                 verify = { kind, pass -> model.orderHandoff(owner, order.id, kind, pass) })
         }
+        if (!order.held) order.codeHint?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
         if (sharesInStep) OrderLocationSharing(order, model, sharing)
     }
 

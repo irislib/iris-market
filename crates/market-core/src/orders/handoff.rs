@@ -222,6 +222,53 @@ impl OrderBook {
             .ok_or_else(|| "This handoff is unavailable for this order".into())
     }
 
+    /// Offers only the codes this device can make, and says where the others are.
+    pub(crate) fn own_codes(
+        &self,
+        views: &mut [OrderView],
+        owner: &str,
+        device: &Keys,
+        account: Option<&Keys>,
+    ) {
+        for view in views {
+            let Some(record) = self.records.get(&view.order.id) else {
+                continue;
+            };
+            let mut elsewhere = None;
+            view.handoffs.retain(|item| {
+                if item.action != HandoffAction::Show {
+                    return true;
+                }
+                let Some(p) = record.handoff(owner, item.kind) else {
+                    return false;
+                };
+                let key = if p.courier_signature {
+                    account.map(|keys| keys.public_key().to_hex())
+                } else {
+                    let keys = recipient_keys(device, p.id).ok();
+                    keys.map(|keys| keys.public_key().to_hex())
+                };
+                if key.as_deref() == Some(p.key) {
+                    return true;
+                }
+                elsewhere = Some((item.kind, p.courier_signature));
+                false
+            });
+            // A code is asked for when the order changes hands, so that is when to mention it.
+            view.code_hint = elsewhere.and_then(|(kind, seller)| {
+                let status = &record.order.status;
+                match kind {
+                    HandoffKind::Dropoff if *status != OrderStatus::InTransit => None,
+                    HandoffKind::Pickup if seller && *status != OrderStatus::Accepted => None,
+                    _ if seller => {
+                        Some("The pickup code is on the device you set up your profile on.".into())
+                    }
+                    _ => Some("Your code is on the device you ordered with.".into()),
+                }
+            });
+        }
+    }
+
     pub(crate) fn show_handoff(
         &self,
         order_id: &str,

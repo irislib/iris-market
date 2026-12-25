@@ -69,7 +69,8 @@ import org.json.JSONObject
                     OutlinedButton(onClick = { openTransport(CourierSection.SERVICE) }, modifier = Modifier.testTag("offerDeliveries")) { Icon(Icons.Filled.DirectionsBike, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Offer deliveries") }
                 }
             }
-            if (backupDue && canBackUp && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()) item(key = "backup") { ProfileBackupReminderCard(model, owner) { backupDue = ProfileBackupReminder.due(context, owner) } }
+            if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy) }
+            if (backupDue && canBackUp && state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null) { backupDue = ProfileBackupReminder.due(context, owner) } }
             // A few orders need no history tools.
             if (tab.history && sectionOrders.size > 5) item(key = "history") { OrderHistoryTools(period, { period = it }, orders, tab, state) }
             if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
@@ -84,8 +85,8 @@ import org.json.JSONObject
             }
             else if (orders.isEmpty() && sectionOrders.isNotEmpty()) item(key = "period") { EmptyView("No orders in this period", "Choose another period to see earlier orders.", Icons.Filled.CalendarMonth) }
             else if (orders.isEmpty() && !basketShown) item(key = "empty") {
-                val elsewhere = state.otherDevices && (tab == OrderList.PURCHASES || tab == OrderList.SALES)
-                EmptyView(if (tab == OrderList.ARCHIVED) "Nothing archived" else "No ${tab.label.lowercase()} yet", if (elsewhere) "New orders appear here. Orders from before you signed in on this device stay on your other one." else when (tab) {
+                val elsewhere = state.deviceHistory?.waiting == true && (tab == OrderList.PURCHASES || tab == OrderList.SALES)
+                EmptyView(if (tab == OrderList.ARCHIVED) "Nothing archived" else "No ${tab.label.lowercase()} yet", if (elsewhere) "New orders appear here. " + DeviceHistory.ELSEWHERE else when (tab) {
                     OrderList.PURCHASES -> "Your orders appear here."
                     OrderList.SALES -> "Order requests for your listings appear here."
                     OrderList.TRANSPORT -> "Deliver parcels or drive people, with your own prices and hours. Jobs you take appear here."

@@ -189,6 +189,7 @@ struct OrderDetailView: View {
         }
         buttons(order, other: false)
         if !store.demo && !(order.held ?? false) && (order.scansPickup || !order.currentHandoffs.isEmpty) { OrderHandoffActions(order: order).id(order.id) }
+        if let hint = order.codeHint, !(order.held ?? false) { Text(hint).font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         if sharesInStep(order) { OrderLocationSharing(order: order, active: !sheetOpen) }
     }
     /// The map leads the page once someone is moving, also while the next position is awaited.

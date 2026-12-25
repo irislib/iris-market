@@ -3,7 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 
 export interface NotificationItem { id: string; mine?: boolean; createdAt?: number }
 export interface NotificationStream { id: string; items: NotificationItem[] }
-export interface NotificationConversation { pubkey: string; messages: Array<NotificationItem & {orderId?: string}> }
+export interface NotificationConversation { pubkey: string; messages: Array<NotificationItem & {orderId?: string; read?: boolean}> }
 interface ReadMarker { at: number; ids: string[] }
 interface MarkerFile { version: 1; streams: Record<string, ReadMarker> }
 type MarkerStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -14,13 +14,13 @@ const digest = /^[a-f0-9]{32}$/;
 const browserStorage = (): MarkerStorage | undefined => { try { return globalThis.localStorage; } catch { return undefined; } };
 
 export function conversationNotifications(conversations: NotificationConversation[] = []): NotificationStream[] {
-  return conversations.map(conversation => ({ id: conversation.pubkey, items: conversation.messages.map(({id,mine,createdAt}) => ({id,mine,createdAt})) }));
+  return conversations.map(conversation => ({ id: conversation.pubkey, items: conversation.messages.filter(message => !message.read).map(({id,mine,createdAt}) => ({id,mine,createdAt})) }));
 }
 /** Only authenticated incoming summaries count. GPS updates are not chat messages. */
 export function orderNotifications(conversations: NotificationConversation[] = [], orders: Array<{id:string;archived?:boolean}> = []): NotificationStream[] {
   const streams = new Map(orders.filter(order => !order.archived).map(order => [order.id, [] as NotificationItem[]]));
-  for (const conversation of conversations) for (const {id,mine,createdAt,orderId} of conversation.messages) {
-    if (orderId && streams.has(orderId)) streams.get(orderId).push({id,mine,createdAt});
+  for (const conversation of conversations) for (const {id,mine,createdAt,orderId,read} of conversation.messages) {
+    if (!read && orderId && streams.has(orderId)) streams.get(orderId).push({id,mine,createdAt});
   }
   return [...streams].map(([id,items]) => ({id,items}));
 }

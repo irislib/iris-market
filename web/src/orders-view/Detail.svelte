@@ -15,7 +15,7 @@
   import Person from './Person.svelte'
   import Handoff from './Handoff.svelte'
   import PickupReceipt from './PickupReceipt.svelte'
-  import {isHandoffId} from '../order-handoff.ts'
+  import {codeHint} from '../order-handoff.ts'
   import {orderPrice} from './summary.ts'
   import type {OrdersState} from './state.svelte.ts'
 
@@ -98,6 +98,7 @@
       actions: actions.filter(item => !item.other).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),
       // A drop-off code means something once the order is on its way to that person.
       handoffs: held ? [] : (order.handoffs ?? []).filter(item => item.kind === 'pickup' ? !(item.action === 'scan' && order.pickupReceiptRole === 'merchant') && !(order.deliveryRequest && order.status !== 'accepted') : order.status === 'in-transit'),
+      codeHint: held ? '' : codeHint(order, owner),
       next: stop && !driving ? {stop, progress: transportProgress(order), directions: stopDirections(stop)} : null,
       arrival: orderArrival(order),
       routed: order.status !== 'requested' || !!order.shipment?.stops?.length,
@@ -183,13 +184,7 @@
     {#if d.receipt}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
     {@render actions(d.actions)}{@render handoffs()}
   {/if}
-  {#if ['accepted','in-transit'].includes(order.status)}
-    {#if d.role === 'buyer' && order.fulfillment && order.recipientHandoff && !order.handoffs?.some(item => item.action === 'show')}
-      <p class="small muted">Show your handoff code on the device used at checkout.</p>
-    {:else if d.role === 'seller' && isHandoffId(order.deliveryRequest?.collection?.reference) && !order.handoffs?.some(item => item.kind === 'pickup' && item.action === 'show')}
-      <p class="small muted">Connect your courier account signer to show the pickup code.</p>
-    {/if}
-  {/if}
+  {#if d.codeHint}<p class="small muted">{d.codeHint}</p>{/if}
   {#if d.reviewPeople.length}
     <section class="order-reviews">
       <h3>Reviews</h3>

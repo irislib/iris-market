@@ -23,10 +23,11 @@ pub mod private_matches;
 mod trade_steps;
 pub use controls::Reaction;
 pub use device_sync::DeviceHistory;
-pub(crate) use trade_steps::ProtectedPayment;
+pub(crate) use trade_steps::{ProtectedPayment, TradeStepIndex};
 
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
     sync::{Arc, Mutex},
@@ -268,6 +269,27 @@ struct PrivateState {
     names: BTreeMap<String, Event>,
 }
 
+struct VerifiedSingleAuth {
+    devices: HashSet<PublicKey>,
+    non_empty_app_keys: bool,
+    min_valid_at: u64,
+    expires_at: Option<u64>,
+}
+
+struct CachedOwnerAuth {
+    single_valid: Option<VerifiedSingleAuth>,
+    has_other_devices: bool,
+    conflict_or_has_devices: bool,
+}
+
+impl CachedOwnerAuth {
+    fn is_device_authorized(&self, device: PublicKey) -> bool {
+        self.single_valid
+            .as_ref()
+            .is_some_and(|valid| valid.devices.contains(&device))
+    }
+}
+
 /// All protocol keys, plaintext messages and queued ciphertext are encrypted at
 /// rest. SQLite transaction boundaries cover both the protocol checkpoint and the
 /// user-visible state/outbox, including rollback/reload on failed mutations.
@@ -279,6 +301,10 @@ pub struct Messaging {
     engine: ProtocolEngine,
     state: PrivateState,
     exchange: device_sync::Exchange,
+    seen_index: HashSet<String>,
+    read_index: HashSet<String>,
+    auth_cache: RefCell<HashMap<String, Arc<CachedOwnerAuth>>>,
+    handoff_pubkeys: RefCell<HashMap<String, String>>,
 }
 
 impl Messaging {
@@ -331,6 +357,13 @@ impl Messaging {
         if (state.conversations.get(&own)).is_some_and(|chat| chat.messages.is_empty()) {
             state.conversations.remove(&own);
         }
+        let mut seen_index = HashSet::with_capacity(state.seen.len());
+        state.seen.retain(|id| seen_index.insert(id.clone()));
+        let mut read_index = HashSet::with_capacity(state.controls.read.len());
+        state
+            .controls
+            .read
+            .retain(|id| read_index.insert(id.clone()));
         let mut this = Self {
             owner,
             owner_keys,
@@ -339,6 +372,10 @@ impl Messaging {
             engine,
             state,
             exchange: device_sync::Exchange::default(),
+            seen_index,
+            read_index,
+            auth_cache: RefCell::default(),
+            handoff_pubkeys: RefCell::default(),
         };
         if this.follow_devices() {
             this.transaction(|_| Ok(()))?;
@@ -454,19 +491,100 @@ impl Messaging {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn write_count(&self) -> usize {
+        self.store.writes.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn is_message_read(&self, id: &str) -> bool {
+        if self.read_index.len() == self.state.controls.read.len() {
+            self.read_index.contains(id)
+        } else {
+            self.state.controls.read.iter().any(|r| r == id)
+        }
+    }
+
+    pub(super) fn record_seen(&mut self, id: String) {
+        if self.seen_index.len() != self.state.seen.len() {
+            self.seen_index = self.state.seen.iter().cloned().collect();
+        }
+        if self.seen_index.insert(id.clone()) {
+            self.state.seen.push(id);
+            if self.state.seen.len() > MAX_SEEN {
+                let excess = self.state.seen.len() - MAX_SEEN;
+                for removed in self.state.seen.drain(..excess) {
+                    self.seen_index.remove(&removed);
+                }
+            }
+        }
+    }
+
+    fn cached_owner_auth(&self, owner: PublicKey, at: u64) -> Option<Arc<CachedOwnerAuth>> {
+        let owner_hex = owner.to_hex();
+        let heads = self.state.authorization_heads.get(&owner_hex)?;
+        if let Some(cached) = self.auth_cache.borrow().get(&owner_hex) {
+            let still_valid = cached.single_valid.as_ref().is_none_or(|valid| {
+                at >= valid.min_valid_at && valid.expires_at.is_none_or(|exp| at < exp)
+            });
+            if still_valid {
+                return Some(Arc::clone(cached));
+            }
+        }
+        let has_other_devices = heads.iter().any(|event| {
+            iris_chat_protocol::AppKeys::from_event(event)
+                .is_ok_and(|keys| keys.get_all_devices().len() > 1)
+        });
+        let conflict_or_has_devices = heads.len() > 1
+            || heads.iter().any(|event| {
+                iris_chat_protocol::AppKeys::from_event(event)
+                    .is_ok_and(|keys| !keys.get_all_devices().is_empty())
+            });
+        let single_valid = if heads.len() == 1 {
+            let head = &heads[0];
+            let parsed = iris_chat_protocol::AppKeys::from_event(head).ok();
+            let non_empty_app_keys = parsed
+                .as_ref()
+                .is_some_and(|keys| !keys.get_all_devices().is_empty());
+            let mut verified = VerifiedAppKeysIndex::default();
+            if verified.ingest(head.clone(), at).is_ok() {
+                let devices = parsed
+                    .into_iter()
+                    .flat_map(|keys| keys.get_all_devices())
+                    .map(|entry| entry.identity_pubkey)
+                    .filter(|device| {
+                        verified.membership(owner, *device) == DeviceMembership::Authorized
+                    })
+                    .collect();
+                Some(VerifiedSingleAuth {
+                    devices,
+                    non_empty_app_keys,
+                    min_valid_at: head.created_at.as_secs().saturating_sub(300),
+                    expires_at: head.tags.expiration().map(|t| t.as_secs()),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let entry = Arc::new(CachedOwnerAuth {
+            single_valid,
+            has_other_devices,
+            conflict_or_has_devices,
+        });
+        let mut cache = self.auth_cache.borrow_mut();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(owner_hex, Arc::clone(&entry));
+        Some(entry)
+    }
+
     pub(crate) fn knows_merchant_chat(&self, merchant: PublicKey) -> bool {
         self.engine.has_usable_direct_session_for_owner(merchant)
             || self
-                .state
-                .authorization_heads
-                .get(&merchant.to_hex())
-                .is_some_and(|heads| {
-                    heads.len() > 1
-                        || heads.iter().any(|e| {
-                            iris_chat_protocol::AppKeys::from_event(e)
-                                .is_ok_and(|keys| !keys.get_all_devices().is_empty())
-                        })
-                })
+                .cached_owner_auth(merchant, now())
+                .is_some_and(|auth| auth.conflict_or_has_devices)
     }
 
     pub(crate) fn merchant_notices(&self) -> &BTreeMap<PublicKey, crate::merchant_notice::Notice> {
@@ -521,26 +639,26 @@ impl Messaging {
     /// it must never put private invitation URLs into listing tags.
     pub fn public_contact_event(&mut self) -> MessagingResult<Event> {
         self.require_authorization()?;
+        if let Some(invite) = self.state.public_invite.as_ref() {
+            return invite_unsigned_event(invite)
+                .map_err(protocol_error)?
+                .sign_with_keys(&self.keys)
+                .map_err(protocol_error);
+        }
         self.transaction(|this| {
-            if this.state.public_invite.is_none() {
-                let mut invite = Invite::create_new(
-                    this.keys.public_key(),
-                    Some(this.keys.public_key().to_hex()),
-                    None,
-                )
-                .map_err(protocol_error)?;
-                invite.owner_public_key = Some(this.owner);
-                this.state.public_invite = Some(invite);
-            }
-            let invite = this
-                .state
-                .public_invite
-                .as_ref()
-                .ok_or("Public contact invitation is unavailable")?;
-            invite_unsigned_event(invite)
+            let mut invite = Invite::create_new(
+                this.keys.public_key(),
+                Some(this.keys.public_key().to_hex()),
+                None,
+            )
+            .map_err(protocol_error)?;
+            invite.owner_public_key = Some(this.owner);
+            let event = invite_unsigned_event(&invite)
                 .map_err(protocol_error)?
                 .sign_with_keys(&this.keys)
-                .map_err(protocol_error)
+                .map_err(protocol_error)?;
+            this.state.public_invite = Some(invite);
+            Ok(event)
         })
     }
 
@@ -568,11 +686,8 @@ impl Messaging {
     }
     /// The owner uses more than this device. Orders stay on the device that made them.
     pub(crate) fn has_other_devices(&self) -> bool {
-        let heads = self.state.authorization_heads.get(&self.owner.to_hex());
-        heads.into_iter().flatten().any(|event| {
-            iris_chat_protocol::AppKeys::from_event(event)
-                .is_ok_and(|keys| keys.get_all_devices().len() > 1)
-        })
+        self.cached_owner_auth(self.owner, now())
+            .is_some_and(|auth| auth.has_other_devices)
     }
     /// The owner's signed device list names this device.
     pub(crate) fn is_registered(&self) -> bool {
@@ -738,11 +853,9 @@ impl Messaging {
             return Err("Invalid signed device authorization".into());
         }
         self.transaction(|this| {
-            let heads = this
-                .state
-                .authorization_heads
-                .entry(event.pubkey.to_hex())
-                .or_default();
+            let owner_hex = event.pubkey.to_hex();
+            this.auth_cache.borrow_mut().remove(&owner_hex);
+            let heads = this.state.authorization_heads.entry(owner_hex).or_default();
             let newest = heads.first().map(|head| head.created_at);
             if newest.is_none_or(|time| event.created_at > time) {
                 *heads = vec![event.clone()];
@@ -968,14 +1081,10 @@ impl Messaging {
                     }
                     owners[0]
                 };
-            if let Some(heads) = self.state.authorization_heads.get(&owner.to_hex()) {
-                let mut verified = VerifiedAppKeysIndex::default();
-                if heads.len() != 1
-                    || verified.ingest(heads[0].clone(), now()).is_err()
-                    || verified.membership(owner, event.pubkey) != DeviceMembership::Authorized
-                {
-                    return Err("Device invitation is not authorized by its owner".into());
-                }
+            if let Some(auth) = self.cached_owner_auth(owner, now())
+                && !auth.is_device_authorized(event.pubkey)
+            {
+                return Err("Device invitation is not authorized by its owner".into());
             }
             if owner != self.owner
                 && event.pubkey == owner
@@ -1011,7 +1120,7 @@ impl Messaging {
             return Err("Unsupported private event".into());
         }
         let id = event.id.to_hex();
-        if self.state.seen.contains(&id) {
+        if self.seen_index.contains(&id) {
             return Ok(());
         }
         self.transaction(|this| {
@@ -1044,10 +1153,7 @@ impl Messaging {
             this.engine
                 .ack_pending_decrypted_deliveries()
                 .map_err(protocol_error)?;
-            this.state.seen.push(id);
-            if this.state.seen.len() > MAX_SEEN {
-                this.state.seen.drain(..this.state.seen.len() - MAX_SEEN);
-            }
+            this.record_seen(id);
             Ok(())
         })
     }
@@ -1159,16 +1265,13 @@ impl Messaging {
         let verified_devices = self
             .engine
             .known_device_identity_pubkeys_for_owner_with_snapshot(snapshot, peer);
-        let mut signed = VerifiedAppKeysIndex::default();
-        let has_signed_heads =
-            if let Some(heads) = self.state.authorization_heads.get(&peer.to_hex()) {
-                if heads.len() != 1 || signed.ingest(heads[0].clone(), now()).is_err() {
-                    return false;
-                }
-                true
-            } else {
-                false
-            };
+        let cached_auth = self.cached_owner_auth(peer, now());
+        if cached_auth
+            .as_ref()
+            .is_some_and(|auth| auth.single_valid.is_none())
+        {
+            return false;
+        }
         // Preserve prepared legacy private-invitation handshakes, even before
         // their roster appears in the engine's signed-device projection. A
         // locally opened unknown profile has neither this roster nor a target.
@@ -1181,8 +1284,8 @@ impl Messaging {
                     .iter()
                     .any(|entry| entry.device_pubkey == device.device_pubkey)
                 && key.is_some_and(|key| {
-                    if has_signed_heads {
-                        signed.membership(peer, key) == DeviceMembership::Authorized
+                    if let Some(auth) = cached_auth.as_ref() {
+                        auth.is_device_authorized(key)
                     } else {
                         key == peer || verified_devices.contains(&key)
                     }
@@ -1304,7 +1407,8 @@ impl Messaging {
                 {
                     message.delivery = "failed".into();
                 }
-                message.reactions = self.reactions_for(&conversation.id, &message.id);
+                message.reactions =
+                    self.reactions_for_with_owner(&conversation.id, &message.id, &mine);
                 let (text, payment) = cashu_content(&message.text);
                 message.text = text;
                 if message.cashu.is_none() {
@@ -1347,7 +1451,13 @@ impl Messaging {
         let device = self.keys.public_key().to_hex();
         let mut views = self.state.orders.views(&owner, &device, now());
         let account = self.owner_keys.as_ref();
-        (self.state.orders).own_codes(&mut views, &owner, &self.keys, account);
+        (self.state.orders).own_codes(
+            &mut views,
+            &owner,
+            &self.keys,
+            account,
+            &self.handoff_pubkeys,
+        );
         views
     }
 
@@ -1971,21 +2081,16 @@ impl Messaging {
         }
         let recipient = queued.recipient_device;
         let owner = queued.recipient_device_owner.unwrap_or(peer);
-        if let Some(heads) = self.state.authorization_heads.get(&owner.to_hex()) {
-            if heads.len() != 1 {
+        if let Some(auth) = self.cached_owner_auth(owner, now()) {
+            let Some(valid) = auth.single_valid.as_ref() else {
                 return false;
-            }
+            };
             if let Some(device) = recipient {
-                let mut index = VerifiedAppKeysIndex::default();
-                if index.ingest(heads[0].clone(), now()).is_err() {
-                    return false;
-                }
-                return index.membership(owner, device) == DeviceMembership::Authorized;
+                return valid.devices.contains(&device);
             }
             // A hot session may have no destination tag, but an empty or
             // conflicting peer roster still cannot authorize a retransmission.
-            return iris_chat_protocol::AppKeys::from_event(&heads[0])
-                .is_ok_and(|keys| !keys.get_all_devices().is_empty());
+            return valid.non_empty_app_keys;
         }
         true // Legacy checkpoints retain their original engine authorization.
     }
@@ -2402,14 +2507,10 @@ impl Messaging {
         if device != sender && !self.engine.owner_device_binding_is_verified(sender, device) {
             return Err("Private control device is not bound to its authenticated owner".into());
         }
-        if let Some(heads) = self.state.authorization_heads.get(&sender.to_hex()) {
-            let mut signed = VerifiedAppKeysIndex::default();
-            if heads.len() != 1
-                || signed.ingest(heads[0].clone(), now()).is_err()
-                || signed.membership(sender, device) != DeviceMembership::Authorized
-            {
-                return Err("Private control device is not authorized".into());
-            }
+        if let Some(auth) = self.cached_owner_auth(sender, now())
+            && !auth.is_device_authorized(device)
+        {
+            return Err("Private control device is not authorized".into());
         }
         Ok(device)
     }
@@ -2426,6 +2527,7 @@ impl Messaging {
             self.store.sql("COMMIT")?;
             Ok(result)
         });
+        self.invalidate_oldest_history();
         if result.is_err() {
             let _ = self.store.sql("ROLLBACK");
             // Protocol operations may have mutated memory before SQLite failed.
@@ -2433,6 +2535,9 @@ impl Messaging {
             let mint = self.state.orders.developer_mint().map(str::to_owned);
             self.state = read_state(&self.store)?;
             self.state.orders.set_developer_mint(mint.as_deref())?;
+            self.seen_index = self.state.seen.iter().cloned().collect();
+            self.read_index = self.state.controls.read.iter().cloned().collect();
+            self.auth_cache.borrow_mut().clear();
             self.engine = make_engine(Arc::clone(&self.store), self.owner, &self.keys)?;
             if let Some(keys) = &self.owner_keys {
                 self.engine
@@ -2520,6 +2625,8 @@ struct EncryptedStore {
     conn: Mutex<Connection>,
     cipher: XChaCha20Poly1305,
     _lock: fs::File,
+    #[cfg(test)]
+    writes: std::sync::atomic::AtomicUsize,
 }
 impl EncryptedStore {
     fn open(data_dir: &Path, keys: &Keys) -> MessagingResult<Self> {
@@ -2567,6 +2674,8 @@ impl EncryptedStore {
             conn: Mutex::new(conn),
             cipher,
             _lock: lock,
+            #[cfg(test)]
+            writes: std::sync::atomic::AtomicUsize::new(0),
         })
     }
     fn sql(&self, command: &str) -> MessagingResult<()> {
@@ -2633,6 +2742,9 @@ impl StorageAdapter for EncryptedStore {
     fn put(&self, key: &str, value: String) -> StorageResult<()> {
         let sealed = self.seal(key, &value)?;
         self.conn.lock().map_err(|_| StorageError::new("Storage lock failed"))?.execute("INSERT INTO sealed_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, sealed]).map_err(|_| StorageError::new("Storage write failed"))?;
+        #[cfg(test)]
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Ok(())
     }
     fn del(&self, key: &str) -> StorageResult<()> {

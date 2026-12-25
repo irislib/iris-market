@@ -86,12 +86,12 @@ impl Feed {
         rates: &crate::rates::RateBook,
         currency: &str,
         now: u64,
-    ) -> Result<Page> {
+    ) -> Result<(Page, Option<u64>)> {
         let mut listings =
             crate::variations::collapse(store.listings_for_author(owner, &self.author, now)?);
         let more_cached = listings.len() > self.limit;
         listings.truncate(self.limit);
-        let mut collections = store.profile_collections(
+        let (mut collections, next_collection_expiry) = store.profile_collections_with_expiry(
             &self.author,
             owner,
             self.selected.as_ref().map(|(id, _)| id.as_str()),
@@ -105,15 +105,18 @@ impl Feed {
             crate::rates::project(listing, rates, currency, now);
             crate::listing::present_photos(listing, signer);
         }
-        Ok(Page {
-            author: self.author.clone(),
-            listings,
-            collections,
-            collections_error: self.collections_error.clone(),
-            loading: self.loading,
-            can_load_more: self.limit < MAX_RECORDS && (self.has_more || more_cached),
-            error: self.error.clone(),
-        })
+        Ok((
+            Page {
+                author: self.author.clone(),
+                listings,
+                collections,
+                collections_error: self.collections_error.clone(),
+                loading: self.loading,
+                can_load_more: self.limit < MAX_RECORDS && (self.has_more || more_cached),
+                error: self.error.clone(),
+            },
+            next_collection_expiry,
+        ))
     }
 }
 pub(crate) fn start(
@@ -215,6 +218,61 @@ fn ingest(state: &Arc<Mutex<State>>, control: &Arc<Control>, author: PublicKey, 
         return;
     }
     if let Ok(true) = s.store.ingest(event, listing::now(), false) {
+        s.note_listings_changed();
+    }
+}
+fn ingest_batch(
+    state: &Arc<Mutex<State>>,
+    control: &Arc<Control>,
+    items: Vec<(nostr::EventId, usize, Option<crate::store::PreparedListing>)>,
+) {
+    if items.is_empty() || control.cancelled.load(Ordering::Acquire) {
+        return;
+    }
+    let mut s = state.lock().unwrap();
+    let mut admitted = Vec::with_capacity(items.len());
+    let mut overflowed = false;
+    {
+        let Some(feed) = s
+            .profile_listings
+            .as_mut()
+            .filter(|feed| Arc::ptr_eq(&feed.control, control))
+        else {
+            return;
+        };
+        for (id, raw_len, parsed) in items {
+            feed.deliveries += 1;
+            if feed.deliveries > MAX_DELIVERIES {
+                feed.loading = false;
+                feed.error = Some("Some listings couldn’t be loaded. Try again.".into());
+                feed.cancel();
+                overflowed = true;
+                break;
+            }
+            if !feed.seen.insert(id) {
+                continue;
+            }
+            feed.bytes += raw_len;
+            if feed.bytes > MAX_BYTES || feed.seen.len() > MAX_RECORDS * 2 {
+                feed.loading = false;
+                feed.error = Some("Some listings couldn’t be loaded. Try again.".into());
+                feed.cancel();
+                overflowed = true;
+                break;
+            }
+            if let Some(parsed) = parsed {
+                admitted.push(parsed);
+            }
+        }
+    }
+    let changed = if admitted.is_empty() {
+        0
+    } else {
+        s.store.ingest_batch(admitted).unwrap_or(0)
+    };
+    if changed > 0 {
+        s.note_listings_changed();
+    } else if overflowed {
         s.revision += 1;
     }
 }
@@ -294,9 +352,23 @@ async fn run(
         {
             Ok(Ok(report)) => {
                 let count = report.events.len();
+                let now = listing::now();
+                let mut prepared = Vec::with_capacity(count);
                 for received in report.events {
-                    ingest(&state, &control, author, received.event.as_event());
+                    if control.cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let event = received.event.as_event();
+                    if event.pubkey != author || !listing::kinds().contains(&event.kind) {
+                        continue;
+                    }
+                    let parsed = crate::store::PreparedListing::parse(event, now).ok();
+                    let raw_len = parsed
+                        .as_ref()
+                        .map_or_else(|| event.as_json().len(), |p| p.raw.len());
+                    prepared.push((event.id, raw_len, parsed));
                 }
+                ingest_batch(&state, &control, prepared);
                 finish(&state, &control, Some(count));
             }
             _ => finish(&state, &control, None),

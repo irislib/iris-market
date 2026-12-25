@@ -468,7 +468,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             }
             let changed = state.store.ingest(&event, listing::now(), false)?;
             if changed {
-                state.revision += 1;
+                state.note_listings_changed();
             }
             Ok(changed)
         };

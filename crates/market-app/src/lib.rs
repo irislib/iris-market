@@ -4,10 +4,22 @@ mod wallet;
 use nostr::{JsonUtil, Keys, PublicKey};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 uniffi::setup_scaffolding!();
+
+static SHARED_RUNTIME: LazyLock<Result<tokio::runtime::Runtime, String>> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+});
+
+pub(crate) fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, MarketError> {
+    SHARED_RUNTIME.as_ref().map_err(error)
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MarketError {
@@ -105,6 +117,11 @@ impl MarketApp {
     }
     pub fn snapshot(&self) -> Result<String, MarketError> {
         self.inner.snapshot().map_err(error)
+    }
+    pub fn snapshot_if_changed(&self, since_revision: u64) -> Result<Option<String>, MarketError> {
+        self.inner
+            .snapshot_if_changed(since_revision)
+            .map_err(error)
     }
     #[uniffi::constructor]
     pub fn with_shared_private_store(
@@ -261,12 +278,7 @@ pub fn register_identity_device(
     relays_json: String,
 ) -> Result<String, MarketError> {
     let relays: Vec<String> = serde_json::from_str(&relays_json).map_err(error)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(error)?;
-    let event = runtime
+    let event = shared_runtime()?
         .block_on(iris_market_core::identity::register_device(
             &owner_secret,
             &device_secret,
@@ -311,18 +323,32 @@ impl MarketDeviceLink {
     }
     /// Imports the verified pairing under account_root/<owner>; returns only public account evidence.
     pub fn poll(&self, account_root: String) -> Result<Option<String>, MarketError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
+        let query = self
+            .inner
+            .lock()
+            .map_err(error)?
+            .poll_query()
             .map_err(error)?;
-        runtime
+        let runtime = shared_runtime()?;
+        let events = runtime
+            .block_on(iris_market_core::identity::DeviceLink::fetch_poll_responses(&query))
+            .map_err(error)?;
+        let (owners, relays) = self
+            .inner
+            .lock()
+            .map_err(error)?
+            .ingest_poll_responses(events);
+        let authorization = runtime
             .block_on(
-                self.inner
-                    .lock()
-                    .map_err(error)?
-                    .poll(Path::new(&account_root)),
+                iris_market_core::identity::DeviceLink::fetch_owner_authorizations(
+                    &relays, &owners,
+                ),
             )
+            .map_err(error)?;
+        self.inner
+            .lock()
+            .map_err(error)?
+            .apply_approval(Path::new(&account_root), &authorization)
             .map_err(error)
     }
 }
@@ -347,11 +373,7 @@ pub fn payment_mints() -> Vec<String> {
 /// Asks these mints whether they still take new money. Waits for the network: call off the main thread.
 #[uniffi::export]
 pub fn check_payment_mints(mints: Vec<String>) -> Result<Vec<PaymentMint>, MarketError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(error)?;
-    Ok(runtime
+    Ok(shared_runtime()?
         .block_on(iris_market_core::mints::check(mints))
         .into_iter()
         .map(|mint| PaymentMint {
@@ -367,4 +389,33 @@ pub fn escrow_profile_key(value: String) -> Result<String, MarketError> {
     PublicKey::parse(value.trim())
         .map(|key| key.to_hex())
         .map_err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn market_app_snapshot_if_changed_skips_unchanged_revision() {
+        let secret = generate_secret_key();
+        let dir = std::env::temp_dir().join(format!("iris-market-app-snap-{}", &secret[..16]));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = MarketApp::new(dir.to_str().unwrap().into(), secret, true).unwrap();
+        let initial = app.snapshot().unwrap();
+        let rev = serde_json::from_str::<serde_json::Value>(&initial).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        assert!(app.snapshot_if_changed(rev).unwrap().is_none());
+        let updated = app
+            .command(r#"{"type":"set_sort","sort":"newest"}"#.into())
+            .unwrap();
+        let next_rev = serde_json::from_str::<serde_json::Value>(&updated).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        assert!(next_rev > rev);
+        assert!(app.snapshot_if_changed(rev).unwrap().is_some());
+        assert!(app.snapshot_if_changed(next_rev).unwrap().is_none());
+        app.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

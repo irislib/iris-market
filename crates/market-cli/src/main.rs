@@ -660,8 +660,9 @@ fn wait_after(
     before: &Value,
     deadline: Instant,
 ) -> Result<Value> {
+    let mut state = snapshot(app)?;
+    let mut last_revision = state["revision"].as_u64();
     loop {
-        let state = snapshot(app)?;
         let confirmed = match mode {
             Mode::Publish { .. } => {
                 published_listing(before, &state).is_some_and(|row| row["delivery"] == "published")
@@ -681,6 +682,15 @@ fn wait_after(
             return Ok(state);
         }
         sleep_remaining(deadline);
+        if let Some(rev) = last_revision {
+            if let Some(raw) = app.snapshot_if_changed(rev)? {
+                state = serde_json::from_str(&raw)?;
+                last_revision = state["revision"].as_u64();
+            }
+        } else {
+            state = snapshot(app)?;
+            last_revision = state["revision"].as_u64();
+        }
     }
 }
 

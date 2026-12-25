@@ -10,14 +10,24 @@ use nostr::{EventBuilder, JsonUtil, Keys, Kind, Tag};
 use serde::{Deserialize, Serialize};
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 use unicode_normalization::UnicodeNormalization;
+
+static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("private files http client")
+});
+
+static KEPT_SIZES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Locked copies kept for reading without a connection. The oldest make room.
@@ -137,7 +147,6 @@ pub fn in_words(files: &[PrivateFile]) -> String {
 }
 
 struct Files {
-    http: reqwest::Client,
     upload: String,
     media: String,
     /// Where locked copies stay, for files worth opening offline.
@@ -152,16 +161,13 @@ impl Files {
     }
     fn at(upload: String, media: String, kept: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
             upload,
             media,
             kept,
             left: AtomicUsize::new(MAX_BYTES + 1024 * 1024),
         })
     }
-    async fn send(&self, hash: &Hash, data: Vec<u8>) -> Result<()> {
+    fn build_send_request(&self, hash: &Hash, data: Vec<u8>) -> Result<reqwest::Request> {
         let name = hashtree_core::to_hex(hash);
         let expiry = (crate::listing::now() + 300).to_string();
         // A key used only for this block: the server learns neither who sends a photo nor who it is for.
@@ -173,31 +179,43 @@ impl Files {
             ])
             .sign_with_keys(&Keys::generate())?;
         let approval = base64::engine::general_purpose::STANDARD.encode(approval.as_json());
-        self.http
+        Ok(HTTP_CLIENT
             .put(format!("{}/upload", self.upload))
             .timeout(Duration::from_secs(60))
             .header(reqwest::header::AUTHORIZATION, format!("Nostr {approval}"))
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header("X-SHA-256", &name)
             .body(data)
-            .send()
-            .await?
-            .error_for_status()?;
+            .build()?)
+    }
+    async fn send_request(&self, request: reqwest::Request) -> Result<()> {
+        HTTP_CLIENT.execute(request).await?.error_for_status()?;
         Ok(())
     }
     async fn load(&self, hash: &Hash) -> Result<Option<Vec<u8>>> {
         let name = hashtree_core::to_hex(hash);
         let path = self.kept.as_ref().map(|kept| kept.join(&name));
-        if let Some(path) = path
-            && let Ok(data) = std::fs::read(&path)
-        {
-            if hashtree_core::sha256(&data) == *hash {
+        if let Some(path) = path {
+            let expected = *hash;
+            let cached = tokio::task::spawn_blocking(move || match std::fs::read(&path) {
+                Ok(data) => {
+                    if hashtree_core::sha256(&data) == expected {
+                        Some(data)
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                        None
+                    }
+                }
+                Err(_) => None,
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(data) = cached {
                 return Ok(Some(data));
             }
-            let _ = std::fs::remove_file(&path);
         }
-        let mut response = self
-            .http
+        let mut response = HTTP_CLIENT
             .get(format!("{}/{name}.bin", self.media))
             .timeout(Duration::from_secs(45))
             .send()
@@ -206,7 +224,15 @@ impl Files {
             return Ok(None);
         }
         response = response.error_for_status()?;
-        let mut data = Vec::new();
+        let cap = response
+            .content_length()
+            .and_then(|len| usize::try_from(len).ok())
+            .map(|len| {
+                len.min(self.left.load(Ordering::Relaxed))
+                    .min(4 * 1024 * 1024)
+            })
+            .unwrap_or(0);
+        let mut data = Vec::with_capacity(cap);
         while let Some(chunk) = response.chunk().await? {
             let before = self.left.fetch_sub(chunk.len(), Ordering::Relaxed);
             if before < chunk.len() {
@@ -219,36 +245,69 @@ impl Files {
             hashtree_core::sha256(&data) == *hash,
             "This file is damaged."
         );
-        self.keep(&name, &data);
+        if let Some(folder) = self.kept.clone() {
+            data = tokio::task::spawn_blocking(move || {
+                let _ = keep_sync(&folder, &name, &data);
+                data
+            })
+            .await
+            .context("Failed to cache private file")?;
+        }
         Ok(Some(data))
     }
     /// Keeping a copy is a convenience: a full disk never stops a photo.
-    fn keep(&self, name: &str, data: &[u8]) {
-        let Some(folder) = &self.kept else { return };
-        let kept = || -> Result<()> {
-            crate::store::protect_dir(folder)?;
-            let part = folder.join(format!("{name}.part"));
-            std::fs::write(&part, data)?;
-            std::fs::rename(&part, folder.join(name))?;
-            let mut files = Vec::new();
-            for entry in std::fs::read_dir(folder)? {
-                let entry = entry?;
-                let meta = entry.metadata()?;
-                files.push((meta.modified()?, meta.len(), entry.path()));
-            }
-            files.sort();
-            let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
-            for (_, size, path) in files {
-                if total <= MAX_KEPT {
-                    break;
-                }
-                std::fs::remove_file(path)?;
-                total -= size;
-            }
-            Ok(())
+    async fn keep_request(&self, name: String, request: reqwest::Request) {
+        let Some(folder) = self.kept.clone() else {
+            return;
         };
-        let _ = kept();
+        let _ = tokio::task::spawn_blocking(move || {
+            let Some(data) = request.body().and_then(|body| body.as_bytes()) else {
+                return;
+            };
+            let _ = keep_sync(&folder, &name, data);
+        })
+        .await;
     }
+}
+fn keep_sync(folder: &Path, name: &str, data: &[u8]) -> Result<()> {
+    crate::store::protect_dir(folder)?;
+    let part = folder.join(format!("{name}.part"));
+    std::fs::write(&part, data)?;
+    std::fs::rename(&part, folder.join(name))?;
+    let added = data.len() as u64;
+    let should_evict = {
+        let mut sizes = KEPT_SIZES.lock().unwrap();
+        if let Some(total) = sizes.get_mut(folder) {
+            *total = total.saturating_add(added);
+            *total > MAX_KEPT
+        } else {
+            true
+        }
+    };
+    if should_evict {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            files.push((meta.modified()?, meta.len(), entry.path()));
+        }
+        files.sort();
+        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+        for (_, size, path) in files {
+            if total <= MAX_KEPT {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
+        let mut sizes = KEPT_SIZES.lock().unwrap();
+        if sizes.len() >= 64 {
+            sizes.clear();
+        }
+        sizes.insert(folder.to_path_buf(), total);
+    }
+    Ok(())
 }
 fn failed(error: anyhow::Error) -> StoreError {
     StoreError::Other(error.to_string())
@@ -256,8 +315,12 @@ fn failed(error: anyhow::Error) -> StoreError {
 #[async_trait]
 impl Store for Files {
     async fn put(&self, hash: Hash, data: Vec<u8>) -> Result<bool, StoreError> {
-        self.send(&hash, data.clone()).await.map_err(failed)?;
-        self.keep(&hashtree_core::to_hex(&hash), &data);
+        let request = self.build_send_request(&hash, data).map_err(failed)?;
+        let kept = self.kept.is_some().then(|| request.try_clone()).flatten();
+        self.send_request(request).await.map_err(failed)?;
+        if let Some(kept) = kept {
+            self.keep_request(hashtree_core::to_hex(&hash), kept).await;
+        }
         Ok(true)
     }
     async fn get(&self, hash: &Hash) -> Result<Option<Vec<u8>>, StoreError> {

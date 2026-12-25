@@ -8,6 +8,8 @@ use nostr::{Event, EventBuilder, Filter, Keys, Kind, PublicKey};
 use nostr_double_ratchet::VerifiedAppKeysIndex;
 use nostr_pubsub_relay::RelayEventBus;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -17,6 +19,28 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Notify;
+
+#[derive(Default)]
+struct WakeProbe {
+    #[cfg(test)]
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl WakeProbe {
+    fn record(&self) {
+        #[cfg(test)]
+        if let Some(counter) = &self.counter {
+            counter.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    fn counting(counter: Arc<AtomicUsize>) -> Self {
+        Self {
+            counter: Some(counter),
+        }
+    }
+}
 
 pub(crate) const MESSAGE: &str = "Someone wants to buy from you on market.iris.to. Open Iris Market to set up private messaging.";
 
@@ -317,25 +341,57 @@ pub(crate) async fn deliver_pending(
     stopped: Arc<AtomicBool>,
     notify: Arc<Notify>,
 ) {
+    deliver_pending_inner(state, stopped, notify, WakeProbe::default()).await;
+}
+
+async fn deliver_pending_inner(
+    state: Arc<Mutex<State>>,
+    stopped: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    wake_count: WakeProbe,
+) {
     let mut retries = BTreeMap::new();
     while !stopped.load(Ordering::Acquire) {
-        let pending = {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        wake_count.record();
+        let (relays_empty, pending) = {
             let s = state.lock().unwrap();
-            s.messaging
+            let now = listing::now();
+            let pending = s
+                .messaging
                 .as_ref()
                 .map(Messaging::merchant_notices)
                 .into_iter()
                 .flatten()
-                .filter(|(_, r)| r.until > listing::now())
+                .filter(|(_, r)| r.until > now)
                 .filter_map(|(key, r)| Some((*key, r.event.clone()?)))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (s.settings.relays.is_empty(), pending)
         };
         retries.retain(|key, _| pending.iter().any(|(merchant, _)| key == merchant));
+        if pending.is_empty() || relays_empty {
+            notified.await;
+            continue;
+        }
+        let mut next_retry: Option<u64> = None;
         for (merchant, event) in pending {
-            if retries.get(&merchant).is_some_and(|t| *t > listing::now()) {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let now = listing::now();
+            if let Some(&retry_at) = retries.get(&merchant)
+                && retry_at > now
+            {
+                next_retry = Some(next_retry.map_or(retry_at, |cur| cur.min(retry_at)));
                 continue;
             }
-            retries.insert(merchant, listing::now() + 60);
+            let retry_at = now.saturating_add(60);
+            retries.insert(merchant, retry_at);
             if let Ok(status) = deliver(&state, &stopped, merchant, &event).await {
                 let mut s = state.lock().unwrap();
                 if let Some(chat) = &mut s.messaging
@@ -348,9 +404,24 @@ pub(crate) async fn deliver_pending(
                         s.revision += 1;
                     }
                 }
+                retries.remove(&merchant);
+            } else {
+                next_retry = Some(next_retry.map_or(retry_at, |cur| cur.min(retry_at)));
             }
         }
-        tokio::select! { _ = notify.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(5)) => {} }
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(deadline) = next_retry {
+            let delay = Duration::from_secs(deadline.saturating_sub(listing::now()).max(1));
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(delay) => {}
+            }
+        } else {
+            // Re-check pending once after delivering all items; if empty, next iteration sleeps indefinitely.
+            continue;
+        }
     }
 }
 
@@ -492,5 +563,34 @@ mod tests {
         let reopened = open();
         assert_eq!(read(&reopened).id, wrap.id);
         reopened.shutdown();
+    }
+
+    #[tokio::test]
+    async fn idle_merchant_notice_loop_does_not_spin_and_wakes_on_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Keys::generate();
+        let app = Market::open(dir.path(), &owner.secret_key().to_secret_hex(), true).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let notify = Arc::new(Notify::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(deliver_pending_inner(
+            app.state.clone(),
+            stopped.clone(),
+            notify.clone(),
+            WakeProbe::counting(wakes.clone()),
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            wakes.load(Ordering::Acquire),
+            1,
+            "idle merchant_notice loop must wait indefinitely on Notify when pending is empty"
+        );
+        stopped.store(true, Ordering::Release);
+        notify.notify_waiters();
+        tokio::time::timeout(Duration::from_millis(250), task)
+            .await
+            .expect("merchant_notice loop must exit promptly on shutdown")
+            .unwrap();
+        app.shutdown();
     }
 }

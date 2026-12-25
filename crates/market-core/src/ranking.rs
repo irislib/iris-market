@@ -1,6 +1,9 @@
 //! Marketplace relevance uses the same lexical/AI weights as web/src/ranking.ts.
 use crate::{literal_search::normalize, model::Listing, profiles::Profiles};
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
+};
 
 struct Head {
     score: f64,
@@ -173,11 +176,18 @@ pub fn rank_with_personal(
     };
     scored.sort_by(by_priority);
     if home {
-        let mut titles = HashSet::new();
-        for (listing, score) in &mut scored {
-            let title = normalize(&listing.title);
-            if !title.is_empty() && !titles.insert(title) {
-                *score -= weights.repeat_title_penalty;
+        {
+            let mut titles: HashSet<Cow<'_, str>> = HashSet::new();
+            for (listing, score) in &mut scored {
+                let title: Cow<'_, str> = match &listing.normalized_title {
+                    Some((raw, norm)) if raw.as_ref() == listing.title.as_str() => {
+                        Cow::Borrowed(norm.as_ref())
+                    }
+                    _ => Cow::Owned(normalize(&listing.title)),
+                };
+                if !title.is_empty() && !titles.insert(title) {
+                    *score -= weights.repeat_title_penalty;
+                }
             }
         }
         scored.sort_by(by_priority);

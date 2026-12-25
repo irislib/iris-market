@@ -435,7 +435,11 @@ pub(crate) fn builder(
 }
 
 pub fn parse(event: &Event, at: u64) -> Result<Listing> {
-    if event.as_json().len() > 65536 {
+    parse_with_raw(event, &event.as_json(), at)
+}
+
+pub(crate) fn parse_with_raw(event: &Event, raw: &str, at: u64) -> Result<Listing> {
+    if raw.len() > 65536 {
         bail!("Listing is too large");
     }
     event.verify()?;
@@ -535,6 +539,7 @@ pub fn parse(event: &Event, at: u64) -> Result<Listing> {
     Ok(Listing {
         event_id: event.id.to_hex(),
         search_text_cache: Default::default(),
+        normalized_title: None,
         id: coordinate(event.pubkey, &identifier, draft.escrow),
         escrow: draft.escrow,
         external_order: None,

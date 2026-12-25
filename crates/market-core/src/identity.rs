@@ -285,6 +285,11 @@ pub async fn register_with_signer(
     Ok(event)
 }
 
+pub struct DeviceLinkPollQuery {
+    recipient: PublicKey,
+    relays: Vec<String>,
+}
+
 pub struct DeviceLink {
     device: Keys,
     bootstrap: NostrIdentityDeviceApprovalBootstrap,
@@ -450,10 +455,16 @@ impl DeviceLink {
         }
         Ok(None)
     }
-    pub async fn poll(&mut self, directory: &Path) -> Result<Option<String>> {
+    pub fn poll_query(&self) -> Result<DeviceLinkPollQuery> {
         let recipient =
             PublicKey::from_slice(&self.invite.inviter_ephemeral_public_key.to_bytes())?;
-        let bus = RelayEventBus::new(self.relays.clone(), Duration::from_secs(3)).await?;
+        Ok(DeviceLinkPollQuery {
+            recipient,
+            relays: self.relays.clone(),
+        })
+    }
+    pub async fn fetch_poll_responses(query: &DeviceLinkPollQuery) -> Result<Vec<Event>> {
+        let bus = RelayEventBus::new(query.relays.clone(), Duration::from_secs(3)).await?;
         bus.client()
             .wait_for_connection(Duration::from_secs(3))
             .await;
@@ -462,15 +473,22 @@ impl DeviceLink {
                 vec![
                     Filter::new()
                         .kind(Kind::from(iris_chat_protocol::INVITE_RESPONSE_KIND as u16))
-                        .pubkey(recipient)
+                        .pubkey(query.recipient)
                         .limit(16),
                 ],
                 QueryOptions { limit: Some(16) },
             )
             .await;
         bus.client().shutdown().await;
-        for received in fetched?.events {
-            let _ = self.receive_response(received.event.into_event());
+        Ok(fetched?
+            .events
+            .into_iter()
+            .map(|received| received.event.into_event())
+            .collect())
+    }
+    pub fn ingest_poll_responses(&mut self, events: Vec<Event>) -> (Vec<PublicKey>, Vec<String>) {
+        for event in events {
+            let _ = self.receive_response(event);
         }
         let mut owners = Vec::new();
         for event in &self.responses {
@@ -484,11 +502,23 @@ impl DeviceLink {
         }
         owners.sort();
         owners.dedup();
+        (owners, self.relays.clone())
+    }
+    pub async fn fetch_owner_authorizations(
+        relays: &[String],
+        owners: &[PublicKey],
+    ) -> Result<Vec<Event>> {
         let mut authorization = Vec::new();
         for owner in owners {
-            authorization
-                .extend(crate::network::discover_authorization(&self.relays, owner).await?);
+            authorization.extend(crate::network::discover_authorization(relays, *owner).await?);
         }
+        Ok(authorization)
+    }
+    pub async fn poll(&mut self, directory: &Path) -> Result<Option<String>> {
+        let query = self.poll_query()?;
+        let events = Self::fetch_poll_responses(&query).await?;
+        let (owners, relays) = self.ingest_poll_responses(events);
+        let authorization = Self::fetch_owner_authorizations(&relays, &owners).await?;
         self.apply_approval(directory, &authorization)
     }
 }

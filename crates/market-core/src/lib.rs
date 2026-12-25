@@ -82,6 +82,9 @@ pub(crate) struct State {
     ai_test_token: Option<String>,
     ai_check: u64,
     revision: u64,
+    listings_generation: u64,
+    rates_notify: Arc<Notify>,
+    proxy_signer: image_proxy::ProxySigner,
     cached_snapshot: Option<CachedSnapshot>,
     messaging: Option<messaging::Messaging>,
     invite: Option<String>,
@@ -197,6 +200,11 @@ impl State {
         self.home_curation()
             .then(|| self.settings.ai.home_feed_prompt())
     }
+    pub(crate) fn note_listings_changed(&mut self) {
+        self.revision += 1;
+        self.listings_generation = self.listings_generation.wrapping_add(1);
+        self.rates_notify.notify_one();
+    }
     pub(crate) fn set_status(&mut self, status: &str) {
         if self.status != status {
             self.status.clear();
@@ -228,8 +236,135 @@ impl State {
         });
         Ok(json)
     }
+    fn snapshot_json_if_changed(&mut self, since_revision: u64) -> Result<Option<String>> {
+        let now = listing::now();
+        let cache_rev = self
+            .public_cache
+            .as_ref()
+            .map(public_cache::PublicEventCache::revision)
+            .unwrap_or(0);
+        if let Some(cached) = &self.cached_snapshot
+            && cached.revision == self.revision
+            && cached.public_cache_revision == cache_rev
+            && now < cached.valid_until
+        {
+            return Ok((cached.revision != since_revision).then(|| cached.json.clone()));
+        }
+        let (view, valid_until) = self.build_snapshot(now)?;
+        let json = serde_json::to_string(&view)?;
+        let unchanged = self.revision == since_revision
+            && self
+                .cached_snapshot
+                .as_ref()
+                .is_some_and(|cached| cached.json == json);
+        if unchanged {
+            self.cached_snapshot = Some(CachedSnapshot {
+                revision: self.revision,
+                public_cache_revision: cache_rev,
+                valid_until,
+                json,
+            });
+            return Ok(None);
+        }
+        self.cached_snapshot = Some(CachedSnapshot {
+            revision: self.revision,
+            public_cache_revision: cache_rev,
+            valid_until,
+            json: json.clone(),
+        });
+        Ok(Some(json))
+    }
     fn snapshot(&mut self) -> Result<Snapshot> {
         Ok(self.build_snapshot(listing::now())?.0)
+    }
+    pub(crate) fn filtered_listings(&mut self, now: u64) -> Result<Vec<Listing>> {
+        self.profiles.refresh_public_cache();
+        let owner_hex = self.owner.to_hex();
+        let mut listings = self.store.listings(&owner_hex, now)?;
+        let mut home_linear_changed = false;
+        if self.sort == "suggested"
+            && self.settings.personalize_home
+            && self.query.trim().is_empty()
+            && !self.demo
+        {
+            let orders = self
+                .messaging
+                .as_ref()
+                .map(messaging::Messaging::orders)
+                .unwrap_or_default();
+            home_linear_changed = self.home_linear.ingest_orders(&orders, &listings, now);
+        }
+        self.filter_and_rank_listings(&mut listings, now, home_linear_changed);
+        Ok(listings)
+    }
+    fn filter_and_rank_listings(
+        &mut self,
+        listings: &mut Vec<Listing>,
+        now: u64,
+        home_linear_changed: bool,
+    ) {
+        let query = self.query.to_lowercase();
+        // Snapshots repeat for every update. Normalize the search once and
+        // each listing's text only when the search or that text changes.
+        let phrase = literal_search::normalize(&query);
+        listings.retain(|l| {
+            (!self.network_only
+                || self.demo
+                || l.mine
+                || self.profiles.in_listing_network(&l.author))
+                && (self.side == "all" || l.side == self.side)
+                && (l.external_order.is_none() || !query.is_empty())
+                && (self.ai_search && l.external_order.is_none()
+                    || phrase.is_empty()
+                    || l.search_text_cache.literal(l, &self.query, || {
+                        let specs: Vec<&str> = l.specs.iter().map(|s| s.value.as_str()).collect();
+                        literal_search::matches_normalized(
+                            &literal_search::normalize(&format!(
+                                "{} {} {} {} {} {} {}",
+                                l.title,
+                                l.description,
+                                l.location,
+                                l.category,
+                                l.tags.join(" "),
+                                orders::transport_words(&l.tags),
+                                specs.join(" ")
+                            )),
+                            &phrase,
+                        )
+                    }))
+        });
+        *listings = variations::collapse(std::mem::take(listings));
+        for listing in listings.iter_mut() {
+            listing.direct_match = self.ai_search
+                && listing.search_text_cache.direct(listing, &self.query, || {
+                    std::iter::once(&listing.title)
+                        .chain(std::iter::once(&listing.description))
+                        .chain(std::iter::once(&listing.category))
+                        .chain(listing.tags.iter())
+                        .chain(listing.specs.iter().map(|s| &s.value))
+                        .any(|text| literal_search::matches_single_term_search(text, &self.query))
+                });
+        }
+        if self.sort == "suggested" {
+            let use_ai = self.ai_search || self.home_curation();
+            if self.settings.personalize_home && self.query.trim().is_empty() {
+                let (scores, trained) = self.home_linear.scores_for(listings, &self.profiles, now);
+                let changed = home_linear_changed || trained;
+                ranking::rank_with_personal(
+                    listings,
+                    &self.profiles,
+                    &self.query,
+                    now,
+                    use_ai,
+                    (!scores.is_empty()).then_some(scores),
+                );
+                if changed {
+                    self.persist_home_linear();
+                }
+            } else {
+                ranking::rank(listings, &self.profiles, &self.query, now, use_ai);
+            }
+        }
     }
     fn build_snapshot(&mut self, now: u64) -> Result<(Snapshot, u64)> {
         // Guest profiles do not run the NDR retry loop, but their local inbox
@@ -261,8 +396,7 @@ impl State {
             if listings.iter().any(|l| &l.id == id) || gone.iter().any(|gone| &gone.id == id) {
                 continue;
             }
-            if let Ok(event) = self.store.event(id)
-                && let Ok(listing) = listing::parse(&event, now)
+            if let Ok(Some(listing)) = self.store.verified_listing(id, now)
                 && !listing.visible_at(now)
             {
                 gone.push(GoneListing {
@@ -287,6 +421,20 @@ impl State {
             .as_ref()
             .map(messaging::Messaging::orders)
             .unwrap_or_default();
+        // Collect this person's active listings before filtering/collapsing to avoid a second DB scan.
+        let sells = orders
+            .iter()
+            .any(|view| view.order.seller == owner_hex && view.order.delivery_request.is_none());
+        let on_sale: BTreeSet<String> = if sells {
+            let owner_prefix = format!("{owner_hex}:");
+            listings
+                .iter()
+                .filter(|listing| listing.mine && listing.id.starts_with(&owner_prefix))
+                .map(|listing| listing.id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let mut home_linear_changed = false;
         if self.sort == "suggested"
             && self.settings.personalize_home
@@ -295,68 +443,7 @@ impl State {
         {
             home_linear_changed = self.home_linear.ingest_orders(&orders, &listings, now);
         }
-        let query = self.query.to_lowercase();
-        // Snapshots repeat for every update. Normalize the search once and
-        // each listing's text only when the search or that text changes.
-        let phrase = literal_search::normalize(&query);
-        listings.retain(|l| {
-            (!self.network_only
-                || self.demo
-                || l.mine
-                || self.profiles.in_listing_network(&l.author))
-                && (self.side == "all" || l.side == self.side)
-                && (l.external_order.is_none() || !query.is_empty())
-                && (self.ai_search && l.external_order.is_none()
-                    || phrase.is_empty()
-                    || l.search_text_cache.literal(l, &self.query, || {
-                        let specs: Vec<&str> = l.specs.iter().map(|s| s.value.as_str()).collect();
-                        literal_search::matches_normalized(
-                            &literal_search::normalize(&format!(
-                                "{} {} {} {} {} {} {}",
-                                l.title,
-                                l.description,
-                                l.location,
-                                l.category,
-                                l.tags.join(" "),
-                                orders::transport_words(&l.tags),
-                                specs.join(" ")
-                            )),
-                            &phrase,
-                        )
-                    }))
-        });
-        listings = variations::collapse(listings);
-        for listing in &mut listings {
-            listing.direct_match = self.ai_search
-                && listing.search_text_cache.direct(listing, &self.query, || {
-                    std::iter::once(&listing.title)
-                        .chain(std::iter::once(&listing.description))
-                        .chain(std::iter::once(&listing.category))
-                        .chain(listing.tags.iter())
-                        .chain(listing.specs.iter().map(|s| &s.value))
-                        .any(|text| literal_search::matches_single_term_search(text, &self.query))
-                });
-        }
-        if self.sort == "suggested" {
-            let use_ai = self.ai_search || self.home_curation();
-            if self.settings.personalize_home && self.query.trim().is_empty() {
-                let (scores, trained) = self.home_linear.scores_for(&listings, &self.profiles, now);
-                let changed = home_linear_changed || trained;
-                ranking::rank_with_personal(
-                    &mut listings,
-                    &self.profiles,
-                    &self.query,
-                    now,
-                    use_ai,
-                    (!scores.is_empty()).then_some(scores),
-                );
-                if changed {
-                    self.persist_home_linear();
-                }
-            } else {
-                ranking::rank(&mut listings, &self.profiles, &self.query, now, use_ai);
-            }
-        }
+        self.filter_and_rank_listings(&mut listings, now, home_linear_changed);
         let raw_conversations = self
             .messaging
             .as_ref()
@@ -405,14 +492,17 @@ impl State {
         if let Some(session) = &self.variations {
             add_person(&session.author);
         }
-        let signer = image_proxy::ProxySigner::new(&self.settings.image_proxy);
+        if !self.proxy_signer.matches(&self.settings.image_proxy) {
+            self.proxy_signer = image_proxy::ProxySigner::new(&self.settings.image_proxy);
+        }
+        let signer = &self.proxy_signer;
         for listing in listings
             .iter_mut()
             .chain(saved_listings.iter_mut())
             .chain(basket_lines.iter_mut().map(|(l, _)| l))
         {
             rates::project(listing, &self.rates, &self.settings.currency, now);
-            listing::present_photos(listing, &signer);
+            listing::present_photos(listing, signer);
         }
         let mut basket: Vec<BasketGroup> = Vec::new();
         for (item, quantity) in basket_lines {
@@ -472,20 +562,24 @@ impl State {
         if let Some(profile) = &mut profile {
             signer.profile(profile);
         }
-        let profile_listings = self
+        let profile_listings_result = self
             .profile_listings
             .as_ref()
             .map(|feed| {
                 feed.snapshot(
                     &self.store,
                     &owner_hex,
-                    &signer,
+                    signer,
                     &self.rates,
                     &self.settings.currency,
                     now,
                 )
             })
             .transpose()?;
+        let (profile_listings, next_collection_expiry) = match profile_listings_result {
+            Some((page, expiry)) => (Some(page), expiry),
+            None => (None, None),
+        };
         let listing_variations = self
             .variations
             .as_ref()
@@ -494,7 +588,7 @@ impl State {
                     .snapshot(
                         &self.store,
                         &owner_hex,
-                        &signer,
+                        signer,
                         &self.rates,
                         &self.settings.currency,
                         now,
@@ -504,15 +598,12 @@ impl State {
             .transpose()?;
         // Keep all results in the snapshot: UI can offer a curated view without making hidden items inaccessible.
         let valid_until = [
-            Some(now.saturating_add(60)),
+            Some(now.saturating_add(300)),
             next_listing_expiry,
+            next_collection_expiry,
             self.profiles.next_expiration().filter(|&t| t > now),
             self.rates.next_change_at(now),
             self.messaging.as_ref().and_then(|m| m.next_expiry(now)),
-            profile_listings
-                .as_ref()
-                .filter(|p| !p.collections.is_empty())
-                .map(|_| now.saturating_add(1)),
         ]
         .into_iter()
         .flatten()
@@ -527,24 +618,10 @@ impl State {
             .filter(|job| job.order.status == orders::OrderStatus::Cancelled)
             .filter_map(|job| job.source_order_id.clone())
             .collect();
-        // What this person sells now, asked for only when something of theirs was ordered.
-        let sells = orders
-            .iter()
-            .any(|view| view.order.seller == owner_hex && view.order.delivery_request.is_none());
-        let on_sale: BTreeSet<String> = sells
-            .then(|| {
-                self.store
-                    .listings_for_author(&owner_hex, &owner_hex, now)
-                    .ok()
-            })
-            .flatten()
-            .into_iter()
-            .flatten()
-            .filter(|listing| {
-                listing.status == "active" && listing.expires_at.is_none_or(|end| end > now)
-            })
-            .map(|listing| listing.id)
-            .collect();
+        let trade_index = self
+            .messaging
+            .as_ref()
+            .map(messaging::Messaging::trade_step_index);
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -560,14 +637,21 @@ impl State {
                     })
                     .or_else(|| {
                         self.store
-                            .event(&item.id)
+                            .verified_listing(&item.id, now)
                             .ok()
-                            .and_then(|event| listing::parse(&event, now).ok())
+                            .flatten()
                             .and_then(|listing| listing.image_url)
                             .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
-            self.guide_order(view, &raw_conversations, &couriers, &declined);
+            self.guide_order(
+                view,
+                &raw_conversations,
+                &couriers,
+                &declined,
+                trade_index.as_ref(),
+                now,
+            );
             if let [item] = view.order.items.as_slice()
                 && on_sale.contains(&item.id)
             {
@@ -600,14 +684,12 @@ impl State {
                         .convert(&item.price, &item.currency, &self.settings.currency, now);
             }
         }
-        let read = self.messaging.as_ref().map(|m| m.read_messages());
         let conversations = raw_conversations
             .into_iter()
             .filter(|c| {
-                !self
-                    .messaging
+                !trade_index
                     .as_ref()
-                    .is_some_and(|m| m.only_trades_with(c))
+                    .is_some_and(|idx| idx.only_trades_with(c))
             })
             .map(|c| {
                 let private_match = messaging::is_match_chat(&c.id);
@@ -637,9 +719,10 @@ impl State {
                                 unread: !m.mine
                                     && !private_match
                                     && !m.read
-                                    && read
+                                    && self
+                                        .messaging
                                         .as_ref()
-                                        .is_some_and(|read| !read.contains(m.id.as_str())),
+                                        .is_some_and(|msg| !msg.is_message_read(&m.id)),
                                 update: m.update,
                                 context: m.context,
                                 id: m.id,
@@ -659,6 +742,10 @@ impl State {
                 }
             })
             .collect();
+        let trade_steps = trade_index
+            .as_ref()
+            .map(messaging::TradeStepIndex::summaries)
+            .unwrap_or_default();
         let plan_pending = self.ai_search && !self.search_plan_applied && !self.search_plan_locked;
         Ok((
             Snapshot {
@@ -731,11 +818,7 @@ impl State {
                 saved_listings,
                 basket,
                 gone,
-                trade_steps: self
-                    .messaging
-                    .as_ref()
-                    .map(|m| m.trade_steps(false))
-                    .unwrap_or_default(),
+                trade_steps,
                 settings: self.settings.clone(),
                 conversations,
                 used: orders::used(&orders, &owner_hex),
@@ -765,6 +848,8 @@ impl State {
         conversations: &[messaging::Conversation],
         statuses: &BTreeMap<String, orders::OrderStatus>,
         declined: &BTreeSet<String>,
+        trade_index: Option<&messaging::TradeStepIndex<'_>>,
+        now: u64,
     ) {
         let Some(role) = view.role.clone() else {
             return;
@@ -781,10 +866,8 @@ impl State {
             released,
             trouble,
             given_back,
-        } = self
-            .messaging
-            .as_ref()
-            .map(|m| m.protected_payment(order, view.other_device))
+        } = trade_index
+            .map(|index| index.protected_payment(order, view.other_device))
             .unwrap_or_default();
         let thread = conversations.iter().find(|thread| &thread.id == peer);
         let direct =
@@ -797,9 +880,8 @@ impl State {
             .as_ref()
             .filter(|due| buyer && due.status == orders::PaymentStatus::Requested)
             .and_then(|due| due.amount.parse().ok());
-        view.agreed_sats = asked.and_then(|asked| {
-            rates::asked_more(view.order.lines(), asked, &self.rates, listing::now())
-        });
+        view.agreed_sats =
+            asked.and_then(|asked| rates::asked_more(view.order.lines(), asked, &self.rates, now));
         view.whole_sats = order
             .payment
             .as_ref()
@@ -810,9 +892,7 @@ impl State {
                     && (buyer || role == "seller")
             })
             .and_then(|due| due.amount.parse().ok())
-            .and_then(|asked| {
-                rates::asked_less(view.order.lines(), asked, &self.rates, listing::now())
-            });
+            .and_then(|asked| rates::asked_less(view.order.lines(), asked, &self.rates, now));
         let facts = order_next_step::Facts {
             trouble,
             given_back,
@@ -834,8 +914,7 @@ impl State {
             courier_declined: declined.contains(&order.id),
             stranded: view.stranded,
             cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
-            acknowledged: receipt
-                .is_some_and(|r| confirmed || r.collected_at + 120 > listing::now()),
+            acknowledged: receipt.is_some_and(|r| confirmed || r.collected_at + 120 > now),
             confirmed,
         };
         let name = self.profiles.called(peer);
@@ -1038,6 +1117,7 @@ impl Market {
             authorization,
             demo,
         )?;
+        let rates_notify = state.rates_notify.clone();
         let state = Arc::new(Mutex::new(state));
         let notify = Arc::new(Notify::new());
         let stopped = Arc::new(AtomicBool::new(false));
@@ -1046,7 +1126,7 @@ impl Market {
             .enable_all()
             .build()?;
         if !demo {
-            runtime.spawn(rates::run(state.clone(), stopped.clone()));
+            runtime.spawn(rates::run(state.clone(), rates_notify, stopped.clone()));
             runtime.spawn(network::run(state.clone(), notify.clone(), stopped.clone()));
             runtime.spawn(public_reconcile::run(
                 state.clone(),
@@ -1206,6 +1286,7 @@ impl Market {
             home_linear_stored.as_deref(),
             listing::now(),
         );
+        let proxy_signer = image_proxy::ProxySigner::new(&settings.image_proxy);
         let mut state = State {
             show_all_results: store.show_all_results()?,
             network_only: store.network_only()?,
@@ -1235,6 +1316,9 @@ impl Market {
             ai_test_token: None,
             ai_check: 0,
             revision: 0,
+            listings_generation: 0,
+            rates_notify: Arc::new(Notify::new()),
+            proxy_signer,
             cached_snapshot: None,
             messaging,
             invite: None,
@@ -1355,6 +1439,12 @@ impl Market {
 
     pub fn snapshot(&self) -> Result<String> {
         self.state.lock().unwrap().snapshot_json()
+    }
+    pub fn snapshot_if_changed(&self, since_revision: u64) -> Result<Option<String>> {
+        self.state
+            .lock()
+            .unwrap()
+            .snapshot_json_if_changed(since_revision)
     }
     pub fn command(&self, request: &str) -> Result<String> {
         if request.len() > 128 * 1024 {
@@ -1667,9 +1757,7 @@ impl Market {
                 // the learned save applies on the next filter, detail view, or reload.
                 s.home_linear.set_defer_rerank(true);
                 if s.store.is_saved(&id)? {
-                    if let Ok(event) = s.store.event(&id)
-                        && let Ok(parsed) = listing::parse(&event, now)
-                    {
+                    if let Ok(Some(parsed)) = s.store.verified_listing(&id, now) {
                         s.record_home_signal(
                             &parsed,
                             home_linear::MarketSignalKind::Save,
@@ -1687,9 +1775,7 @@ impl Market {
                 s.opened.retain(|opened| opened != &id);
                 s.opened.push_front(id.clone());
                 s.opened.truncate(8);
-                if let Ok(event) = s.store.event(&id)
-                    && let Ok(parsed) = listing::parse(&event, now)
-                {
+                if let Ok(Some(parsed)) = s.store.verified_listing(&id, now) {
                     s.record_home_signal(
                         &parsed,
                         home_linear::MarketSignalKind::Open,
@@ -1707,9 +1793,7 @@ impl Market {
                 let now = listing::now();
                 s.store.add_to_basket(&id, now)?;
                 s.home_linear.set_defer_rerank(false);
-                if let Ok(event) = s.store.event(&id)
-                    && let Ok(parsed) = listing::parse(&event, now)
-                {
+                if let Ok(Some(parsed)) = s.store.verified_listing(&id, now) {
                     s.record_home_signal(&parsed, home_linear::MarketSignalKind::Basket, None, now);
                 }
             }
@@ -1871,8 +1955,13 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .public_contact_event()
                     .map_err(anyhow::Error::msg)?;
-                s.store
+                let changed = s
+                    .store
                     .ingest_with_contact(&event, listing::now(), &contact)?;
+                if changed {
+                    s.listings_generation = s.listings_generation.wrapping_add(1);
+                    s.rates_notify.notify_one();
+                }
                 if let Some(area) = &area {
                     s.store.remember_listing_area(area)?;
                 }
@@ -1909,7 +1998,10 @@ impl Market {
                     "This listing changed. Reopen it before closing"
                 );
 
-                s.store.ingest(&event, listing::now(), true)?;
+                if s.store.ingest(&event, listing::now(), true)? {
+                    s.listings_generation = s.listings_generation.wrapping_add(1);
+                    s.rates_notify.notify_one();
+                }
                 self.notify.notify_waiters();
             }
             Command::Edit { id, change } => {
@@ -1928,7 +2020,10 @@ impl Market {
                     s.store.event(&id)?.id == previous.id,
                     "This listing changed. Reopen it before editing"
                 );
-                s.store.ingest(&event, listing::now(), true)?;
+                if s.store.ingest(&event, listing::now(), true)? {
+                    s.listings_generation = s.listings_generation.wrapping_add(1);
+                    s.rates_notify.notify_one();
+                }
                 self.notify.notify_waiters();
             }
             Command::Refresh => {
@@ -1952,6 +2047,7 @@ impl Market {
                     settings.currency_initialized = true;
                     s.store.save_settings(&settings)?;
                     s.settings = settings;
+                    s.rates_notify.notify_waiters();
                 }
             }
             Command::SetSettings { mut settings } => {
@@ -1995,6 +2091,7 @@ impl Market {
                 let has_query = s.can_discover_search();
                 s.search_discovery.restart(generation, has_query);
                 s.status = "Settings saved".into();
+                s.rates_notify.notify_waiters();
                 self.notify.notify_waiters();
                 if changed_relays {
                     Self::cancel_followers(&mut s);
@@ -2154,8 +2251,12 @@ impl Market {
                             .unwrap()
                             .public_contact_event()
                             .map_err(anyhow::Error::msg)?;
-                        s.store
-                            .ingest_with_contact(&event, listing::now(), &contact)?;
+                        if s.store
+                            .ingest_with_contact(&event, listing::now(), &contact)?
+                        {
+                            s.listings_generation = s.listings_generation.wrapping_add(1);
+                            s.rates_notify.notify_one();
+                        }
                     }
                 }
                 s.status = "Friend post accepted".into();
@@ -2706,7 +2807,7 @@ impl Market {
             {
                 return Ok(true);
             }
-            let visible = s.snapshot()?.listings;
+            let visible = s.filtered_listings(listing::now())?;
             if visible.len() <= 12 {
                 return Ok(true);
             }
@@ -2722,15 +2823,20 @@ impl Market {
                 cancel,
             )
         };
-        let result = {
-            let runtime = self.runtime.lock().unwrap();
-            runtime.as_ref().context("App has closed")?.block_on(async {
-                tokio::select! { biased;
-                    _ = cancel.notified() => None,
-                    value = tokio::time::timeout(std::time::Duration::from_secs(8), ai::plan(&settings,key,&query,&catalog)) => Some(value)
-                }
-            })
-        };
+        let handle = self
+            .runtime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .context("App has closed")?
+            .handle()
+            .clone();
+        let result = handle.block_on(async {
+            tokio::select! { biased;
+                _ = cancel.notified() => None,
+                value = tokio::time::timeout(std::time::Duration::from_secs(8), ai::plan(&settings,key,&query,&catalog)) => Some(value)
+            }
+        });
         let mut s = self.state.lock().unwrap();
         if s.search_request != generation
             || s.settings.ai != settings
@@ -2809,7 +2915,7 @@ impl Market {
             let listings = if check {
                 Vec::new()
             } else {
-                s.snapshot()?.listings
+                s.filtered_listings(listing::now())?
             };
             let mut listings = listings;
             if !check {
@@ -2823,8 +2929,12 @@ impl Market {
                 .into_iter()
                 .take(12)
                 .map(|l| {
-                    let event = s.store.event(&l.id)?;
-                    Ok((l, event.id.to_hex()))
+                    let event_id = if !l.event_id.is_empty() {
+                        l.event_id.clone()
+                    } else {
+                        s.store.event(&l.id)?.id.to_hex()
+                    };
+                    Ok((l, event_id))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let mut ai = s.settings.ai.clone();
@@ -2846,11 +2956,17 @@ impl Market {
                 cancel,
             )
         };
-        let runtime = self.runtime.lock().unwrap();
-        let runtime = runtime.as_ref().context("App has closed")?;
+        let handle = self
+            .runtime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .context("App has closed")?
+            .handle()
+            .clone();
         if check {
             let started = std::time::Instant::now();
-            let result = runtime.block_on(async {
+            let result = handle.block_on(async {
                 tokio::select! { biased;
                     _ = cancel.notified() => None,
                     result = async {
@@ -2910,7 +3026,7 @@ impl Market {
         let mut count = 0;
         let mut reviews = ai::ReviewBatch::default();
         for (l, event_id) in candidates {
-            let result = runtime.block_on(async {
+            let result = handle.block_on(async {
                 tokio::select! { biased; _ = cancel.notified() => None, result = reviews.classify(&settings, key, &l) => Some(result) }
             });
             let Some(result) = result else {
@@ -2950,15 +3066,19 @@ impl Market {
     }
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
-        self.state.lock().unwrap().cancel_remote_ai();
-        Self::cancel_followers(&mut self.state.lock().unwrap());
+        {
+            let mut s = self.state.lock().unwrap();
+            s.cancel_remote_ai();
+            Self::cancel_followers(&mut s);
+            s.rates_notify.notify_waiters();
+            if let Some(feed) = s.profile_listings.as_ref() {
+                feed.cancel();
+            }
+            if let Some(session) = s.variations.as_ref() {
+                session.cancel();
+            }
+        }
         self.notify.notify_waiters();
-        if let Some(feed) = self.state.lock().unwrap().profile_listings.as_ref() {
-            feed.cancel();
-        }
-        if let Some(session) = self.state.lock().unwrap().variations.as_ref() {
-            session.cancel();
-        }
         if let Some(runtime) = self.runtime.lock().unwrap().take() {
             runtime.shutdown_background();
         }
@@ -2967,6 +3087,7 @@ impl Market {
     }
     pub fn ingest_event(&self, event: &nostr::Event) -> Result<bool> {
         let mut s = self.state.lock().unwrap();
+        let is_collection = matches!(event.kind.as_u16(), collections::KIND | 5);
         let changed = match event.kind.as_u16() {
             collections::KIND => s
                 .store
@@ -2975,11 +3096,13 @@ impl Market {
             _ => s.store.ingest(event, listing::now(), false)?,
         };
         if changed {
-            s.revision += 1;
-            if matches!(event.kind.as_u16(), collections::KIND | 5)
-                && let Some(feed) = &s.profile_listings
-            {
-                feed.collection_changed();
+            if is_collection {
+                s.revision += 1;
+                if let Some(feed) = &s.profile_listings {
+                    feed.collection_changed();
+                }
+            } else {
+                s.note_listings_changed();
             }
         }
         Ok(changed)
@@ -3063,6 +3186,8 @@ fn seed_preview(state: &mut State) -> Result<()> {
         ),
     ];
     let preview_keys = Keys::new(SecretKey::from_slice(&[1u8; 32])?);
+    let now = listing::now();
+    let mut prepared = Vec::with_capacity(samples.len());
     for (i, (title, description, side, price, category, location)) in samples.iter().enumerate() {
         let d = Draft {
             coordinates: None,
@@ -3085,11 +3210,12 @@ fn seed_preview(state: &mut State) -> Result<()> {
             &preview_keys,
             &d,
             &format!("preview-{i}"),
-            listing::now() - i as u64 * 600,
+            now - i as u64 * 600,
             false,
         )?;
-        state.store.ingest(&event, listing::now(), false)?;
+        prepared.push(store::PreparedListing::parse(&event, now)?);
     }
+    state.store.ingest_batch(prepared)?;
     Ok(())
 }
 #[cfg(not(target_os = "ios"))]
@@ -3184,6 +3310,218 @@ mod tests {
         assert!(state.receive_private(&both));
         assert!(state.messaging.as_ref().unwrap().has_other_devices());
         drop(state);
+        app.shutdown();
+    }
+
+    #[test]
+    fn perf_baseline_snapshot_and_ingest() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        store::Store::open(&dir.path().join("market.sqlite"))
+            .unwrap()
+            .save_settings(&model::Settings {
+                relays: vec![],
+                ..Default::default()
+            })
+            .unwrap();
+        let owner = Keys::generate();
+        let sellers: Vec<Keys> = (0..30).map(|_| Keys::generate()).collect();
+        let now = listing::now();
+        let mut events = Vec::with_capacity(300);
+        for i in 0..300usize {
+            let seller = &sellers[i % sellers.len()];
+            let mut tags = vec!["vintage".to_owned(), "handmade".to_owned()];
+            if i == 0 {
+                tags.push("escrow-provider".to_owned());
+            }
+            let d = Draft {
+                coordinates: Some([24.94, 60.17]),
+                title: format!("Item number {} oak lamp", i % 150),
+                description: format!("Well kept item {i} available for local pickup."),
+                side: "offer".into(),
+                price: format!("{}", 10 + (i % 90)),
+                currency: if i % 2 == 0 { "EUR" } else { "USD" }.into(),
+                delivery_cost: "5".into(),
+                location: "Helsinki".into(),
+                category: "Home".into(),
+                tags,
+                escrow: None,
+                service_areas: None,
+                image_url: Some(format!("https://cdn.example.com/photo-{}.jpg", i % 60)),
+                photos: vec![format!("https://cdn.example.com/extra-{}.jpg", i % 60)],
+                expires_at: None,
+            };
+            events.push(
+                listing::build(
+                    seller,
+                    &d,
+                    &format!("item-{i}"),
+                    now - (i as u64) * 60,
+                    false,
+                )
+                .unwrap(),
+            );
+        }
+
+        let t_ingest = Instant::now();
+        {
+            let mut store = store::Store::open(&dir.path().join("market.sqlite")).unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.relays.clear();
+            store.save_settings(&settings).unwrap();
+            for event in &events {
+                store.ingest(event, now, false).unwrap();
+            }
+        }
+        let ingest_ms = t_ingest.elapsed().as_secs_f64() * 1000.0;
+
+        let app = Market::open(dir.path(), &owner.secret_key().to_secret_hex(), false).unwrap();
+        {
+            let mut s = app.state.lock().unwrap();
+            s.network_only = false;
+            for (idx, seller) in sellers.iter().enumerate() {
+                let meta = nostr::EventBuilder::new(
+                    Kind::Metadata,
+                    format!(
+                        r#"{{"name":"Seller {idx}","picture":"https://cdn.example.com/avatar-{idx}.jpg"}}"#
+                    ),
+                )
+                .sign_with_keys(seller)
+                .unwrap();
+                let _ = s.profiles.ingest(meta);
+            }
+            s.revision += 1;
+        }
+
+        // Let offline startup tasks settle before timing so the benchmark runs under quiet conditions.
+        let settle = Instant::now();
+        while settle.elapsed() < std::time::Duration::from_millis(500) {
+            if app.state.lock().unwrap().status.starts_with("Offline") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        // Cold snapshot (populates caches)
+        let t_cold = Instant::now();
+        let first_json = app.snapshot().unwrap();
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+
+        // 20 warm snapshot rebuilds (forcing rebuild via revision bump)
+        let t_rebuild = Instant::now();
+        for _ in 0..20 {
+            app.state.lock().unwrap().revision += 1;
+            let _ = app.snapshot().unwrap();
+        }
+        let rebuild_ms = t_rebuild.elapsed().as_secs_f64() * 1000.0;
+
+        // 100 unchanged polls (snapshot vs snapshot_if_changed)
+        let current_json = app.snapshot().unwrap();
+        let current_val: serde_json::Value = serde_json::from_str(&current_json).unwrap();
+        let rev = current_val["revision"].as_u64().unwrap();
+        let t_poll = Instant::now();
+        for _ in 0..100 {
+            let _ = app.snapshot().unwrap();
+        }
+        let poll_ms = t_poll.elapsed().as_secs_f64() * 1000.0;
+
+        let t_poll_if = Instant::now();
+        for _ in 0..100 {
+            assert!(app.snapshot_if_changed(rev).unwrap().is_none());
+        }
+        let poll_if_ms = t_poll_if.elapsed().as_secs_f64() * 1000.0;
+
+        // 20 escrow_price lookups
+        let provider_hex = sellers[0].public_key().to_hex();
+        let t_escrow = Instant::now();
+        for _ in 0..20 {
+            let p = app.escrow_price(&provider_hex).unwrap();
+            assert!(p.contains("price"));
+        }
+        let escrow_ms = t_escrow.elapsed().as_secs_f64() * 1000.0;
+
+        // Batch ingest 300 listings into a fresh Store in one transaction + warm snapshot
+        let batch_dir = tempfile::tempdir().unwrap();
+        let t_batch_parse = Instant::now();
+        let prepared: Vec<_> = events
+            .iter()
+            .map(|e| store::PreparedListing::parse(e, now).unwrap())
+            .collect();
+        let batch_parse_ms = t_batch_parse.elapsed().as_secs_f64() * 1000.0;
+        let t_batch_db = Instant::now();
+        {
+            let mut bstore = store::Store::open(&batch_dir.path().join("market.sqlite")).unwrap();
+            let inserted = bstore.ingest_batch(prepared).unwrap();
+            assert_eq!(inserted, events.len());
+            // Cache is already warm immediately after ingest_batch:
+            assert_eq!(
+                bstore
+                    .listings(&owner.public_key().to_hex(), now)
+                    .unwrap()
+                    .len(),
+                events.len()
+            );
+        }
+        let batch_db_ms = t_batch_db.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "PERF_AFTER: json_bytes={} ingest_300={:.2}ms batch_db_300={:.2}ms (parse={:.2}ms) cold_snap={:.2}ms rebuild_20x={:.2}ms ({:.2}ms/ea) poll_100x={:.2}ms poll_if_changed_100x={:.4}ms escrow_price_20x={:.2}ms",
+            first_json.len(),
+            ingest_ms,
+            batch_db_ms,
+            batch_parse_ms,
+            cold_ms,
+            rebuild_ms,
+            rebuild_ms / 20.0,
+            poll_ms,
+            poll_if_ms,
+            escrow_ms,
+        );
+        app.shutdown();
+    }
+
+    #[test]
+    fn snapshot_if_changed_skips_unchanged_and_returns_on_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Keys::generate();
+        let app = Market::open(dir.path(), &owner.secret_key().to_secret_hex(), true).unwrap();
+        let first = app.snapshot().unwrap();
+        let rev = serde_json::from_str::<serde_json::Value>(&first).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        // Same revision while cache is valid: returns None with no JSON clone.
+        assert!(app.snapshot_if_changed(rev).unwrap().is_none());
+        // Different revision while cache is valid: returns cached JSON immediately.
+        assert_eq!(
+            app.snapshot_if_changed(rev.wrapping_add(1))
+                .unwrap()
+                .as_deref(),
+            Some(first.as_str())
+        );
+        // Mutation bumps revision: returns fresh JSON.
+        let updated = app
+            .command(r#"{"type":"set_sort","sort":"newest"}"#)
+            .unwrap();
+        let next_rev = serde_json::from_str::<serde_json::Value>(&updated).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        assert!(next_rev > rev);
+        let returned = app.snapshot_if_changed(rev).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&returned).unwrap()["sort"],
+            "newest"
+        );
+        assert!(app.snapshot_if_changed(next_rev).unwrap().is_none());
+        // Cache validity expiry without any effective JSON change still returns None.
+        app.state
+            .lock()
+            .unwrap()
+            .cached_snapshot
+            .as_mut()
+            .unwrap()
+            .valid_until = 0;
+        assert!(app.snapshot_if_changed(next_rev).unwrap().is_none());
         app.shutdown();
     }
 }

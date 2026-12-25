@@ -521,11 +521,31 @@ impl crate::State {
 impl crate::Market {
     /// The price in a provider's public service. It is not part of the protected payment.
     pub fn escrow_price(&self, provider: &str) -> Result<String> {
+        let Ok(key) = nostr::PublicKey::from_hex(provider) else {
+            return Ok("null".into());
+        };
+        if key.to_hex() != provider {
+            return Ok("null".into());
+        }
         let state = self.state.lock().unwrap();
-        let services = state.escrow_services(listing::now())?;
-        Ok(services
-            .get(provider)
-            .map_or("null".into(), ToString::to_string))
+        let at = listing::now();
+        let mut services = state
+            .store
+            .listings_for_author(&state.owner.to_hex(), provider, at)?;
+        services.retain(|listing| {
+            listing.status == "active"
+                && listing.side == "offer"
+                && listing.expires_at.is_none_or(|end| end > at)
+                && listing.tags.iter().any(|tag| tag == "escrow-provider")
+        });
+        services.sort_by_key(|listing| listing.created_at);
+        Ok(services.into_iter().last().map_or_else(
+            || "null".into(),
+            |service| {
+                serde_json::json!({"price": service.price, "currency": service.currency})
+                    .to_string()
+            },
+        ))
     }
     pub(crate) fn discover_escrow_providers(&self) -> Result<()> {
         use nostr::{Filter, Kind};
@@ -560,29 +580,31 @@ impl crate::Market {
             ],
             48,
         ))?;
+        let at = listing::now();
         let mut authors = std::collections::BTreeSet::new();
+        let mut prepared = Vec::new();
+        for e in events {
+            if e.kind.as_u16() != listing::LISTING_KIND
+                || !e
+                    .tags
+                    .iter()
+                    .any(|t| matches!(t.as_slice(),[k,v,..] if k=="t" && v=="escrow-provider"))
+            {
+                continue;
+            }
+            if let Ok(parsed) = crate::store::PreparedListing::parse(&e, at) {
+                authors.insert(e.pubkey);
+                prepared.push(parsed);
+            }
+        }
         {
             let mut s = self.state.lock().unwrap();
             ensure!(
                 s.settings.escrow_ui && s.settings.relays == relays,
                 "Provider search settings changed"
             );
-            let at = listing::now();
-            for e in events {
-                if e.kind.as_u16() != listing::LISTING_KIND
-                    || !e
-                        .tags
-                        .iter()
-                        .any(|t| matches!(t.as_slice(),[k,v,..] if k=="t" && v=="escrow-provider"))
-                {
-                    continue;
-                }
-                if let Ok(changed) = s.store.ingest(&e, at, false) {
-                    if changed {
-                        s.revision += 1;
-                    }
-                    authors.insert(e.pubkey);
-                }
+            if !prepared.is_empty() && s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
+                s.note_listings_changed();
             }
         }
         if !authors.is_empty() {
@@ -661,21 +683,23 @@ impl crate::Market {
             .handle()
             .clone();
         let events = handle.block_on(fetch_trade_listing(relays, id))?;
-        let mut state = self.state.lock().unwrap();
         let at = listing::now();
-        let mut observed = false;
-        for event in events {
-            if listing::parse(&event, at).is_ok_and(|listing| listing.id == id) {
-                observed = true;
-                if state.store.ingest(&event, at, false)? {
-                    state.revision += 1;
-                }
-            }
-        }
+        let prepared: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| {
+                crate::store::PreparedListing::parse(&event, at)
+                    .ok()
+                    .filter(|parsed| parsed.listing.id == id)
+            })
+            .collect();
         ensure!(
-            observed,
+            !prepared.is_empty(),
             "No relay could confirm this listing. Reconnect and retry."
         );
+        let mut state = self.state.lock().unwrap();
+        if state.store.ingest_batch(prepared)? > 0 {
+            state.note_listings_changed();
+        }
         let current = state.store.event(id)?;
         Ok(state.trade_listing_json(&current, at)?.to_string())
     }

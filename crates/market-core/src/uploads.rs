@@ -8,6 +8,20 @@ use std::{sync::LazyLock, time::Duration};
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
+// The approval goes nowhere else. When reading, a server may point to its storage.
+static UPLOAD_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("upload http client")
+});
+static READ_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()
+        .expect("upload verification http client")
+});
+
 /// Where files go, and where everybody then reads them. The first one only takes files from people it knows.
 /// One with `blocks` takes locked photos from everybody, and Market opens them at `media`.
 #[derive(Deserialize)]
@@ -42,6 +56,14 @@ pub struct MediaUpload {
     pub is_image: bool,
 }
 pub fn describe(bytes: &[u8], name: &str, mime: &str) -> Result<MediaUpload> {
+    Ok(describe_with_hash(bytes, name, mime)?.0)
+}
+
+fn describe_with_hash(
+    bytes: &[u8],
+    name: &str,
+    mime: &str,
+) -> Result<(MediaUpload, [u8; 32], String)> {
     ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_BYTES,
         "Choose a file between 1 byte and 8 MiB."
@@ -84,15 +106,19 @@ pub fn describe(bytes: &[u8], name: &str, mime: &str) -> Result<MediaUpload> {
         name.trim().to_owned()
     };
     let file_link = file_link(&nhash, &name)?;
-    Ok(MediaUpload {
-        url: format!("{}/{hex}.{extension}", SERVERS[0].media),
-        nhash,
-        file_link,
-        name,
-        mime: mime.into(),
-        size: bytes.len(),
-        is_image,
-    })
+    Ok((
+        MediaUpload {
+            url: format!("{}/{hex}.{extension}", SERVERS[0].media),
+            nhash,
+            file_link,
+            name,
+            mime: mime.into(),
+            size: bytes.len(),
+            is_image,
+        },
+        hash,
+        hex,
+    ))
 }
 fn file_link(nhash: &str, name: &str) -> Result<String> {
     let mut link = url::Url::parse(&format!("htree://{nhash}/"))?;
@@ -105,19 +131,30 @@ fn file_link(nhash: &str, name: &str) -> Result<String> {
 async fn upload(
     servers: &[Server],
     event: &Event,
-    bytes: &[u8],
+    bytes: Vec<u8>,
+    expected_hash: [u8; 32],
+    hash_hex: &str,
     media: &mut MediaUpload,
 ) -> Result<()> {
+    let expected_len = bytes.len();
     let authorization = format!(
         "Nostr {}",
         base64::engine::general_purpose::STANDARD.encode(event.as_json())
     );
-    // The approval goes nowhere else. When reading, a server may point to its storage.
-    let http = |redirects| reqwest::Client::builder().redirect(redirects).build();
-    let (sender, reader) = (
-        http(reqwest::redirect::Policy::none())?,
-        http(reqwest::redirect::Policy::limited(3))?,
-    );
+    // Move the upload buffer into a single reqwest::Body-backed Request once so retries
+    // across fallback servers clone its refcounted Bytes handle in O(1) without copying.
+    let template = UPLOAD_CLIENT
+        .put("https://upload.invalid/")
+        .timeout(Duration::from_secs(60))
+        .header(reqwest::header::AUTHORIZATION, &authorization)
+        .header(reqwest::header::CONTENT_TYPE, &media.mime)
+        .header("X-SHA-256", hash_hex)
+        .body(bytes)
+        .build()?;
+    let raw = template
+        .body()
+        .and_then(|body| body.as_bytes())
+        .context("Upload buffer must stay in memory")?;
     let mut problem = anyhow::anyhow!("No server takes files");
     for server in servers {
         // Market opens locked photos only, no other files.
@@ -130,19 +167,28 @@ async fn upload(
                 .rsplit_once('.')
                 .context("Invalid file address")?
                 .1;
-            crate::private_files::lock_public(&server.upload, bytes)
+            crate::private_files::lock_public(&server.upload, raw)
                 .await
                 .map(|nhash| (format!("{}/{nhash}.{extension}", server.media), Some(nhash)))
         } else {
-            upload_to(&sender, server, &authorization, bytes, media)
-                .await
-                .map(|url| (url, None))
+            upload_to(
+                &UPLOAD_CLIENT,
+                server,
+                &authorization,
+                &template,
+                expected_len,
+                hash_hex,
+                media,
+            )
+            .await
+            .map(|url| (url, None))
         };
         match sent {
             Ok((url, nhash)) => match read_back(
-                &reader,
+                &READ_CLIENT,
                 &crate::private_files::demo_photo(&url).unwrap_or(url.clone()),
-                bytes,
+                expected_len,
+                &expected_hash,
             )
             .await
             {
@@ -165,22 +211,21 @@ async fn upload_to(
     http: &reqwest::Client,
     server: &Server,
     authorization: &str,
-    bytes: &[u8],
+    template: &reqwest::Request,
+    byte_len: usize,
+    hash: &str,
     media: &MediaUpload,
 ) -> Result<String> {
     let endpoint = format!("{}/upload", server.upload);
-    let hash = format!("{:x}", Sha256::digest(bytes));
-    let request = |method, seconds| {
-        http.request(method, &endpoint)
-            .timeout(Duration::from_secs(seconds))
-            .header(reqwest::header::AUTHORIZATION, authorization)
-            .header(reqwest::header::CONTENT_TYPE, &media.mime)
-            .header("X-SHA-256", &hash)
-    };
     // Ask before sending a whole photo. Not every server can answer that.
-    let answer = request(reqwest::Method::HEAD, 8)
+    let answer = http
+        .head(&endpoint)
+        .timeout(Duration::from_secs(8))
+        .header(reqwest::header::AUTHORIZATION, authorization)
+        .header(reqwest::header::CONTENT_TYPE, &media.mime)
+        .header("X-SHA-256", hash)
         .header("X-Content-Type", &media.mime)
-        .header("X-Content-Length", bytes.len())
+        .header("X-Content-Length", byte_len)
         .send()
         .await?
         .status();
@@ -188,25 +233,35 @@ async fn upload_to(
         !answer.is_client_error() || matches!(answer.as_u16(), 404 | 405),
         "The server does not take this file"
     );
-    request(reqwest::Method::PUT, 60)
-        .body(bytes.to_vec())
-        .send()
-        .await?
-        .error_for_status()?;
+    let mut put = template
+        .try_clone()
+        .context("Upload buffer must be cloneable")?;
+    *put.url_mut() = endpoint.parse()?;
+    http.execute(put).await?.error_for_status()?;
     let (_, name) = media.url.rsplit_once('/').context("Invalid file address")?;
     Ok(format!("{}/{name}", server.media))
 }
 /// An answer alone does not prove that people can see the file.
-async fn read_back(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
+async fn read_back(
+    http: &reqwest::Client,
+    url: &str,
+    expected_len: usize,
+    expected_hash: &[u8; 32],
+) -> Result<()> {
     for wait in [250, 500] {
-        if verify(http, url, bytes).await.is_ok() {
+        if verify(http, url, expected_len, expected_hash).await.is_ok() {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(wait)).await;
     }
-    verify(http, url, bytes).await
+    verify(http, url, expected_len, expected_hash).await
 }
-async fn verify(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
+async fn verify(
+    http: &reqwest::Client,
+    url: &str,
+    expected_len: usize,
+    expected_hash: &[u8; 32],
+) -> Result<()> {
     let mut response = http
         .get(url)
         .timeout(Duration::from_secs(20))
@@ -225,7 +280,7 @@ async fn verify(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
         digest.update(&chunk);
     }
     ensure!(
-        length == bytes.len() && digest.finalize() == Sha256::digest(bytes),
+        length == expected_len && digest.finalize().as_slice() == expected_hash.as_slice(),
         "Could not verify the uploaded file. Retry before publishing."
     );
     Ok(())
@@ -233,13 +288,12 @@ async fn verify(http: &reqwest::Client, url: &str, bytes: &[u8]) -> Result<()> {
 impl crate::Market {
     /// Called off the UI thread. No listing is published by uploading a selected file.
     pub fn upload_media(&self, bytes: Vec<u8>, name: String, mime: String) -> Result<String> {
-        let mut media = describe(&bytes, &name, &mime)?;
+        let (mut media, expected_hash, hash) = describe_with_hash(&bytes, &name, &mime)?;
         let owner = {
             let s = self.state.lock().unwrap();
             ensure!(!s.demo, "Leave Preview to upload a file.");
             s.owner
         };
-        let hash = format!("{:x}", Sha256::digest(&bytes));
         let expiry = (crate::listing::now() + 300).to_string();
         let draft = EventBuilder::new(Kind::Custom(24242), format!("upload {hash}"))
             .tags([
@@ -257,7 +311,14 @@ impl crate::Market {
             .context("App is closed")?
             .handle()
             .clone();
-        runtime.block_on(upload(&SERVERS, &approval, &bytes, &mut media))?;
+        runtime.block_on(upload(
+            &SERVERS,
+            &approval,
+            bytes,
+            expected_hash,
+            &hash,
+            &mut media,
+        ))?;
         Ok(serde_json::to_string(&media)?)
     }
 }
@@ -338,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn a_photo_goes_to_the_first_server_that_takes_it() {
         let photo = [0xff, 0xd8, 0xff, 1, 2, 3];
-        let mut media = describe(&photo, "a.jpg", "image/jpeg").unwrap();
+        let (mut media, digest, hex) = describe_with_hash(&photo, "a.jpg", "image/jpeg").unwrap();
         let event = EventBuilder::text_note("x")
             .sign_with_keys(&nostr::Keys::generate())
             .unwrap();
@@ -346,13 +407,23 @@ mod tests {
             (server(403), server(405), server(200));
         let expected = format!("{}/{}", old.media, media.url.rsplit_once('/').unwrap().1);
         let servers = [strangers, old, last];
-        upload(&servers, &event, &photo, &mut media).await.unwrap();
+        upload(&servers, &event, photo.to_vec(), digest, &hex, &mut media)
+            .await
+            .unwrap();
         assert_eq!(media.url, expected);
         // The one that takes files only from people it knows never got the photo.
         assert_eq!(*refused.lock().unwrap(), ["HEAD"]);
         assert_eq!(*sent.lock().unwrap(), ["HEAD", "PUT", "GET"]);
         assert!(unused.lock().unwrap().is_empty());
-        let failed = upload(&servers[..1], &event, &photo, &mut media).await;
+        let failed = upload(
+            &servers[..1],
+            &event,
+            photo.to_vec(),
+            digest,
+            &hex,
+            &mut media,
+        )
+        .await;
         assert!(failed.is_err());
     }
     #[tokio::test]
@@ -363,10 +434,15 @@ mod tests {
             .unwrap();
         let (mut locked, sent) = server(200);
         locked.blocks = Some(locked.media.clone());
-        let mut media = describe(&photo, "my bike.jpg", "image/jpeg").unwrap();
+        let (mut media, digest, hex) =
+            describe_with_hash(&photo, "my bike.jpg", "image/jpeg").unwrap();
         // The test server hands back the locked file, so reading the photo there fails.
         let servers = [locked];
-        assert!(upload(&servers, &event, &photo, &mut media).await.is_err());
+        assert!(
+            upload(&servers, &event, photo.to_vec(), digest, &hex, &mut media,)
+                .await
+                .is_err()
+        );
         assert_eq!(sent.lock().unwrap()[..2], ["PUT", "GET"]);
         let nhash = crate::private_files::lock_public(&servers[0].upload, &photo)
             .await
@@ -378,12 +454,20 @@ mod tests {
             format!("htree://{nhash}/my%20bike.jpg")
         );
         // Market opens photos only, so another file never goes there.
-        let mut guide = describe(b"guide", "guide.pdf", "application/pdf").unwrap();
+        let (mut guide, guide_digest, guide_hex) =
+            describe_with_hash(b"guide", "guide.pdf", "application/pdf").unwrap();
         let before = sent.lock().unwrap().len();
         assert!(
-            upload(&servers, &event, b"guide", &mut guide)
-                .await
-                .is_err()
+            upload(
+                &servers,
+                &event,
+                b"guide".to_vec(),
+                guide_digest,
+                &guide_hex,
+                &mut guide,
+            )
+            .await
+            .is_err()
         );
         assert_eq!(sent.lock().unwrap().len(), before);
     }

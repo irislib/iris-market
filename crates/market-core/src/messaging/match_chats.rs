@@ -482,7 +482,7 @@ impl Messaging {
             return None;
         };
         let seen = event.id.to_hex();
-        if self.state.seen.contains(&seen) {
+        if self.seen_index.contains(&seen) {
             return Some(Ok(()));
         }
         Some(self.transaction(|this| {
@@ -491,10 +491,7 @@ impl Messaging {
             } else {
                 this.alias_message(chat, event)?;
             }
-            this.state.seen.push(seen);
-            if this.state.seen.len() > MAX_SEEN {
-                this.state.seen.drain(..this.state.seen.len() - MAX_SEEN);
-            }
+            this.record_seen(seen);
             Ok(())
         }))
     }

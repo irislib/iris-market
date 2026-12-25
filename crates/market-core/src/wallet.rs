@@ -588,9 +588,17 @@ impl Wallet {
     }
     pub async fn export_backup(&self, owner: &str, password: &str) -> Result<String> {
         let _guard = self.operation.lock().await;
-        let database = copy_database(&self.database_path)?;
         let money = self.money().await?;
-        encrypt_native_backup(owner, &self.seed, &database, money, password)
+        let database_path = self.database_path.clone();
+        let owner = owner.to_owned();
+        let seed = Zeroizing::new(*self.seed);
+        let password = Zeroizing::new(password.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let database = copy_database(&database_path)?;
+            encrypt_native_backup(&owner, &seed, &database, money, &password)
+        })
+        .await
+        .context("Wallet backup task cancelled")?
     }
     /// Pending bearer tokens remain recoverable after closing the share screen.
     /// This explicit private action is separate from the redacted history view.

@@ -75,15 +75,19 @@ impl<'a> Receipts<'a> {
         }
         receipts
     }
-    pub(super) fn for_invite(&self, r: &Record, owner: PublicKey) -> Option<&'static str> {
+    pub(super) fn for_invite(&self, r: &Record, owner_hex: &str) -> Option<&'static str> {
         let s = &r.step;
         if s["action"] != "invite"
             || (self.declined.is_empty() && !self.updated.contains(s["trade_id"].as_str()?))
         {
             return None;
         }
-        let actor = if r.mine { owner } else { r.peer };
-        if !invite_matches(s, &actor.to_hex(), &owner.to_hex()) {
+        let actor_hex = if r.mine {
+            std::borrow::Cow::Borrowed(owner_hex)
+        } else {
+            std::borrow::Cow::Owned(r.peer.to_hex())
+        };
+        if !invite_matches(s, &actor_hex, owner_hex) {
             return None;
         }
         let d = &s["deal"];

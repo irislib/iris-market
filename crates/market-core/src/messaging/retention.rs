@@ -14,7 +14,7 @@ pub enum Retention {
     },
 }
 impl Retention {
-    fn deadline(self, created: u64, shared: Option<u64>) -> Option<u64> {
+    pub(super) fn deadline(self, created: u64, shared: Option<u64>) -> Option<u64> {
         match self {
             Self::Follow => shared,
             Self::Keep => None,

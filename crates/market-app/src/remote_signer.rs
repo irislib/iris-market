@@ -1,5 +1,5 @@
 //! The serialized client credential crosses this boundary only for native secure storage.
-use super::{MarketApp, MarketError, error};
+use super::{MarketApp, MarketError, error, shared_runtime};
 use iris_market_core::remote_signer::{Approval, RemoteSigner};
 use nostr::JsonUtil;
 use std::sync::Arc;
@@ -24,13 +24,6 @@ pub struct MarketSignerPairing {
     cancelled: tokio::sync::watch::Sender<bool>,
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, MarketError> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(error)
-}
-
 #[uniffi::export]
 impl MarketSignerPairing {
     #[uniffi::constructor]
@@ -49,7 +42,7 @@ impl MarketSignerPairing {
     ) -> Result<PairedMarketSigner, MarketError> {
         let mut cancelled = self.cancelled.subscribe();
         let approval = approval(observer);
-        let signer=runtime()?.block_on(async {
+        let signer=shared_runtime()?.block_on(async {
             tokio::select! {
                 _ = cancelled.wait_for(|value| *value) => Err(error("Signer request cancelled")),
                 result = RemoteSigner::pair(&connection, &approval) => result.map_err(|_| error("Could not connect. Check the link and approve the request in your signer."))
@@ -88,7 +81,7 @@ pub fn register_remote_identity_device(
         serde_json::from_str(&credential).map_err(|_| error("Invalid signer session"))?;
     let relays: Vec<String> = serde_json::from_str(&relays_json).map_err(error)?;
     let approval = approval(observer);
-    let event = runtime()?
+    let event = shared_runtime()?
         .block_on(iris_market_core::identity::register_with_signer(
             signer.owner(),
             &device_secret,

@@ -75,14 +75,18 @@ async fn one(url: String) -> Mint {
     mint
 }
 
-async fn ask(url: &str) -> anyhow::Result<Value> {
-    let client = reqwest::Client::builder()
+static MINT_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(6))
         .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+        .build()
+        .expect("mint info http client")
+});
+
+async fn ask(url: &str) -> anyhow::Result<Value> {
     let address = format!("{}/v1/info", url.trim_end_matches('/'));
-    crate::escrow::funding::response(client.get(address)).await
+    crate::escrow::funding::response(MINT_CLIENT.get(address)).await
 }
 
 /// Reads a mint's public description. A part it does not mention counts as working.

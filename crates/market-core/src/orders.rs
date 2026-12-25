@@ -2453,16 +2453,25 @@ impl OrderBook {
     pub(crate) fn can_publish(&self, id: &str) -> bool {
         self.can_publish_at(id, crate::listing::now())
     }
+    pub(crate) fn oldest_created_at(&self) -> Option<u64> {
+        self.records.values().map(|r| r.order.created_at).min()
+    }
     pub(crate) fn next_expiry(&self, at: u64) -> Option<u64> {
         self.records
             .values()
-            .filter_map(|r| {
-                r.order
-                    .shipment
-                    .location
-                    .as_ref()
-                    .map(|p| p.at.saturating_add(LOCATION_TTL))
+            .flat_map(|r| {
+                [
+                    r.order
+                        .shipment
+                        .location
+                        .as_ref()
+                        .map(|p| p.at.saturating_add(LOCATION_TTL)),
+                    r.pickup_receipt
+                        .as_ref()
+                        .and_then(pickup_receipt::Saved::expires_at),
+                ]
             })
+            .flatten()
             .chain(self.ephemeral.iter().map(|item| item.expires_at))
             .filter(|&t| t > at)
             .min()
@@ -2607,7 +2616,8 @@ mod tests {
         );
         let offered = |keys| {
             let mut views = shopper.views(&buyer, &buyer, at);
-            shopper.own_codes(&mut views, &buyer, keys, None);
+            let cache = std::cell::RefCell::new(std::collections::HashMap::new());
+            shopper.own_codes(&mut views, &buyer, keys, None, &cache);
             let view = views.into_iter().find(|v| v.order.id == first).unwrap();
             (view.handoffs.len(), view.code_hint)
         };

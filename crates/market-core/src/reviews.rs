@@ -80,21 +80,24 @@ fn product_number(value: &str) -> bool {
         && !mantissa[1].is_empty()
         && mantissa[1].bytes().all(|c| c.is_ascii_digit())
 }
-fn valid_event(event: &Event, now: u64) -> bool {
+fn valid_event_structure(event: &Event, now: u64) -> bool {
     event.as_json().len() <= 8192
         && event.created_at.as_secs() <= now + 300
-        && event.verify().is_ok()
         && event.tags.len() <= 64
         && tags(event)
             .iter()
             .all(|t| t.len() <= 4 && t.iter().all(|s| s.len() <= 12000))
 }
+fn valid_event(event: &Event, now: u64) -> bool {
+    valid_event_structure(event, now) && event.verify().is_ok()
+}
 pub fn parse_profile(event: &Event, target: &str, now: u64) -> Result<Review> {
+    ensure!(valid_event(event, now), "Invalid review");
+    parse_profile_verified(event, target)
+}
+fn parse_profile_verified(event: &Event, target: &str) -> Result<Review> {
     ensure!(
-        valid_event(event, now)
-            && event.kind.as_u16() == 7368
-            && event.content.is_empty()
-            && event.tags.len() <= 24,
+        event.kind.as_u16() == 7368 && event.content.is_empty() && event.tags.len() <= 24,
         "Invalid review"
     );
     let author = event.pubkey.to_hex();
@@ -245,9 +248,12 @@ fn coordinate(event: &Event) -> Option<String> {
         .map(|d| format!("31555:{}:{d}", event.pubkey))
 }
 pub fn parse_product(event: &Event, target: &str, now: u64) -> Result<Review> {
+    ensure!(valid_event(event, now), "Invalid product review");
+    parse_product_verified(event, target, now)
+}
+fn parse_product_verified(event: &Event, target: &str, now: u64) -> Result<Review> {
     ensure!(
-        valid_event(event, now)
-            && event.kind.as_u16() == 31555
+        event.kind.as_u16() == 31555
             && address(target)
             && tags(event)
                 .iter()
@@ -311,7 +317,26 @@ pub fn parse_product(event: &Event, target: &str, now: u64) -> Result<Review> {
     })
 }
 pub fn project(events: &[Event], target: &str, product: bool, now: u64) -> Vec<Review> {
-    let mut sorted: Vec<_> = events.iter().filter(|e| valid_event(e, now)).collect();
+    project_inner(events, target, product, now, false)
+}
+
+fn project_inner(
+    events: &[Event],
+    target: &str,
+    product: bool,
+    now: u64,
+    preverified: bool,
+) -> Vec<Review> {
+    let mut sorted: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            if preverified {
+                valid_event_structure(e, now)
+            } else {
+                valid_event(e, now)
+            }
+        })
+        .collect();
     sorted.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
     let mut result = Vec::new();
     let mut authors = BTreeSet::new();
@@ -343,10 +368,10 @@ pub fn project(events: &[Event], target: &str, product: bool, now: u64) -> Vec<R
             }) {
                 continue;
             }
-            if let Ok(review) = parse_product(event, target, now) {
+            if let Ok(review) = parse_product_verified(event, target, now) {
                 result.push(review);
             }
-        } else if let Ok(review) = parse_profile(event, target, now)
+        } else if let Ok(review) = parse_profile_verified(event, target)
             && authors.insert(event.pubkey)
         {
             result.push(review);
@@ -460,11 +485,12 @@ async fn fetch(relays: Vec<String>, target: &str, product: bool) -> Result<Vec<E
             .map(|e| e.event.as_event().clone())
             .collect();
         if product {
+            let now = crate::listing::now();
             let known: Vec<_> = events
                 .iter()
                 .filter(|e| {
                     e.kind.as_u16() == 31555
-                        && valid_event(e, crate::listing::now())
+                        && valid_event_structure(e, now)
                         && product_hint(e).as_deref() == Some(target)
                 })
                 .cloned()
@@ -546,7 +572,7 @@ impl crate::Market {
                 s.demo,
             )
         };
-        let events = if refresh && !demo {
+        let (events, preverified) = if refresh && !demo {
             let runtime = self
                 .runtime
                 .lock()
@@ -555,22 +581,29 @@ impl crate::Market {
                 .context("App is closed")?
                 .handle()
                 .clone();
-            merged(
-                cached,
-                runtime
-                    .block_on(fetch(relays, &target, product))
-                    .unwrap_or_default(),
-            )
+            let fetched = runtime
+                .block_on(fetch(relays, &target, product))
+                .unwrap_or_default();
+            let merged_events = merged(cached, fetched);
+            (merged_events, true)
         } else {
-            cached
+            (cached, false)
         };
         let s = self.state.lock().unwrap();
-        s.store.save_review_events(&cache_key, &events)?;
-        let reviews = project(&events, &target, product, crate::listing::now());
+        if refresh && !demo {
+            s.store.save_review_events(&cache_key, &events)?;
+        }
+        let reviews = project_inner(
+            &events,
+            &target,
+            product,
+            crate::listing::now(),
+            preverified,
+        );
         let rows: Vec<_> = reviews
             .iter()
             .map(|review| {
-                let person = s.profiles.profile(&review.author).person;
+                let person = s.profiles.person(&review.author);
                 let mut row = serde_json::to_value(review).unwrap();
                 row["person"] = serde_json::to_value(person).unwrap();
                 row
@@ -642,5 +675,35 @@ mod tests {
         raw["content"] = "edited".into();
         let changed = Event::from_json(raw.to_string()).unwrap();
         assert!(project(&[changed], &target, false, 12).is_empty());
+    }
+
+    #[test]
+    fn reviews_cache_hit_does_not_write_to_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let reviewer = Keys::generate();
+        let target = Keys::generate().public_key().to_hex();
+        let app =
+            crate::Market::open(dir.path(), &reviewer.secret_key().to_secret_hex(), false).unwrap();
+        let event =
+            build_profile(&reviewer, &target, 5, "Great trade", crate::listing::now()).unwrap();
+        {
+            let s = app.state.lock().unwrap();
+            s.store
+                .save_review_events(&format!("profile:{target}"), &[event])
+                .unwrap();
+        }
+        let changes_before = app.state.lock().unwrap().store.total_changes();
+        for _ in 0..3 {
+            let raw = app.reviews(target.clone(), false, false).unwrap();
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["body"], "Great trade");
+        }
+        let changes_after = app.state.lock().unwrap().store.total_changes();
+        assert_eq!(
+            changes_after, changes_before,
+            "read-only reviews cache hit must not write to SQLite"
+        );
+        app.shutdown();
     }
 }

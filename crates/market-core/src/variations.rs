@@ -3,7 +3,7 @@
 
 use crate::{State, image_proxy, listing, model::Listing, rates, store::Store};
 use anyhow::Result;
-use nostr::{Alphabet, Event, Filter, JsonUtil, Kind, PublicKey, SingleLetterTag, Tags};
+use nostr::{Alphabet, Filter, JsonUtil, Kind, PublicKey, SingleLetterTag, Tags};
 use nostr_pubsub::{EventBus, QueryOptions};
 use nostr_pubsub_relay::RelayEventBus;
 use serde::{Deserialize, Serialize};
@@ -515,9 +515,9 @@ pub(crate) fn start(runtime: &Runtime, state: Arc<Mutex<State>>, listing_id: &st
         let now = listing::now();
         let parsed = s
             .store
-            .event(listing_id)
+            .verified_listing(listing_id, now)
             .ok()
-            .and_then(|event| listing::parse(&event, now).ok())
+            .flatten()
             .filter(|l| l.visible_at(now));
         let Some(current) = parsed else {
             if let Some(prior) = s.variations.take() {
@@ -589,46 +589,6 @@ fn remember_fetched(groups: &mut VecDeque<String>, group_id: String) {
         groups.pop_front();
     }
     groups.push_back(group_id);
-}
-
-fn ingest(
-    state: &Arc<Mutex<State>>,
-    control: &Arc<Control>,
-    author: PublicKey,
-    event: &Event,
-    deliveries: &mut usize,
-    bytes: &mut usize,
-    seen: &mut HashSet<nostr::EventId>,
-) -> bool {
-    if control.cancelled.load(AtomicOrdering::Acquire) {
-        return false;
-    }
-    *deliveries += 1;
-    if *deliveries > MAX_DELIVERIES {
-        return false;
-    }
-    if event.pubkey != author || event.kind != Kind::Custom(listing::LISTING_KIND) {
-        return true;
-    }
-    if !seen.insert(event.id) {
-        return true;
-    }
-    *bytes += event.as_json().len();
-    if *bytes > MAX_BYTES {
-        return false;
-    }
-    let mut s = state.lock().unwrap();
-    if !s
-        .variations
-        .as_ref()
-        .is_some_and(|session| Arc::ptr_eq(&session.control, control))
-    {
-        return false;
-    }
-    if let Ok(true) = s.store.ingest(event, listing::now(), false) {
-        s.revision += 1;
-    }
-    true
 }
 
 fn finish(state: &Arc<Mutex<State>>, control: &Arc<Control>, group_id: String, succeeded: bool) {
@@ -705,20 +665,46 @@ async fn run_fetch(
 
     let succeeded = match query_result {
         Ok(Ok(report)) => {
+            let now = listing::now();
             let mut deliveries = 0;
             let mut bytes = 0;
             let mut seen = HashSet::new();
+            let mut prepared = Vec::new();
             for received in report.events {
-                if !ingest(
-                    &state,
-                    &control,
-                    author,
-                    received.event.as_event(),
-                    &mut deliveries,
-                    &mut bytes,
-                    &mut seen,
-                ) {
+                if control.cancelled.load(AtomicOrdering::Acquire) {
                     break;
+                }
+                deliveries += 1;
+                if deliveries > MAX_DELIVERIES {
+                    break;
+                }
+                let event = received.event.as_event();
+                if event.pubkey != author || event.kind != Kind::Custom(listing::LISTING_KIND) {
+                    continue;
+                }
+                if !seen.insert(event.id) {
+                    continue;
+                }
+                let parsed = crate::store::PreparedListing::parse(event, now).ok();
+                let raw_len = parsed
+                    .as_ref()
+                    .map_or_else(|| event.as_json().len(), |p| p.raw.len());
+                bytes += raw_len;
+                if bytes > MAX_BYTES {
+                    break;
+                }
+                if let Some(parsed) = parsed {
+                    prepared.push(parsed);
+                }
+            }
+            if !prepared.is_empty() {
+                let mut s = state.lock().unwrap();
+                if s.variations
+                    .as_ref()
+                    .is_some_and(|session| Arc::ptr_eq(&session.control, &control))
+                    && s.store.ingest_batch(prepared).unwrap_or(0) > 0
+                {
+                    s.note_listings_changed();
                 }
             }
             true
@@ -732,7 +718,7 @@ async fn run_fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::{EventBuilder, Keys, Tag, Timestamp};
+    use nostr::{Event, EventBuilder, Keys, Tag, Timestamp};
 
     fn signed_listing(
         keys: &Keys,

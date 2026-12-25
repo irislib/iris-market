@@ -7,8 +7,8 @@ type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 export type NextStepKey = Exclude<StepKey, QuestionKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
- * taken back by the buyer, sent back by the seller, or sent back and collected. */
-export type Money = 'sent'|'elsewhere'|'taken'|'back'|'returning'|'returned';
+ * taken back by the buyer, sent back by the seller, sent back and collected, or sent back though this device of the buyer’s has nothing to collect. */
+export type Money = 'sent'|'elsewhere'|'taken'|'back'|'returning'|'returned'|'returned-elsewhere';
 export interface NextStep {
   key:NextStepKey; yours:boolean; title:string; detail:string
   /** A protected payment's own card already says this. */
@@ -30,6 +30,8 @@ interface OrderFacts {
   released?:boolean; payment?:{status:string}|null;
   /** A direct payment, which the seller confirms in the order. */
   money?:Money;
+  /** The seller asks for more than the order comes to. */
+  asksMore?:boolean;
   deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
@@ -37,11 +39,17 @@ interface OrderFacts {
   courierDeclined?:boolean;
   /** Somebody else in the order cancelled it or turned it down. */
   cancelledByOther?:boolean;
+  /** The seller said no before accepting it. */
+  declined?:boolean;
   /** Left out when an acknowledgment has expired. */
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
 
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
+  const key = usualKey(order, role);
+  return key === 'pay' && order.asksMore ? 'pay-more' : key;
+}
+function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const {fulfillment, payment} = order, buyer = role === 'buyer';
   // Money is locked only after the seller accepted, even when that news has not reached this device.
   const status = order.status === 'requested' && order.escrowTradeId && order.locked ? 'accepted' : order.status;
@@ -49,14 +57,15 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   const escrow = !!order.escrowTradeId, received = payment?.status === 'received', sent = order.money === 'sent' || order.money === 'elsewhere';
   // Cancelling does not move money, so whoever has it is told what to do with it.
   if (status === 'cancelled' && !escrow && (buyer || role === 'seller')) {
-    if (order.money === 'returning') return buyer ? 'cancelled-collect' : 'refunded-seller';
+    if (order.money === 'returning') return buyer ? 'cancelled-collect' : 'refund-sent';
+    if (order.money === 'returned-elsewhere') return buyer ? 'cancelled-back-elsewhere' : 'refund-sent';
     if (order.money === 'returned') return buyer ? 'refunded-buyer' : 'refunded-seller';
     if (order.money === 'back' && buyer) return 'refunded-buyer';
     if (received || order.money === 'taken') return buyer ? 'cancelled-owed' : 'cancelled-return';
     if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
   }
   // Money that goes back closes a protected order too, and nobody cancelled that.
-  if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? 'cancelled-other' : 'cancelled';
+  if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
   if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
@@ -133,6 +142,8 @@ export function paymentTitle(order:OrderFacts, role:string):string {
   const {money} = order, buyer = role === 'buyer', cancelled = order.status === 'cancelled';
   if (cancelled && (money === 'back' || money === 'returned')) return 'Money back';
   if (cancelled && money === 'returning') return 'Sent back';
+  // How much came back is known only where it was collected.
+  if (cancelled && money === 'returned-elsewhere') return 'Paid';
   if (order.payment?.status === 'received' || money === 'taken') return buyer ? 'Paid' : 'Payment received';
   if (money === 'sent' || money === 'elsewhere') return buyer ? 'Sent, not collected yet' : 'Not collected yet';
   return cancelled ? 'Not paid' : 'Payment requested';

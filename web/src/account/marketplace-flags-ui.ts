@@ -6,7 +6,7 @@ import MarketplaceFlags from './MarketplaceFlags.svelte';
 /** Kept apart from marketplace-flags.ts so messaging (also run by Node scripts) never imports components. */
 export function setupMarketplaceFlags(account:{state():{ownerPubkey?:string|null};onState(listener:()=>void):unknown}) {
   const preferences=document.querySelector('#preferences-dialog');
-  const flags=preferences?mount(MarketplaceFlags,{target:preferences,props:{signedIn:()=>!!account.state().ownerPubkey,onoffer(){(preferences as HTMLDialogElement).close();window.dispatchEvent(new Event('offer-escrow-services'));},onchange(id,enabled){
+  const flags=preferences?mount(MarketplaceFlags,{target:preferences,props:{signedIn:()=>!!account.state().ownerPubkey,onoffer(){window.dispatchEvent(new Event('offer-escrow-services'));},onchange(id,enabled){
     let error='';
     try{saveMarketplaceTool(id,enabled);}catch{error='Settings could not be saved on this device.';}
     sync();window.dispatchEvent(new Event('market-tools-change'));

@@ -51,20 +51,22 @@
     const paying = !order.escrowTradeId && order.payment?.status === 'requested', {money, message} = s.money(order)
     /** The money this person can collect, or take back, now. */
     const token = cashuTokens(message?.text ?? '')[0]
-    const due = order.payment ? new Intl.NumberFormat().format(BigInt(s.amount(order))) + ' ' + mintUnitLabel(order.payment.mint) : ''
+    const inMoney = (amount: string | number) => new Intl.NumberFormat().format(BigInt(amount)) + ' ' + mintUnitLabel(order.payment!.mint)
+    const due = order.payment ? inMoney(s.amount(order)) : ''
+    const agreedSats = s.agreedSats(order), agreed = agreedSats ? inMoney(agreedSats) : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
-    const next = s.nextStep(order)
+    const next = s.nextStep(order), pays = ['pay', 'pay-more'].includes(next?.key ?? '')
     // A protected payment shows its own step; collecting and delivering are this page's.
     const step = order.escrowTradeId && (next?.protected || held && order.status !== 'in-transit') ? undefined : next
     /** The courier or driver on their own job, on the route the customer asked for. */
     const driving = !!order.deliveryRequest && role === 'seller' && ['accepted', 'in-transit'].includes(order.status) && stops.length === 2 && stops[0].id === 'pickup' && stops[1].id === 'destination'
     const add = (label: string, run: () => void, primary = false) => actions.push({label, run, primary})
     /** Not part of what happens next: shown at the end of the page. */
-    const also = (label: string, run: () => void) => actions.push({label, run, other: true})
+    const also = (label: string, run: () => void, _primary?: boolean) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier')
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
-    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order)}) }, true)
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), ...(agreed ? {warning: `This order comes to ${agreed}. You are asked for more than that.`} : {})}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<void>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
@@ -84,6 +86,8 @@
     }) }, true)
     // Confirming never takes the place of collecting: money that still waits can be taken back.
     if (paying && role === 'seller' && !collects && order.status !== 'cancelled') add('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
+    // A mistyped amount can be put right until the money arrives.
+    if (paying && role === 'seller' && !collects && order.status !== 'cancelled' && next?.key !== 'confirm-money') also('Change the amount', () => { s.changeView('payment'); s.render() })
     if (paying && collects && uncollected === order.id && !s.busy) also('I already have this money', () => { confirming = order.id })
     if (!order.escrowTradeId && order.status === 'requested' && role === 'seller') add('Accept order', () => s.update(order, {status: 'accepted'}, 'Order accepted'), true)
     const wantsAddress = role === 'seller' && !stops.length && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && ['accepted', 'in-transit'].includes(order.status)
@@ -96,25 +100,25 @@
       else if (order.pickupReceiptRole !== 'collector') add('Start the trip', () => s.update(order, {status: 'in-transit'}, 'Trip started'), true)
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
-    const collecting = order.fulfillment === 'pickup' && role === 'buyer' && next?.key !== 'pay' && order.pickupReceiptRole === 'collector' && !order.pickupReceipt && !order.escrowTradeId
+    const collecting = order.fulfillment === 'pickup' && role === 'buyer' && !pays && order.pickupReceiptRole === 'collector' && !order.pickupReceipt && !order.escrowTradeId
     if (!held && !collecting && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
       const pickup = order.fulfillment === 'pickup', finish = () => s.update(order, {status: 'delivered'}, pickup ? 'Order collected' : driving ? 'Trip finished' : 'Order delivered')
       // A driver finishes a trip; only a parcel is delivered.
       const label = pickup ? 'Mark picked up' : role === 'buyer' ? (order.deliveryRequest ? 'Confirm arrival' : 'Mark received') : driving && !order.deliveryRequest.collection ? 'Finish the trip' : 'Mark delivered'
       // Before anything has moved this is only a way out, such as when the other person never updates the order.
       // Whoever collects pays first.
-      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && next?.key === 'pay')) add(label, finish, !pickup && next?.key !== 'pay' && (role === 'buyer' || driving))
+      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays)) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
       else also(label, finish)
     }
-    if (['buyer', 'seller'].includes(role)) (next?.key === 'cancelled-owed' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) })
+    if (['buyer', 'seller'].includes(role)) (next?.key === 'cancelled-owed' || ['cancelled-back-elsewhere', 'declined', 'pay-more'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
     if (!done && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { if (s.cancelQuestion(order)) cancelling = order.id; else s.update(order, {status: 'cancelled'}, 'Order cancelled') })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
     if (archivable) also(order.archived ? 'Restore order' : 'Archive order', () => { void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) })
     // A payment of another amount cannot be collected here, but the seller can look at it.
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
-      order, source, owner, role, done, nextKey: next?.key, due, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
-      receipt: !held && next?.key !== 'pay' && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
+      order, source, owner, role, done, nextKey: next?.key, due, agreed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
       courier: job?.seller ?? order.pickupAuthorization?.courierPubkey,
@@ -236,6 +240,7 @@
     <section class="order-payment">
       <h3>{d.paymentTitle}</h3>
       <strong>{d.due}</strong>
+      {#if d.agreed}<p>The order comes to {d.agreed}.</p>{/if}
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}

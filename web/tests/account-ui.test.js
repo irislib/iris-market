@@ -90,6 +90,9 @@ test('locked and ready profiles show unlock, devices and receipt settings',async
   assert.equal(byText(settings,'Messages').tagName,'SUMMARY');
   assert.equal(byText(settings,'Message history · As set in each chat').disabled,false);
   assert.deepEqual([...settings.querySelectorAll('input[type=checkbox]')].slice(0,2).map(input=>input.checked),[true,true]);
+  localStorage.setItem(`market-tools-v1/${owner}/escrow`,'1');window.dispatchEvent(new Event('market-tools-change'));flushSync();
+  let offered=0;window.addEventListener('offer-escrow-services',()=>offered++,{once:true});
+  byText(settings,'Offer escrow services').click();assert.equal(offered,1);
 });
 
 test('Messages lists threads, marks unread, shows queued delivery and sends without waiting on relays',async()=>{

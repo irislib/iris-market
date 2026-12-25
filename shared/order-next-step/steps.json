@@ -11,6 +11,7 @@
   "wait-payment-request": {"yours": false, "protected": true, "title": "{other} is getting your order ready", "detail": "Pay when they ask here, or as you agreed in messages."},
   "ask-payment": {"yours": true, "protected": true, "title": "Ask for payment", "detail": "Send a payment request, or agree in messages how {other} pays."},
   "pay": {"yours": true, "protected": true, "title": "Pay {other}", "detail": "The money goes straight to them. Only pay someone you trust."},
+  "pay-more": {"yours": true, "protected": true, "title": "{other} asks for more than the agreed price", "detail": "Compare the amounts below. Pay only if you agreed to the extra in messages, for example for delivery."},
   "wait-collect": {"yours": false, "protected": true, "title": "You sent {other} the money", "detail": "Waiting for them to collect it. Until they do, you can take it back below."},
   "wait-confirm": {"yours": false, "protected": true, "title": "{other} has collected the money", "detail": "Waiting for them to confirm it here."},
   "collect-payment": {"yours": true, "protected": true, "title": "{other} sent the money", "detail": "Collect it to make it yours. Until you do, {other} can take it back."},
@@ -59,12 +60,14 @@
   "job-paid": {"yours": false, "protected": true, "title": "Done and paid", "detail": "Ask {other} for a review."},
   "done-buyer": {"yours": false, "protected": true, "title": "All done", "detail": "Leave a review to help others choose."},
   "done-seller": {"yours": false, "protected": true, "title": "Delivered", "detail": "Ask {other} for a review."},
+  "declined": {"yours": false, "protected": true, "title": "{other} can’t take this order", "detail": "Nothing was paid. Look for something similar, or ask them in messages."},
   "cancelled-other": {"yours": false, "protected": true, "title": "{other} cancelled this", "detail": "Nothing more happens here."},
   "cancelled": {"yours": false, "protected": true, "title": "Order cancelled", "detail": "Nothing more happens here."},
   "cancelled-take-back": {"yours": true, "title": "Take your money back", "detail": "This order is cancelled, and {other} hasn’t collected the money."},
   "cancelled-elsewhere": {"yours": true, "title": "Take your money back", "detail": "This order is cancelled. Open it on the device you paid with."},
   "cancelled-uncollected": {"yours": false, "title": "Order cancelled", "detail": "You didn’t collect the money, so {other} can take it back."},
   "cancelled-owed": {"yours": false, "title": "{other} has your money", "detail": "This order is cancelled. They can send the money back here. If it takes long, ask them in messages."},
+  "cancelled-back-elsewhere": {"yours": false, "title": "{other} sent your money back", "detail": "It isn’t on this device. Look in the wallet on your other device. If it isn’t there either, ask them in messages."},
   "cancelled-return": {"yours": true, "title": "Send {other} their money back", "detail": "This order is cancelled, but you have been paid for it."},
   "cancelled-collect": {"yours": true, "title": "{other} sent your money back", "detail": "Collect it into your wallet."},
   "cancel-uncollected-buyer": {"yours": true, "title": "Cancel this order?", "detail": "{other} hasn’t collected your money yet. After you cancel, you can take it back here."},
@@ -76,5 +79,6 @@
   "return-decide": {"yours": true, "protected": true, "title": "{other} asks for the money back", "detail": "Agree, talk it through, or ask for help."},
   "return-wait": {"yours": false, "protected": true, "title": "You asked {other} for the money back", "detail": "Waiting for their answer. The money stays locked."},
   "refunded-buyer": {"yours": false, "protected": true, "title": "Your money came back", "detail": "This order is over."},
-  "refunded-seller": {"yours": false, "protected": true, "title": "The money went back to {other}", "detail": "This order is over."}
+  "refunded-seller": {"yours": false, "protected": true, "title": "The money went back to {other}", "detail": "This order is over."},
+  "refund-sent": {"yours": false, "title": "You sent {other} their money back", "detail": "They collect it here. There is nothing more for you to do."}
 }

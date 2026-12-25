@@ -136,6 +136,12 @@ impl Wallet {
         }
         Ok(activity)
     }
+    /// Keys of protected orders come from this wallet's seed, also before any money is locked.
+    pub(super) async fn holds_escrow_keys(&self) -> Result<bool> {
+        let db = self.escrow_db().await?;
+        Ok(db.kv_read("iris_market", "used", "escrow").await?.is_some()
+            || !db.kv_list("iris_market", "escrow").await?.is_empty())
+    }
     async fn escrow_load(&self, id: &str) -> Result<Journal> {
         let Some(bytes) = self
             .escrow_db()
@@ -191,6 +197,12 @@ impl Wallet {
             derive(self.seed.as_ref(), b"iris-market/escrow/wallet-key/v1", id)?.as_ref(),
         )?;
         let key = secret.public_key();
+        if !self.holds_escrow_keys().await? {
+            self.escrow_db()
+                .await?
+                .kv_write("iris_market", "used", "escrow", b"1")
+                .await?;
+        }
         if a.op == "key" {
             return Ok(json!({"key":key}).to_string());
         }

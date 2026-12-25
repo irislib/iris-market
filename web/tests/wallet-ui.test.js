@@ -147,6 +147,13 @@ test('a top-up paid in another app is collected on return and before saying ther
  assert.deepEqual(await ui.escrow(preview),{fee:1});assert.deepEqual([...new Set(checks)],['old']);assert.deepEqual(asked,['0','50']);
 });
 
+test('a wallet that could not be fetched yet is not called locked',async()=>{
+ const page=document.createElement('div');document.body.append(page);
+ const ui=setupWallet({page,isPreview:()=>false,loadClient:async()=>{throw new TypeError('Importing a module script failed.');}});
+ await assert.rejects(ui.escrow({op:'key',trade_id:'t'}),/could not load: network error/);
+ page.remove();
+});
+
 test('collecting an order payment needs the agreed mint and at least the agreed amount, and can be retried',async t=>{
  const received=[];const {ui,calls}=fixture(t,{status:'disabled',overrides:{receive:async(value,options)=>{received.push(options.operationId);if(received.length===1)throw Error('offline');}}});
  const paid=(amount,mint=TEST_MINT)=>({id:'one',payment:{status:'requested',mint,amount}});

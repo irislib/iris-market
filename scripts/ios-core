@@ -6,6 +6,13 @@ cargo build --locked -p iris-market-app --features iris-market-app/cashu-wallet 
 "$target/debug/iris-market-bindgen" generate --library "$target/debug/libiris_market_app.dylib" --language swift --out-dir ios/Bindings --config crates/market-app/uniffi.toml
 TASK_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 [[ -f "$TASK_SDK/usr/lib/libsqlite3.tbd" ]] || { echo 'Selected iOS SDK lacks system SQLite.' >&2; exit 1; }
-LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0 \
-SQLITE3_LIB_DIR="$TASK_SDK/usr/lib" SQLITE3_INCLUDE_DIR="$TASK_SDK/usr/include" \
-IPHONEOS_DEPLOYMENT_TARGET=16.0 CFLAGS_aarch64_apple_ios_sim='-mios-simulator-version-min=16.0' cargo build --locked -p iris-market-app --features iris-market-app/cashu-wallet --target aarch64-apple-ios-sim
+export LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0
+export SQLITE3_LIB_DIR="$TASK_SDK/usr/lib" SQLITE3_INCLUDE_DIR="$TASK_SDK/usr/include"
+export IPHONEOS_DEPLOYMENT_TARGET=16.0 CFLAGS_aarch64_apple_ios_sim='-mios-simulator-version-min=16.0'
+# The app uses the system's SQLite, which is newer than the one other tests bring along.
+if [[ "${1:-}" == test ]]; then
+  CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn ${MARKET_IOS_SIMULATOR_ID:?Set it to a booted, task-owned simulator}" \
+    cargo test --locked -p iris-market-core --features cashu-wallet --lib --target aarch64-apple-ios-sim wallet
+  exit
+fi
+cargo build --locked -p iris-market-app --features iris-market-app/cashu-wallet --target aarch64-apple-ios-sim

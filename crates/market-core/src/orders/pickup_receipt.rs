@@ -721,6 +721,7 @@ mod tests {
             previous_pickups: vec![],
             closed_at: None,
             cancelled_by: None,
+            declined: false,
             clocks: BTreeMap::new(),
             archived: false,
             checked_handoffs: BTreeSet::new(),

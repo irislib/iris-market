@@ -368,3 +368,58 @@ fn chats_this_device_no_longer_keeps_are_not_sent_to_it_again() {
     let outcome = sync.outcome(&from_phone, MESSAGES);
     assert!(outcome.complete && outcome.received == 0 && outcome.since > 0);
 }
+
+#[test]
+fn a_message_that_came_before_its_order_belongs_to_it_later() {
+    let (bea, sam, eve) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let mut net = Net::default();
+    let (phone, shop) = (net.sign_in(&bea), net.sign_in(&sam));
+    let other = net.sign_in(&eve);
+    for from in [shop, other] {
+        let invite = net.chat(from).invite().unwrap();
+        net.chat(phone).accept_invite(&invite).unwrap();
+        net.settle();
+    }
+    let (bea_id, sam_id) = (bea.public_key().to_hex(), sam.public_key().to_hex());
+    let lamp: crate::model::Listing = serde_json::from_value(json!({
+        "id":format!("{sam_id}:lamp"),"author":sam_id,"title":"Lamp","description":"","side":"offer",
+        "price":"6","currency":"TESTSAT","location":"","category":"Home","image_url":null,"created_at":1,
+        "expires_at":null,"status":"active","saved":false,"mine":false,"delivery":"","relevance":null
+    }))
+    .unwrap();
+    let id = net.chat(phone).request_order(&lamp, 1, "").unwrap();
+    net.settle();
+    // What happens after a device joins reaches it by itself, counted in whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    let laptop = net.sign_in(&bea);
+    net.settle();
+    let about = crate::conversation_context::MessageContext::for_order(&id);
+    net.chat(shop)
+        .send_with_context(&bea_id, "Your money is on its way", Some(about.clone()))
+        .unwrap();
+    net.settle();
+    let named = |net: &mut Net, device: usize| -> Vec<_> {
+        let chats = net.chat(device).conversations();
+        let mut messages = chats.into_iter().flat_map(|c| c.messages);
+        let found = messages.find(|m| m.text.starts_with("Your money"));
+        found.map(|m| (m.order_id, m.context)).into_iter().collect()
+    };
+    let linked = vec![(Some(id.clone()), Some(about.clone()))];
+    assert_eq!(named(&mut net, phone), linked);
+    // The laptop has no such order yet, so there is nothing to open or to count it for.
+    assert_eq!(named(&mut net, laptop), [(None, None)]);
+    let key = net.chat(laptop).keys.public_key().to_hex();
+    net.chat(phone).share_history(&key, true).unwrap();
+    net.settle();
+    assert_eq!(net.chat(laptop).orders().len(), 1);
+    assert_eq!(named(&mut net, laptop), linked);
+    // Somebody who has nothing to do with an order can't add to it, whenever they say so.
+    let chat = net.chat(laptop);
+    let (owner, eve_id) = (chat.owner.to_hex(), eve.public_key().to_hex());
+    let mut claimed = Some(about);
+    assert_eq!(
+        chat.state.orders.named_by(&mut claimed, &owner, &eve_id),
+        None
+    );
+    assert_eq!(claimed, None);
+}

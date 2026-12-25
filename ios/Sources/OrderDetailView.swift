@@ -81,7 +81,7 @@ struct OrderDetailView: View {
         case "cancel": cancelling = true
         case "book-courier": arrangingDelivery = true
         case "pickup-address": addingPickup = true
-        case "request-payment": requestingPayment = true
+        case "request-payment", "change-payment": requestingPayment = true
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
         case "confirm-payment", "confirm-collected": confirmingPayment = true
         case "collect": collect(order)
@@ -96,7 +96,7 @@ struct OrderDetailView: View {
         }
     }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private static let known: Set = ["accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
@@ -288,6 +288,10 @@ struct OrderDetailView: View {
         return VStack(alignment: .leading, spacing: 9) {
             Text(order.paymentTitle ?? "Payment").font(.headline).accessibilityIdentifier("orderPaymentTitle")
             Text(display).font(.title2.weight(.semibold)); Text((exact == display ? "" : exact + " · ") + NativeWalletUnits.mintName(payment.mint)).font(.caption).foregroundStyle(MarketTheme.muted)
+            if let agreed = order.agreedSats {
+                let shown = NativeMoney.display(sats: agreed, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(payment.mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false), whole = NativeWalletUnits.amount(agreed, mint: payment.mint)
+                Text("The order comes to \(shown == whole ? whole : shown + " · " + whole).").accessibilityIdentifier("orderAgreed")
+            }
             if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption).foregroundStyle(MarketTheme.muted) }
         }
     }

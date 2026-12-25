@@ -31,6 +31,7 @@ struct NativeOrderPaymentView: View {
                         let amount = wallet.sendReview?.amountSat ?? paid
                         UserRow(person: payee, subtitle: order.items.first?.title, size: 44)
                         Text(display(amount, mint: payment.mint)).font(.title.weight(.semibold))
+                        if let agreed = order.agreedSats { Text("This order comes to \(display(agreed, mint: payment.mint)). You are asked for more than that.").foregroundStyle(.red).accessibilityIdentifier("payAgreed") }
                         if amount < paid { Text("They paid \(display(paid, mint: payment.mint)). Payment fees take the rest.").foregroundStyle(MarketTheme.muted).accessibilityIdentifier("refundLess") }
                         if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption) }
                         if let review = wallet.sendReview {
@@ -52,7 +53,7 @@ struct NativeOrderPaymentView: View {
                         }
                         Text(returning ? "The money goes straight back to \(payee.name). They collect it on their order." : "The money goes straight to \(payee.name). Until they collect it, you can take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
                     } else { Text("There is nothing to pay on this order now.") }
-                    if let error = wallet.error { Text(error).foregroundStyle(.red) }
+                    if let error = wallet.error { Text(WalletWords.plain(error)).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).navigationTitle(returning ? "Send money back" : "Pay order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { dismiss() } } }

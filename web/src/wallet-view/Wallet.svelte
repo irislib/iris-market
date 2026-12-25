@@ -46,6 +46,7 @@
   <section id="wallet-order-payment" class="wallet-flow">
     <p id="wallet-order-title">{order.title}</p>
     <p id="wallet-order-amount">{order.amount}</p>
+    {#if order.warning}<p id="wallet-order-warning" class="error" role="alert">{order.warning}</p>{/if}
     {#if order.less}<p id="wallet-order-less" class="small muted">{order.less}</p>{/if}
     <p id="wallet-order-mint" class="small muted">{order.mint}</p>
     {#if order.fee}<p id="wallet-order-fee" class="small muted">{order.fee}</p>{/if}

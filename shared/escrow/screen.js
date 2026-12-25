@@ -85,9 +85,12 @@
       const form=node('form',null,'esc-panel');if(!inline)form.append(heading(l.title));
       const bitcoin=l.escrow?.trade==='bitcoin_fiat';
       const fiat=bitcoin?fiatPayment({price:l.price,currency:l.currency,method:l.escrow.method}):'';
+      // Whoever wants to buy pays, also when the other person starts.
+      const wanted=l.side==='request'&&!bitcoin;
       const other=person(l.author), how=node('ol',null,'esc-how');
       for(const line of bitcoin
         ? l.side==='offer' ? [other+' locks the bitcoin.','You pay '+fiat+'.','They release the bitcoin to you.'] : ['You lock the bitcoin.',other+' pays you '+fiat+'.','You release the bitcoin to them.']
+        : wanted ? [other+' pays, and the money is locked.','You hand over what they asked for.',other+' releases the money to you.']
         : ['You pay, and the money is locked.',l.trip?'The job is done.':'You get your order.','You release the money to '+other+'.'])how.append(node('li',line));
       form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, the payer can take the money back.'));
       const cost=E.orderCost(l,order);
@@ -102,7 +105,7 @@
       const mints=E.mintsFor(context,l);
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
       mint.value=draft.mint && [...mint.options].some(o=>o.value===draft.mint)?draft.mint:E.mintFor(context,l,Number(sats.value))||'';
-      if(known)form.append(row(bitcoin?'Bitcoin amount':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
+      if(known)form.append(row(bitcoin?'Bitcoin amount':wanted?'You get':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
       else{
         form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
         if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(cost.price,l.currency)+' is. They check it before they accept.'));
@@ -127,7 +130,7 @@
           const line=node('div',null,'esc-chosen'), name=node('strong',person(key));name.title=key;line.append(name);
           if(!fixed){const change=node('button','Change','esc-link');change.type='button';change.onclick=()=>{choose('');search.focus();};line.append(change);}
           const entry=context.contacts.find(c=>c.id===key);
-          chooser.append(line,notice(key)||caption(entry?.mutual?'You both follow this provider.':'Choose someone you both trust. A provider and seller working together could take the money.'));
+          chooser.append(line,notice(key)||caption(entry?.mutual?'You both follow this provider.':'Choose someone you both trust. A provider and '+(wanted?'buyer':'seller')+' working together could take the money.'));
           return;
         }
         matches.replaceChildren();
@@ -149,7 +152,7 @@
       form.append(chooser);
       if(!mints.length)form.append(caption(testMoney?'Your wallet can’t pay in this currency yet.':E.NO_MINT));
       const more=fold('details','Payment details');more.append(field('Where the money is locked (mint)',mint));form.append(more);
-      form.append(submit,caption(bitcoin?'No money moves until everyone has accepted.':'You pay only after '+other+' accepts.'));
+      form.append(submit,caption(bitcoin||wanted?'No money moves until everyone has accepted.':'You pay only after '+other+' accepts.'));
       refresh();
       form.onsubmit=e=>{e.preventDefault();void run(async()=>{
         const third=await call('profileKey',{value:draft.provider});
@@ -451,8 +454,10 @@
     void render(true);
     // Dates pass and connections return without any new message arriving.
     const timer=setInterval(()=>{if(!pending&&!disposed&&id&&!document.hidden)void render();},RETRY);
+    const back=()=>{auto.at=0;auto.tries=0;if(!pending&&!disposed&&id)void render(true);};
+    globalThis.window?.addEventListener('online',back);
     // reload also redraws checkout, while the reader is not typing in it, so names that arrive later replace placeholders.
-    return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);host.replaceChildren();}};
+    return {refresh:()=>{if(short(auto.error))auto.at=0;if(!pending&&id)void render();},reload:()=>{if(!pending&&!disposed&&(id||!host.contains(document.activeElement)))void render(true);},close:()=>{disposed=true;epoch++;clearInterval(timer);globalThis.window?.removeEventListener('online',back);host.replaceChildren();}};
   }
   globalThis.IrisEscrow.mount=mount;
 })();

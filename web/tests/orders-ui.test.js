@@ -544,11 +544,41 @@ test('money for a cancelled order stays with, or goes back to, the person who pa
     f.job.payment={...f.job.payment,status:'received'};
     chat(buyer,[[buyer,text]]);assert.match(title(),/ has your money$/);assert(find(f.page.querySelector('.order-next'),'Message seller'));assert(!find(f.page,'Take back 10 test sats'));
     chat(seller,[[buyer,text,'kept']]);assert.match(title(),/^Send .* their money back$/);find(f.page,'Send back 10 test sats').click();assert.deepEqual(f.payments.at(-1),{id:'job',returning:true,round:0});
-    chat(seller,[[buyer,text,'kept'],[seller,refund]]);assert.match(title(),/^The money went back to /);assert(!find(f.page,'Send back 10 test sats'));
+    chat(seller,[[buyer,text,'kept'],[seller,refund]]);assert.match(title(),/^You sent .* their money back$/);assert(!find(f.page,'Send back 10 test sats'));
+    chat(seller,[[buyer,text,'kept'],[seller,refund,'gone']]);assert.match(title(),/^The money went back to /);
+    chat(seller,[[buyer,text,'kept'],[seller,'Cashu payment']]);assert(!find(f.page,'Send back 10 test sats'),'sent back from another device');
     chat(seller,[[buyer,text,'kept'],[seller,refund,'kept']]);assert.match(title(),/^Send .* their money back$/,'took it back, so it is owed again');find(f.page,'Send back 10 test sats').click();assert.equal(f.payments.at(-1).round,1);
     chat(buyer,[[buyer,text],[seller,refund]]);assert.match(title(),/ sent your money back$/);for(let i=0;i<20&&!find(f.page,'Collect 9 test sats');i++)await settle();assert.equal(find(f.page.querySelector('.order-payment'),'9 test sats')?.textContent,'9 test sats','fees took one');find(f.page,'Collect 9 test sats').click();await settle();
     assert.deepEqual(collected,[refund]);assert(!f.updates.some(({patch})=>patch.payment),'only the seller confirms payments');
     chat(buyer,[[buyer,text],[seller,refund,'kept']]);assert.equal(title(),'Your money came back');
+    // Collected on another of the buyer's devices, or sent before this one joined.
+    for(const copy of [[seller,refund,'gone'],[seller,'Cashu payment']]){chat(buyer,[[buyer,'Cashu payment'],copy]);assert.match(title(),/ sent your money back$/);assert.match(f.page.textContent,/on your other device/);assert(!all(f.page).some(element=>element.tagName==='BUTTON'&&element.textContent.startsWith('Collect')));}
+  }finally{f.cleanup();}
+});
+
+test('a buyer who is asked for more than the price sees both amounts, and the seller can put a typo right',async()=>{
+  const f=fixture({buyerView:true,payment:{amount:'60',mint:'https://testnut.cashu.space',status:'requested'}});
+  try{
+    f.job.shipment.stops=[];f.job.items=[{...f.job.items[0],price:'6',currency:'TESTSAT',quantity:1}];f.ui.open('job');
+    assert.match(f.page.querySelector('.order-next h3').textContent,/asks for more than the agreed price$/);
+    assert.match(f.page.querySelector('.order-payment').textContent,/60 test sats\s*The order comes to 6 test sats\./);
+    assert.deepEqual([...f.page.querySelectorAll('.order-next .button.primary')].map(button=>button.textContent),['Message seller']);
+    find(f.page,'Pay 60 test sats').click();assert.match(f.payments.at(-1).warning,/comes to 6 test sats/);
+    f.setState({ownerPubkey:seller});f.ui.open('job');find(f.page,'Change the amount').click();await settle();
+    const amount=f.page.querySelector('.order-payment-form input[type=number]');assert.equal(amount.value,'60');
+    assert.match(f.page.textContent,/more than the agreed price/);amount.value='6';amount.dispatchEvent(new window.Event('input',{bubbles:true}));await settle();
+    assert.doesNotMatch(f.page.textContent,/more than the agreed price/);
+    f.page.querySelector('.order-payment-form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+    assert.equal(f.updates.at(-1).patch.payment.amount,'6');
+  }finally{f.cleanup();}
+});
+
+test('money sent before the amount was changed still waits, so nobody pays twice',async()=>{
+  const text=token(10),f=fixture({buyerView:true,payment:{amount:'12',mint:'https://testnut.cashu.space',status:'requested'},onTakeBack:async()=>{}});
+  try{
+    f.job.shipment.stops=[];f.setState({conversations:[{pubkey:seller,messages:[{id:'m',mine:true,text,context:{order_id:'job'}}]}]});f.ui.open('job');
+    for(let i=0;i<20&&!find(f.page,'Take back 10 test sats');i++)await settle();
+    assert(find(f.page,'Take back 10 test sats'));assert(!find(f.page,'Pay 12 test sats'));
   }finally{f.cleanup();}
 });
 

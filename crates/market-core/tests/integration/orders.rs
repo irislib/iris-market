@@ -612,6 +612,13 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     assert_eq!((money(&b, true), money(&m, false)), (waits, waits));
     // Nobody sends money back for an order that goes on.
     assert!(m.send_order_payment_token(&id, &token).is_err());
+    // Another amount asked for meanwhile doesn't make the buyer pay twice.
+    let changed = |amount: &str| json!({"payment":{"mint":mint,"amount":amount,"unit":"sat","status":"requested"}});
+    m.update_order(&id, changed("2048")).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(money(&b, true), waits);
+    m.update_order(&id, changed("1024")).unwrap();
+    exchange(&mut b, &mut m);
 
     // Taken back: the buyer may pay again, and the seller finds nothing.
     b.found_money(&token, MoneyFound::Kept).unwrap();
@@ -644,6 +651,12 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     exchange(&mut b, &mut m);
     assert_eq!(money(&m, false), Some((Money::Returning, false)));
     assert_eq!(money(&b, true), Some((Money::Returning, true)));
+    b.found_money(&refund, MoneyFound::Gone).unwrap();
+    assert_eq!(
+        money(&b, true),
+        Some((Money::ReturnedElsewhere, false)),
+        "collected on another of the buyer's devices"
+    );
     b.found_money(&refund, MoneyFound::Kept).unwrap();
     assert_eq!(money(&b, true), Some((Money::Returned, false)));
     let shown = |who: &Messaging, token: &str| {

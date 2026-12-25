@@ -56,6 +56,44 @@ pub fn restore_native_wallet_backup(
     )
     .map_err(error)
 }
+/// Removes a wallet that holds nothing, so that a backup can take its place. Checks that again first.
+#[uniffi::export]
+pub fn clear_empty_native_wallet(
+    base_dir: String,
+    owner_public_key: String,
+    device_public_key: String,
+    seed: String,
+) -> Result<(), MarketError> {
+    let path =
+        wallet::wallet_directory(Path::new(&base_dir), &owner_public_key, &device_public_key)
+            .and_then(|path| Ok(path.canonicalize()?))
+            .map_err(error)?;
+    // A page that just closed may hold its handle a moment longer.
+    let started = std::time::Instant::now();
+    let _wallets = loop {
+        let wallets = OPEN_WALLETS
+            .lock()
+            .map_err(|_| error("Wallet registry is unavailable"))?;
+        if wallets
+            .get(&path)
+            .is_none_or(|wallet| wallet.strong_count() == 0)
+        {
+            break wallets;
+        }
+        drop(wallets);
+        if started.elapsed().as_secs() >= 3 {
+            return Err(error("This wallet is still in use"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let runtime = wallet_runtime()?;
+    once_released(|| {
+        let (path, seed) = (path.clone(), seed.clone());
+        on_worker(&runtime, async move {
+            wallet::clear_empty_wallet(&path, &seed).await
+        })
+    })
+}
 #[derive(uniffi::Object)]
 pub struct MarketWallet {
     owner_public_key: String,
@@ -89,16 +127,11 @@ impl MarketWallet {
             wallet.inner.verify_seed(&seed).map_err(error)?;
             return Ok(wallet);
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_stack_size(4 * 1024 * 1024)
-            .enable_all()
-            .build()
-            .map_err(error)?;
-        let inner = {
+        let runtime = wallet_runtime()?;
+        let inner = once_released(|| {
             let (path, seed) = (path.clone(), seed.clone());
-            on_worker(&runtime, async move { Wallet::open(&path, &seed).await })?
-        };
+            on_worker(&runtime, async move { Wallet::open(&path, &seed).await })
+        })?;
         let wallet = Arc::new(Self {
             owner_public_key,
             inner: Arc::new(inner),
@@ -184,6 +217,32 @@ impl MarketWallet {
     }
 }
 
+/// A page that just closed still holds the wallet's file lock for a moment.
+fn once_released<T>(
+    mut operation: impl FnMut() -> Result<T, MarketError>,
+) -> Result<T, MarketError> {
+    let started = std::time::Instant::now();
+    loop {
+        match operation() {
+            Err(reason)
+                if reason.to_string().contains("already in use")
+                    && started.elapsed().as_secs() < 3 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn wallet_runtime() -> Result<tokio::runtime::Runtime, MarketError> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(4 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .map_err(error)
+}
 /// Native UI executors can have a 512 KiB stack, too small for wallet operations.
 /// Every one runs on a wallet worker with its own larger stack.
 fn on_worker<T, E>(
@@ -251,6 +310,23 @@ mod tests {
             });
             regular.snapshot(true).unwrap();
             assert!(key.join().unwrap().is_ok());
+        });
+        let clear =
+            || clear_empty_native_wallet(base.into(), owner.clone(), owner.clone(), seed.clone());
+        let held = open(&seed).unwrap();
+        assert!(clear().is_err(), "it holds the key of a protected order");
+        drop(held);
+        assert!(clear().is_err(), "it holds the key of a protected order");
+        // Another page is just closing: its lock lasts a moment longer than its handle.
+        let path = wallet::wallet_directory(Path::new(base), &owner, &owner).unwrap();
+        let runtime = wallet_runtime().unwrap();
+        let closing = runtime.block_on(Wallet::open(&path, &seed)).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(closing);
+            });
+            drop(open(&seed).unwrap());
         });
         drop(open(&seed).unwrap()); // The last handle releases the service's filesystem lock.
         std::fs::remove_dir_all(dir).unwrap();

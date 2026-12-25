@@ -6,6 +6,7 @@ enum ProfileBackupReminder {
     /// Asks again a week after "Later", and never once it is saved.
     static func due(_ owner: String, now: Double = Date().timeIntervalSince1970) -> Bool { now >= UserDefaults.standard.double(forKey: key(owner)) }
     static func later(_ owner: String) { UserDefaults.standard.set(Date().timeIntervalSince1970 + 7 * 86_400, forKey: key(owner)) }
+    static func isSaved(_ owner: String) -> Bool { UserDefaults.standard.double(forKey: key(owner)) == .greatestFiniteMagnitude }
     static func saved(_ owner: String) { UserDefaults.standard.set(Double.greatestFiniteMagnitude, forKey: key(owner)) }
 }
 
@@ -40,6 +41,30 @@ struct ProfileBackupView: View {
             guard let key = try store.profileBackupKey() else { error = "This profile’s key is kept by your signer or another device."; return }
             MarketPlatform.copyPaymentToClipboard(key); copied = true; error = nil
         } catch { self.error = marketErrorMessage(error) }
+    }
+}
+
+/// Comes before another profile takes this one's place while its key was never saved.
+struct LeaveProfileView: View {
+    @EnvironmentObject private var store: MarketStore
+    let name: String
+    /// The key is saved, or the person goes on without it.
+    let answered: () -> Void
+    @State private var backup = false
+    @State private var confirming = false
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "key.fill").font(.system(size: 36)).foregroundStyle(MarketTheme.green)
+            Text("Save the key to \(name) first").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
+            Text("The money, orders and messages of \(name) stay on this device, but only this key opens them again. Nobody can reset it for you.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Button("Save the key") { backup = true }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("leaveBackUp")
+            Button("Continue without it") { confirming = true }.font(.system(size: 15, weight: .semibold)).accessibilityIdentifier("leaveWithoutKey")
+        }
+        .marketPage(isPresented: $backup, onDismiss: { if ProfileBackupReminder.isSaved(store.snapshot.publicKey) { answered() } }) { ProfileBackupView().marketSheetScope() }
+        .alert("Leave \(name) for good?", isPresented: $confirming) {
+            Button("Leave without the key", role: .destructive) { answered() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Once you use another profile, you can’t come back to this one. Any money in its wallet is lost to you.") }
     }
 }
 

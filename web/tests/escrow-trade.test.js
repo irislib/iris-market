@@ -313,6 +313,20 @@ test('both sides read who the provider decided for and why, and choose a rating 
   }
 });
 
+test('whoever answers a buying request reads that the other person pays',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  for(const [side,yes,no] of [['request',[/Bea pays, and the money is locked/,/Bea releases the money to you/,/You get\s*9/,/provider and buyer working together/],/You pay/],['offer',[/You pay, and the money is locked/,/You release the money to Bea/,/You pay\s*9/,/provider and seller working together/],/You get\s*9/]]){
+    const host=document.createElement('div');
+    const page=E.mount(host,async(method,args={})=>method==='context'?{owner:seller,names:{[buyer]:'Bea'},contacts:[{id:provider,name:'Iris'}],enabled:true,mints:[mint],allowFunding:true}
+      :method==='records'?[]:method==='discoverProviders'?[{id:provider,name:'Iris',advertised:true}]:method==='listing'?{...listing,author:buyer,side,price:'9',currency:'SATS'}:undefined,{listing_id:listing.id},{});
+    try{
+      for(let i=0;i<20 && !host.querySelector('.esc-person');i++)await settle();
+      host.querySelector('.esc-person')?.click();await settle();
+      for(const pattern of yes)assert.match(host.textContent,pattern);assert.doesNotMatch(host.textContent,no);
+    }finally{page.close();}
+  }
+});
+
 test('a seller is told the provider matters to them too, before they accept',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await E.send(p.api(buyer),buyer,id,p.deal,{action:'invite',deal:p.deal});
@@ -358,6 +372,26 @@ test('a payment nobody could check yet is never shown as locked to the seller',a
     for(let i=0;i<20 && !/Could not reach/.test(host.textContent);i++)await settle();
     assert.match(host.textContent,/Checking the payment/);assert.match(host.textContent,/Don’t hand anything over yet/);assert.doesNotMatch(host.textContent,/go ahead|Hand over the order/);
     assert.equal([...host.querySelectorAll('.esc-progress li')].find(li=>li.textContent==='Money locked').className,'');
+  }finally{page.close();}
+});
+
+test('an order started offline goes on as soon as the connection is back',async()=>{
+  const {settle,window}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const host=document.createElement('div'),api=p.api(seller);let offline=true;
+  const page=E.mount(host,async(method,args={})=>{
+    if(method==='context')return {owner:seller,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true};
+    if(method==='records')return p.log.filter(r=>(r.from===seller||r.to===seller)&&r.step.action!=='payout').map(r=>({mine:r.from===seller,peer:r.from===seller?r.to:r.from,created_at:r.created_at,step:r.step}));
+    if(offline&&method==='wallet'&&args.op==='check')throw Error('The wallet could not load: network error.');
+    return api(method,args);
+  },{trade_id:id,listing_id:listing.id},{inline:true});
+  try{
+    const problem=()=>host.querySelector('.esc-error')?.textContent??'';
+    for(let i=0;i<20 && !problem();i++)await settle();
+    assert.match(problem(),/isn’t answering you right now.*tries again by itself/);assert.doesNotMatch(host.textContent,/network error|unlock/);
+    offline=false;window.dispatchEvent(new window.Event('online'));
+    for(let i=0;i<20 && !/Paid and locked/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/Paid and locked/);assert.equal(problem(),'');
   }finally{page.close();}
 });
 

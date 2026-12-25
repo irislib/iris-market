@@ -12,9 +12,11 @@ struct OrderPaymentRequestView: View {
     private var mint: String { chosen ?? (order.testPriced ? mints.play : mints.preferred) }
     init(order: MarketOrder) {
         self.order = order
-        _amount = State(initialValue: order.askSats.map(String.init) ?? "")
+        _amount = State(initialValue: order.payment?.amount ?? order.askSats.map(String.init) ?? "")
+        _chosen = State(initialValue: order.payment?.mint)
     }
     private var value: UInt64? { guard let value = UInt64(amount), value > 0, value <= 1_000_000_000_000 else { return nil }; return value }
+    private var changing: Bool { order.payment != nil }
     private var payer: String { let name = store.snapshot.people[order.buyer]?.name ?? ""; return name.isEmpty ? (order.deliveryRequest == nil ? "The buyer" : "The customer") : name }
     private var estimate: String? {
         guard let value, !NativeWalletUnits.isTest(mint), let rate = store.snapshot.satsDisplayPrice else { return nil }
@@ -31,12 +33,13 @@ struct OrderPaymentRequestView: View {
                         Text(NativeWalletUnits.isTest(mint) ? "test sats" : "sats").foregroundStyle(MarketTheme.muted)
                     }
                     if let estimate { LabeledContent("At today’s rate", value: estimate).font(.subheadline).foregroundStyle(MarketTheme.muted) }
+                    if let value, order.isMoreThanAgreed(value) { Text("This is more than the agreed price. \(payer) is warned before paying, so tell them why in messages.").font(.callout).accessibilityIdentifier("asksMore") }
                 } footer: {
                     Text("\(payer) sees the amount and pays from their wallet. You collect the money on this order.")
                 }
                 if mints.isClosed(mint) { Text("\(NativeWalletUnits.mintName(mint)) takes no new money right now. Choose another service under More options, or agree on another way to pay.").font(.callout).foregroundStyle(.red) }
                 MarketInlineError()
-                Button("Request payment") { request() }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(value == nil || store.busy || mints.isClosed(mint))
+                Button(changing ? "Change the amount" : "Request payment") { request() }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(value == nil || store.busy || mints.isClosed(mint))
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).accessibilityIdentifier("sendPaymentRequest")
                 Section {
                     DisclosureGroup("More options", isExpanded: $more) {
@@ -45,7 +48,7 @@ struct OrderPaymentRequestView: View {
                     }
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
-                .navigationTitle("Request payment").marketInlineTitle().task { await mints.check() }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
+                .navigationTitle(changing ? "Change the amount" : "Request payment").marketInlineTitle().task { await mints.check() }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     private func name(_ mint: String) -> String {

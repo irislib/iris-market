@@ -841,7 +841,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
             submit(JSONObject().put("type","send_order_payment_token").put("order_id",orderID).put("token",token),
                 {if(continuation.isActive)continuation.resumeWith(if(generation==accountGeneration)Result.success(Unit)else Result.failure(kotlinx.coroutines.CancellationException()))},
-                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(PaymentNotSent("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
+                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(WalletProblem("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
         }
     }
     /** What the wallet found out about a payment code from a message: it is here now, or somebody used it. */
@@ -890,6 +890,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         var live: Listing? = null
         submit(JSONObject().put("type","publish").put("draft",JSONObject(draft.toString())), { onSuccess(live) }, onError, publishExpiry=expiry) { live = it.published }
     }
+    /** Somebody is set up here, or already has money or orders, so another profile would take their place. */
+    internal fun inUse(): Boolean = state.value.let { !it.demo && it.publicKey.isNotBlank() && (!it.profileNameRequired || it.orders.isNotEmpty() || hasWallet(it.publicKey)) }
     /** This profile's own key for a backup the person asks for. Null when a signer or another device keeps it. */
     internal fun profileBackupKey(owner: String): String? {
         if (preview || owner.isEmpty() || owner != state.value.publicKey) return null

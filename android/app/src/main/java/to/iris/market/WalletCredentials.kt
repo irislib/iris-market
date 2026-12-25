@@ -15,14 +15,16 @@ object WalletCredentials {
         val name="cashu.seed.$owner.$device"
         require(importedSeed==null||validHex(importedSeed,128)) { "Invalid imported recovery key." }
         val stored=record.get(name)
-        if(stored.isNotBlank()) {
+        val walletFolder=File(directory,"cashu")
+        val existing=listOf("seed-binding","wallet.sqlite","wallet.sqlite-wal","wallet.sqlite-shm","seed.json").any { File(walletFolder,it).exists() }
+        // A key without a wallet opens nothing, so the key of a backup may take its place.
+        if(stored.isNotBlank()&&(existing||importedSeed==null||importedSeed==stored)) {
             check(importedSeed==null||importedSeed==stored) { "Existing wallet recovery material was preserved. Restore into a new wallet." }
             check(validHex(stored,128)) { "The saved wallet recovery key is not valid." }
             check(directory.isDirectory || directory.mkdirs()) { "The wallet could not open." }
             return Material(base,owner,device,stored)
         }
-        val walletFolder=File(directory,"cashu")
-        check(listOf("seed-binding","wallet.sqlite","wallet.sqlite-wal","wallet.sqlite-shm","seed.json").none { File(walletFolder,it).exists() }) {
+        check(!existing) {
             "This wallet needs its recovery key. Its existing funds were preserved."
         }
         if(importedSeed!=null) {

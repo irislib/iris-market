@@ -131,7 +131,7 @@
   {"name": "cancelled, collected but not confirmed", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "requested"}, "money": "taken"}, "key": "cancelled-owed"},
   {"name": "cancelled, collected but not confirmed", "role": "seller", "order": {"status": "cancelled", "payment": {"status": "requested"}, "money": "taken"}, "key": "cancelled-return"},
   {"name": "cancelled, and the money is on its way back", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returning"}, "key": "cancelled-collect", "paymentTitle": "Sent back"},
-  {"name": "cancelled, and the money is on its way back", "role": "seller", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returning"}, "key": "refunded-seller", "paymentTitle": "Sent back"},
+  {"name": "cancelled, and the money is on its way back", "role": "seller", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returning"}, "key": "refund-sent", "paymentTitle": "Sent back"},
   {"name": "cancelled, and the money came back", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returned"}, "key": "refunded-buyer", "paymentTitle": "Money back"},
   {"name": "a protected order keeps its own rules", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "money": "sent"}, "key": "cancelled"},
   {"name": "accepted, and the escrow provider has not answered", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "helper": "awaited", "fulfillment": "pickup"}, "key": "protected-wait"},
@@ -141,5 +141,12 @@
   {"name": "the escrow provider said no after the seller accepted", "role": "seller", "order": {"status": "accepted", "escrowTradeId": "t", "helper": "declined", "fulfillment": "pickup"}, "key": "protected-declined-wait"},
   {"name": "a booking whose escrow provider said no", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "helper": "declined", "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}}, "key": "protected-declined"},
   {"name": "locked money outlives a late no", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "helper": "declined", "locked": true, "fulfillment": "merchant-delivery"}, "key": "wait-send"},
-  {"name": "a declined protected order that was cancelled", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "helper": "declined"}, "key": "cancelled"}
+  {"name": "a declined protected order that was cancelled", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "helper": "declined"}, "key": "cancelled"},
+  {"name": "asked for more than the price", "role": "buyer", "order": {"status": "accepted", "fulfillment": "pickup", "payment": {"status": "requested"}, "asksMore": true}, "key": "pay-more"},
+  {"name": "asked for more than the price, and the money is on its way", "role": "buyer", "order": {"status": "accepted", "fulfillment": "pickup", "payment": {"status": "requested"}, "asksMore": true, "money": "sent"}, "key": "wait-collect"},
+  {"name": "asked for more than the price after a ride", "role": "buyer", "order": {"status": "delivered", "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}, "payment": {"status": "requested"}, "asksMore": true}, "key": "pay-more"},
+  {"name": "the seller turned it down", "role": "buyer", "order": {"status": "cancelled", "cancelledByOther": true, "declined": true}, "key": "declined"},
+  {"name": "the seller asked for a protected order turned it down", "role": "buyer", "order": {"status": "cancelled", "escrowTradeId": "t", "cancelledByOther": true, "declined": true}, "key": "declined"},
+  {"name": "the buyer took the request back", "role": "seller", "order": {"status": "cancelled", "cancelledByOther": true}, "key": "cancelled-other"},
+  {"name": "sent back, but not to this device", "role": "buyer", "order": {"status": "cancelled", "payment": {"status": "received"}, "money": "returned-elsewhere"}, "key": "cancelled-back-elsewhere", "paymentTitle": "Paid"}
 ]

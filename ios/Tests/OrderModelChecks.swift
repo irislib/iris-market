@@ -139,6 +139,9 @@ import Foundation
         check(cashu.state(mine: true).hasPrefix("Sent.") && !cashu.used, "A code nobody checked can still be collected")
         let kept = CashuPayment(testOnly: nil, token: "", amount: "1", mint: "", unit: "sat", status: "kept"), gone = CashuPayment(testOnly: nil, token: "", amount: "1", mint: "", unit: "sat", status: "gone")
         check(kept.used && gone.used && kept.state(mine: true) == "You took it back" && kept.state(mine: false) == "In your wallet" && gone.state(mine: true) == "Collected", "A payment message says where the money is")
+        // A request above the agreed price is pointed out. Only a price in sats is exact.
+        let priced = try product(.pickup, extra: ["askSats": 10_000, "agreedSats": 10_000])
+        check(priced.agreedSats == 10_000 && priced.isMoreThanAgreed(11_001) && !priced.isMoreThanAgreed(11_000), "A price in euros leaves room for the rate")
         // Delivery is part of the total.
         let brought = try product(.merchantDelivery, extra: ["deliveryCost": ["price": "4.90", "currency": "EUR"], "display_delivery": ["amount": 5.3, "currency": "USD", "stale": false]])
         check(brought.formattedTotal == NativeMoney.amount(28.9, "EUR") && brought.delivery?.sentence == "Delivery · " + NativeMoney.amount(5.3, "USD"), "Delivery is one line of the total")

@@ -333,6 +333,12 @@ pub struct OrderView {
     /// Who cancelled the order or turned it down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled_by: Option<String>,
+    /// The seller said no before accepting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
+    /// What the order comes to in sats, when the seller asks for more than that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_sats: Option<u64>,
     #[serde(
         default,
         rename = "display_delivery",
@@ -389,6 +395,9 @@ struct Record {
     closed_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cancelled_by: Option<String>,
+    /// Turned down before it was accepted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    declined: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     previous_pickups: Vec<pickup_receipt::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -877,6 +886,7 @@ fn apply_with_mint(
         Record {
             closed_at: None,
             cancelled_by: None,
+            declined: false,
             previous_pickups: Vec::new(),
             pickup_receipt: None,
             checked_handoffs: BTreeSet::new(),
@@ -1015,9 +1025,11 @@ fn apply_with_mint(
                     OrderStatus::Requested => false,
                 };
             require(allowed, "Invalid order status change")?;
+            let declined = order.status == OrderStatus::Requested && sender_role == "seller";
             order.status = next;
             if order.status == OrderStatus::Cancelled {
                 record.cancelled_by = Some(sender.into());
+                record.declined = declined;
             }
             if order.status.terminal() {
                 order.shipment.location = None;
@@ -1335,6 +1347,23 @@ impl OrderBook {
         )?;
         payment(request, self.developer_mint.as_deref())
     }
+    /// The order a message from `peer` belongs to. It can name one this device doesn't have yet:
+    /// a new device gets a refund before its order. The name is kept, but counts for nothing.
+    pub(crate) fn named_by(
+        &self,
+        context: &mut Option<crate::conversation_context::MessageContext>,
+        owner: &str,
+        peer: &str,
+    ) -> Option<String> {
+        let id = context.as_ref()?.order_id.clone()?;
+        if self.context_participant(&id, owner, peer) {
+            return Some(id);
+        }
+        if self.records.contains_key(&id) {
+            *context = None;
+        }
+        None
+    }
     pub(crate) fn context_participant(&self, id: &str, owner: &str, peer: &str) -> bool {
         self.records.get(id).is_some_and(|record| {
             let people = recipients(&record.order);
@@ -1395,6 +1424,8 @@ impl OrderBook {
                             .keys()
                             .any(|clock| clock.starts_with(&mine) && *clock != here),
                         cancelled_by: r.cancelled_by.clone(),
+                        declined: r.declined,
+                        agreed_sats: None,
                         display_price: None,
                         display_delivery: None,
                         ask_sats: None,

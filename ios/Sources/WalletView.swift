@@ -13,9 +13,8 @@ struct WalletView: View {
     }
 }
 
-private extension MarketStore {
-    /// Whether this profile already has a wallet on this device. Looking never makes one:
-    /// a backup can only be restored where there is none yet.
+extension MarketStore {
+    /// Whether this profile already has a wallet on this device. Looking never makes one.
     func hasWallet() throws -> Bool {
         struct Account: Decodable { let deviceSecret: String }
         let owner = snapshot.publicKey, device: String
@@ -208,7 +207,9 @@ private struct WalletPage: View {
     }
     /// The wallet is open and nothing is running.
     private func settled() {
-        untouched = false; kept = nil; restoreEnvelope = ""
+        untouched = false; kept = nil
+        // After a wrong password the chosen file is still there for another try.
+        if wallet.error == nil { restoreEnvelope = "" }
         if let code = accepted { accepted = nil; checked = true; wallet.receive(code.token, mint: code.mint) }
         else if !checked {
             checked = true
@@ -256,7 +257,7 @@ private struct WalletPage: View {
     }
     @ViewBuilder private var problem: some View {
         if let error = wallet.error {
-            Text(untouched && restoring && error.hasPrefix(Self.unfinished) ? "This backup could not be restored. Check the file and its password." : WalletWords.plain(error)).font(.system(size: 15)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            Text(WalletWords.plain(error)).font(.system(size: 15)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if let missing = wallet.missing { Button("Add money") { add(MoneyNeeded(mint: payer, sats: missing)) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
         } else if wallet.busy && step != .home { small("Working…") }
     }
@@ -298,7 +299,7 @@ private struct WalletPage: View {
                 Button("Send") { go(.send) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("walletSend")
             }
             quiet("Got a payment code? Paste or scan it", symbol: "qrcode.viewfinder") { go(.receive) }.accessibilityIdentifier("walletReceive")
-            if untouched { quiet("Have a wallet backup? Restore it first", symbol: "arrow.counterclockwise") { withAnimation { details = true; restoring = true } } }
+            if untouched || wallet.opened && wallet.snapshot.unused { quiet("Have a wallet backup? Restore it first", symbol: "arrow.counterclockwise") { withAnimation { details = true; restoring = true } } }
         }
         if snapshot.warningCount > 0 {
             VStack(alignment: .leading, spacing: 4) {
@@ -529,28 +530,36 @@ private struct WalletPage: View {
             small("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
             SecureField("Backup password, at least 12 characters", text: $backupPassword).marketField()
             SecureField("Repeat password", text: $backupRepeat).marketField()
+            if let problem = WalletWords.passwordProblem(backupPassword, backupRepeat) { small(problem) }
             Button("Save backup") { let password = backupPassword; backupPassword = ""; backupRepeat = ""; wallet.exportBackup(password: password) }.buttonStyle(PrimaryButton(dark: false))
                 .disabled(!ready || backupPassword.utf8.count < 12 || backupPassword != backupRepeat)
+            if wallet.busy { small("Working…") }
             small("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
+            small("It opens only for this profile, so keep your profile’s backup key too.")
         }
     }
     private var restoreBackup: some View {
         fold("Restore a backup", $restoring) {
-            if !untouched { small("A backup can only be restored where there is no wallet yet. This device already has one, and it stays as it is.") }
+            if !untouched, let keeps = snapshot.keeps { small(WalletWords.keeps(keeps)) }
             else {
-                small("The wallet from your backup opens for your current profile on this device.")
+                small("The wallet from your backup opens for your current profile on this device." + (untouched ? "" : " It takes the place of the empty wallet here."))
+                if snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) { small("The code you made for adding money stops working then, so don’t pay it.") }
                 Button(restoreEnvelope.isEmpty ? "Choose backup file" : "Backup file selected") { chooseRestore = true }.buttonStyle(PrimaryButton(dark: false))
                 SecureField("Backup password", text: $restorePassword).marketField()
                 Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).font(.system(size: 15))
                 Button("Restore wallet") { restore() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || !stoppedOriginal || restoreEnvelope.isEmpty || restorePassword.utf8.count < 12)
+                if wallet.busy { small("Working…") }
             }
         }
     }
     private func restore() {
         let expectedOwner = store.snapshot.publicKey, password = restorePassword, backup = restoreEnvelope
         restorePassword = ""
-        wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner) { seed in
+        let here = wallet.opened ? try? store.walletCredentials() : nil
+        guard !wallet.opened || here != nil else { wallet.error = "Your wallet could not open. Nothing in it has changed."; return }
+        wallet.restoreBackup(backup: backup, password: password, owner: expectedOwner, replacing: here) { seed in
             guard store.snapshot.publicKey == expectedOwner else { throw WalletCredentials.Failure.invalidIdentity }
+            untouched = true
             return try store.walletCredentials(importedSeed: seed)
         }
     }

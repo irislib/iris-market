@@ -60,6 +60,7 @@ import to.iris.market.core.previewCashuToken
 import to.iris.market.core.publicKeyForSecret
 import to.iris.market.core.lightningInvoiceQr
 import to.iris.market.core.nativeWalletBackupSeed
+import to.iris.market.core.clearEmptyNativeWallet
 import to.iris.market.core.restoreNativeWalletBackup
 import to.iris.market.core.walletHasData
 
@@ -81,14 +82,14 @@ internal data class NativeWalletState(val ready:Boolean=false,val busy:Boolean=f
     /** This profile has no wallet on this device yet. */
     val untouched:Boolean=false)
 /** Whether this profile already has a wallet on this device. */
-private fun MarketModel.hasWallet(owner:String):Boolean {
+internal fun MarketModel.hasWallet(owner:String):Boolean {
     val application=getApplication<Application>()
     val secure=SecureRecord(application)
     val device=if(secure.get("active-account")==owner)JSONObject(secure.get("account-$owner")).getString("device") else secure.get("identity")
     return walletHasData(File(application.noBackupFilesDir,"market-wallets").absolutePath,owner,publicKeyForSecret(device))
 }
-/** A payment that is saved in the wallet but has not reached the other person. */
-internal class PaymentNotSent(message:String):Exception(message)
+/** What went wrong, already in words for the person who sees it. */
+internal class WalletProblem(message:String):Exception(message)
 /** The wallet has one writer. Pages and protected payments take turns. */
 internal val walletGate=Mutex()
 internal fun missingSats(reason:String?):Long?=reason?.let {Regex("Not enough money in this wallet\\. Add ([0-9]{1,13}) sats").find(it)}?.groupValues?.get(1)?.toLongOrNull()?.takeIf {it>0}
@@ -108,7 +109,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             catch(e:CancellationException){throw e}
             catch(e:Exception){
                 val missing=missingSats(marketErrorMessage(e))
-                state.value=state.value.copy(missing=missing,error=(e as? PaymentNotSent)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.")
+                state.value=state.value.copy(missing=missing,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
             }
             finally {state.value=state.value.copy(busy=false)}
         }
@@ -158,7 +159,23 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun reviewLightning(mint:String,invoice:String){state.value=state.value.copy(lightningReview=JSONObject(requireNotNull(wallet).previewLightning(mint,invoice)))}
     fun payLightning(review:JSONObject){val result=JSONObject(requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong()));refresh(false);state.value=state.value.copy(lightningReview=null,message=if(result.optString("state")=="paid")"Paid." else "Your payment is on its way. Refresh later to see it arrive.")}
     fun exportBackup(password:String){state.value=state.value.copy(backup=requireNotNull(wallet).exportBackup(password))}
-    suspend fun restoreBackup(backup:String,password:String){check(wallet==null);hold();val seed=nativeWalletBackupSeed(backup,password,owner);val material=model.walletMaterial(owner,seed);restoreNativeWalletBackup(material.baseDirectory.absolutePath,material.owner,material.device,backup,password,material.seed);open();state.value=state.value.copy(message="Wallet restored. Don’t use the old one again.")}
+    /** A wallet that is here already has to be empty, and makes room first. */
+    suspend fun restoreBackup(backup:String,password:String){
+        hold()
+        try {
+            val seed=nativeWalletBackupSeed(backup,password,owner)
+            if(state.value.ready){
+                val old=model.walletMaterial(owner);wallet?.close();wallet=null
+                try {clearEmptyNativeWallet(old.baseDirectory.absolutePath,old.owner,old.device,old.seed)} catch(e:Exception){open();throw e}
+                state.value=state.value.copy(ready=false,untouched=true,snapshot=JSONObject())
+            }
+            val material=model.walletMaterial(owner,seed)
+            restoreNativeWalletBackup(material.baseDirectory.absolutePath,material.owner,material.device,backup,password,material.seed)
+            open()
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){if(wallet==null)release();throw WalletProblem(WalletWords.restoreProblem(marketErrorMessage(e)))}
+        state.value=state.value.copy(message="Wallet restored. Don’t use the old one again.")
+    }
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
     suspend fun reclaim(mint:String,id:String){
         val token=runCatching {JSONObject(requireNotNull(wallet).pendingToken(id)).getString("token")}.getOrDefault("")
@@ -177,6 +194,8 @@ private class WalletMoneyText(private val profile: MarketSnapshot) {
     val currency get() = runCatching { JSONObject(profile.settings).optString("currency", "USD") }.getOrDefault("USD")
     val rate get() = profile.satsDisplayPrice
 }
+/** Somebody looked around or made a code, but no money ever came. */
+private val JSONObject.isUnused get() = optString("keeps").isEmpty() && entries(this, "activity").all { it.optString("kind") == "top_up" && it.optString("status") != "complete" }
 private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint(optString("mint"))
 
 /** Opens by itself: what somebody has, adding and sending it, and what happened to it. */
@@ -253,7 +272,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         PageHeader(step.title, if (step == WalletStep.HOME) "Close" else if (step == WalletStep.CODE && wallet.token != null) "Done" else "Cancel") { if (step == WalletStep.HOME) close() else go(WalletStep.HOME) }
         val problem: @Composable () -> Unit = {
             if (wallet.error.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (wallet.untouched && restoring && step == WalletStep.HOME) "This backup could not be restored. Check the file and its password." else wallet.error, color = MaterialTheme.colorScheme.error)
+                Text(wallet.error, color = MaterialTheme.colorScheme.error)
                 wallet.missing?.let { missing -> MarketButton("Add money", primary = false, enabled = !wallet.busy) { add(MoneyNeeded(payer, missing)) } }
             } else if (wallet.busy && step != WalletStep.HOME) SmallText("Working…")
         }
@@ -290,7 +309,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                         MarketButton("Send", Modifier.weight(1f).testTag("walletSend"), primary = false) { go(WalletStep.SEND) }
                     }
                     QuietButton("Got a payment code? Paste or scan it", Modifier.testTag("walletReceive"), Icons.Filled.QrCodeScanner) { go(WalletStep.RECEIVE) }
-                    if (wallet.untouched) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
+                    if (wallet.untouched || wallet.ready && snapshot.isUnused) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
                 }
                 if (snapshot.optInt("warning_count") > 0) Column {
                     SmallText("Some of your money could not be checked just now. It is still saved here.")
@@ -554,8 +573,11 @@ private const val BACKUP_NAME = "iris-market-wallet-backup.json"
         SmallText("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
         WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy, hint = "At least 12 characters")
         WalletField(repeated, { repeated = it }, "Repeat password", secret = true, enabled = !wallet.busy)
+        WalletWords.passwordProblem(password, repeated)?.let { SmallText(it) }
         MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(BACKUP_NAME) } } } }
+        if (wallet.busy) SmallText("Working…")
         SmallText("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
+        SmallText("It opens only for this profile, so keep your profile’s backup key too.")
         if (wallet.backup.isNotBlank()) {
             Text("Your backup is ready.")
             MarketButton("Save to a file") { file.launch(BACKUP_NAME) }
@@ -580,8 +602,10 @@ private const val BACKUP_NAME = "iris-market-wallet-backup.json"
         }
     }
     Fold("Restore a backup", open, { password = ""; toggle() }) {
-        if (!wallet.untouched) { SmallText("A backup can only be restored where there is no wallet yet. This device already has one, and it stays as it is."); return@Fold }
-        SmallText("The wallet from your backup opens for your current profile on this device.")
+        val keeps = if (wallet.untouched) "" else wallet.snapshot.optString("keeps")
+        if (keeps.isNotEmpty()) { SmallText(WalletWords.keeps(keeps)); return@Fold }
+        SmallText("The wallet from your backup opens for your current profile on this device." + if (wallet.untouched) "" else " It takes the place of the empty wallet here.")
+        if (entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }) SmallText("The code you made for adding money stops working then, so don’t pay it.")
         MarketButton(if (backup.isBlank() || pasting) "Choose backup file" else "Backup file selected", primary = false, enabled = !wallet.busy) { file.launch(arrayOf("application/json", "application/octet-stream", "text/*")) }
         if (pasting) WalletField(backup, { backup = it }, "Copied backup", enabled = !wallet.busy, lines = 2) else QuietButton("Paste a copied backup instead", enabled = !wallet.busy) { backup = ""; pasting = true }
         WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
@@ -592,6 +616,7 @@ private const val BACKUP_NAME = "iris-market-wallet-backup.json"
             val data = backup; val secret = password; password = ""; problem = ""
             session.run { restoreBackup(data, secret); backup = "" }
         }
+        if (wallet.busy) SmallText("Working…")
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
     }
 }

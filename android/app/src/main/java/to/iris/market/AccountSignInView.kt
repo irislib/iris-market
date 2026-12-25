@@ -17,13 +17,16 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable fun AccountSignInView(model: MarketModel, busy: Boolean, close: () -> Unit) {
     var showsSigner by remember { mutableStateOf(false) }
@@ -35,7 +38,19 @@ import kotlinx.coroutines.delay
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(state.publicKey) { if (state.publicKey != initialOwner) close() }
-    val context = LocalContext.current; val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    /** The profile in use here, which can come back with its key. Null until that is known. */
+    var current by remember { mutableStateOf<String?>(null) }
+    /** The key of the profile in use here should be saved first. */
+    var leaving by remember { mutableStateOf(false) }
+    var known by remember { mutableStateOf(false) }
+    LaunchedEffect(initialOwner) {
+        val (used, mine) = withContext(Dispatchers.IO) { runCatching { model.inUse() }.getOrDefault(false) to runCatching { model.profileBackupKey(initialOwner) != null }.getOrDefault(false) }
+        if (used) current = state.people[initialOwner]?.name?.takeIf { it.isNotBlank() && it != "Unnamed user" } ?: "this profile"
+        leaving = used && mine && !ProfileBackupReminder.isSaved(context, initialOwner)
+        known = true
+    }
+    val clipboard = LocalClipboardManager.current
     DisposableEffect(model) { onDispose { model.closeDeviceLink(); model.cancelSignerPairing() } }
     fun dismissKeyboard() {
         focusManager.clearFocus()
@@ -64,7 +79,8 @@ import kotlinx.coroutines.delay
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (invitation != null) {
+            if (!known) Spacer(Modifier.height(280.dp))
+            else if (invitation != null) {
                 Icon(Icons.Filled.Link, null, Modifier.size(44.dp), tint = Forest)
                 Text("In Iris Chat on your other device, choose “Link device” and paste this link.", color = Muted, textAlign = TextAlign.Center)
                 Button(
@@ -77,6 +93,12 @@ import kotlinx.coroutines.delay
                 LaunchedEffect(invitation) { late = false; delay(60_000); late = true }
                 Text(if (late) "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." else "Waiting for approval on your other device.", color = if (late) LocalContentColor.current else Muted, textAlign = TextAlign.Center)
                 TextButton(onClick = { model.closeDeviceLink() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+            } else if (leaving) {
+                LeaveProfile(model, initialOwner, current ?: "this profile") { saved ->
+                    leaving = false
+                    // Nobody can sign in again without the key.
+                    if (!saved) current = null
+                }
             } else if (showsSigner) {
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
@@ -106,6 +128,7 @@ import kotlinx.coroutines.delay
                     keyboardActions = KeyboardActions(onDone = { submitSecret() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                current?.let { Text("The wallet and orders of $it stay on this device. Sign in as $it again to open them.", Modifier.testTag("profileStays"), color = Muted, style = MaterialTheme.typography.bodySmall) }
                 Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = ::submitSecret, enabled = secret.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

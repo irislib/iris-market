@@ -1,3 +1,5 @@
+/** The people of a protected order settled it the other way while this payout was on its way. */
+export const PAYOUT_GONE = 'This money went the other way, so nothing came in here. Open the order to see more.'
 export const MONEY_GONE = 'This money is gone: it was already collected, or the sender took it back. Check your wallet.'
 /** Whether a payment code was used before. Mints and wallets only name it in their own terms. */
 export function isMoneyGone(cause: unknown) {

@@ -35,7 +35,7 @@ export interface OrderRequestOptions extends OrderEscrow {quantity?:number;note?
   basket?:Array<{listing:OrderListing;quantity:number}>}
 /** `deliverTo` is where the seller should bring the order; only the buyer and the seller ever see it here. */
 export interface Order extends OrderEscrow {/** What the seller charges to bring it, from the listing. None means they agree on it. */deliveryCost?:DeliveryCost;deliverTo?:DeliveryPlace;recipientHandoff?:HandoffKey;payment?:OrderPayment;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;pickupAuthorization?:PickupAuthorization;id:string;buyer:string;seller:string;items:OrderItem[];note:string;status:OrderStatus;createdAt:number;updatedAt:number;shipment:Shipment;routeId:string}
-export interface OrderView extends Order {previousPickupReceipts?:{reference:string;collectedAt:number;confirmedAt:number}[];pickupReceiptRole?:PickupRole;pickupReceipt?:PickupView;handoffs:HandoffAction[];sourceOrderId?:string;deliveryOrderId?:string;/** Another of this person's devices has taken part in this order. */otherDevice?:true;/** Who cancelled the order or turned it down. */cancelledBy?:string;archived:boolean;role:'buyer'|'seller'|'courier'|null;sync:'queued'|'sent';locationFresh:boolean}
+export interface OrderView extends Order {previousPickupReceipts?:{reference:string;collectedAt:number;confirmedAt:number}[];pickupReceiptRole?:PickupRole;pickupReceipt?:PickupView;handoffs:HandoffAction[];sourceOrderId?:string;deliveryOrderId?:string;/** Another of this person's devices has taken part in this order. */otherDevice?:true;/** Who cancelled the order or turned it down. */cancelledBy?:string;/** The seller said no before accepting it. */declined?:true;archived:boolean;role:'buyer'|'seller'|'courier'|null;sync:'queued'|'sent';locationFresh:boolean}
 export interface OrderListing {deliveryCost?:DeliveryCost;id:string;category?:string;tags?:readonly string[];eventId?:string;imageUrl?:string;author:string;title:string;price:string|number;currency:string;side?:string;status?:string;expiration?:number;escrow?:{trade:string};externalOrder?:unknown}
 type CheckoutListing = Pick<OrderListing,'side'|'escrow'|'externalOrder'|'category'|'tags'|'expiration'|'status'>;
 export function goodsCheckout(listing:CheckoutListing) {
@@ -52,7 +52,7 @@ type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:strin
 export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
 type PickupMatch={record:OrderRecord;ctx:PickupContext};
-export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
+export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;/** Turned down before it was accepted. */declined?:true;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
 type OrderRumor=UnsignedEvent&{id:string};
 interface OrderJob {id:string;orderId:string;recipient:string;rumor:OrderRumor;action:OrderEnvelope['action']|'pickup-ack'|'pickup-receipt';at:number;handed:boolean}
 interface PendingPickup {proof:PickupProof;sender:string;receivedAt:number}
@@ -241,7 +241,8 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     else if(next==='in-transit'&&role==='seller'&&['accepted','in-transit'].includes(order.status)){}
     else if(next==='delivered'&&(['accepted','in-transit'].includes(order.status)||(role==='seller'&&event.snapshot?.status==='delivered'))){}
     else fail('Invalid order status change.');
-    order.status=next;if(next==='cancelled')record.cancelledBy=sender;if(terminal(order))delete order.shipment.location;
+    const declined=order.status==='requested'&&role==='seller';
+    order.status=next;if(next==='cancelled'){record.cancelledBy=sender;if(declined)record.declined=true;}if(terminal(order))delete order.shipment.location;
   }else if(event.action==='route'){
     if(role!=='seller'||terminal(order)||order.status==='requested')fail('Only an accepted order can have delivery details.');
     const source=snapshot(event.snapshot);
@@ -413,7 +414,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(!next.jobs.some(job=>job.id===rumor.id))next.jobs.push({id:rumor.id,orderId:record.order.id,recipient,rumor,action,at:unsigned.created_at,handed:false});
     }
   }
-  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
+  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),...(record.declined?{declined:true as const}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
   const enqueue=(next:OrderData,record:OrderRecord,event:OrderEnvelope)=>{
     if(event.action==='location')next.jobs=next.jobs.filter(job=>job.orderId!==record.order.id||job.action!=='location');
     const peers=recipients(record.order).filter(peer=>peer!==owner);

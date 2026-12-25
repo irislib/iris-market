@@ -46,6 +46,30 @@ enum WalletWords {
     static func gone(_ reason: String) -> String? {
         reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : "This money is gone: it was already collected, or the sender took it back. Check your wallet."
     }
+    /// Why a new backup can't be saved yet, once both passwords are typed.
+    static func passwordProblem(_ password: String, _ repeated: String) -> String? {
+        if repeated.isEmpty { return nil }
+        if password.utf8.count < 12 { return "Use at least 12 characters." }
+        return password == repeated ? nil : "The two passwords are not the same."
+    }
+    /// Why a backup did not open or could not take the place of the wallet here.
+    static func restoreProblem(_ reason: String) -> String {
+        func says(_ words: String...) -> Bool { words.contains { reason.range(of: $0, options: .caseInsensitive) != nil } }
+        if says("belongs to another profile") { return "This backup belongs to another profile. Sign in with that profile first, then restore it here." }
+        if says("password is incorrect") { return "That password doesn’t open this backup. Check it and try again." }
+        if says("still in use") { return "The wallet on this device has been used, so it stays as it is." }
+        if says("could not be checked for new money") { return "The wallet on this device could not be checked for new money first. Check your connection and try again." }
+        if says("Invalid native wallet backup", "Unsupported wallet backup") { return "This file isn’t a wallet backup from Iris Market." }
+        return "This backup could not be restored. Check the file and its password."
+    }
+    /// What to do first when a backup can't take the place of the wallet here.
+    static func keeps(_ reason: String) -> String {
+        switch reason {
+        case "money": return "A backup takes the place of the wallet on this device, so this one has to be empty first. Send its money out, then restore the backup here."
+        case "unfinished": return "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
+        default: return "This wallet holds the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
+        }
+    }
     static let received = "Token received."
     /// The wallet session's messages in the words of this page.
     static func plain(_ message: String) -> String {
@@ -58,7 +82,7 @@ enum WalletWords {
         case "No unredeemed funds were returned. Refresh to check this payment.": return "Nothing came back. Someone may have used the code already."
         case "Wallet restored. Stop using the original copy and refresh before spending.": return "Wallet restored. Don’t use the old one again."
         case "Could not read this Cashu token. Check that you copied the whole token.": return "This payment code could not be read. Check that you copied all of it."
-        case "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.": return "The wallet could not finish this. Your money and unfinished payments are still saved here. Refresh before you try again."
+        case "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.": return "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again."
         default: return message
         }
     }

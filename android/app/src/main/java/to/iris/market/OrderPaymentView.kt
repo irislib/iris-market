@@ -55,6 +55,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     val amount = review?.optLong("amount_sat")?.takeIf { it > 0 } ?: paid
     UserRow(payee, order.items.firstOrNull()?.title, 44.dp)
     Text(money(amount), style = MaterialTheme.typography.headlineMedium)
+    order.agreedSats?.let { Text("This order comes to ${money(it)}. You are asked for more than that.", Modifier.testTag("payAgreed"), color = MaterialTheme.colorScheme.error) }
     if (amount < paid) Text("They paid ${money(paid)}. Payment fees take the rest.", Modifier.testTag("refundLess"), color = Muted)
     if (isTestMint(payment.mint)) Text("Test money · no bitcoin value", style = MaterialTheme.typography.bodySmall)
     val missing = wallet.missing

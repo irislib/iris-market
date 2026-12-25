@@ -42,7 +42,7 @@ function singleton(event: NostrEvent, name: string) {
 }
 
 // Other clients also use k for unrelated metadata. Only buy and sell set the side.
-function classifiedSide(tags:string[][]):'offer'|'request' {
+export function classifiedSide(tags:string[][]):'offer'|'request' {
   const directions = new Set(tags.filter(([name,value])=>name==='k'&&(value==='buy'||value==='sell')).map(tag=>tag[1]));
   if (directions.size>1) fail('Conflicting listing directions')
   if (directions.size) return directions.has('buy')?'request':'offer'

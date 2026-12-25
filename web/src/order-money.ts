@@ -1,6 +1,7 @@
 import {containsCashu} from './cashu-content.ts';
 import type {Money} from './order-next-step.ts';
 import type {MoneyFound} from './wallet/gone.ts';
+import {orderLines, type DeliveryCost} from './delivery-cost.ts';
 
 export interface MoneyMessage {
   id:string; text:string; mine:boolean; system?:boolean; context?:{order_id?:string};
@@ -11,6 +12,19 @@ export interface MoneyMessage {
  * cannot send all of it back. This much is still the whole refund. */
 export const leastRefund = (amount:number) => Math.max(1, amount - Math.min(200, Math.max(12, Math.ceil(amount / 50))));
 
+type Line = {price:string; currency:string; quantity:number};
+type SatsFor = (line:Line)=>number|null|undefined;
+/** What an order comes to in sats now, when every price in it is known and can be converted. */
+export function orderSats(order:{items:readonly Line[];deliveryCost?:DeliveryCost}, satsFor:SatsFor):number|undefined {
+  const parts = orderLines(order).filter((line, index) => index < order.items.length || Number(line.price) > 0).map(line => satsFor(line));
+  return parts.length && parts.every(value => value) ? parts.reduce<number>((sum, value) => sum + value!, 0) : undefined;
+}
+/** The same, when much more than that is asked for. Exchange rates move a little between asking and paying, so only a price in sats is exact. */
+export function askedMore(order:{items:readonly Line[];deliveryCost?:DeliveryCost}, asked:number, satsFor:SatsFor):number|undefined {
+  const agreed = orderSats(order, satsFor), exact = order.items.every(item => /^(TEST)?SATS?$/i.test(item.currency));
+  return agreed && asked > agreed + (exact ? 0 : Math.ceil(agreed / 10)) ? agreed : undefined;
+}
+
 interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string}|null}
 
 /** Where a direct payment is now, the message whose money this person can still move, and the one that sent it back.
@@ -19,21 +33,30 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   if (!order.payment || order.escrowTradeId) return {};
   // Newest first, from the person who sent it.
   const about = messages.filter(message => !message.system && message.context?.order_id === order.id).reverse();
-  const sent = (mine:boolean) => about.filter(message => message.mine === mine && containsCashu(message.text) && whole(message.text, mine !== buyer));
-  if (order.status === 'cancelled') for (const message of sent(!buyer)) {
-    if (!message.money) return buyer ? {money:'returning', message, refund:message} : {money:'returning', refund:message};
-    if (message.money === (buyer ? 'kept' : 'gone')) return {money:'returned', refund:message};
-    // Otherwise the seller took it back, so it was never returned.
+  const sent = (mine:boolean) => about.filter(message => message.mine === mine && containsCashu(message.text) && whole(message.text, false));
+  // Another device of this person got or sent the message without the code in it.
+  const copied = (message:T) => message.text === 'Cashu payment';
+  if (order.status === 'cancelled') {
+    let elsewhere = false;
+    for (const message of about.filter(message => message.mine !== buyer)) {
+      if (copied(message)) { if (!buyer) return {money:'returning'}; elsewhere = true; continue; }
+      if (!containsCashu(message.text) || !whole(message.text, true)) continue;
+      if (!message.money) return buyer ? {money:'returning', message, refund:message} : {money:'returning', refund:message};
+      if (message.money === (buyer ? 'kept' : 'gone')) return {money:'returned', refund:message};
+      // Another device of the buyer's collected it, unless the seller took it back. The seller knows which.
+      if (buyer) elsewhere = true;
+    }
+    if (elsewhere) return {money:'returned-elsewhere'};
   }
-  const payments = sent(buyer), waiting = payments.find(message => !message.money);
+  // Whatever the buyer sent waits to be collected, also when the seller asks for another amount now.
+  const payments = sent(buyer), waiting = (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
   if (waiting) return {money:'sent', message:waiting};
   for (const {money} of payments) {
     if (money === 'kept') return {money:buyer ? 'back' : 'taken'};
     if (buyer) return {money:'taken'};
     // There is nothing in it for the seller.
   }
-  // Another device of this person got the message without the code in it.
-  return buyer && about.some(message => message.mine && message.text === 'Cashu payment') ? {money:'elsewhere'} : {};
+  return buyer && about.some(message => message.mine && copied(message)) ? {money:'elsewhere'} : {};
 }
 
 /** How often this person took back money they sent for this order. Paying again is then a new payment. */

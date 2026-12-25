@@ -190,7 +190,9 @@ data class MarketOrder(
     val refunded: String? = null,
     val paymentTitle: String? = null,
     /** What to ask before cancelling an order that was paid. */
-    val cancelQuestion: OrderNextStep? = null
+    val cancelQuestion: OrderNextStep? = null,
+    /** What the order comes to in sats, when the seller asks for more than that. */
+    val agreedSats: Long? = null
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
@@ -229,6 +231,12 @@ data class MarketOrder(
     val formattedTotal: String get() {
         lines.singleOrNull()?.let { return if (it.quantity > 1) it.lineDisplayPrice else formattedPrice }
         return itemsTotal ?: if (displayPrice != null) formattedPrice else items.singleOrNull()?.displayPrice ?: "See item prices"
+    }
+    /** Exchange rates move a little, so only a price in sats is exact. */
+    fun isMoreThanAgreed(sats: Long): Boolean {
+        val agreed = askSats ?: return false
+        val exact = items.all { it.currency.uppercase() in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") }
+        return sats > agreed + if (exact) 0 else (agreed + 9) / 10
     }
     val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
     /** The sum of several lines in their own currency, when they share one and have numeric prices. */
@@ -277,7 +285,7 @@ data class MarketOrder(
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse))
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 })
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

@@ -39,7 +39,7 @@ struct AddMoneyView: View {
                     } else if let invoice = wallet.invoice { pay(invoice) }
                     else if let refusal = mints.refusal(needed.mint) { Text(refusal).fixedSize(horizontal: false, vertical: true) }
                     else { choose }
-                    if let error = wallet.error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                    if let error = wallet.error { Text(WalletWords.plain(error)).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     if wallet.opened && !arrived && needed.sats > 0 {
                         Button("Other ways to add money") { wallet.clear(); fullWallet = true }.font(.system(size: 14, weight: .semibold)).disabled(wallet.busy)
                     }

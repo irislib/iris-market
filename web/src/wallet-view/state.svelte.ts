@@ -169,6 +169,8 @@ export class WalletView {
   /** This payment sends the money for a cancelled order back. */
   private returning = false
   private paymentRound = 0
+  /** More is asked for than the order comes to. */
+  private paymentWarning = ''
   private paymentQuote: any
   private paymentSend: ((token: string) => Promise<void>) | undefined
   private paymentDone: (() => void) | undefined
@@ -330,6 +332,7 @@ export class WalletView {
           ? (existingShared ? 'Retry sending payment' : (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint))
           : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint) : 'Review payment'),
         returning: this.returning,
+        warning: this.paymentWarning,
       } : undefined,
       mints: (state.mints || []).map(mint => ({url: mint.url, label: mintName(mint.url) + (isTestMint(mint.url) ? ' · Test money' : '') + (mint.supported === false ? ' · Unavailable' : '')})),
       selectedMint: state.selectedMint || '',
@@ -676,9 +679,9 @@ export class WalletView {
   }
 
   /** Pays for an order, or sends the money for a cancelled one back. `round` tells a new payment from another try at the same one. */
-  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0} = {}) {
+  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0, warning = ''} = {}) {
     if (order.escrowTradeId || !order.payment || (returning ? order.status !== 'cancelled' : order.payment.status !== 'requested')) return
-    this.returning = returning; this.paymentRound = round
+    this.returning = returning; this.paymentRound = round; this.paymentWarning = warning
     this.walletRevision++; this.paymentOrder = order; this.paymentQuote = undefined; this.paymentSend = send; this.paymentDone = onDone; this.receivedDone = undefined
     this.receiveShown = false; this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false
     const revision = this.walletRevision
@@ -1055,16 +1058,18 @@ export class WalletView {
   async escrow(request: EscrowAction) {
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     await this.load()
+    // Not a wallet to unlock: its page part could not be fetched, which is tried again.
+    if (!this.client) throw new Error('The wallet could not load: network error.')
     const shared = this.sharedHelper
     // Choosing a protected payment is reason enough to have a wallet; an existing one is never replaced.
-    if (this.client && this.client.state().status === 'disabled' && (shared || request.op === 'key')) {
+    if (this.client.state().status === 'disabled' && (shared || request.op === 'key')) {
       const mintUrl = request.terms?.mint && this.supportedMints.includes(request.terms.mint)
         ? request.terms.mint
         : this.developerMint || this.supportedMints[0]
       await this.client.enable({mintUrl})
       this.wallet = this.client.state()
     }
-    if (!this.client || this.client.state().status !== 'ready') throw new Error('Open Wallet and enable or unlock it to use escrow.')
+    if (this.client.state().status !== 'ready') throw new Error('Open Wallet and enable or unlock it to use escrow.')
 
     // A top-up paid a moment ago may still be waiting to be collected.
     if (request.op === 'preview_fund' && Number(this.client.state().mints?.find(mint => mint.url === request.terms?.mint)?.balance ?? 0) < Number(request.terms?.sats)) await this.claimInvoices()

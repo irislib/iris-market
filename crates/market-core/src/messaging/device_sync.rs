@@ -293,6 +293,7 @@ impl Messaging {
             thread.messages.sort_by_key(message_sort_millis);
         }
         if news > 0 {
+            self.link_order_messages();
             // A reaction can arrive before the message it belongs to.
             let _ = self.apply_waiting_controls();
         }

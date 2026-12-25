@@ -34,7 +34,7 @@ import org.json.JSONObject
 /** The pages an order opens on top of itself. */
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
-private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "already-paid", "confirm-payment",
+private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
     "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "collected", "confirm-handover", "open-delivery", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, close: () -> Unit) {
@@ -73,7 +73,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
             "cancel" -> cancelling = true
             "book-courier" -> page = OrderPage.Courier
             "pickup-address" -> page = OrderPage.PickupPlace
-            "request-payment" -> page = OrderPage.Request
+            "request-payment", "change-payment" -> page = OrderPage.Request
             "already-paid" -> archive()
             "confirm-payment", "confirm-collected" -> confirmingPayment = true
             "collect" -> {
@@ -189,7 +189,7 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         (error ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", state) }
+        if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state) }
         // The time the seller or carrier set. A live position says more.
         if (order.live?.title == null) ArrivalEstimate(order.shipment.eta, order.status)
         if (!order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
@@ -241,13 +241,14 @@ private val KNOWN_ACTIONS = setOf("accept", "send", "finish", "cancel", "book-co
     }
 }
 
-@Composable private fun OrderPaymentSummary(payment: OrderPayment, title: String, state: MarketSnapshot) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+@Composable private fun OrderPaymentSummary(payment: OrderPayment, title: String, agreed: Long?, state: MarketSnapshot) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val test = isTestMint(payment.mint)
     Text(title, Modifier.testTag("orderPaymentTitle"), style = MaterialTheme.typography.titleMedium)
     val shown = displayWalletAmount(payment.amount, payment.mint, state)
     val exact = MarketMoney.whole(payment.amount.toLongOrNull() ?: 0, test)
     Text(shown, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
     Text(listOfNotNull(exact.takeIf { it != shown }, mintLabel(payment.mint)).joinToString(" · "), color = Muted, style = MaterialTheme.typography.bodySmall)
+    agreed?.let { Text("The order comes to " + listOf(displayWalletAmount(it.toString(), payment.mint, state), MarketMoney.whole(it, test)).distinct().joinToString(" · ") + ".", Modifier.testTag("orderAgreed")) }
     if (test) Text("Test money · no bitcoin value", color = Muted, style = MaterialTheme.typography.bodySmall)
 }
 

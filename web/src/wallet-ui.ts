@@ -23,7 +23,7 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
     openToken:(token:string,onReceived?:()=>void)=>synced(wallet.openToken(token,onReceived)),
     collect:(token:string,order:OrderView)=>synced(wallet.collect(token,order)),
     takeBack:(token:string,order:OrderView)=>synced(wallet.takeBack(token,order)),
-    payOrder:(order:OrderView,send:(token:string)=>Promise<void>,onDone:()=>void,options?:{returning?:boolean;round?:number})=>synced(wallet.payOrder(order,send,onDone,options)),
+    payOrder:(order:OrderView,send:(token:string)=>Promise<void>,onDone:()=>void,options?:{returning?:boolean;round?:number;warning?:string})=>synced(wallet.payOrder(order,send,onDone,options)),
     escrow:(request:EscrowAction)=>wallet.escrow(request),held:()=>wallet.held(),
     refreshDisplay:()=>{wallet.render();flushSync();},
     hide:()=>{dialog.hide();flushSync();},

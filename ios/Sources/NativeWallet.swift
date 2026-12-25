@@ -36,6 +36,10 @@ struct NativeWalletSnapshot: Decodable, Sendable {
     var activity: [NativeWalletActivity] = []
     var warningCount: Int = 0
     var reviewRequired: Bool = false
+    /// Why a backup can't take this wallet's place. Nil while nothing would be lost.
+    var keeps: String? = nil
+    /// Somebody looked around or made a code, but no money ever came.
+    var unused: Bool { keeps == nil && activity.allSatisfy { $0.kind == "top_up" && $0.status != "complete" } }
 }
 struct NativeWalletPreview: Decodable, Sendable {
     let testOnly: Bool?
@@ -59,8 +63,8 @@ struct NativeWalletToken: Decodable, Sendable {
     let operationId: String
     let token: String
 }
-/// The money left the balance but the seller doesn't have it yet; sending again never pays twice.
-struct NativePaymentNotSent: Error { let message: String }
+/// What went wrong, already in words for the person who sees it.
+struct NativeWalletProblem: Error { let message: String }
 struct NativeWalletSendReview: Decodable, Sendable {
     let requestId: String
     let mintUrl: String
@@ -129,6 +133,12 @@ private actor NativeWalletSession {
     func payLightning(_ review: NativeWalletLightningReview) throws -> NativeWalletLightningResult { try decode(opened().payLightning(mint: review.mintUrl, quoteId: review.quoteId, maxFee: review.feeSat)) }
     func backup(password: String) throws -> String { try opened().exportBackup(password: password) }
     func backupSeed(backup: String, password: String, owner: String) throws -> String { try nativeWalletBackupSeed(backup: backup, password: password, expectedOwner: owner) }
+    /// Makes room for a backup. A wallet that turns out to hold something opens again as it was.
+    func clearEmpty(_ old: WalletCredentials.Material) throws {
+        wallet = nil
+        do { try clearEmptyNativeWallet(baseDir: old.baseDirectory.path, ownerPublicKey: old.owner, devicePublicKey: old.device, seed: old.seed) }
+        catch { _ = try open(old); throw error }
+    }
     func restore(material: WalletCredentials.Material, backup: String, password: String) throws -> NativeWalletSnapshot {
         guard wallet == nil else { throw WalletCredentials.Failure.invalidRecoveryKey }
         try restoreNativeWalletBackup(baseDir: material.baseDirectory.path, ownerPublicKey: material.owner, devicePublicKey: material.device, backup: backup, password: password, savedSeed: material.seed)
@@ -164,7 +174,7 @@ private actor NativeWalletSession {
     private func run(_ body: @escaping () async throws -> Void) {
         guard !busy else { return }; busy = true; error = nil; missing = nil; let current = epoch
         Task {
-            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.error = (error as? NativePaymentNotSent)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.gone(String(describing: error)) ?? "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.") } }
+            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.error = (error as? NativeWalletProblem)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.gone(String(describing: error)) ?? "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.") } }
             if current == epoch { busy = false }
         }
     }
@@ -224,7 +234,20 @@ private actor NativeWalletSession {
     func reviewLightning(mint: String, invoice: String) { run { let current = self.epoch; let review = try await self.session.previewLightning(mint: mint, invoice: invoice); guard current == self.epoch else { return }; self.lightningReview = review } }
     func payLightning(_ review: NativeWalletLightningReview) { run { let current = self.epoch; let result = try await self.session.payLightning(review); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot; self.lightningReview = nil; self.notice = result.state == "paid" ? "Lightning payment confirmed by the mint." : "Lightning payment is pending." } }
     func exportBackup(password: String) { run { let current = self.epoch; let backup = try await self.session.backup(password: password); guard current == self.epoch else { return }; self.encryptedBackup = backup } }
-    func restoreBackup(backup: String, password: String, owner: String, material: @escaping (String) throws -> WalletCredentials.Material) { run { let current = self.epoch; let seed = try await self.session.backupSeed(backup: backup, password: password, owner: owner); guard current == self.epoch else { return }; let credentials = try material(seed); let snapshot = try await self.session.restore(material: credentials, backup: backup, password: password); guard current == self.epoch else { return }; self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending." } }
+    /// `replacing` is the wallet of this device, which has to be empty.
+    func restoreBackup(backup: String, password: String, owner: String, replacing: WalletCredentials.Material?, material: @escaping (String) throws -> WalletCredentials.Material) {
+        run {
+            let current = self.epoch
+            do {
+                let seed = try await self.session.backupSeed(backup: backup, password: password, owner: owner)
+                guard current == self.epoch else { return }
+                if let replacing { try await self.session.clearEmpty(replacing); guard current == self.epoch else { return }; self.opened = false; self.snapshot = NativeWalletSnapshot() }
+                let snapshot = try await self.session.restore(material: try material(seed), backup: backup, password: password)
+                guard current == self.epoch else { return }
+                self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending."
+            } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }
+        }
+    }
     func reviewOrder(material: WalletCredentials.Material, mint: String, amount: UInt64, requestID: String, returning: Bool = false) { run { let current = self.epoch; let snapshot = try await self.session.open(material); let review = returning ? try await self.session.previewRefund(mint: mint, amount: amount, requestID: requestID) : try await self.session.previewSend(mint: mint, amount: amount, requestID: requestID); guard current == self.epoch else { return }; self.opened = true; self.snapshot = snapshot; self.sendReview = review } }
     func payOrder(_ review: NativeWalletSendReview, queueToken: @escaping (String) async throws -> Void) { run { let current = self.epoch; let token = try await self.session.sendReviewed(review); guard current == self.epoch else { return }; self.token = token; try await queueToken(token.token); let snapshot = try await self.session.snapshot(refresh: false); guard current == self.epoch else { return }; self.snapshot = snapshot } }
 

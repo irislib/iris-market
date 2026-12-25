@@ -530,7 +530,7 @@ impl State {
             if view
                 .actions
                 .iter()
-                .any(|action| action.id == "request-payment")
+                .any(|action| matches!(action.id.as_str(), "request-payment" | "change-payment"))
             {
                 view.ask_sats = rates::sats(view.order.lines(), &self.rates, now);
             }
@@ -734,6 +734,14 @@ impl State {
         let money = direct.as_ref().map(|direct| direct.money);
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
+        let asked = order
+            .payment
+            .as_ref()
+            .filter(|due| buyer && due.status == orders::PaymentStatus::Requested)
+            .and_then(|due| due.amount.parse().ok());
+        view.agreed_sats = asked.and_then(|asked| {
+            rates::asked_more(view.order.lines(), asked, &self.rates, listing::now())
+        });
         let facts = order_next_step::Facts {
             trouble,
             helper,
@@ -742,6 +750,8 @@ impl State {
             checking,
             released,
             money,
+            asks_more: view.agreed_sats.is_some(),
+            declined: view.declined,
             courier_booked: view.delivery_order_id.is_some(),
             courier: view
                 .delivery_order_id

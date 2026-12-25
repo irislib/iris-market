@@ -51,16 +51,19 @@ function invitation(step:Step, actor:string, owner:string):Deal | undefined {
 
 // Only an authenticated recipient receipt corroborated by another signer gets an inbox hint.
 function receiptHints(rows:Row[], owner:string) {
-  const declined=new Set<string>(),consented=new Set<string>();
+  // When each person last declined, and last agreed to the terms.
+  const declined=new Map<string,number>(),consented=new Map<string,number>(),paid=new Set<string>();
+  const latest=(times:Map<string,number>,who:string,at=0)=>times.set(who,Math.max(times.get(who)??0,at));
   const refunds:[string,string,string,number][]=[];
   const approved=new Map<string,string>(), observed=new Set<string>(),outcomes=new Set<string>();
   for(const r of rows){
     const s=r.step;
     if(!isId(s.deal_hash))continue;
     const decision=[s.trade_id,s.deal_hash,r.mine?owner:r.peer].join('/');
-    if(s.action==='decline')declined.add(decision);
+    if(s.action==='decline')latest(declined,decision,r.created_at);
     if(!isId(s.terms_hash))continue;
-    if(s.action==='approve')consented.add(decision);
+    if(s.action==='approve')latest(consented,decision,r.created_at);
+    if(s.action==='funded')paid.add(decision);
     const key=s.trade_id+s.deal_hash, actor=r.mine?owner:r.peer;
     if(s.action==='settled' && s.direction==='refund')refunds.push([key,s.terms_hash,actor,r.created_at]);
     if(r.mine&&s.action==='approve')approved.set(key,s.terms_hash);
@@ -72,7 +75,9 @@ function receiptHints(rows:Row[], owner:string) {
     if(!outcomes.has(r.step.trade_id) && !declined.size)return;
     const d=invitation(r.step,r.mine?owner:r.peer,owner);if(!d)return;
     const digest=bytesToHex(sha256(utf8.encode(protocol.canonical(r.step.deal)))),key=r.step.trade_id+digest,terms=approved.get(key);
-    if([d.buyer,d.seller,d.provider].some(actor=>declined.has([r.step.trade_id,digest,actor].join('/')) && !consented.has([r.step.trade_id,digest,actor].join('/'))))return 'declined';
+    // Someone who had agreed can still back out, until the money is locked.
+    const by=(actor:string)=>[r.step.trade_id,digest,actor].join('/'),locked=paid.has(by(d.funder));
+    if([d.buyer,d.seller,d.provider].map(by).some(who=>declined.has(who) && (!consented.has(who) || !locked && declined.get(who)!>=consented.get(who)!)))return 'declined';
     if(!terms)return;
     const has=(action:string,actor:string,direction='')=>observed.has([key,terms,action,actor,direction].join('/'));
     if(!has('funded',d.funder))return;

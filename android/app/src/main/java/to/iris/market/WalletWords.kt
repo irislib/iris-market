@@ -28,6 +28,31 @@ internal object WalletWords {
     /** A payment code that was already used, which the wallet only names in its own terms. */
     fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) "This money is gone: it was already collected, or the sender took it back. Check your wallet." else null
 
+    /** Why a backup did not open or could not take the place of the wallet here. */
+    fun passwordProblem(password: String, repeated: String): String? = when {
+        repeated.isEmpty() -> null
+        password.toByteArray().size < 12 -> "Use at least 12 characters."
+        password != repeated -> "The two passwords are not the same."
+        else -> null
+    }
+    fun restoreProblem(reason: String?): String {
+        fun says(vararg words: String) = words.any { reason?.contains(it, ignoreCase = true) == true }
+        return when {
+            says("belongs to another profile") -> "This backup belongs to another profile. Sign in with that profile first, then restore it here."
+            says("password is incorrect") -> "That password doesn’t open this backup. Check it and try again."
+            says("still in use") -> "The wallet on this device has been used, so it stays as it is."
+            says("could not be checked for new money") -> "The wallet on this device could not be checked for new money first. Check your connection and try again."
+            says("Invalid native wallet backup", "Unsupported wallet backup") -> "This file isn’t a wallet backup from Iris Market."
+            else -> "This backup could not be restored. Check the file and its password."
+        }
+    }
+    /** What to do first when a backup can't take the place of the wallet here. */
+    fun keeps(reason: String): String = when (reason) {
+        "money" -> "A backup takes the place of the wallet on this device, so this one has to be empty first. Send its money out, then restore the backup here."
+        "unfinished" -> "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
+        else -> "This wallet holds the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
+    }
+
     data class Money(val mint: String, val sats: Long, val test: Boolean)
     data class Totals(val real: Long, val test: Long)
     /** Test money is never part of what somebody has. */

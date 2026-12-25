@@ -11,8 +11,10 @@ pub(super) struct Receipts<'a> {
     updated: HashSet<&'a str>,
     /// When each person last said they took a refund.
     refunded: HashMap<(&'a str, &'a str, &'a str, PublicKey), u64>,
-    declined: HashSet<(&'a str, &'a str, PublicKey)>,
-    consented: HashSet<(&'a str, &'a str, PublicKey)>,
+    /// When each person last declined, and last agreed to the terms.
+    declined: HashMap<(&'a str, &'a str, PublicKey), u64>,
+    consented: HashMap<(&'a str, &'a str, PublicKey), u64>,
+    paid: HashSet<(&'a str, &'a str, PublicKey)>,
 }
 impl<'a> Receipts<'a> {
     pub(super) fn new(rows: &'a [Record], owner: PublicKey) -> Self {
@@ -21,8 +23,9 @@ impl<'a> Receipts<'a> {
             observed: HashSet::new(),
             updated: HashSet::new(),
             refunded: HashMap::new(),
-            declined: HashSet::new(),
-            consented: HashSet::new(),
+            declined: HashMap::new(),
+            consented: HashMap::new(),
+            paid: HashSet::new(),
         };
         for r in rows {
             let s = &r.step;
@@ -35,7 +38,8 @@ impl<'a> Receipts<'a> {
                 continue;
             };
             if action == "decline" {
-                receipts.declined.insert((id, deal, actor));
+                let at = receipts.declined.entry((id, deal, actor)).or_default();
+                *at = r.created_at.max(*at);
             }
             let Some(terms) = s["terms_hash"]
                 .as_str()
@@ -44,7 +48,11 @@ impl<'a> Receipts<'a> {
                 continue;
             };
             if action == "approve" {
-                receipts.consented.insert((id, deal, actor));
+                let at = receipts.consented.entry((id, deal, actor)).or_default();
+                *at = r.created_at.max(*at);
+            }
+            if action == "funded" {
+                receipts.paid.insert((id, deal, actor));
             }
             if matches!(action, "settled" | "dispute") {
                 receipts.updated.insert(id);
@@ -85,9 +93,15 @@ impl<'a> Receipts<'a> {
         let funder = key("funder")?;
         let beneficiary = key("beneficiary")?;
         let provider = key("provider")?;
+        // Someone who had agreed can still back out, until the money is locked.
+        let paid = self.paid.contains(&(id, digest.as_str(), funder));
         if [funder, beneficiary, provider].iter().any(|actor| {
             let key = (id, digest.as_str(), *actor);
-            self.declined.contains(&key) && !self.consented.contains(&key)
+            self.declined.get(&key).is_some_and(|no| {
+                self.consented
+                    .get(&key)
+                    .is_none_or(|yes| !paid && no >= yes)
+            })
         }) {
             return Some("declined");
         }

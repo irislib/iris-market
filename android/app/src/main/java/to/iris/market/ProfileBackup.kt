@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,6 +25,7 @@ internal object ProfileBackupReminder {
     /** Asks again a week after "Later", and never once it is saved. */
     fun due(context: Context, owner: String, now: Long = System.currentTimeMillis()): Boolean = now >= store(context).getLong(owner, 0)
     fun later(context: Context, owner: String) = store(context).edit().putLong(owner, System.currentTimeMillis() + 7 * 86_400_000L).apply()
+    fun isSaved(context: Context, owner: String): Boolean = store(context).getLong(owner, 0) == Long.MAX_VALUE
     fun saved(context: Context, owner: String) = store(context).edit().putLong(owner, Long.MAX_VALUE).apply()
 }
 
@@ -50,6 +52,23 @@ internal object ProfileBackupReminder {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+/** Comes before another profile takes this one's place while its key was never saved. */
+@Composable internal fun LeaveProfile(model: MarketModel, owner: String, name: String, answered: (saved: Boolean) -> Unit) {
+    val context = LocalContext.current
+    var backup by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    Icon(Icons.Filled.Key, null, Modifier.size(44.dp), tint = Forest)
+    Text("Save the key to $name first", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+    Text("The money, orders and messages of $name stay on this device, but only this key opens them again. Nobody can reset it for you.", color = Muted, textAlign = TextAlign.Center)
+    MarketButton("Save the key", Modifier.testTag("leaveBackUp")) { backup = true }
+    TextButton(onClick = { confirming = true }, modifier = Modifier.fillMaxWidth().testTag("leaveWithoutKey")) { Text("Continue without it") }
+    if (backup) ProfileBackupView(model, owner) { backup = false; if (ProfileBackupReminder.isSaved(context, owner)) answered(true) }
+    if (confirming) AlertDialog(onDismissRequest = { confirming = false }, title = { Text("Leave $name for good?") },
+        text = { Text("Once you use another profile, you can’t come back to this one. Any money in its wallet is lost to you.") },
+        confirmButton = { TextButton(onClick = { confirming = false; answered(false) }) { Text("Leave without the key", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } })
 }
 
 /** True once it is known that this device holds the profile's own key. */

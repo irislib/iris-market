@@ -301,6 +301,23 @@ pub fn sats<'a>(
     (price.amount > 0.0 && price.amount < 1e12).then(|| price.amount.round().max(1.0) as u64)
 }
 
+/// What an order comes to in sats, when much more than that is asked for it.
+/// Exchange rates move a little between asking and paying, so only a price in sats is exact.
+pub fn asked_more<'a>(
+    lines: impl IntoIterator<Item = (&'a str, &'a str, u16)>,
+    asked: u64,
+    rates: &RateBook,
+    now: u64,
+) -> Option<u64> {
+    let lines: Vec<_> = lines.into_iter().collect();
+    let exact = lines.iter().all(|(_, currency, _)| {
+        normalize_currency(currency).is_some_and(|code| code == "SATS" || code.contains("TESTSAT"))
+    });
+    let agreed = sats(lines, rates, now)?;
+    let room = if exact { 0 } else { agreed.div_ceil(10) };
+    (asked > agreed + room).then_some(agreed)
+}
+
 pub fn project(listing: &mut crate::model::Listing, rates: &RateBook, preferred: &str, now: u64) {
     listing.display_price = rates.convert(&listing.price, &listing.currency, preferred, now);
     listing.display_delivery = listing
@@ -651,5 +668,14 @@ mod tests {
         assert_eq!(sats([("5", "EUR", 1), ("5", "SATS", 1)], &book, 1000), None);
         assert_eq!(sats([("8", "TESTSAT", 3)], &book, 1000), Some(24));
         assert_eq!(sats([], &book, 1000), None);
+
+        let more = |price, currency, asked| asked_more([(price, currency, 1)], asked, &book, 1000);
+        assert_eq!(more("6", "SATS", 60), Some(6));
+        assert_eq!(more("6", "TESTSAT", 7), Some(6));
+        assert_eq!(more("6", "SATS", 6), None);
+        // The rate may have moved since the seller asked.
+        assert_eq!(more("5", "EUR", 11_000), None);
+        assert_eq!(more("5", "EUR", 11_001), Some(10_000));
+        assert_eq!(more("5", "XYZ", 11_001), None, "unknown without a rate");
     }
 }

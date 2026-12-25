@@ -7,6 +7,10 @@ struct AccountSignInView: View {
     @State private var signerLink = ""
     @State private var showsSigner = false
     @State private var initialOwner = ""
+    /// The key of the profile in use here should be saved first.
+    @State private var leaving = false
+    /// The profile in use here, which can come back with its key.
+    @State private var current: String?
     /// Approval on the other device has taken a while.
     @State private var late = false
     @FocusState private var fieldFocused: Bool
@@ -35,6 +39,12 @@ struct AccountSignInView: View {
                         Text(late ? "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." : "Waiting for approval on your other device.").font(.footnote).foregroundStyle(late ? MarketTheme.ink : MarketTheme.muted).multilineTextAlignment(.center)
                             .task(id: invitation) { late = false; try? await Task.sleep(nanoseconds: 60_000_000_000); if !Task.isCancelled { late = true } }
                         Button("Back") { store.closeDeviceLink() }.font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity)
+                    } else if leaving {
+                        LeaveProfileView(name: current ?? "this profile") {
+                            leaving = false
+                            // Nobody can sign in again without the key.
+                            if store.onlyKeyIsHere { current = nil }
+                        }
                     } else if showsSigner {
                         IrisMark().frame(width: 48, height: 48)
                         Text("Connect your signer app").font(.system(size: 24, weight: .semibold)).multilineTextAlignment(.center)
@@ -59,6 +69,7 @@ struct AccountSignInView: View {
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
                             .accessibilityIdentifier("accountSecret")
+                        if let current { Text("The wallet and orders of \(current) stay on this device. Sign in as \(current) again to open them.").font(.footnote).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("profileStays") }
                         Text("On the device you already use, open your profile, choose “Back up your profile” and copy the key. Other apps call it a secret or private key.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button { submitSecret() } label: {
                             Text("Sign in")
@@ -78,8 +89,12 @@ struct AccountSignInView: View {
                 .frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle("Sign in").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { fieldFocused = false; store.closeDeviceLink(); dismiss() } } }
-                .onDisappear { store.cancelSignerPairing() }
-                .onAppear { initialOwner = store.snapshot.publicKey }
+                .onDisappear { store.cancelSignerPairing(); store.alert = nil }
+                .onAppear {
+                    guard initialOwner.isEmpty else { return }
+                    initialOwner = store.snapshot.publicKey; leaving = store.onlyKeyIsHere
+                    if store.inUse { current = store.snapshot.people[initialOwner]?.displayName ?? "this profile" }
+                }
                 .onChange(of: store.snapshot.publicKey) { owner in if !initialOwner.isEmpty && owner != initialOwner { dismiss() } }
                 .task(id: store.deviceLinkURL) {
                     while store.deviceLinkURL != nil && !Task.isCancelled {

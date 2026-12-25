@@ -4,7 +4,7 @@ import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint, PAYMENT_MINTS, TEST_MINT} from './mints.ts';
 import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
-import { MONEY_GONE, isMoneyGone } from './gone.ts';
+import { MONEY_GONE, PAYOUT_GONE, isMoneyGone } from './gone.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
 import type { Wallet, SerializedProof, SerializedSwapPreview, SerializedOutputData } from '@cashu/cashu-ts';
 import type { Vault } from '../messaging/vault.ts';
@@ -247,6 +247,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     try { return await attemptInner(entry, recovering, allowSwap); } finally { activeOperationId = previous; }
   };
   /** Taking in somebody's payment code, not returning our own money. */
+  const payout = (entry:WalletOperation) => entry.type === 'receive' && !!entry.escrow;
   const receiving = (entry:WalletOperation) => entry.type === 'receive' && !entry.escrow && !entry.parentPaymentId && !entry.parentTokenId;
   const attemptInner = async (entry, recovering = false, allowSwap = true) => {
     if(entry.type==='send'&&entry.reclaimId){const result=await attempt(operation(entry.reclaimId),true);return {...result,id:entry.id,...(operation(entry.id).state==='cancelled'?{state:'cancelled'}:{})};}
@@ -287,8 +288,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           else {
             const states = await wallet.checkProofsStates(preview.inputs);
             // Nothing was issued to us and all of it is spent: somebody else has this money, so there is nothing left to wait for.
-            if (receiving(entry) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
-              await commit(next => { next.ops.find(item => item.id === entry.id).state = 'cancelled'; }); fail(MONEY_GONE);
+            if ((receiving(entry) || payout(entry)) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
+              await commit(next => { next.ops.find(item => item.id === entry.id).state = 'cancelled'; }); fail(payout(entry) ? PAYOUT_GONE : MONEY_GONE);
             }
             if (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT')) fail('The mint has not resolved this transfer. Its funds remain reserved.');
           }
@@ -483,6 +484,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       requireEscrow(op==='complete' && prior && (signatures(swap,keys).length>=2 || direction==='refund' && refundOpen(terms,pubkey) && signatures(swap,[pubkey]).length===1),
         'Two signatures and your original payout are required.');
       const preview=applySignatures(deserializeSwapPreview(prior.swap),swap);
+      // Checked before: the mint gave this money to the other person.
+      if(prior.state==='cancelled' && prior.phase==='escrow-signed')fail(PAYOUT_GONE);
       if(prior.phase==='escrow-proposed'){
         await commit(next=>{const record=next.ops.find(row=>row.id===prior.id); record.swap=serializeSwapPreview(preview);record.phase='escrow-signed';record.state='pending';record.escrow.signed=structuredClone(swap);});
       }

@@ -32,15 +32,16 @@ enum WalletCredentials {
         let directory = base.appendingPathComponent(owner, isDirectory: true).appendingPathComponent(device, isDirectory: true)
         let account = "cashu.seed.\(owner).\(device)"
         if let importedSeed, !validHex(importedSeed, count: 128) { throw Failure.invalidRecoveryKey }
-        if let seed = try SecureStore.read(account) {
+        let walletFolder = directory.appendingPathComponent("cashu", isDirectory: true)
+        let existing = ["seed-binding", "wallet.sqlite", "wallet.sqlite-wal", "wallet.sqlite-shm", "seed.json"]
+            .contains { FileManager.default.fileExists(atPath: walletFolder.appendingPathComponent($0).path) }
+        // A key without a wallet opens nothing, so the key of a backup may take its place.
+        if let seed = try SecureStore.read(account), existing || importedSeed == nil || importedSeed == seed {
             if let importedSeed, importedSeed != seed { throw Failure.missingRecoveryKey }
             guard validHex(seed, count: 128) else { throw Failure.invalidRecoveryKey }
             try protect(directory)
             return Material(baseDirectory: base, owner: owner, device: device, seed: seed)
         }
-        let walletFolder = directory.appendingPathComponent("cashu", isDirectory: true)
-        let existing = ["seed-binding", "wallet.sqlite", "wallet.sqlite-wal", "wallet.sqlite-shm", "seed.json"]
-            .contains { FileManager.default.fileExists(atPath: walletFolder.appendingPathComponent($0).path) }
         guard !existing else { throw Failure.missingRecoveryKey }
         if let importedSeed {
             try SecureStore.write(importedSeed, account: account)

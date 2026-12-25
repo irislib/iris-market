@@ -18,6 +18,16 @@ const receive=(book,value,sender=buyer)=>{
   return book.receive({...rumor,id:getEventHash(rumor)},sender,sender);
 };
 
+test('backing out ends the job for everyone until the money is locked',async()=>{
+  const hash=await globalThis.IrisEscrow.hash(deal),terms={deal_hash:hash,terms_hash:id(12)};
+  const book=createMarketTrades(vault(),seller,id(5),()=>{});await book.load();await receive(book,step('invite',{deal}));
+  await book.send([buyer,provider],step('join',{deal_hash:hash,key:'02'+id(6)}),id(operation++));
+  const status=()=>globalThis.IrisEscrow.list(book.rows(false),seller)[0].status;
+  await receive(book,step('approve',terms));assert.equal(status(),'In progress');
+  await receive(book,step('decline',{deal_hash:hash}));assert.equal(status(),'Declined');
+  await receive(book,step('funded',{...terms,token:'locked'}));assert.equal(status(),'In progress','locked money is never written off');
+});
+
 test('the order page sees when the seller has checked the money and when the buyer has released it',async t=>{
   // The panel looks after trades once a minute for as long as the app is open.
   t.mock.timers.enable({apis:['setInterval']});

@@ -2,11 +2,22 @@ package to.iris.market
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import to.iris.market.WalletWords.Entry
 import to.iris.market.WalletWords.Money
 
 class WalletWordsTest {
+    @Test fun aBackupThatDoesNotOpenSaysWhy() {
+        val reasons = listOf("This backup belongs to another profile; its wallet was preserved", "Backup password is incorrect or the backup was changed", "Invalid native wallet backup", "This wallet is still in use", "disk full", null)
+        assertEquals(null, WalletWords.passwordProblem("short", ""))
+        assertTrue(WalletWords.passwordProblem("short", "short")!!.contains("12"))
+        assertTrue(WalletWords.passwordProblem("long enough to use", "long enough to us")!!.contains("not the same"))
+        assertEquals(null, WalletWords.passwordProblem("long enough to use", "long enough to use"))
+        assertEquals(5, reasons.map(WalletWords::restoreProblem).toSet().size)
+        assertTrue(WalletWords.restoreProblem(reasons[0]).contains("Sign in with that profile"))
+        assertEquals(3, listOf("money", "unfinished", "protected").map(WalletWords::keeps).toSet().size)
+    }
     private val coinos = Money("https://mint.coinos.io", 200, false)
     private val other = Money("https://other.example", 900, false)
     private val test = Money("https://testnut.cashu.space", 5000, true)

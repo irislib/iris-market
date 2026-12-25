@@ -3,7 +3,7 @@
   import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, isTestMint} from '../wallet/mints.ts'
   import {isSharedWalletEnabled, sharedWallet} from '../shared-wallet.ts'
   import type {OrdersState} from './state.svelte.ts'
-  import {orderLines} from '../delivery-cost.ts'
+  import {askedMore, orderSats} from '../order-money.ts'
   import {orderPrice} from './summary.ts'
   import {nameFor} from '../people.ts'
 
@@ -47,19 +47,19 @@
   })
   // Suggest the listing total in sats; the seller can still change it.
   // A basket suggests the sum of its items, when each converts.
-  const parts = allowed ? orderLines(order).filter((line, index) => index < order.items.length || Number(line.price) > 0).map(value => s.satsFor(value)) : []
-  const suggested = parts.length && parts.every(value => value) ? parts.reduce((sum, value) => sum + value!, 0) : null
-  const initial = suggested ? String(suggested) : ''
+  const suggested = allowed ? orderSats(order, line => s.satsFor(line)) : undefined
+  let typed = $state(order?.payment?.amount ?? (suggested ? String(suggested) : ''))
+  const more = $derived(allowed && askedMore(order, Number(typed), line => s.satsFor(line)) !== undefined)
   const agreed = allowed && order.items.every(line => Number(line.price) > 0) ? orderPrice(order, value => s.price(value)) : ''
   const converts = agreed && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(item?.currency).toUpperCase())
-  let amount = $state<HTMLInputElement>(), mint = $state(usual(baseMints))
+  let mint = $state(baseMints.find(url => url === order?.payment?.mint) ?? usual(baseMints))
   const testMoney = $derived(isTestMint(mint))
   const payer = order ? nameFor(order.buyer) : ''
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
     void s.perform(async () => {
-      await s.account.messaging.updateOrder(order.id, {payment: {amount: amount.value, mint, unit: 'sat', status: 'requested'}})
+      await s.account.messaging.updateOrder(order.id, {payment: {amount: String(typed), mint, unit: 'sat', status: 'requested'}})
       s.view = 'detail'
     })
   }
@@ -68,11 +68,12 @@
 {#if allowed}
   <form class="order-payment-form" onsubmit={submit}>
     {#if agreed}<p class="order-basket-row"><span>Agreed price</span><span>{agreed}</span></p>{/if}
-    <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input bind:this={amount} type="number" value={initial} required min="1" step="1"></label>
+    <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input type="number" bind:value={typed} required min="1" step="1"></label>
     {#if converts}<p class="small muted">{suggested ? 'Converted at today’s rate.' : 'Today’s exchange rate isn’t available right now, so enter the amount yourself.'}</p>{/if}
+    {#if more}<p class="small" role="status">This is more than the agreed price. {payer} is warned before paying, so tell them why in messages.</p>{/if}
     <p class="small muted">{payer} sees the amount and pays from their wallet. You collect the money on this order.</p>
     {#if closed.includes(mint)}<p class="error" role="alert">{new URL(mint).hostname} takes no new money right now. Choose another service under More options, or agree on another way to pay.</p>{/if}
-    <button type="submit" class="button primary" data-order-action disabled={s.busy || closed.includes(mint)}>Request payment</button>
+    <button type="submit" class="button primary" data-order-action disabled={s.busy || closed.includes(mint)}>{order.payment ? 'Change the amount' : 'Request payment'}</button>
     <button type="button" class="button secondary" data-order-action disabled={s.busy} onclick={() => s.showDetail(order)}>Cancel</button>
     <details class="order-payment-options"><summary>More options</summary>
       <label class="order-field"><span>Wallet service</span><select bind:value={mint} aria-label="Wallet service">

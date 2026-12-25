@@ -273,6 +273,23 @@ fn receipt_hint_requires_recipient_and_corroborating_dispute_signature() {
 }
 
 #[test]
+fn backing_out_ends_the_job_until_the_money_is_locked() {
+    let mut t = Trade::new();
+    t.receive(t.buyer, 1, &t.step("invite"));
+    t.send_join();
+    let mut approve = t.step("approve");
+    approve["terms_hash"] = id(11).to_hex().into();
+    let mut funded = approve.clone();
+    funded["action"] = "funded".into();
+    let outcome = |t: &Trade| t.chat.trade_steps(false)[0]["step"]["outcome"].clone();
+    t.receive(t.buyer, 5, &approve);
+    t.receive(t.buyer, 9, &t.step("decline"));
+    assert_eq!(outcome(&t), "declined");
+    t.receive(t.buyer, 13, &funded);
+    assert!(outcome(&t).is_null(), "locked money is never written off");
+}
+
+#[test]
 fn provider_declines_and_discussion_stay_with_the_exact_trade() {
     let mut t = Trade::new();
     let invitation = t.step("invite");

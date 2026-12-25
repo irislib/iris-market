@@ -52,6 +52,31 @@ pub struct WalletSnapshot {
     pub activity: Vec<Activity>,
     pub warning_count: usize,
     pub review_required: bool,
+    /// Why a backup cannot take this wallet's place, or none when nothing would be lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<Keeps>,
+}
+/// What a wallet still holds that a restored backup would replace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keeps {
+    Money,
+    Unfinished,
+    /// The keys of a protected order come from this wallet only.
+    Protected,
+}
+/// A code for adding money that nobody paid holds nothing. A payment somebody can still use, or take back, does.
+fn keeps(balances: &[Balance], activity: &[Activity], protected: bool) -> Option<Keeps> {
+    if balances.iter().any(|balance| balance.amount > 0) {
+        Some(Keeps::Money)
+    } else if activity
+        .iter()
+        .any(|entry| entry.status == "pending" && entry.kind != "top_up")
+    {
+        Some(Keeps::Unfinished)
+    } else {
+        protected.then_some(Keeps::Protected)
+    }
 }
 #[derive(Serialize)]
 pub struct TokenPreview {
@@ -313,7 +338,19 @@ impl Wallet {
                 .cmp(&a.created_at)
                 .then_with(|| b.id.cmp(&a.id))
         });
+        let balances: Vec<_> = overview
+            .entries
+            .iter()
+            .filter(|entry| entry.unit == "sat")
+            .map(|entry| Balance {
+                test_only: test_mint(&entry.mint_url),
+                mint: entry.mint_url.clone(),
+                unit: entry.unit.clone(),
+                amount: entry.balance,
+            })
+            .collect();
         Ok(WalletSnapshot {
+            keeps: keeps(&balances, &activity, self.holds_escrow_keys().await?),
             total_sats: overview
                 .entries
                 .iter()
@@ -326,17 +363,7 @@ impl Wallet {
                 .filter(|entry| entry.unit == "sat" && test_mint(&entry.mint_url))
                 .try_fold(0u64, |sum, entry| sum.checked_add(entry.balance))
                 .context("Test wallet balance is too large")?,
-            balances: overview
-                .entries
-                .into_iter()
-                .filter(|entry| entry.unit == "sat")
-                .map(|entry| Balance {
-                    test_only: test_mint(&entry.mint_url),
-                    mint: entry.mint_url,
-                    unit: entry.unit,
-                    amount: entry.balance,
-                })
-                .collect(),
+            balances,
             activity,
             warning_count: overview.warnings.len() + recovery_warnings,
             review_required: self.service.restored_review_required(),
@@ -524,7 +551,7 @@ impl Wallet {
     }
     pub async fn export_backup(&self, owner: &str, password: &str) -> Result<String> {
         let _guard = self.operation.lock().await;
-        let database = self.service.export_wallet_database().await?;
+        let database = copy_database(&self.database_path)?;
         encrypt_native_backup(owner, &self.seed, &database, password)
     }
     /// Pending bearer tokens remain recoverable after closing the share screen.
@@ -663,6 +690,31 @@ fn pbkdf2_backup_key(password: &str, salt: &[u8], rounds: u32) -> Result<Zeroizi
     }
     Ok(key)
 }
+/// Everything in the wallet at one moment. The wallet library's own export makes the file first and
+/// then lets SQLite fill it, which SQLite refuses since 3.54: on current iPhones and Macs.
+fn copy_database(source: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let copy = source.with_file_name("backup.sqlite");
+    let clear = || match std::fs::remove_file(&copy) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    clear()?;
+    let taken = (|| -> Result<_> {
+        let database = rusqlite::Connection::open_with_flags(
+            source,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        database.busy_timeout(std::time::Duration::from_secs(5))?;
+        database.execute(
+            "VACUUM INTO ?1",
+            [copy.to_str().context("Invalid wallet backup destination")?],
+        )?;
+        Ok(Zeroizing::new(std::fs::read(&copy)?))
+    })();
+    clear()?;
+    taken
+}
+
 fn encrypt_native_backup(
     owner: &str,
     seed: &[u8; 64],
@@ -775,6 +827,29 @@ pub fn native_backup_seed(backup: &str, password: &str, expected_owner: &str) ->
     let (seed, _) = decrypt_native_backup(backup, password, expected_owner)?;
     Ok(seed.iter().map(|b| format!("{b:02x}")).collect())
 }
+/// Makes room for a backup where the wallet of this device holds nothing. A code for adding money may have been
+/// paid meanwhile, so its mint is asked first. Every handle to this wallet must be closed.
+pub async fn clear_empty_wallet(directory: &Path, saved_seed: &str) -> Result<()> {
+    let wallet = Wallet::open(directory, saved_seed).await?;
+    let seen = wallet.snapshot(false).await?;
+    let asked = seen
+        .activity
+        .iter()
+        .any(|entry| entry.kind == "top_up" && entry.status != "complete");
+    let seen = if asked && seen.keeps.is_none() {
+        let checked = wallet.snapshot(true).await?;
+        ensure!(
+            checked.warning_count == 0,
+            "This wallet could not be checked for new money"
+        );
+        checked
+    } else {
+        seen
+    };
+    ensure!(seen.keeps.is_none(), "This wallet is still in use");
+    drop(wallet);
+    fs::remove_dir_all(directory.join("cashu")).context("The empty wallet could not be replaced")
+}
 pub fn restore_native_backup(
     directory: &Path,
     expected_owner: &str,
@@ -865,6 +940,68 @@ mod tests {
             fs::read(cashu_service::cashu_wallet_db_path(fresh.path())).unwrap(),
             installed
         );
+    }
+    #[test]
+    fn only_a_wallet_that_holds_nothing_makes_room_for_a_backup() {
+        let balance = |amount| Balance {
+            test_only: false,
+            mint: "https://mint.example".into(),
+            unit: "sat".into(),
+            amount,
+        };
+        let entry = |kind: &str, status: &str| Activity {
+            id: "id".into(),
+            kind: kind.into(),
+            status: status.into(),
+            test_only: false,
+            mint: "https://mint.example".into(),
+            amount: 5,
+            fee: None,
+            created_at: 0,
+            operation_id: None,
+        };
+        let spent = [
+            entry("top_up", "pending"),
+            entry("top_up", "complete"),
+            entry("token_send", "complete"),
+        ];
+        assert_eq!(keeps(&[balance(0)], &spent, false), None);
+        assert_eq!(keeps(&[balance(1)], &[], false), Some(Keeps::Money));
+        let sent = [entry("token_send", "pending")];
+        assert_eq!(keeps(&[], &sent, false), Some(Keeps::Unfinished));
+        assert_eq!(keeps(&[], &[], true), Some(Keeps::Protected));
+    }
+    #[tokio::test]
+    async fn a_backup_replaces_a_wallet_that_was_only_looked_at() {
+        let owner = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let password = "a private restore testing password";
+        let source = tempfile::TempDir::new().unwrap();
+        let seed = generate_seed();
+        let wallet = Wallet::open(source.path(), &seed).await.unwrap();
+        let backup = wallet.export_backup(owner, password).await.unwrap();
+        let looked = tempfile::TempDir::new().unwrap();
+        let old = generate_seed();
+        let wallet = Wallet::open(looked.path(), &old).await.unwrap();
+        assert_eq!(wallet.snapshot(false).await.unwrap().keeps, None);
+        assert!(
+            clear_empty_wallet(looked.path(), &old).await.is_err(),
+            "another page still uses it"
+        );
+        drop(wallet);
+        clear_empty_wallet(looked.path(), &old).await.unwrap();
+        assert!(!has_wallet_data(looked.path()));
+        restore_native_backup(looked.path(), owner, &backup, password, &seed).unwrap();
+        // The keys of a protected order make it worth keeping, also before any money.
+        let wallet = Wallet::open(looked.path(), &seed).await.unwrap();
+        let ask = serde_json::json!({"op":"key","trade_id":"00".repeat(32)}).to_string();
+        wallet.escrow(&ask).await.unwrap();
+        assert_eq!(
+            wallet.snapshot(false).await.unwrap().keeps,
+            Some(Keeps::Protected)
+        );
+        drop(wallet);
+        assert!(clear_empty_wallet(looked.path(), &seed).await.is_err());
+        assert!(has_wallet_data(looked.path()));
     }
     #[tokio::test]
     async fn empty_wallet_seed_binding_and_writer_lock_fail_closed() {

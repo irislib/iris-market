@@ -133,7 +133,7 @@ struct MarketRootView: View {
             .onChange(of: scenePhase) { _ in openPushRoute() }
             .onChange(of: store.snapshot.revision) { _ in openPushRoute() }
             .onChange(of: store.activeSheetCount) { _ in openPushRoute() }
-            .alert("Unable to complete action", isPresented: Binding(get: { store.alert != nil && store.activeSheetCount == 0 }, set: { if !$0 { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
+            .alert("Unable to complete action", isPresented: Binding(get: { store.alert != nil && store.activeSheetCount == 0 && !store.signingIn }, set: { if !$0 { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
     }
     /// Someone ordered or opened the basket from a listing.
     private func leaveListing(_ value: Bool) {
@@ -205,7 +205,7 @@ struct MarketRootView: View {
             .sheet(isPresented: Binding(get: { store.profileSetupRequested }, set: { if !$0 { store.dismissProfileSetup() } }), onDismiss: continueListing) { ProfileNameEntryView().environmentObject(store).marketSheetFrame() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in desktopIsActive = true }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in desktopIsActive = false }
-            .alert("Unable to complete action", isPresented: Binding(get: { desktopIsActive && store.alert != nil }, set: { if !$0 && desktopIsActive { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
+            .alert("Unable to complete action", isPresented: Binding(get: { desktopIsActive && store.alert != nil && !store.signingIn }, set: { if !$0 && desktopIsActive { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
             .onChange(of: tab) { _ in selected = nil; compose = false }
             .onAppear {
                 guard !desktopDidAppear else { return }
@@ -742,6 +742,7 @@ struct ProfileNameEntryView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { nameFocused = false; close() } } }
             .sheet(isPresented: $existingProfile) { AccountSignInView().environmentObject(store).marketSheetFrame() }
             .onChange(of: store.snapshot.profileNameRequired) { required in if required != true { close() } }
+            .onAppear { store.signingIn = true }.onDisappear { store.signingIn = false }
             .task {
                 #if os(macOS)
                 nameFocused = true

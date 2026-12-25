@@ -21,24 +21,26 @@ import org.json.JSONObject
 @Composable fun OrderPaymentRequestView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, close: () -> Unit) {
     val mints = PaymentMints.all
     LaunchedEffect(Unit) { PaymentMints.check() }
-    var amount by remember(order.id) { mutableStateOf(order.askSats?.toString().orEmpty()) }
-    var chosen by remember { mutableStateOf<String?>(null) }
+    var amount by remember(order.id) { mutableStateOf(order.payment?.amount ?: order.askSats?.toString().orEmpty()) }
+    var chosen by remember { mutableStateOf(order.payment?.mint) }
+    val action = if (order.payment != null) "Change the amount" else "Request payment"
     val mint = chosen ?: if (order.testPriced) PaymentMints.play else PaymentMints.preferred
     var error by remember { mutableStateOf<String?>(null) }
     val value = amount.toLongOrNull()?.takeIf { it in 1L..1_000_000_000_000L }
     val payer = state.people[order.buyer]?.displayName ?: if (order.deliveryRequest == null) "The buyer" else "The customer"
     val rate = state.satsDisplayPrice
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        PageHeader("Request payment", "Cancel", close)
+        PageHeader(action, "Cancel", close)
         if (order.items.isNotEmpty()) ValueRow("Agreed price", order.formattedTotal)
         OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("paymentRequestAmount"), label = { Text("Amount") },
             suffix = { Text(if (isTestMint(mint)) "test sats" else "sats", color = Muted) }, textStyle = LocalTextStyle.current.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         if (value != null && rate != null && !isTestMint(mint)) ValueRow("At today’s rate", MarketMoney.display(value, rate.currency, false, rate))
+        if (value != null && order.isMoreThanAgreed(value)) Text("This is more than the agreed price. $payer is warned before paying, so tell them why in messages.", Modifier.testTag("asksMore"))
         Text("$payer sees the amount and pays from their wallet. You collect the money on this order.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         if (PaymentMints.isClosed(mint)) Text("${mintLabel(mint)} takes no new money right now. Choose another service under More options, or agree on another way to pay.", color = MaterialTheme.colorScheme.error)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        MarketButton("Request payment", Modifier.testTag("sendPaymentRequest"), enabled = !busy && value != null && !PaymentMints.isClosed(mint)) {
+        MarketButton(action, Modifier.testTag("sendPaymentRequest"), enabled = !busy && value != null && !PaymentMints.isClosed(mint)) {
             error = null
             model.updateOrder(order.id, JSONObject().put("payment", JSONObject().put("mint", mint).put("amount", value.toString()).put("unit", "sat").put("status", "requested")), close) { error = it }
         }

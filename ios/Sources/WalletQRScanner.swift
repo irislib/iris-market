@@ -22,17 +22,21 @@ private final class WalletCamera: NSObject, ObservableObject, AVCaptureMetadataO
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "to.iris.market.wallet-camera")
     @Published var error: String?
+    /// Only this phone's settings can turn the camera back on.
+    @Published var denied = false
     var onValue: ((String) -> Void)?
     private var configured = false
     private var active = false
     func start() {
         active = true
+        if denied { denied = false; error = nil }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: configure()
-        case .notDetermined: AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in DispatchQueue.main.async { guard let self, self.active else { return }; if allowed { self.configure() } else { self.error = "Camera access is off." } } }
-        default: error = "Camera access is off."
+        case .notDetermined: AVCaptureDevice.requestAccess(for: .video) { [weak self] allowed in DispatchQueue.main.async { guard let self, self.active else { return }; if allowed { self.configure() } else { self.refuse() } } }
+        default: refuse()
         }
     }
+    private func refuse() { error = "Camera access is off."; denied = true }
     func stop() { active = false; queue.async { [weak self] in self?.session.stopRunning() } }
     private func configure() {
         queue.async { [weak self] in
@@ -104,6 +108,9 @@ struct MarketQRScanner: View {
                 if cameraEnabled {
                     if let error = camera.error {
                         Label(error, systemImage: "camera.fill").foregroundStyle(MarketTheme.muted)
+                        if camera.denied {
+                            Button("Turn it on in Settings", action: Self.openSettings).buttonStyle(PrimaryButton()).accessibilityIdentifier("cameraSettings")
+                        }
                     } else {
                         WalletCameraPreview(session: camera.session).frame(minHeight: 220, idealHeight: 320).clipShape(RoundedRectangle(cornerRadius: 20))
                         Text("Place the QR code inside the camera view.").foregroundStyle(MarketTheme.muted)
@@ -112,6 +119,7 @@ struct MarketQRScanner: View {
                     Button("Use camera") { cameraEnabled = true; camera.start() }.buttonStyle(PrimaryButton())
                 }
                 if kind.isHandoff {
+                    if camera.error != nil { Text("Or take a picture of the code and choose it here.").foregroundStyle(MarketTheme.muted) }
                     Button("Choose QR image") { camera.stop(); feedback = nil; importing = true }
                     if readingImage != nil { ProgressView("Reading QR image…") }
                 } else if camera.error != nil {
@@ -154,6 +162,13 @@ struct MarketQRScanner: View {
         .onChange(of: scenePhase) { phase in if phase == .active { resumeCamera() } else { camera.stop() } }
         .onChange(of: importing) { open in if !open { resumeCamera() } }
         .marketSheetFrame()
+    }
+    private static func openSettings() {
+        #if os(macOS)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") { NSWorkspace.shared.open(url) }
+        #else
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #endif
     }
     private func resumeCamera() {
         if cameraEnabled && scenePhase == .active && !finished && !importing && readingImage == nil { camera.start() }

@@ -46,7 +46,9 @@ impl Messaging {
             notification_id: id.into(),
             message_id: Some(message.id.clone()),
             peer_id: Some(peer.into()),
-            thread_id: message.context.as_ref().map(|c| c.thread_id.clone()),
+            thread_id: (message.context.as_ref())
+                .filter(|c| c.order_id.is_none() || message.order_id.is_some())
+                .map(|c| c.thread_id.clone()),
             order_id: message.order_id.clone(),
             title: "Iris Market".into(),
             body: "New private activity".into(),

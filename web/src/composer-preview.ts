@@ -1,3 +1,4 @@
+import {classifiedSide} from './market.ts';
 import { flushSync, mount } from 'svelte';
 import { readEscrowOffer } from './escrow-offer.ts';
 import {element} from './dom.ts';
@@ -27,7 +28,7 @@ export const defaultPriceNode:PriceNode=(listing,className)=>element('p',formatP
 export function previewListing(draft) {
   const tag=(name:string)=>draft.tags.find(value=>value[0]===name);
   const quote=readEscrowOffer(draft.kind,draft.tags);
-  return {escrow:quote.escrow,title:tag('title')[1],side:quote.side??tag('market')?.[1],category:tag('t')[1],price:quote.price??tag('price')?.[1],currency:quote.currency??tag('price')?.[2],location:tag('location')?.[1]??'',imageUrl:tag('image')?.[1],description:draft.content,tags:draft.tags.filter(tag=>tag[0]==='t').map(tag=>tag[1]),expiration:tag('expiration')?Number(tag('expiration')[1]):undefined};
+  return {escrow:quote.escrow,title:tag('title')[1],side:quote.side??classifiedSide(draft.tags),category:tag('t')[1],price:quote.price??tag('price')?.[1],currency:quote.currency??tag('price')?.[2],location:tag('location')?.[1]??'',imageUrl:tag('image')?.[1],description:draft.content,tags:draft.tags.filter(tag=>tag[0]==='t').map(tag=>tag[1]),expiration:tag('expiration')?Number(tag('expiration')[1]):undefined};
 }
 
 export const draftFileSize=(size:number)=>size>=1024*1024?`${(size/(1024*1024)).toFixed(1)} MB`:`${Math.max(1,Math.ceil(size/1024))} KB`;

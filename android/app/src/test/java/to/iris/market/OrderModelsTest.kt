@@ -156,6 +156,13 @@ class OrderModelsTest {
         assertNull(OrderDeliveryPlace("Pickup", " ").named("Delivery"))
         assertEquals("Delivery", OrderDeliveryPlace("", "Shop").named("Delivery")?.label)
     }
+    @Test fun askingForMoreThanAgreedIsNoticed() {
+        val order = order("accepted").copy(items = listOf(OrderItem("lamp", "Lamp", "6", "SATS", 1)), askSats = 6)
+        assertEquals(listOf(false, true), listOf(6L, 7L).map(order::isMoreThanAgreed))
+        val euros = order.copy(items = listOf(OrderItem("lamp", "Lamp", "5", "EUR", 1)), askSats = 10_000)
+        assertEquals(listOf(false, true), listOf(11_000L, 11_001L).map(euros::isMoreThanAgreed))
+        assertEquals(false, order.copy(askSats = null).isMoreThanAgreed(60))
+    }
     @Test fun checkoutKnowsTheTotalInSats() {
         val listing = Listing(id = "seller:desk", author = "seller", title = "Desk", description = "", side = "offer",
             price = "12", currency = "EUR", location = "", category = "Home", imageUrl = null, saved = false, mine = false,

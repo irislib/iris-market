@@ -16,6 +16,8 @@ final class MarketStore: ObservableObject {
     @Published var alert: String?
     @Published private(set) var refreshProblem: String?
     @Published private(set) var activeSheetCount = 0
+    /// The page for a name or key is open. It shows problems itself: an alert under it would close it.
+    @Published var signingIn = false
     @Published private(set) var activeSheetID: UUID?
     @Published private(set) var profileSetupRequested = false
     private var profileSheets = NativeProfileSheetStack()
@@ -619,7 +621,7 @@ final class MarketStore: ObservableObject {
             command(["type": "send_order_payment_token", "order_id": orderID, "token": token]) { continuation.resume(returning: $0) }
         }
         guard generation == accountGeneration else { throw CancellationError() }
-        guard success else { throw NativePaymentNotSent(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
+        guard success else { throw NativeWalletProblem(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
     /// What the wallet found out about a payment code from a message: it is here now, or somebody used it.
     func foundMoney(_ token: String, kept: Bool) { command(["type": "found_money", "token": token, "found": kept ? "kept" : "gone"]) }
@@ -1159,6 +1161,10 @@ extension MarketStore {
 extension MarketStore {
     /// Whether to ask this person to save their key.
     var asksForBackup: Bool { ProfileBackupReminder.due(snapshot.publicKey) && (try? profileBackupKey()) != nil }
+    /// Somebody is set up here, or already has money or orders, so another profile would take their place.
+    var inUse: Bool { !demo && ready && (snapshot.profileNameRequired != true || !snapshot.orders.isEmpty || (try? hasWallet()) == true) }
+    /// Leaving this profile now would lose it: only this device has its key.
+    var onlyKeyIsHere: Bool { inUse && !ProfileBackupReminder.isSaved(snapshot.publicKey) && (try? profileBackupKey()) != nil }
     /// This profile's own key for a backup the person asks for. Nil when a signer or another device keeps it.
     func profileBackupKey() throws -> String? {
         guard !demo, ready else { return nil }

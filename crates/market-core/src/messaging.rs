@@ -98,6 +98,13 @@ pub struct Message {
     pub money: Option<MoneyFound>,
 }
 
+impl Message {
+    /// A payment another device of this person has: copies leave the code itself out.
+    pub(crate) fn is_payment_copy(&self) -> bool {
+        self.cashu.is_none() && self.text == "Cashu payment"
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum MoneyFound {
@@ -1256,6 +1263,14 @@ impl Messaging {
             .collect::<Vec<_>>();
         let mine = self.owner.to_hex();
         for conversation in &mut items {
+            // Nothing to open or to group by until that order is here.
+            for message in conversation.messages.iter_mut() {
+                let names_order =
+                    |c: &mut crate::conversation_context::MessageContext| c.order_id.is_some();
+                if message.order_id.is_none() {
+                    message.context.take_if(names_order);
+                }
+            }
             conversation
                 .messages
                 .retain(|m| self.retention().visible(m.created_at, m.expires_at, at));
@@ -1604,6 +1619,16 @@ impl Messaging {
         self.transaction(|this| this.state.orders.archive(id, archived))
     }
 
+    /// Messages that named an order before it was here belong to it from now on.
+    fn link_order_messages(&mut self) {
+        let owner = self.owner.to_hex();
+        let orders = &self.state.orders;
+        for chat in self.state.conversations.values_mut() {
+            for message in chat.messages.iter_mut().filter(|m| m.order_id.is_none()) {
+                message.order_id = orders.named_by(&mut message.context, &owner, &chat.id);
+            }
+        }
+    }
     fn prepare_order_threads(&mut self) -> MessagingResult<()> {
         self.state
             .orders
@@ -1661,6 +1686,7 @@ impl Messaging {
                 )?;
             }
         }
+        self.link_order_messages();
         Ok(())
     }
 
@@ -2244,18 +2270,6 @@ impl Messaging {
         };
         let id = inner.id.ok_or("Private message has no ID")?.to_hex();
         let mut context = crate::conversation_context::from_rumor(&inner);
-        if context
-            .as_ref()
-            .and_then(|c| c.order_id.as_ref())
-            .is_some_and(|id| {
-                !self
-                    .state
-                    .orders
-                    .context_participant(id, &self.owner.to_hex(), &peer.to_hex())
-            })
-        {
-            context = None;
-        }
         let update = crate::orders::is_order_message(&inner);
         let order_id = if update {
             let sender_device = self.verify_sender_device(message.sender, message.sender_device)?;
@@ -2277,7 +2291,9 @@ impl Messaging {
             ));
             Some(order_id)
         } else {
-            context.as_ref().and_then(|c| c.order_id.clone())
+            self.state
+                .orders
+                .named_by(&mut context, &self.owner.to_hex(), &peer.to_hex())
         };
         let created_at_ms = message_millis(&inner);
         let escrow = crate::escrow::AgreementMessage::from_rumor(&inner);

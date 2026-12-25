@@ -24,6 +24,7 @@ export function shareOrder(record:OrderRecord) {
   const {location:_, ...shipment} = record.order.shipment;
   return {order:{...record.order, shipment}, clocks:record.clocks,
     ...(record.cancelledBy ? {cancelledBy:record.cancelledBy} : {}),
+    ...(record.declined ? {declined:true} : {}),
     ...(record.terminalAt != null ? {closedAt:record.terminalAt} : {}),
     ...(record.sourceOrderId ? {sourceOrderId:record.sourceOrderId} : {}),
     ...(record.deliveryOrderId ? {deliveryOrderId:record.deliveryOrderId} : {}),
@@ -34,13 +35,14 @@ export type SharedOrder = ReturnType<typeof shareOrder>;
 /** Reads a copy; `snapshot` checks the order itself. */
 export function readOrderCopy(value:unknown, snapshot:(raw:unknown) => Order):OrderRecord | undefined {
   try {
-    const raw = value as {order:unknown; clocks:Clocks; cancelledBy?:string; closedAt?:number; sourceOrderId?:string; deliveryOrderId?:string; archived?:boolean};
+    const raw = value as {order:unknown; clocks:Clocks; cancelledBy?:string; declined?:boolean; closedAt?:number; sourceOrderId?:string; deliveryOrderId?:string; archived?:boolean};
     const order = snapshot(raw.order), clocks = Object.entries(raw.clocks);
     if (!clocks.length || clocks.length > MAX_CLOCKS || clocks.some(([key, seq]) => !CLOCK.test(key) || !Number.isSafeInteger(seq) || seq < 1 || seq > 1e9)) return;
     if (raw.cancelledBy !== undefined && !HEX.test(raw.cancelledBy)) return;
     const {location:_, ...shipment} = order.shipment;
     return {order:{...order, shipment}, clocks:Object.fromEntries(clocks), archived:raw.archived === true,
       ...(raw.cancelledBy ? {cancelledBy:raw.cancelledBy} : {}),
+      ...(raw.declined === true ? {declined:true as const} : {}),
       ...(Number.isSafeInteger(raw.closedAt) ? {terminalAt:raw.closedAt} : {}),
       ...(typeof raw.sourceOrderId === 'string' ? {sourceOrderId:raw.sourceOrderId} : {}),
       ...(typeof raw.deliveryOrderId === 'string' ? {deliveryOrderId:raw.deliveryOrderId} : {})};
@@ -72,10 +74,11 @@ export function mergeOrderCopy(known:OrderRecord | undefined, copy:OrderRecord):
   const mine = {...known, order:{...known.order, shipment}};
   const order = behind(copy.clocks, known.clocks) ? join(mine, copy) : structuredClone(copy.order);
   if (location) order.shipment.location = location;
-  const {cancelledBy = copy.cancelledBy, terminalAt = copy.terminalAt,
+  const {cancelledBy = copy.cancelledBy, declined = copy.declined, terminalAt = copy.terminalAt,
     sourceOrderId = copy.sourceOrderId, deliveryOrderId = copy.deliveryOrderId, ...rest} = known;
   return {...rest, order, clocks:later(known.clocks, copy.clocks),
     ...(cancelledBy && order.status === 'cancelled' ? {cancelledBy} : {}),
+    ...(declined && order.status === 'cancelled' ? {declined} : {}),
     ...(terminalAt != null ? {terminalAt} : {}),
     ...(sourceOrderId ? {sourceOrderId} : {}), ...(deliveryOrderId ? {deliveryOrderId} : {})};
 }

@@ -2,14 +2,17 @@ package to.iris.market
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.media.ImageReader
+import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.provider.Settings
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -127,6 +130,8 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
     var allowed by remember{mutableStateOf(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)}
     var error by remember{mutableStateOf("")}
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->allowed=granted;if(!granted)error="Camera access is off. $cameraHint"}
+    // Back from the phone's settings, where the camera may have been turned on.
+    LaunchedEffect(resumed){if(resumed&&!allowed&&ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){allowed=true;error=""}}
     LaunchedEffect(Unit){if(!allowed)permission.launch(Manifest.permission.CAMERA)}
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxWidth().padding(20.dp),shape=MaterialTheme.shapes.large){Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)){
@@ -141,10 +146,11 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
                 AndroidView(factory={TextureView(it).apply{surfaceTextureListener=camera}},modifier=Modifier.fillMaxWidth().height(320.dp))
             }
             Text(error.ifBlank{"Place the QR code inside the camera view."},style=MaterialTheme.typography.bodyMedium)
+            // Once refused, only the phone's settings can turn the camera back on.
             if (error.isNotBlank()) TextButton(onClick = {
-                error = ""
-                if (!allowed) permission.launch(Manifest.permission.CAMERA)
-            }) { Text("Try again") }
+                if (allowed) error = ""
+                else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+            }) { Text(if (allowed) "Try again" else "Turn it on in Settings") }
             TextButton(onClick=close){Text("Cancel")}
         }}
     }

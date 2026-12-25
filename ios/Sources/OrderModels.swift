@@ -20,6 +20,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let displayPrice: MarketOrderDisplayPrice?
     /// The agreed total in sats at today's rate, to suggest when asking for payment.
     var askSats: UInt64?
+    /// What the order comes to in sats, when the seller asks for more than that.
+    var agreedSats: UInt64? = nil
     let escrowTradeId: String?
     let escrowProvider: String?
     let payment: MarketOrderPayment?
@@ -102,6 +104,12 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// The seller of a cancelled order has the buyer's money and can send it back.
     func returnsMoney(_ owner: String) -> Bool { seller == owner && status == "cancelled" && nextStep?.key == "cancelled-return" }
     var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
+    /// Exchange rates move a little, so only a price in sats is exact.
+    func isMoreThanAgreed(_ sats: UInt64) -> Bool {
+        guard let askSats else { return false }
+        let exact = items.allSatisfy { ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) }
+        return sats > askSats + (exact ? 0 : (askSats + 9) / 10)
+    }
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
     var title: String { items.map(\.title).filter { !$0.isEmpty }.joined(separator: ", ") }

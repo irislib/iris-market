@@ -32,6 +32,12 @@ import Foundation
         precondition(WalletWords.payer([other], chosen: coinos.mint) == other.mint)
         precondition(WalletWords.payer([], chosen: coinos.mint) == coinos.mint)
 
+        precondition(WalletWords.passwordProblem("short", "") == nil && WalletWords.passwordProblem("short", "short")?.contains("12") == true)
+        precondition(WalletWords.passwordProblem("long enough to use", "long enough to us")?.contains("not the same") == true && WalletWords.passwordProblem("long enough to use", "long enough to use") == nil)
+        precondition(WalletWords.restoreProblem("This backup belongs to another profile; its wallet was preserved").contains("Sign in with that profile"))
+        precondition(WalletWords.restoreProblem("Backup password is incorrect or the backup was changed").contains("password"))
+        precondition(WalletWords.restoreProblem("Invalid native wallet backup").contains("isn’t a wallet backup") && WalletWords.restoreProblem("disk full").contains("could not be restored"))
+        precondition(Set(["money", "unfinished", "protected"].map(WalletWords.keeps)).count == 3)
         precondition(WalletWords.plain("12 sats reclaimed into this wallet.") == "You took back 12 sats.")
         precondition(WalletWords.plain(WalletWords.received) == "Money received.")
         precondition(WalletWords.plain("Something else.") == "Something else.")

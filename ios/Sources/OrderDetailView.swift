@@ -48,6 +48,10 @@ struct OrderDetailView: View {
                     if let paidQuestion { Text(paidQuestion.detail) }
                 }
                 .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
+                // The buyer may have taken the money back since.
+                .task(id: uncollectedPayment) { if uncollectedPayment != nil, !store.demo { store.checkMoney(orderID) } }
+                // What went wrong was about the order as it was then.
+                .onChange(of: stage) { _ in if !wallet.busy { wallet.error = nil } }
                 .onAppear { store.readOrderUpdates(orderID) }
                 .onChange(of: store.snapshot.revision) { _ in store.readOrderUpdates(orderID) }
         }
@@ -61,6 +65,13 @@ struct OrderDetailView: View {
         order.money(in: store.snapshot.conversations.first { $0.id == order.other(owner) }?.messages.map { ($0.id, $0.cashu) } ?? [])
     }
     private var waiting: Bool { order.flatMap(money) != nil }
+    /// The message with money that this seller has not collected yet.
+    private var uncollectedPayment: String? { order.flatMap { $0.nextStep?.key == "collect-payment" ? $0.moneyMessage : nil } }
+    /// The order's state, what is asked for it and the newest payment code sent about it.
+    private var stage: [String?] {
+        let news = store.snapshot.conversations.first { $0.id == order?.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }
+        return [order?.status, order?.payment?.status, order?.payment?.amount, news?.id]
+    }
     /// An order that was paid asks what happens to the money.
     private var paidQuestion: MarketNextStep? { order?.cancelQuestion }
     /// What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
@@ -79,7 +90,7 @@ struct OrderDetailView: View {
         withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) }
     }
     private func withWallet(_ move: (WalletCredentials.Material) -> Void) {
-        wallet.found = { store.foundMoney($0, kept: $1) }
+        wallet.found = { store.foundMoney($0, came: $1) }
         do { move(try store.walletCredentials()) } catch { wallet.error = error.localizedDescription }
     }
     private func message(_ person: String) { store.command(["type": "contact", "author": person]) { if $0 { showingChat = true } } }
@@ -148,7 +159,8 @@ struct OrderDetailView: View {
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
-            if let error = wallet.error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
+            // The next step says it already when the money is gone.
+            if let error = wallet.error, order.nextStep?.key != "payment-gone" { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {

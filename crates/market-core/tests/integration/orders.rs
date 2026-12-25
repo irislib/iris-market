@@ -621,11 +621,23 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     exchange(&mut b, &mut m);
 
     // Taken back: the buyer may pay again, and the seller finds nothing.
-    b.found_money(&token, MoneyFound::Kept).unwrap();
-    m.found_money(&token, MoneyFound::Gone).unwrap();
+    assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
+    assert_eq!(b.uncollected(&id), None, "only the seller looks for it");
+    b.found_money(&token, MoneyFound::Kept, Some(1019)).unwrap();
+    m.found_money(&token, MoneyFound::Gone, None).unwrap();
+    assert_eq!(m.uncollected(&id), None);
     assert_eq!(money(&b, true), Some((Money::Back, false)));
-    assert_eq!(money(&m, false), None);
-    b.found_money(&token, MoneyFound::Gone).unwrap();
+    assert_eq!(money(&m, false), Some((Money::Gone, false)));
+    let came = |who: &Messaging| {
+        let threads = who.conversations();
+        let mut all = threads.iter().flat_map(|t| &t.messages);
+        all.find(|m| m.cashu.as_ref().is_some_and(|paid| paid.token == token))
+            .unwrap()
+            .came
+    };
+    assert_eq!((came(&b), came(&m)), (Some(1019), None));
+    b.found_money(&token, MoneyFound::Gone, None).unwrap();
+    assert_eq!(came(&b), Some(1019));
     assert_eq!(
         money(&b, true),
         Some((Money::Back, false)),
@@ -651,14 +663,35 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     exchange(&mut b, &mut m);
     assert_eq!(money(&m, false), Some((Money::Returning, false)));
     assert_eq!(money(&b, true), Some((Money::Returning, true)));
-    b.found_money(&refund, MoneyFound::Gone).unwrap();
+    b.found_money(&refund, MoneyFound::Gone, None).unwrap();
     assert_eq!(
         money(&b, true),
         Some((Money::ReturnedElsewhere, false)),
         "collected on another of the buyer's devices"
     );
-    b.found_money(&refund, MoneyFound::Kept).unwrap();
+    b.found_money(&refund, MoneyFound::Kept, Some(1001))
+        .unwrap();
     assert_eq!(money(&b, true), Some((Money::Returned, false)));
+    let refunded = |who: &Messaging, buyer: bool| {
+        let threads = who.conversations();
+        let about = threads
+            .iter()
+            .find(|t| t.messages.iter().any(|m| m.cashu.is_some()))
+            .unwrap();
+        direct_money(&who.orders()[0].order, buyer, &about.messages)
+            .unwrap()
+            .refunded
+    };
+    assert_eq!(
+        refunded(&b, true).as_deref(),
+        Some("1001"),
+        "what reached the wallet, not what the code was worth"
+    );
+    assert_eq!(
+        refunded(&m, false).as_deref(),
+        Some("1010"),
+        "the seller sent this much"
+    );
     let shown = |who: &Messaging, token: &str| {
         let threads = who.conversations();
         let mut paid = threads

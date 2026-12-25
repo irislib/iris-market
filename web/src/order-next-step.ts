@@ -8,7 +8,7 @@ export type NextStepKey = Exclude<StepKey, QuestionKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
  * taken back by the buyer, sent back by the seller, sent back and collected, or sent back though this device of the buyer’s has nothing to collect. */
-export type Money = 'sent'|'elsewhere'|'taken'|'back'|'returning'|'returned'|'returned-elsewhere';
+export type Money = 'sent'|'elsewhere'|'taken'|'back'|'returning'|'returned'|'returned-elsewhere'|'gone';
 export interface NextStep {
   key:NextStepKey; yours:boolean; title:string; detail:string
   /** A protected payment's own card already says this. */
@@ -73,6 +73,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
   }
   // Money that goes back closes a protected order too, and nobody cancelled that.
+  if (status === 'cancelled' && order.trouble === 'refunded' && (buyer || role === 'seller')) return buyer ? 'refunded-buyer' : 'refunded-seller';
   if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
   if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
@@ -84,7 +85,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   // Without a provider nothing can be locked, whatever the seller says.
   if (escrow && !order.locked && order.helper === 'declined' && ['requested', 'accepted'].includes(status)) return buyer ? 'protected-declined' : 'protected-declined-wait';
   if (escrow && !order.locked && order.helper === 'awaited' && status === 'accepted') return 'protected-wait';
-  const collect = escrow || payment?.status !== 'requested' ? undefined : sent ? buyer ? 'wait-collect' : 'collect-payment' : order.money === 'taken' ? buyer ? 'wait-confirm' : 'confirm-money' : undefined;
+  const collect = escrow || payment?.status !== 'requested' ? undefined : sent ? buyer ? 'wait-collect' : 'collect-payment' : order.money === 'taken' ? buyer ? 'wait-confirm' : 'confirm-money' : order.money === 'gone' && !buyer ? 'payment-gone' : undefined;
   // The goods have arrived, but protected money waits until the buyer has checked them.
   const unreleased = escrow && !!order.locked && !order.released;
   if (status === 'delivered' && unreleased) return job ? buyer ? 'job-release' : 'job-wait-release' : buyer ? 'check-arrival' : 'wait-release';

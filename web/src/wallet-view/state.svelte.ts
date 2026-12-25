@@ -37,7 +37,7 @@ export interface WalletOptions {
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
   /** What became of a payment code: in this wallet now, or already used by somebody. */
-  onMoney?: (token: string, found: MoneyFound) => unknown
+  onMoney?: (token: string, found: MoneyFound, came?: string) => unknown
   /** An order as it is now. */
   order?: (id: string) => OrderView | undefined
   sharedWallet?: SharedWalletAppHelper | null
@@ -48,7 +48,7 @@ export interface WalletOptions {
 interface TopUp {operationId: string; walletId: string; mint: string; sats: number; expiresAt: number; request: string}
 
 export interface AddMoney {sats: number; mint: string; then?: () => void}
-const escrowLabels = {funding: 'Escrow deposit', payout: 'Escrow payout', refund: 'Escrow refund'}
+const escrowLabels = {funding: 'Locked for an order', payout: 'Order money received', refund: 'Order money came back'}
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
 const invoiceLabels: Record<string, string> = {UNPAID: 'Waiting for payment', PENDING: 'Waiting for payment', PAID: 'Arriving', ISSUED: 'Received', EXPIRED: 'Expired'}
 const invoiceLabel = (state: string) => invoiceLabels[state.toUpperCase()] ?? state
@@ -100,7 +100,10 @@ export class WalletView {
     try {
       const result = await task()
       // `false` means there was nothing of this wallet's to move.
-      if (result !== false) await this.options.onMoney?.(token, 'kept')
+      // The shared wallet names the code's worth and the fee, this browser's own what is left.
+      const {amount, amountBits, feeBits} = (result || {}) as {amount?: unknown; amountBits?: number; feeBits?: number}
+      const came = amount ?? (amountBits && Number.isSafeInteger(amountBits) ? amountBits - (feeBits || 0) : undefined)
+      if (result !== false) await this.options.onMoney?.(token, 'kept', /^\d+$/.test(String(came)) ? String(came) : undefined)
       return result
     } catch (cause) {
       if (!isMoneyGone(cause)) throw cause
@@ -309,6 +312,7 @@ export class WalletView {
     const settled = !payment ? '' : (existingLocal && existingLocal.amount) || existingShared?.amount || this.paymentQuote?.amount
       || (shared && this.returning && sharedMintAvail !== null ? String(Math.min(sharedMintAvail, Number(payment.amount))) : payment.amount)
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
+    const takenBack = (item: {type: string; state: string}) => item.type === 'send' && item.state === 'cancelled'
     return {
       shared,
       hasShared: Boolean(this.sharedHelper),
@@ -352,9 +356,9 @@ export class WalletView {
       })),
       history: (state.history || []).slice(0, 40).map(item => ({
         item,
-        label: escrowLabels[item.escrow] || (item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
-        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (item.type === 'send' && item.state === 'cancelled' ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
-        amount: (item.type === 'receive' && item.state === 'cancelled' || item.type === 'send' && item.state === 'cancelled' ? '' : ['send', 'lightning', 'melt'].includes(item.type) ? '−' : '+') + amountOf(item),
+        label: escrowLabels[item.escrow] || (takenBack(item) ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
+        detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (takenBack(item) ? Number(item.back) < Number(item.amount) ? 'You sent ' + amountOf(item) + '. Fees took the rest.' : '' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
+        amount: (item.type === 'receive' && item.state === 'cancelled' || takenBack(item) ? '' : ['send', 'lightning', 'melt'].includes(item.type) ? '−' : '+') + amountOf({mint: item.mint, amount: item.back ?? item.amount}),
         fee: item.fee && item.fee !== '0' && item.state !== 'cancelled' ? 'Fee ' + this.reviewedAmount(item.fee, item.mint) : '',
         showToken: !item.escrow && item.type === 'send' && item.state === 'complete' && !item.collected && !!client?.getToken,
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
@@ -750,6 +754,13 @@ export class WalletView {
     await this.moving(token, () => this.client.receive(token, {operationId: 'order-collect:' + order.id + ':' + code}))
     this.wallet = this.client.state()
     return info.amount.toString()
+  }
+
+  /** Asks where money for an order is, in case the buyer took it back or it was collected elsewhere. Saying nothing is fine: collecting it still tells. */
+  async lookFor(token: string) {
+    if (this.options.isPreview()) return
+    const {codeUsed} = await import('../wallet/sdk.ts')
+    if (await codeUsed(token).catch(() => false)) this.options.onMoney?.(token, 'gone')
   }
 
   /** Brings back money sent for an order, while nobody has collected it. */

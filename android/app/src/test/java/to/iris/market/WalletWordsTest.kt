@@ -43,6 +43,7 @@ class WalletWordsTest {
         assertEquals(Entry("Sent", direction = -1), WalletWords.entry("lightning_payment", "complete"))
         assertEquals(Entry("Locked for an order", direction = -1), WalletWords.entry("escrow_funded", "complete"))
         assertEquals(Entry("Order money received", direction = 1), WalletWords.entry("escrow_received", "complete"))
+        assertEquals(Entry("Order money came back", direction = 1), WalletWords.entry("escrow_refunded", "complete"))
     }
 
     @Test fun unknownPaymentsStayNeutral() {

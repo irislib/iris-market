@@ -39,14 +39,25 @@
     /** A device asks for its share only after it has checked the money, so an earlier check counts too. */
     const confirmed=t=>!!seen.token||t.d.beneficiary===context.owner&&!!t.payouts.release;
     const checked=()=>{if(disposed)throw Error('This trade has closed.');};
+    /** The app keeps what somebody writes here, until it is sent. */
+    let keptWords='';
+    const keepWords=()=>{const words=JSON.stringify({wrong,comment});if(!id||words===keptWords)return;keptWords=words;void api('keepWords',{trade_id:id,wrong,comment}).catch(()=>{});};
+    async function recallWords(t){
+      if(seen.words)return;
+      const kept=await call('words',{trade_id:t.id}).catch(()=>null);if(seen.words)return;
+      seen.words=true;
+      if(!wrong&&typeof kept?.wrong==='string'&&kept.wrong){wrong=kept.wrong;open.trouble=true;}
+      if(!comment&&typeof kept?.comment==='string'&&kept.comment){comment=kept.comment;open.talk=true;}
+      keptWords=JSON.stringify({wrong,comment});
+    }
     const call=async(method,args={})=>{checked();const answer=await api(method,args);checked();return answer;};
     const suggested=()=>{const p=context.defaultProvider||globalThis.IrisEscrowDefault;return p && /^[0-9a-f]{64}$/.test(p.profile)?p:null;};
     const person=p=>p===suggested()?.profile ? suggested().name : context.names?.[p] || context.contacts.find(c=>c.id===p)?.name || p.slice(0,10)+'…'+p.slice(-4);
     const notice=p=>p===suggested()?.profile && suggested().notice ? caption(suggested().notice) : null;
-    function button(label,action,secondary=false){const b=node('button',label,secondary?'esc-secondary':'esc-primary');b.type='button';b.disabled=pending;b.onclick=()=>run(action);return b;}
+    function button(label,action,secondary=false){const b=node('button',label,secondary?'esc-secondary'+(secondary==='quiet'?' esc-quiet':''):'esc-primary');b.type='button';b.disabled=pending;b.onclick=()=>run(action);return b;}
     async function run(action){if(pending||disposed)return;pending=true;error='';host.querySelectorAll('button').forEach(b=>b.disabled=true);
       try{await action();}catch(e){error=e?.message||'This action could not be completed.';}
-      finally{pending=false;if(!disposed)await render(true);}
+      finally{pending=false;keepWords();if(!disposed)await render(true);}
     }
     function walletButton(label='Open wallet',needed){const b=node('button',label,'esc-primary');b.type='button';b.onclick=()=>void call('openWallet',needed).catch(()=>{});return b;}
     function problem(parent,text){
@@ -361,6 +372,11 @@
       else if(d.refund_at)box.append(caption(me===d.funder?'If nobody settles this by '+day(d.refund_at)+', you can take the money back.':t.disputed?'If nobody settles this by '+day(d.refund_at)+', '+buyer+' can take the money back.'
         :'If '+buyer+' doesn’t release the money, ask '+helper+' for help before '+day(d.refund_at)+'. After that '+buyer+' can take it back.'));
       else box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
+      if(cancellable(t)){
+        if(me===d.funder)ask(box,'cancel',{label:'Cancel',question:'Ask '+seller+' to cancel? If they agree, you get '+total+' back. If they don’t, '+helper+' can decide.',confirm:'Ask to cancel',secondary:'quiet',action:async()=>{
+          await say('return');await say('comment',{message_id:E.uid(),text:'I’d like to cancel this.'});}});
+        else if(!t.elsewhere && t.payouts.refund)ask(box,'cancel',{label:'Cancel and return the money',question:'Cancel this and send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Cancel and return',secondary:'quiet',action:sign('refund')});
+      }
       return box;
     }
     function judge(t,{say,sign,buyer,seller,unpaid}){
@@ -425,6 +441,8 @@
       if(opened.has(photo))draw(opened.get(photo));else if(open)void load();else{show.textContent='Show photo';show.onclick=()=>void load();}
       return show;
     }
+    /** Before anything is on its way, either person can call it off without saying that something is wrong. */
+    const cancellable=t=>!t.d.fiat && !t.disputed && !t.returnAsked && (t.sent==='accepted' || !t.d.order_id && !!t.token);
     function trouble(t){
       const {d}=t, me=context.owner;
       if(me===d.provider || !t.token || t.settled.release || t.settled.refund || Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
@@ -441,12 +459,12 @@
       const canReturn=me===d.funder && !t.returnAsked, canHelp=!t.disputed && !soon;
       if(canReturn || canHelp){
         const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder='Write it here first';
-        what.oninput=()=>{wrong=what.value;for(const b of asks)b.disabled=pending||!wrong.trim();};
+        what.oninput=()=>{wrong=what.value;keepWords();for(const b of asks)b.disabled=pending||!wrong.trim();};
         box.append(field('What’s wrong?',what),addPhotos('trouble'));
       }
       const asks=[], needsText=b=>{b.disabled=pending||!wrong.trim();asks.push(b);return b;};
       if(canReturn)box.append(needsText(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true)));
-      if(me===d.beneficiary && !t.elsewhere && !t.returnAsked && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
+      if(me===d.beneficiary && !t.elsewhere && !t.returnAsked && !cancellable(t) && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
         const swap=t.payouts.refund;await E.sameKey(call,me,t);const token=await E.verify(call,t);
         const out=await E.wallet(call,t.id,'cosign',{terms:t.terms,token,direction:'refund',recipient_key:t.joins[d.funder].key,swap});await say('cosign',{direction:'refund',swap:out.swap});}});
       if(canHelp)box.append(needsText(button('Ask '+helper+' for help',explain('dispute'),true)),caption(helper+' reads what you both write, then decides who gets the money.'));
@@ -467,7 +485,7 @@
           await E.say(call,me,t,'comment',pendingComment);comment='';pendingComment=null;sent();
         });
         const ready=()=>{send.disabled=pending||!input.value.trim()&&!chosen.talk.length;};
-        ready();input.oninput=()=>{comment=input.value;ready();};
+        ready();input.oninput=()=>{comment=input.value;keepWords();ready();};
         room.append(log,field('Message',input),addPhotos('talk',ready),send);
       }
       for(const peer of E.parties(d).filter(p=>p!==me && (!inline || p===d.provider)))room.append(button('Message only '+person(peer),()=>call('contact',{peer,trade_id:t.id}),true));
@@ -504,6 +522,7 @@
         t.asked=seen.asked;
         if(seen.price===undefined)seen.price=await call('price',{key:t.d.provider}).catch(()=>null);
         if(t.elsewhere && t.token && context.owner===t.d.funder && !seen.sameKey)seen.sameKey=await E.sameKey(call,context.owner,t).then(()=>true,()=>false);
+        await recallWords(t);
         if(stale())return;
         const fingerprint=await E.hash([t.sent,t.trip,t.cancelled,t.elsewhere,t.paid,seen.sameKey||false,t.asked||null,t.id,t.dealHash,t.termsHash,t.tokens.map(x=>x.length),t.disputed,t.returnAsked,Object.keys(t.joins),[...t.approved].sort(),Object.keys(t.payouts),Object.keys(t.payoutConflicts),Object.values(t.cosigns).map(x=>x.length),t.settled,t.rated,t.declined||null,t.messages.map(m=>m.id)]);
         if(stale())return;

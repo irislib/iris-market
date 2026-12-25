@@ -366,8 +366,8 @@ test('token redeemed before reclaim or winning mint race never becomes spendable
 test('a payment is taken back from its own code, and collected ones are found without trying',async()=>{
  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});
  assert.equal(await app.wallet.takeBack('cashuBsomebodyelse'),false,'sent by another wallet');
- assert.equal(await app.wallet.takeBack(sent.token),true);assert.equal(app.wallet.state().balance,'64');
- assert.equal(await app.wallet.takeBack(sent.token),true,'asking twice brings nothing twice');assert.equal(app.wallet.state().balance,'64');
+ assert.equal((await app.wallet.takeBack(sent.token)).amount,app.wallet.state().history.find(row=>row.id===sent.id).back);assert.equal(app.wallet.state().balance,'64');
+ assert.ok((await app.wallet.takeBack(sent.token)).amount,'asking twice brings nothing twice');assert.equal(app.wallet.state().balance,'64');
  const taken=await app.wallet.send({amount:16,maxFee:0}),waiting=await app.wallet.send({amount:8,maxFee:0});
  for(const input of getDecodedToken(taken.token,[KEYSET]).proofs)app.service.states.set(input.secret,'SPENT');
  await app.wallet.checkSent();const row=id=>app.wallet.state().history.find(item=>item.id===id);

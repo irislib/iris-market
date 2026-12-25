@@ -19,6 +19,7 @@
   "wait-confirm": {"yours": false, "protected": true, "title": "{other} has collected the money", "detail": "Waiting for them to confirm it here."},
   "collect-payment": {"yours": true, "protected": true, "title": "{other} sent the money", "detail": "Collect it to make it yours. Until you do, {other} can take it back."},
   "confirm-money": {"yours": true, "protected": true, "title": "The money is in your wallet", "detail": "Confirm it here, so {other} knows it arrived."},
+  "payment-gone": {"yours": false, "protected": true, "title": "The payment is gone", "detail": "{other} took it back, or you collected it in another wallet. If you don’t have it, ask them to pay again."},
   "wait-payment": {"yours": false, "protected": true, "title": "Waiting for {other} to pay", "detail": "Send the order after the money arrives."},
   "ask-late-payment": {"yours": true, "title": "Done. Now get paid", "detail": "Ask {other} for payment here, unless they already paid you."},
   "wait-late-request": {"yours": false, "title": "Done", "detail": "{other} asks for payment here, unless you already paid."},

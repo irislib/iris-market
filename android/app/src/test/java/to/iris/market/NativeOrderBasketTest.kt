@@ -18,7 +18,8 @@ class NativeOrderBasketTest {
     @Test fun basketTotalStaysInTheItemsCurrency() {
         fun order(vararg items: OrderItem) = MarketOrder("o", "b", "s", items.toList(), "", "requested", 0, 0, Shipment(emptyList(), null, null), false, "sent", null)
         assertEquals("5,500 sats", order(OrderItem("a", "Scarf", "1500", "SATS", 1), OrderItem("b", "Mittens", "2000", "SATS", 2)).itemsTotal)
-        assertEquals(null, order(OrderItem("a", "Scarf", "3", "EUR", 1), OrderItem("b", "Mittens", "2000", "SATS", 1)).itemsTotal)
+        assertEquals("€7.00 + 2,000 sats", order(OrderItem("a", "Scarf", "3", "EUR", 1), OrderItem("b", "Mittens", "2000", "SATS", 1), OrderItem("c", "Hat", "4", "EUR", 1)).itemsTotal)
+        assertEquals(null, order(OrderItem("a", "Scarf", "3", "EUR", 1), OrderItem("b", "Mittens", "", "SATS", 1)).itemsTotal)
         assertEquals(null, order(OrderItem("a", "Scarf", "3", "EUR", 1)).itemsTotal)
     }
     @Test fun orderHistoryAndDetailUseTheTotalForRepeatedUnits() {

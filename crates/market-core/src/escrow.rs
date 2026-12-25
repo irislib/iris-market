@@ -3,7 +3,10 @@ pub(crate) mod funding;
 use crate::{listing, model::Draft};
 use anyhow::{Context, Result, bail, ensure};
 use cashu::{Conditions, PublicKey, SigFlag, SpendingConditions};
-pub use funding::FundingCheck;
+#[cfg(test)]
+#[cfg(feature = "cashu-wallet")]
+pub(crate) use funding::code_used_at;
+pub use funding::{FundingCheck, code_used};
 use nostr::{Event, EventId, Tag, UnsignedEvent};
 use serde::{Deserialize, Serialize};
 

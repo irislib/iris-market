@@ -150,6 +150,7 @@ import Foundation
         check(brought.formattedTotal == NativeMoney.amount(28.9, "EUR") && brought.delivery?.sentence == "Delivery · " + NativeMoney.amount(5.3, "USD"), "Delivery is one line of the total")
         check(MarketOrderHistory.csv([brought], owner: "buyer", name: { $0 }).contains("Purchase,Delivery,1,4.90,EUR,4.9") && MarketOrderHistory.summary([brought]).contains("28"), "Exports and totals count the delivery")
         let free = MarketDeliveryCost(price: "0", currency: "EUR"), lamp = MarketOrderItem(id: "l", title: "Lamp", price: "12", currency: "EUR", quantity: 2)
+        check(MarketOrderItem.total([lamp, MarketOrderItem(id: "h", title: "Hat", price: "9", currency: "SATS", quantity: 1), MarketOrderItem(id: "s", title: "Sock", price: "4", currency: "EUR", quantity: 1)]) == NativeMoney.amount(28, "EUR") + " + 9 sats", "Each currency has its own sum")
         check(free.free && free.sentence == "Free delivery" && free.total(lamp, each: nil) == NativeMoney.amount(24, "EUR"), "Free delivery adds nothing")
         check(MarketDeliveryCost(price: "5", currency: "EUR").shown(MarketOrderDisplayPrice(amount: 6, currency: "USD", stale: false)).total(lamp, each: MarketOrderDisplayPrice(amount: 13, currency: "USD", stale: false)) == NativeMoney.amount(32, "USD"), "The checkout total uses the person's own currency when both prices are known in it")
         print("\(checks) native order projection checks passed.")

@@ -35,7 +35,7 @@ import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, Orde
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
-export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
+export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;/** How much of it reached this wallet, after fees. */came?:string;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
 export interface MessagingState {/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
@@ -1108,12 +1108,12 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
     /** Remembers what became of a payment code, so that nobody is asked to collect it again. */
-    async foundMoney(token:string,found:MoneyFound) {
+    async foundMoney(token:string,found:MoneyFound,came?:string) {
       requireReady();if(!token)return;
       await changeChats(()=>{
         // What is known to be in the wallet stays known, whatever a later try says.
         const about=(message:ChatMessage)=>message.money!=='kept'&&message.money!==found&&message.text.includes(token);
-        return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:found}:row)]));
+        return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:found,...(found==='kept'&&came?{came}:{})}:row)]));
       });
       notify();
     },

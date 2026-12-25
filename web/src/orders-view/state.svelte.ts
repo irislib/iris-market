@@ -17,6 +17,7 @@ import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { cancelQuestion, nothingLeft, orderNextStep, paymentTitle } from '../order-next-step.ts';
 import { askedMore, directMoney, leastRefund, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
+import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
 import { createOrderCard } from './card.ts';
 import { dark, terminal } from './format.ts';
@@ -31,6 +32,8 @@ export interface OrdersOptions {
   onCollect?:(token:string,order:OrderView)=>Promise<string>;
   /** Brings back money the buyer sent, while nobody has collected it. */
   onTakeBack?:(token:string,order:OrderView)=>Promise<void>;
+  /** Finds out whether money that waits here is still there. */
+  onLookFor?:(token:string)=>Promise<void>;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
   isPreview?:()=>boolean;
   onProfile?:(key:string)=>void;
@@ -73,6 +76,7 @@ export class OrdersState {
   ownCarrier = false;
   busy = $state(false);
   error = $state('');
+  private errorStage?:string;
   announcement = $state('');
   sharing = $state.raw<Sharing|undefined>();
   paused?: Pick<Sharing, 'orderId'|'stopId'|'until'>;
@@ -169,9 +173,9 @@ export class OrdersState {
   }
   /** The sum this order is about now: what was asked for, what of it was sent back after fees, or what the buyer sent before another amount was asked for. */
   amount(order:OrderView) {
-    const {message, refund} = this.money(order), text = (refund ?? message)?.text ?? '';
+    const {message, refund, came} = this.money(order), text = (refund ?? message)?.text ?? '';
     if (text && order.payment) this.pays(text, order.payment, !!refund);
-    return this.worth.get(text) ?? order.payment?.amount ?? '0';
+    return came ?? this.worth.get(text) ?? order.payment?.amount ?? '0';
   }
   /** What the order comes to in sats, when this buyer is asked for more than that. */
   agreedSats(order:OrderView) {
@@ -185,13 +189,16 @@ export class OrdersState {
   paymentTitle(order:OrderView) { return paymentTitle({...order, money:this.money(order).money}, this.role(order)); }
   /** What to ask before cancelling an order that was paid. */
   cancelQuestion(order:OrderView) { return cancelQuestion({...order, money:this.money(order).money}, this.role(order), nameFor(this.peer(order))); }
+  /** The payment code in a message that is money at this mint. */
+  private async payment(text:string, mint:string) {
+    return (await cashuParts(text)).find(part => part.type === 'cashu' && part.mint === mint.replace(/\/+$/, '') && part.unit === 'sat');
+  }
   /** Reading a payment code takes a moment; until then it counts, so nobody is invited to pay twice. */
   private pays(text:string, due:{mint:string;amount:string}, refund = false) {
     const mint = due.mint.replace(/\/+$/, ''), least = refund ? String(leastRefund(Number(due.amount))) : due.amount, key = [mint, least, text].join(' '), known = this.whole.get(key);
     if (known !== undefined) return known;
     this.whole.set(key, true);
-    void cashuParts(text).then(parts => {
-      const sent = parts.find(part => part.type === 'cashu' && part.mint === mint && part.unit === 'sat');
+    void this.payment(text, mint).then(sent => {
       if (sent?.amount === due.amount) return;
       if (sent) this.worth.set(text, sent.amount);
       if (!sent || BigInt(sent.amount) < BigInt(least)) this.whole.set(key, false);
@@ -249,6 +256,7 @@ export class OrdersState {
   showDetail(order) {
     this.clearEditors();
     if (this.selected !== order.id) { this.stopLocation(); this.dropMap(); }
+    this.lookedFor.clear();
     this.selected = order.id; this.view = 'detail'; this.error = ''; this.render(); if (this.dialog.open) this.onNavigate(order.id);
   }
   showTab(key:string) { this.autoTab = false; this.tab = key; this.error = ''; this.render(); if (this.dialog.open) this.onNavigate(undefined, this.tab); }
@@ -413,6 +421,27 @@ export class OrdersState {
   }
   toggleLocation(order, leg) { if (this.sharing) { this.stopLocation(); this.render(); } else this.startLocation(order, leg); }
   /** Rebuild the page from account data, keeping the scroll position. */
+  /** Payment codes already looked for since this order was opened. */
+  private lookedFor = new Set<string>();
+  /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
+  private lookForMoney() {
+    const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
+    if (!order || !due || !look || this.nextStep(order)?.key !== 'collect-payment') return;
+    const text = this.money(order).message?.text ?? '';
+    if (!text || this.lookedFor.has(text)) return;
+    this.lookedFor.add(text);
+    void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token); }).catch(() => {});
+  }
+  /** What went wrong was about the order as it was then. */
+  private forgetOldError() {
+    const order = this.view === 'detail' && this.error ? this.current() : undefined;
+    const news = order && this.messages(order).filter(message => message.context?.order_id === order.id && containsCashu(message.text)).at(-1)?.id;
+    const stage = order && JSON.stringify([order.id, order.status, order.payment?.status, order.payment?.amount, news]);
+    // The next step says it already.
+    const told = this.error === MONEY_GONE && order && this.nextStep(order)?.key === 'payment-gone';
+    if (told || stage && this.errorStage && stage !== this.errorStage) { this.error = ''; this.errorStage = undefined; }
+    else this.errorStage = stage;
+  }
   render() {
     if (this.destroyed) return;
     this.syncUnread();
@@ -420,6 +449,7 @@ export class OrdersState {
     if (!this.escrow?.showJobs() && this.tab === 'escrow') this.tab = 'purchases';
     if (this.view === 'route' || this.view === 'pickup-place') { const order = this.current(); if (!order || order.seller !== this.owner() || terminal(order)) this.view = 'detail'; }
     if (this.view === 'detail' && !this.current()) { this.showHistory(); return; }
+    this.forgetOldError();
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
     if (this.view === 'review' && this.listing && isTransportService(this.listing)) this.editors = [this.placeInput('Pickup'), this.placeInput('Destination')];
@@ -436,6 +466,7 @@ export class OrdersState {
     this.renders++;
     flushSync();
     this.dialog.scrollTop = scrollTop;
+    this.lookForMoney();
   }
   refresh(value = this.account.state()) {
     const previousOwner = this.data.ownerPubkey; this.data = value;

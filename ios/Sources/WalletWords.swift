@@ -21,6 +21,7 @@ enum WalletWords {
         case ("lightning_payment", "pending"), ("lightning_payment", "complete"): return Entry(title: pending ? "Sending" : "Sent", note: pending ? "On its way" : nil, direction: -1)
         case ("escrow_funded", "complete"): return Entry(title: "Locked for an order", direction: -1)
         case ("escrow_received", "complete"): return Entry(title: "Order money received", direction: 1)
+        case ("escrow_refunded", "complete"): return Entry(title: "Order money came back", direction: 1)
         default: return Entry(title: "Payment", note: ["pending": "Not finished yet", "expired": "Not completed", "reclaimed": "Taken back"][status])
         }
     }

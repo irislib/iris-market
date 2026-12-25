@@ -547,6 +547,12 @@ private struct EscrowWeb {
                 let result = try parse(await store.escrowRead("listing", value: listing, owner: owner)) as? [String: Any]
                 return result?["escrow_candidates"] as? [[String: Any]] ?? []
             case "profileKey":return try escrowProfileKey(value:args["value"] as? String ?? "")
+            case "words", "keepWords":
+                let peer = "trade:" + (args["trade_id"] as? String ?? "")
+                let wrong = NativeMessageDrafts.Key(account: owner, peer: peer, context: "wrong"), comment = NativeMessageDrafts.Key(account: owner, peer: peer, context: "comment")
+                if method == "words" { return ["wrong": store.tradeWords[wrong], "comment": store.tradeWords[comment]] }
+                store.tradeWords[wrong] = args["wrong"] as? String ?? ""; store.tradeWords[comment] = args["comment"] as? String ?? ""
+                return true
             case "records":
                 guard covers(id) else {throw CancellationError()}
                 let raw=try await store.escrowRead("records",value:"",owner:owner)

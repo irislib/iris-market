@@ -40,14 +40,15 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
 },async()=>{
   const mint=await startLocalTestMint();
   const fetchLocal=globalThis.fetch;
-  let loseResponse=false, disconnectBeforeSwap=false, swaps=0;
+  let loseResponse=false, disconnectBeforeSwap=false, lateCheck=false, swaps=0;
   globalThis.fetch=async(url,options)=>{
     assert.equal(new URL(url).origin,mint.url);
     if(String(url).endsWith('/v1/swap')){
       if(disconnectBeforeSwap){disconnectBeforeSwap=false;throw Error('Test offline before submitting escrow payment');}
-      swaps++;
+      swaps++;lateCheck=false;
     }
     const response=await fetchLocal(url,options);
+    if(lateCheck && String(url).endsWith('/v1/checkstate'))return new Response((await response.text()).replaceAll('"SPENT"','"UNSPENT"'),response);
     if(loseResponse && String(url).endsWith('/v1/swap') && response.ok){
       loseResponse=false; await response.body?.cancel(); throw Error('Test lost the successful mint response');
     }
@@ -65,7 +66,7 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       await new Promise(r=>setTimeout(r,100));
       await buyer.checkInvoice(invoice.id);
     }
-    for(const [direction,path] of [['release','agreed'],['refund','agreed'],['refund','returned'],['refund','raced'],['refund','timeout']]){
+    for(const [direction,path] of [['release','agreed'],['refund','agreed'],['refund','returned'],['refund','raced'],['refund','raced at once'],['refund','timeout']]){
       const trade_id=randomBytes(32).toString('hex'), key=w=>w.escrow({op:'key',trade_id}).then(r=>r.key);
       const buyer_key=await key(buyer), seller_key=await key(seller), providerKey=await key(provider);
       const identity=randomBytes(32);
@@ -115,13 +116,19 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
         await assert.rejects(act(seller,'check',{token}),/already spent/);
         continue;
       }
-      if(path==='raced'){
+      if(path.startsWith('raced')){
         // The buyer lets the money go in the moment the provider gives it back.
         const wanted=await seller.escrow({op:'prepare',trade_id,terms,direction:'release',token});
         const released=await buyer.escrow({op:'cosign',trade_id,terms,direction:'release',token,swap:wanted.swap,recipient_key:seller_key});
         const returned=await provider.escrow({op:'cosign',trade_id,terms,direction:'refund',token,swap,recipient_key:buyer_key});
         assert.equal((await act(buyer,'complete',{token,swap:returned.swap})).received,amount);
         const late=()=>seller.escrow({op:'complete',trade_id,terms,direction:'release',token,swap:released.swap});
+        if(path==='raced at once'){
+          // The mint says the money is still there, and gives it away before this wallet asks for it.
+          lateCheck=true;await assert.rejects(late(),/went the other way/);assert.equal(lateCheck,false,'it did ask for the money');
+          assert.equal(seller.state().pending.length,0,'nothing is left to check by hand');
+          continue;
+        }
         await assert.rejects(late(),/went the other way/);
         assert.equal(seller.state().pending.length,0,'nothing is still on its way');
         await assert.rejects(late(),/went the other way/);

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure'
 import { parseEvent, applyEvent, visibleListings, validateRelays, MarketRelayClient } from '../src/market.ts'
+import { pretendRelay } from './support/pretend-relay.js'
 
 const now = 1800000000
 const secret = generateSecretKey()
@@ -108,14 +109,7 @@ test('relay URLs require secure transport outside local tests', () => {
   for (const value of ['https://nos.lol', 'ws://example.com', 'wss://user:pass@example.com', 'wss://example.com/#secret']) assert.throws(() => validateRelays([value]))
 })
 
-class FakeSocket {
-  static sockets = []
-  constructor(url) { this.url = url; this.readyState = 0; this.sent = []; FakeSocket.sockets.push(this) }
-  send(value) { this.sent.push(JSON.parse(value)) }
-  open() { this.readyState = 1; this.onopen?.() }
-  frame(value) { this.onmessage?.({ data: JSON.stringify(value) }) }
-  close() { this.readyState = 3; this.onclose?.() }
-}
+const FakeSocket = pretendRelay()
 
 test('relay client scopes events to subscriptions, stays read-only, and retains state after reconnect', async () => {
   FakeSocket.sockets = []
@@ -123,7 +117,7 @@ test('relay client scopes events to subscriptions, stays read-only, and retains 
   const client = new MarketRelayClient({ relays: ['wss://example.com'], WebSocketImpl: FakeSocket, now: () => now, onChange: rows => changes.push(rows), onStatus: state => statuses.push(state) }).start()
   try {
     const socket = FakeSocket.sockets[0]
-    socket.open()
+    await socket.open()
     const [verb, id, filter] = socket.sent[0]
     assert.equal(verb, 'REQ'); assert.deepEqual(filter, { kinds: [30402], limit: 300 })
     socket.frame(['EVENT', 'unrelated-subscription', signed()])
@@ -148,14 +142,14 @@ test('relay client scopes events to subscriptions, stays read-only, and retains 
 })
 
 
-test('shared listing links add a narrow lookup and reserve capacity for its verified result', () => {
+test('shared listing links add a narrow lookup and reserve capacity for its verified result', async () => {
   FakeSocket.sockets = []
   const target = signed({ identifier: 'old:shared-listing', createdAt: now - 10000 })
   const targetId = `${target.pubkey}:old:shared-listing`
   const client = new MarketRelayClient({ relays: ['wss://example.com'], targetId, maxRecords: 2, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
     const socket = FakeSocket.sockets[0]
-    socket.open()
+    await socket.open()
     const [, id, recent, exact] = socket.sent[0]
     assert.deepEqual(recent, { kinds: [30402], limit: 300 })
     assert.deepEqual(exact, { kinds: [30402], authors: [target.pubkey], '#d': ['old:shared-listing'], limit: 1 })
@@ -170,18 +164,18 @@ test('shared listing links add a narrow lookup and reserve capacity for its veri
   }
 })
 
-test('offline refresh reconnects and closing the client prevents later socket events', () => {
+test('offline refresh reconnects and closing the client prevents later socket events', async () => {
   FakeSocket.sockets = []
   const states = []
   const client = new MarketRelayClient({ relays: ['wss://example.com'], WebSocketImpl: FakeSocket, now: () => now, onStatus: status => states.push(status.state) }).start()
   const original = FakeSocket.sockets[0]
-  original.open()
+  await original.open()
   original.close()
   assert.equal(states.at(-1), 'offline')
   client.refresh()
   assert.equal(states.at(-1), 'connecting')
   const next = FakeSocket.sockets[1]
-  next.open()
+  await next.open()
   const id = next.sent[0][1]
   next.frame(['EOSE', id])
   assert.equal(states.at(-1), 'live')
@@ -191,18 +185,18 @@ test('offline refresh reconnects and closing the client prevents later socket ev
   assert.equal(states.at(-1), 'closed')
 })
 
-test('connection and subscription timeouts retry with backoff, and close cancels retries', t => {
+test('connection and subscription timeouts retry with backoff, and close cancels retries', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   FakeSocket.sockets = []
   const states = []
   const client = new MarketRelayClient({ relays: ['wss://example.com'], WebSocketImpl: FakeSocket, now: () => now, onStatus: status => states.push(status.state) }).start()
   try {
-    t.mock.timers.tick(10000)
+    t.mock.timers.tick(10000); await turn()
     assert.equal(states.at(-1), 'offline')
     t.mock.timers.tick(1000)
     assert.equal(FakeSocket.sockets.length, 2)
     assert.equal(states.at(-1), 'connecting')
-    FakeSocket.sockets[1].open()
+    await FakeSocket.sockets[1].open()
     t.mock.timers.tick(15000)
     assert.equal(states.at(-1), 'offline')
     t.mock.timers.tick(1999)
@@ -217,14 +211,14 @@ test('connection and subscription timeouts retry with backoff, and close cancels
 })
 
 
-test('tag and author filters reach relays and reject noncompliant incoming inventory', () => {
+test('tag and author filters reach relays and reject noncompliant incoming inventory', async () => {
   FakeSocket.sockets = []
   const match = signed({ extra: [['t', 'furniture']] })
   const authors = [match.pubkey], tags = ['furniture', 'lighting']
   const client = new MarketRelayClient({ relays: ['wss://example.com'], authors, tags, WebSocketImpl: FakeSocket, now: () => now }).start()
   authors.length = 0; tags[0] = 'unexpected mutation'
   try {
-    const socket = FakeSocket.sockets[0]; socket.open()
+    const socket = FakeSocket.sockets[0]; await socket.open()
     const [, id, filter] = socket.sent[0]
     assert.deepEqual(filter, { kinds: [30402], limit: 300, authors: [match.pubkey], '#t': ['furniture', 'lighting'] })
     socket.frame(['EVENT', id, signed({ identifier: 'wrong-tag', extra: [['t', 'Furniture']] })])
@@ -237,11 +231,11 @@ test('tag and author filters reach relays and reject noncompliant incoming inven
   } finally { client.close() }
 })
 
-test('a newer revision leaving selected tags removes the old match and prevents stale replay', () => {
+test('a newer revision leaving selected tags removes the old match and prevents stale replay', async () => {
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://example.com'], tags: ['Home'], WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const socket = FakeSocket.sockets[0]; socket.open(); const id = socket.sent[0][1]
+    const socket = FakeSocket.sockets[0]; await socket.open(); const id = socket.sent[0][1]
     const first = signed()
     socket.frame(['EVENT', id, first]); assert.equal(client.listings().length, 1)
     socket.frame(['EVENT', id, signed({ createdAt: now - 1, tags: [['d', 'chair'], ['title', 'Moved listing'], ['t', 'Other']] })])
@@ -268,14 +262,14 @@ test('empty followed authors never trigger an unfiltered inventory query, includ
   } finally { client.close() }
 })
 
-test('shared target lookup remains exact and works outside filters with empty followed authors', () => {
+test('shared target lookup remains exact and works outside filters with empty followed authors', async () => {
   FakeSocket.sockets = []
   const target = signed({ identifier: 'shared', extra: [['t', 'Furniture']] })
   const targetId = `${target.pubkey}:shared`
   const client = new MarketRelayClient({ relays: ['wss://example.com'], targetId, tags: ['unrelated'], authors: [],
     WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const socket = FakeSocket.sockets[0]; socket.open()
+    const socket = FakeSocket.sockets[0]; await socket.open()
     assert.equal(socket.sent[0].length, 3)
     const [, id, filter] = socket.sent[0]
     assert.deepEqual(filter, { kinds: [30402], authors: [target.pubkey], '#d': ['shared'], limit: 1 })
@@ -314,7 +308,7 @@ test('map coordinates come only from verified geohash tags, never location text'
 })
 
 const turn = () => new Promise(resolve => setImmediate(resolve))
-const openHistory = socket => { socket.open(); return socket.sent.find(frame => frame[0] === 'REQ') }
+const openHistory = socket => socket.sent.find(frame => frame[0] === 'REQ')
 
 test('older pages use each relay verified cursor, exclude exact targets, and preserve live subscriptions', async () => {
   FakeSocket.sockets = []
@@ -325,7 +319,7 @@ test('older pages use each relay verified cursor, exclude exact targets, and pre
   try {
     const live = [...FakeSocket.sockets]
     for (const [index, socket] of live.entries()) {
-      socket.open(); const subscription = socket.sent[0][1]
+      await socket.open(); const subscription = socket.sent[0][1]
       if (index === 0) socket.frame(['EVENT', subscription, recent])
       socket.frame(['EVENT', subscription, boundary])
       socket.frame(['EVENT', subscription, shared])
@@ -361,7 +355,7 @@ test('partial initial inventory stays visible without skipping its unconfirmed i
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://one.example'], historyPageSize: 2, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open()
+    const live = FakeSocket.sockets[0]; await live.open()
     live.frame(['EVENT', live.sent[0][1], signed({ identifier: 'early-outlier', createdAt: now - 50000 })])
     assert.equal(client.listings().length, 1)
     const pending = client.loadOlder(); await turn()
@@ -379,7 +373,7 @@ test('a full same-second page expands inclusively before moving to older timesta
   const older = signed({ identifier: 'older', createdAt: now - 21 })
   const client = new MarketRelayClient({ relays: ['wss://one.example'], historyPageSize: 2, maxRecords: 20, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open(); const subscription = live.sent[0][1]
+    const live = FakeSocket.sockets[0]; await live.open(); const subscription = live.sent[0][1]
     for (const item of items.slice(0,2)) live.frame(['EVENT', subscription, item])
     live.frame(['EOSE', subscription])
     const pending = client.loadOlder(); await turn()
@@ -402,7 +396,7 @@ test('dense boundary progress survives the bounded loading window', async () => 
   const items = Array.from({length: 10}, (_, i) => signed({identifier: `dense-${i}`, createdAt: now - 20}))
   const client = new MarketRelayClient({relays:['wss://one.example'], historyPageSize:1, maxRecords:100, WebSocketImpl:FakeSocket, now:()=>now}).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open()
+    const live = FakeSocket.sockets[0]; await live.open()
     live.frame(['EVENT', live.sent[0][1], items[0]]); live.frame(['EOSE', live.sent[0][1]])
     const firstWindow = client.loadOlder(); await turn()
     for (let round = 0; round < 4; round++) {
@@ -427,7 +421,7 @@ test('short boundary overlap checks the earlier second before declaring exhausti
   const item = signed({ createdAt: now - 20 })
   const client = new MarketRelayClient({ relays: ['wss://one.example'], historyPageSize: 2, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open(); live.frame(['EVENT', live.sent[0][1], item]); live.frame(['EOSE', live.sent[0][1]])
+    const live = FakeSocket.sockets[0]; await live.open(); live.frame(['EVENT', live.sent[0][1], item]); live.frame(['EOSE', live.sent[0][1]])
     const pending = client.loadOlder(); await turn()
     const first = FakeSocket.sockets[1], [, id] = openHistory(first)
     first.frame(['EVENT', id, item]); first.frame(['EOSE', id]); await turn()
@@ -443,7 +437,7 @@ test('history timeouts keep the cursor retryable and do not reconnect or close t
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://one.example'], historyPageSize: 2, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open(); const liveId = live.sent[0][1]
+    const live = FakeSocket.sockets[0]; await live.open(); const liveId = live.sent[0][1]
     live.frame(['EVENT', liveId, signed()]); live.frame(['EOSE', liveId])
     const pending = client.loadOlder(); await turn()
     const first = FakeSocket.sockets[1], [, id] = openHistory(first)
@@ -464,7 +458,7 @@ test('invalid older events never advance the cursor or establish exhausted cover
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://one.example'], WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open(); live.frame(['EVENT', live.sent[0][1], signed()]); live.frame(['EOSE', live.sent[0][1]])
+    const live = FakeSocket.sockets[0]; await live.open(); live.frame(['EVENT', live.sent[0][1], signed()]); live.frame(['EOSE', live.sent[0][1]])
     const pending = client.loadOlder(); await turn()
     const socket = FakeSocket.sockets[1], [, id] = openHistory(socket)
     const forged = JSON.parse(JSON.stringify(signed({ identifier: 'forged', createdAt: now - 500 })));
@@ -480,7 +474,7 @@ test('history capacity keeps tombstones and reports a limit rather than exhausti
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://one.example'], maxRecords: 2, WebSocketImpl: FakeSocket, now: () => now }).start()
   try {
-    const live = FakeSocket.sockets[0]; live.open(); live.frame(['EVENT', live.sent[0][1], signed({ status: 'sold' })]); live.frame(['EOSE', live.sent[0][1]])
+    const live = FakeSocket.sockets[0]; await live.open(); live.frame(['EVENT', live.sent[0][1], signed({ status: 'sold' })]); live.frame(['EOSE', live.sent[0][1]])
     const pending = client.loadOlder(); await turn()
     const socket = FakeSocket.sockets[1], [, id] = openHistory(socket)
     socket.frame(['EVENT', id, signed({ createdAt: now - 30 })])
@@ -496,6 +490,7 @@ test('history capacity keeps tombstones and reports a limit rather than exhausti
 test('closing stops pending older reads and empty follow filters never open history sockets', async () => {
   FakeSocket.sockets = []
   const client = new MarketRelayClient({ relays: ['wss://one.example'], WebSocketImpl: FakeSocket, now: () => now }).start()
+  await FakeSocket.sockets[0].open()
   const pending = client.loadOlder(); await turn()
   const page = FakeSocket.sockets[1]; openHistory(page)
   client.close(); await pending
@@ -505,12 +500,65 @@ test('closing stops pending older reads and empty follow filters never open hist
   empty.start(); assert.equal((await empty.loadOlder()).hasMore, false); assert.equal(FakeSocket.sockets.length, count); empty.close()
 })
 
+test('older reads share one connection a server, a few at a time, and one server full of events is not a flood', async () => {
+  FakeSocket.sockets = []
+  const client = new MarketRelayClient({ relays: ['wss://one.example'], WebSocketImpl: FakeSocket, now: () => now }).start()
+  try {
+    const live = FakeSocket.sockets[0]; await live.open(); const id = live.sent[0][1], item = signed()
+    // The first answer may hold as many events as were asked for; only what follows counts as a flood.
+    for (let index = 0; index < 600; index++) live.frame(['EVENT', id, item])
+    live.frame(['EOSE', id])
+    for (let index = 0; index < 600; index++) live.frame(['EVENT', id, item])
+    assert.equal(live.readyState, 1)
+    const reads = Array.from({length: 9}, () => client.readHistory('wss://one.example/', now, 10)); await turn()
+    const pages = () => FakeSocket.sockets.slice(1)
+    assert.equal(pages().length, 6); assert(pages().every(page => page.url === live.url))
+    pages()[0].eose(); await turn()
+    assert.equal(pages().length, 7, 'the next one goes as soon as there is room')
+    for (let index = 1; index < 9; index++) { pages()[index].eose(); await turn() }
+    assert((await Promise.all(reads)).every(page => page.count === 0))
+    const pending = client.readHistory('wss://one.example/', now, 10); await turn()
+    live.frame(['EVENT', id, item])
+    assert.equal(live.readyState, 3, 'a flood ends the connection')
+    assert((await pending).error)
+    const again = client.readHistory('wss://one.example/', now, 10)
+    const both = client.readHistory('wss://one.example/', now, 10)
+    const next = FakeSocket.sockets.at(-1); assert.notEqual(next, live); assert.equal(next.readyState, 0)
+    await next.open(); const last = FakeSocket.sockets.slice(-2)
+    for (const page of last) page.eose()
+    assert.deepEqual((await Promise.all([again, both])).map(page => page.count), [0, 0])
+  } finally { client.close() }
+})
+
+test('one server that is down keeps nobody waiting, and one that asks for a pause gets it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  FakeSocket.sockets = []
+  const client = new MarketRelayClient({ relays: ['wss://one.example', 'wss://two.example', 'wss://down.example'], WebSocketImpl: FakeSocket, now: () => now }).start()
+  try {
+    const [one, two] = FakeSocket.sockets; await turn()
+    await one.open(); one.eose(); t.mock.timers.tick(1500)
+    assert.equal(client.pagination().initialLoading, true, 'one of three says little')
+    await two.open(); two.eose(); t.mock.timers.tick(1499)
+    assert.equal(client.pagination().initialLoading, true)
+    t.mock.timers.tick(1)
+    assert.equal(client.pagination().initialLoading, false)
+    const count = FakeSocket.sockets.length
+    two.frame(['CLOSED', two.sent[0][1], 'rate-limited: too much (retry in 6s)', {'retry-after': 6}])
+    assert.equal(two.readyState, 3)
+    const rest = await client.readHistory('wss://two.example/', now, 10)
+    assert(rest.error); assert.equal(FakeSocket.sockets.length, count)
+    t.mock.timers.tick(5000); assert.equal(FakeSocket.sockets.length, count)
+    t.mock.timers.tick(2000); assert.equal(FakeSocket.sockets.at(-1).url, 'wss://two.example/')
+  } finally { client.close() }
+})
+
 test('one limited relay does not stop older pages from a second relay',async()=>{
   FakeSocket.sockets=[]
   const client=new MarketRelayClient({relays:['wss://one.example','wss://two.example'],WebSocketImpl:FakeSocket,now:()=>now}).start()
   try{
     client.history.get('wss://one.example/').limited=true
     assert.equal(client.pagination().hasMore,true)
+    for(const socket of [...FakeSocket.sockets])await socket.open()
     const page=client.loadOlder();await turn()
     const socket=FakeSocket.sockets.at(-1),[,id]=openHistory(socket)
     assert.equal(socket.url,'wss://two.example/')
@@ -520,13 +568,13 @@ test('one limited relay does not stop older pages from a second relay',async()=>
   }finally{client.close()}
 })
 
-test('Buying discovers old requests even when offers fill the feed, without advancing ordinary history', () => {
+test('Buying discovers old requests even when offers fill the feed, without advancing ordinary history', async () => {
   FakeSocket.sockets = [];
   const indexed=[];
   const client=new MarketRelayClient({relays:['wss://example.com'],WebSocketImpl:FakeSocket,now:()=>now,
     maxRecords:1,browseDiscovery:true,indexQuery:async filters=>{indexed.push(filters);return {events:[]};}}).start();
   try {
-    const socket=FakeSocket.sockets[0];socket.open();
+    const socket=FakeSocket.sockets[0];await socket.open();
     const main=socket.sent[0][1];socket.frame(['EVENT',main,signed()]);
     client.setBuying(true);client.setBuying(true);
     const [,buy,...filters]=socket.sent[1];

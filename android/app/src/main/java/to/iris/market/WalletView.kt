@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,9 +31,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -45,6 +49,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.common.BitMatrix
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -58,6 +67,7 @@ import org.json.JSONObject
 import to.iris.market.core.MarketWallet
 import to.iris.market.core.previewCashuToken
 import to.iris.market.core.publicKeyForSecret
+import to.iris.market.core.shortPaymentCode
 import to.iris.market.core.lightningInvoiceQr
 import to.iris.market.core.isBrowserWalletBackup
 import to.iris.market.core.nativeWalletBackupSeed
@@ -138,19 +148,22 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         }
     }
     fun clearPreview(){tokenReviewGeneration.incrementAndGet();state.value=state.value.copy(preview=null,error=if(state.value.error==TOKEN_REVIEW_ERROR)"" else state.value.error)}
+    fun forgetError(){if(!state.value.busy)state.value=state.value.copy(error="",missing=null)}
     fun clearActionFeedback(){clearPreview();state.value=state.value.copy(message="")}
     fun clearReviews(){state.value=state.value.copy(sendReview=null,lightningReview=null,token=null,error="",missing=null)}
     /** Orders and messages say where the money is once a wallet has found out. */
-    private suspend fun known(kept:Boolean,token:String)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept)}
-    private suspend fun <T> settling(token:String,move:()->T):T {
-        val moved=try {move()} catch(e:Exception){if(WalletWords.gone(marketErrorMessage(e))!=null)known(false,token);throw e}
-        known(true,token);return moved
+    private suspend fun known(kept:Boolean,token:String,came:Long=0)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept,came)}
+    /** [move] tells how much came in, after fees. */
+    private suspend fun settling(token:String,move:()->Long){
+        val came=try {move()} catch(e:Exception){if(WalletWords.gone(marketErrorMessage(e))!=null)known(false,token);throw e}
+        known(true,token,came)
     }
-    suspend fun receive(token:String,mint:String){settling(token){requireNotNull(wallet).receive(token,mint)};refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
+    private fun receiving(token:String,mint:String):Long=JSONObject(requireNotNull(wallet).receive(token,mint)).optLong("amount")
+    suspend fun receive(token:String,mint:String){settling(token){receiving(token,mint)};refresh(false);state.value=state.value.copy(preview=null,message="Money received.")}
     /** Collects a payment sent for one order into this wallet. */
-    suspend fun collect(token:String,mint:String)=once {settling(token){requireNotNull(wallet).receive(token,mint)}}
+    suspend fun collect(token:String,mint:String)=once {settling(token){receiving(token,mint)}}
     /** Brings back money this person sent for an order, while nobody has collected it. */
-    suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint)}}
+    suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint).toLong()}}
     private suspend fun once(task:suspend ()->Unit){open();try {task()} finally {release();state.value=state.value.copy(ready=false)}}
     fun reviewSend(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewSend(mint,amount,id)))}
     /** Money for a cancelled order goes back whole, or a little less when fees take the rest. */
@@ -195,7 +208,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             if(WalletWords.gone(marketErrorMessage(e))==null)throw e
             known(false,token);refresh(false);state.value=state.value.copy(token=null,message=WalletWords.USED);return
         }
-        known(reclaimed>0uL,token);refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")
+        known(reclaimed>0uL,token,reclaimed.toLong());refresh(true);state.value=state.value.copy(token=null,message=if(reclaimed>0uL)"You took back ${MarketMoney.whole(reclaimed.toLong(),isTestMint(mint))}." else "Nothing came back. Someone may have used the code already.")
     }
     fun topUp(mint:String,amount:ULong){val invoice=JSONObject(requireNotNull(wallet).topUp(mint,amount));state.value=state.value.copy(invoice=invoice,qr=null);runCatching {require(!invoice.optBoolean("test_only")&&!isTestMint(invoice.getString("mint")));JSONObject(lightningInvoiceQr(invoice.getString("invoice")))}.getOrNull()?.let {state.value=state.value.copy(qr=it)};refresh(false)}
     fun close(){closing=true;scope.launch(Dispatchers.IO){mutex.withLock {release()};scope.cancel()}}
@@ -349,6 +362,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     SmallText((if (shown != exact) "$exact · " else "") + "Fee " + money.exact(token.optLong("fee"), mint, test))
                 }
                 Text("Anyone with this code can take the money. You can take it back until someone uses it.", color = Muted)
+                PaymentCodeQr(token.getString("token"))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MarketButton("Share code", Modifier.testTag("walletShareCode"), enabled = !checkFirst) { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, token.getString("token")), "Share payment code")) }
                     MarketButton(if (copied) "Copied" else "Copy code", Modifier.testTag("walletCopyCode"), primary = false, enabled = !checkFirst) { copySensitive(context, token.getString("token")); copied = true }
@@ -490,14 +504,16 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
         rows.take(shown).forEach { row ->
             val kind = row.optString("kind"); val status = row.optString("status"); val mint = row.optString("mint"); val test = row.isTestMoney
             val entry = WalletWords.entry(kind, status)
-            val value = money.shown(row.optLong("amount"), mint, test); val exact = money.exact(row.optLong("amount"), mint, test)
+            val amount = if (row.has("back")) row.optLong("back") else row.optLong("amount")
+            val value = money.shown(amount, mint, test); val exact = money.exact(amount, mint, test)
+            val note = entry.note ?: if (amount < row.optLong("amount")) "You sent ${money.exact(row.optLong("amount"), mint, test)}. Fees took the rest." else null
             val date = row.optLong("created_at").takeIf { it > 0 }?.let { DateUtils.formatDateTime(context, it * 1000, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_SHOW_TIME) }
             val fee = row.optLong("fee").takeIf { it > 0 && entry.direction < 0 }?.let { "Fee " + money.exact(it, mint, test) }
             Column {
                 Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(entry.title, fontWeight = FontWeight.Medium)
-                        entry.note?.let { SmallText(it) }
+                        note?.let { SmallText(it) }
                         SmallText(listOfNotNull(date, fee).joinToString(" · "))
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -679,6 +695,23 @@ internal fun copySensitive(context:Context,text:String){
     val clip=ClipData.newPlainText("Payment",text)
     if(Build.VERSION.SDK_INT>=33)clip.description.extras=PersistableBundle().apply {putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true)}
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+}
+/** Longer payment codes make a picture too fine to read from a screen. The web uses the same limit. */
+private const val SCANNABLE = 1500
+internal fun paymentCodeModules(code: String): BitMatrix? = if (code.isEmpty() || code.length > SCANNABLE) null else runCatching {
+    QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 1, 1, mapOf(EncodeHintType.MARGIN to 4, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L))
+}.getOrNull()
+@Composable private fun PaymentCodeQr(code: String) {
+    val picture = remember(code) {
+        paymentCodeModules(shortPaymentCode(code))?.let { qr ->
+            val dots = IntArray(qr.width * qr.height) { if (qr[it % qr.width, it / qr.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+            android.graphics.Bitmap.createBitmap(dots, qr.width, qr.height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
+    } ?: return
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Image(picture, "Payment code", Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).testTag("walletCodeQR"), filterQuality = FilterQuality.None)
+        SmallText("The other person can scan this, or you can send it to them.")
+    }
 }
 @Composable internal fun InvoiceQr(qr:JSONObject) {
     val modules=qr.optJSONArray("modules")?:return

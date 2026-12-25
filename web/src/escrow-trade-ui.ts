@@ -16,6 +16,7 @@ import {createUserName,nameFor,warmProfiles} from './people.ts';
 import {buildReviewDraft} from './reviews.ts';
 import {closedMints,configuredLocalTestMint,DEFAULT_SUPPORTED_MINTS,mintUnitLabel} from './wallet/mints.ts';
 import {createSurface} from './surface.ts';
+import {pageWords,type UnsentWords} from './unsent-words.ts';
 
 type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean;without?:string};
 /** What the page needs from the signed-in person's account. */
@@ -32,7 +33,7 @@ const knownMints=()=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filt
 /** On a developer's own mint there is nothing to ask. */
 const newlyClosed=()=>configuredLocalTestMint()?Promise.resolve([] as string[]):closedMints(knownMints());
 
-export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{}}:{openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>Account;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
+export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,inventory,onOffer,satsFor=()=>null,openOrder=()=>{},words=pageWords()}:{words?:UnsentWords;openOrder?:(id:string)=>void;satsFor?:(price:string,currency:string)=>number|null;inventory:()=>MarketListing[];onOffer:(draft:ProviderDraft)=>void;relays:()=>readonly string[];account:()=>Account;wallet:()=>any;lookup:(id:string,latest?:boolean)=>Promise<any>;isPreview:()=>boolean}){
   /** Which payment services take money now, and where this person already has some. */
   const forPaying=async()=>{const [closed,held]=await Promise.all([newlyClosed(),Promise.resolve(wallet()?.held?.()).catch(()=>undefined)]);return {closed,held:held??{}};};
   /** A listing as the shared escrow screens read it. */
@@ -67,6 +68,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
           if(!allowed() || a.state().ownerPubkey!==owner)throw Error('Reopen checkout for this profile.');
           return escrowCandidates(owner,maker,s.conversations.map(p=>p.pubkey),servers,advertisedProviders(inventory(),directory));
         }
+        case 'words':try{return JSON.parse(await words.read(owner+'/trade/'+args.trade_id));}catch{return null;}
+        case 'keepWords':words.write(owner+'/trade/'+args.trade_id,args.wrong||args.comment?JSON.stringify({wrong:args.wrong,comment:args.comment}):'');return true;
         case 'price':return advertisedProviders(inventory(),directory).get(args.key)??null;
         case 'profileKey':return normalizePublicKey(String(args.value).trim().replace(/^nostr:/i,''));
         case 'createOrder':{

@@ -440,6 +440,18 @@ test('asking for help or the money back always says what is wrong',async()=>{
   }
 });
 
+test('what somebody began to write is there again when the page opens anew, until it is sent',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  let kept=null;const answers={words:({trade_id})=>{assert.equal(trade_id,id);return kept;},keepWords:({trade_id,...words})=>{assert.equal(trade_id,id);kept=words;return true;}};
+  const what=host=>[...host.querySelectorAll('label')].find(l=>/What’s wrong/.test(l.textContent)).querySelector('textarea');
+  const first=await screenOf(p,buyer,{answers});await first.until(/Something wrong/);assert.equal(first.host.querySelector('details[open] textarea'),null);
+  what(first.host).value='One leg is';what(first.host).oninput();first.page.close();assert.deepEqual(kept,{wrong:'One leg is',comment:''});
+  const again=await screenOf(p,buyer,{answers});await again.until(/Something wrong/);
+  assert.equal(what(again.host).value,'One leg is');assert.equal(what(again.host).closest('details').open,true,'it is not hidden');
+  what(again.host).value='One leg is broken.';what(again.host).oninput();await again.press(/^Ask .* for help/);
+  assert.equal(p.log.filter(r=>r.step.action==='comment').at(-1).step.text,'One leg is broken.');assert.deepEqual(kept,{wrong:'',comment:''});
+});
+
 test('photos go into the shared chat once each, together with the request for help',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
@@ -723,4 +735,27 @@ test('a provider writes the reason first, and both sides are told what locking m
   box.value='The photo shows a broken leg.';box.dispatchEvent(new window.Event('input'));assert.ok(choices().every(b=>!b.disabled));
   box.value='  ';box.dispatchEvent(new window.Event('input'));assert.ok(choices().every(b=>b.disabled));
   view.page.close();
+});
+
+test('before anything is sent, either person can call off a paid order, and the money goes back only when the seller agrees',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const steps=(who,action)=>p.log.filter(r=>r.from===who&&r.step.action===action);
+  const buys=await screenOf(p,buyer);await buys.until(/Now it’s Sam Seller’s turn/);
+  await buys.press(/^Cancel$/);assert.match(buys.host.textContent,/Ask Sam Seller to cancel\? If they agree, you get [^ ]+ sats back\. If they don’t, Iris Escrow can decide\./);
+  assert.equal(steps(buyer,'return').length,0,'nothing is asked before the question is answered');
+  await buys.press(/^Ask to cancel$/);await buys.until(/You asked for your money back/);
+  assert.ok(steps(buyer,'return').length);assert.equal(steps(buyer,'comment').at(-1).step.text,'I’d like to cancel this.');assert.ok(!buys.buttons().includes('Cancel'));
+  const sells=await screenOf(p,seller);await sells.until(/Bea Buyer asks for the money back/);
+  assert.match(sells.host.textContent,/Bea Buyer: “I’d like to cancel this\.”/);assert.ok(!sells.buttons().some(b=>/^Cancel/.test(b)));
+  assert.ok(sells.buttons().includes('Give the money back'));assert.equal(steps(seller,'cosign').length,0,'asking alone moves nothing');
+});
+
+test('a seller who can’t deliver cancels and returns the locked money in one step, until the order is on its way',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const sells=await screenOf(p,seller);await sells.until(/Cancel and return the money/);
+  await sells.press(/^Cancel and return the money$/);assert.match(sells.host.textContent,/send [^ ]+ sats back to Bea Buyer\? You can’t undo this/);
+  await sells.press(/^Cancel and return$/);assert.deepEqual(p.log.filter(r=>r.from===seller&&r.step.action==='cosign').map(r=>r.step.direction).filter((d,i,all)=>all.indexOf(d)===i),['refund']);
+  await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);assert.equal(p.order.status,'cancelled');
+  const sent=threePeople({refund_at:soon()});await sent.agree();await sent.pay();sent.order.status='in-transit';
+  const late=await screenOf(sent,seller);await late.until(/Something wrong/);assert.ok(!late.buttons().some(b=>/^Cancel/.test(b)));assert.ok(late.buttons().includes('Give the money back'),'still possible under “Something wrong?”');
 });

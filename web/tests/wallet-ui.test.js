@@ -80,6 +80,11 @@ test('a late send result cannot deliver token using a different order callback',
  await ui.payOrder(order(),async()=>first++,()=>{});await click(field('wallet-order-pay'));field('wallet-order-pay').click();await settle();
  ui.hide();await ui.payOrder(order('two'),async()=>second++,()=>{});wait.resolve({token:'cashuBfixture'});await settle();assert.equal(first,0);assert.equal(second,0);assert.equal(field('wallet-order-fee'),null);
 });
+test('a payment code comes with a picture the other person can scan, unless it is too long for one',async()=>{
+ const {paymentCodeImage,SCANNABLE}=await import('../src/wallet/lightning-presentation.ts');
+ assert.match(decodeURIComponent(paymentCodeImage('cashuB'+'x'.repeat(SCANNABLE-6))),/^data:image\/svg\+xml;charset=utf-8,<svg/);
+ assert.equal(paymentCodeImage('cashuB'+'x'.repeat(SCANNABLE)),undefined);assert.equal(paymentCodeImage(''),undefined);
+});
 test('unsupported order and token mints cannot be enabled or redeemed',async t=>{
  const {ui,calls,field}=fixture(t,{overrides:{previewReceive:async()=>({mint:'https://untrusted.example',unknownMint:true,amount:'128'})}});
  await ui.payOrder(order('bad','https://untrusted.example'),async()=>{},()=>{});await click(field('wallet-order-pay'));assert.equal(calls.add.length,0);assert.equal(calls.send.length,0);
@@ -147,7 +152,7 @@ test('Activity identifies escrow deposits, payouts and refunds and keeps bearer-
  }
  await ui.open();
  const rows=[...field('wallet-history').children];
- assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Escrow deposit','Escrow payout','Escrow refund','Sent']);
+ assert.deepEqual(rows.map(row=>row.querySelector('strong').textContent),['Locked for an order','Order money received','Order money came back','Sent']);
  for(const row of rows.slice(0,3))assert.deepEqual(buttons(row).map(el=>el.textContent),[]);
  assert.deepEqual(buttons(rows[3]).map(el=>el.textContent),['Show code','Take back']);
 });

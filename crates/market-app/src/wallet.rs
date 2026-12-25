@@ -26,6 +26,11 @@ pub fn wallet_has_data(
 pub fn preview_cashu_token(token: String) -> Result<String, MarketError> {
     serde_json::to_string(&wallet::preview_token(&token).map_err(error)?).map_err(error)
 }
+/// A shorter form of a payment code for its picture. Worth the same.
+#[uniffi::export]
+pub fn short_payment_code(code: String) -> String {
+    wallet::short_token(&code).unwrap_or(code)
+}
 /// Whether a backup was made in a browser. Its money is collected into the wallet here instead of replacing it.
 #[uniffi::export]
 pub fn is_browser_wallet_backup(backup: String) -> bool {

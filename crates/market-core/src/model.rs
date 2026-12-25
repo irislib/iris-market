@@ -799,10 +799,17 @@ pub enum Command {
         order_id: String,
         token: String,
     },
+    /// Asks where the money is, in case the buyer took it back or it was collected elsewhere.
+    CheckMoney {
+        order_id: String,
+    },
     /// What the wallet found out about a payment code from a message.
     FoundMoney {
         token: String,
         found: crate::messaging::MoneyFound,
+        /// How much of it reached the wallet, after fees.
+        #[serde(default)]
+        came: Option<u64>,
     },
     UpdateOrder {
         order_id: String,

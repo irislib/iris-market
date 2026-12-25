@@ -39,7 +39,7 @@ function attachment(value) {
   const fileLink=`htree://${value.nhash}/${encodeURIComponent(value.name)}`;
   return {...value,url:url.href,fileLink};
 }
-export function listingDraft(values, { identifier=crypto.randomUUID(), createdAt=Math.floor(Date.now()/1000), attachments=[], previousExpiration=undefined }={}) {
+export function listingDraft(values, { identifier=crypto.randomUUID() as string, createdAt=Math.floor(Date.now()/1000), attachments=[], previousExpiration=undefined }={}) {
   const delivery=validateDelivery(values.shipping);
   const title=String(values.title||'').trim(), description=String(values.description||'').trim(), price=typedPrice(String(values.price??'')), currency=String(values.currency||'EUR').trim().toUpperCase(), location=String(values.location||'').trim(), image=String(values.image||'').trim();
   if(!title||Array.from(title).length>160)throw new Error('Choose a title of up to 160 characters.');
@@ -151,7 +151,8 @@ export function setupComposer(options:ComposerOptions) {
   composer.attach();
   // Callers read the dialog right after these calls.
   const sync=<T,>(value:T)=>{flushSync();return value;};
-  account.onReady(()=>{if(composer.pendingOpen)sync(composer.open());});
+  void composer.recall();
+  account.onReady(()=>{void composer.recall();if(composer.pendingOpen)sync(composer.open());});
   document.getElementById('post-button').onclick=()=>sync(composer.open());
   window.addEventListener('pagehide',()=>composer.destroy());
   return {

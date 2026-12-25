@@ -6,12 +6,16 @@ struct MarketQRCode: View {
     let text: String
     let label: String
     var size: CGFloat = 240
+    /// A long code leaves out spare marks, so its squares stay large enough to read from a screen.
+    var long = false
+    /// Longer payment codes make a picture too fine to read from a screen. The web uses the same limit.
+    static let scannable = 1500
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    static func raster(_ text: String) -> CGImage? {
+    static func raster(_ text: String, long: Bool = false) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
+        filter.correctionLevel = long ? "L" : "M"
         guard let qr = filter.outputImage else { return nil }
         // Four light modules on each edge give cameras a quiet zone even on a dark screen.
         let bounds = qr.extent.insetBy(dx: -4, dy: -4)
@@ -21,7 +25,7 @@ struct MarketQRCode: View {
     }
 
     var body: some View {
-        if let image = Self.raster(text) {
+        if let image = Self.raster(text, long: long) {
             Image(decorative: image, scale: 1).interpolation(.none).resizable().scaledToFit()
                 .frame(maxWidth: size, maxHeight: size).padding(8).background(.white, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityElement().accessibilityLabel(label)

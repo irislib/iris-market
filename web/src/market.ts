@@ -8,7 +8,7 @@ import { exactListingPoint } from './map/listing-pin.ts'
 import { getPublicRuntime, queryPublicIndex } from './nostr-runtime.ts'
 import { createListingRecovery } from './listing-recovery.ts'
 import type { Filter } from 'nostr-tools'
-import { HistoryCursor, relaySource, SOURCE_PRIORITY_RELAY, type NostrVerifiedEvent, type RuntimeQueryOptions } from 'nostr-pubsub'
+import { HistoryCursor, RelayConnection as Relay, relaySource, SOURCE_PRIORITY_RELAY, type NostrVerifiedEvent, type RuntimeQueryOptions } from 'nostr-pubsub'
 import { SeenTags, observedMarketTags, TAG_LIMITS, type SearchTagExpansion } from './seen-tags.ts'
 import {publicListingCache,type PublicListingCache} from './offline-listings.ts'
 import {parseServiceAreas} from './service-area.ts'
@@ -26,6 +26,10 @@ const BUYING_RESERVE = 120
 const MAP_RECORD_RESERVE = 1000
 const HISTORY_PAGE_SIZE = 300
 const HISTORY_TIMEOUT = 12000
+// Servers allow about twenty requests on one connection; the feed and the map need theirs too.
+const READS_AT_ONCE = 6
+// Once most servers have answered, the others get this much longer. One that is down keeps nobody waiting.
+const REST_OF_SERVERS_MS = 1500
 const MAX_HISTORY_REQUESTS = 32
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024
 const GEO_QUERY_LIMIT = 120
@@ -189,13 +193,14 @@ interface HistoryPage { error?: string; limited?: boolean; count?: number; oldes
 interface HistoryOptions {bitcoin?:boolean;search?:string; tags?:readonly string[];signal?:AbortSignal;pageSize?:number;maxRequests?:number;rounds?:number;timeoutMs?:number;budget?:{bytes:number;max:number};requestBudget?:{count:number;max:number};observe?:(event:NostrVerifiedEvent)=>void }
 interface QueryTagPlan {search?:string;tags:readonly string[];history:Map<string,RelayHistory>;indexHistory:RelayHistory}
 export interface QueryCandidates {answered:boolean;loading:boolean;added:number;hasMore:boolean;error:string;limited:boolean}
+interface Asked { close(): void }
 interface RelayConnection {
-  url: string; attempt: number; socket: WebSocket | null; failed: boolean; ready: boolean; subscription: string
+  url: string; attempt: number; relay: Relay | null; opened: Promise<boolean>; failed: boolean; ready: boolean
+  restUntil?: number; live?: Asked; buying?: Asked; reading: number; waiting: Array<() => void>
   initialOldest?: number | null
-  buyingId?:string
   bitcoinOldest?: number | null
   timer: ReturnType<typeof setTimeout> | null; retry: ReturnType<typeof setTimeout> | null
-  frameStart: number; frames: number; geoSubscriptions?: Set<string>; geoNext?:number; geoTimer?:ReturnType<typeof setTimeout>
+  frameStart: number; frames: number; geoSubscriptions: Map<string,Asked>; geoNext?:number; geoTimer?:ReturnType<typeof setTimeout>
 }
 export interface MarketRelayOptions {
   mapRelay?: string; relays?: readonly string[]; tags?: readonly string[]; authors?: readonly string[] | null; targetId?: string
@@ -282,6 +287,8 @@ export class MarketRelayClient {
   indexQuery: MarketRelayOptions['indexQuery']
   initialRelays = new Set<string>()
   initialAnswered = false
+  private restTimer: ReturnType<typeof setTimeout> | null = null
+  private enoughAnswered = false
   restoring = false
   indexReads = new Set<AbortController>()
   indexRequests = 0
@@ -359,6 +366,7 @@ export class MarketRelayClient {
     this.running = true
     this.initialRelays = new Set(this.hasInventoryQuery ? this.relays : [])
     this.initialAnswered = false
+    clearTimeout(this.restTimer); this.restTimer = null; this.enoughAnswered = false
     if(this.hasInventoryQuery&&this.recoveryEnabled){
       this.recovery=createListingRecovery({runtime:getPublicRuntime(this.relays),
         readCache:async()=>this.offlineCache?(this.offlineCache.loadForRecovery?.()??this.offlineCache.load()):[],
@@ -468,7 +476,7 @@ export class MarketRelayClient {
       tags:Object.freeze(group),history:new Map(this.relays.map(url=>[url,newHistory()])),indexHistory:{...newHistory(),exhausted:!this.indexQuery},
     })
     const groups=Math.min(this.relays.length,searches.length-1)
-    const connected=this.relays.filter(url=>this.connections.get(url)?.socket?.readyState===1)
+    const connected=this.relays.filter(url=>this.connections.get(url)?.relay?.connected)
     const refinementRelays=[...new Set([...connected,...this.relays])].slice(0,2)
     for(const [index,search] of searches.entries()){
       const existing=previous.find(plan=>plan.search===search)
@@ -627,15 +635,13 @@ export class MarketRelayClient {
   // Isolate older buy requests from the general feed's chronological cursor.
   private requestBuying(connection:RelayConnection) {
     if (connection.url === this.mapRelay) return
-    if (connection.failed || connection.socket?.readyState !== 1) return
-    if (connection.buyingId) {
-      connection.socket.send(JSON.stringify(['CLOSE',connection.buyingId]))
-      connection.buyingId = undefined
-    }
-    if (this.buying) {
-      connection.buyingId = `buy-${Math.random().toString(36).slice(2,14)}`
-      connection.socket.send(JSON.stringify(['REQ',connection.buyingId,...this.buyingFilters()]))
-    }
+    if (connection.failed || !connection.relay?.connected) return
+    connection.buying?.close(); connection.buying = undefined
+    if (!this.buying) return
+    connection.buying = this.subscribe(connection, this.requestId('buy'), this.buyingFilters() as MarketFilter[], {event: event => {
+      const listing = this.parseIncoming(event)
+      if (listing.side === 'request' || this.records.has(listing.id)) this.acceptListing(listing)
+    }})
   }
 
   /** Update only the map discovery subscription; received listings stay usable. */
@@ -677,39 +683,44 @@ export class MarketRelayClient {
       }
       this.requestIndex([{kinds:[LISTING_KIND],'#g':indexed,limit:GEO_QUERY_LIMIT,...(this.authors?{authors:[...this.authors]}:{}),...(this.tags.length?{'#t':[...this.tags]}:{})}]);
     }
-    for (const connection of this.connections.values()) if (!connection.failed && connection.socket?.readyState === 1) this.requestGeohashes(connection)
+    for (const connection of this.connections.values()) if (!connection.failed && connection.relay?.connected) this.requestGeohashes(connection)
   }
 
   requestGeohashes(connection: RelayConnection) {
     clearTimeout(connection.geoTimer)
-    try {
-      for(const id of connection.geoSubscriptions??[])connection.socket.send(JSON.stringify(['CLOSE',id]))
-      connection.geoSubscriptions=new Set();connection.geoNext=0
-      this.sendGeoBatches(connection)
-    }catch{connection.geoSubscriptions?.clear()}
+    for (const asked of connection.geoSubscriptions.values()) asked.close()
+    connection.geoSubscriptions.clear(); connection.geoNext = 0
+    this.sendGeoBatches(connection)
   }
 
   private sendGeoBatches(connection:RelayConnection){
     const active=connection.geoSubscriptions
     clearTimeout(connection.geoTimer)
-    while(active.size<9&&connection.geoNext<this.geoBatches.length){
-      const id=`map-${++this.geoSequence}`
-      connection.socket.send(JSON.stringify(['REQ',id,...this.geoBatches[connection.geoNext++]]))
-      active.add(id)
-    }
+    try {
+      while(active.size<9&&connection.geoNext<this.geoBatches.length){
+        const id=`map-${++this.geoSequence}`
+        active.set(id,this.subscribe(connection,id,this.geoBatches[connection.geoNext++],{
+          // Each valid event becomes visible as it arrives, before the answer is complete.
+          event:event=>{
+            const listing=this.parseIncoming(event)
+            if(this.matchesFeed(listing)&&event.tags.some(tag=>tag[0]==='g'&&this.geohashSet.has(tag[1])))this.acceptListing(listing)
+          },
+          end:()=>this.finishGeoBatch(connection,id,false),
+          closed:()=>this.finishGeoBatch(connection,id,true),
+        }))
+      }
+    } catch { return }
     if(connection.geoNext<this.geoBatches.length){
-      const oldest=active.values().next().value
+      const oldest=active.keys().next().value
       connection.geoTimer=setTimeout(()=>this.finishGeoBatch(connection,oldest,false),3500)
     }
   }
 
   private finishGeoBatch(connection:RelayConnection,id:string,closed:boolean){
-    if(!connection.geoSubscriptions?.has(id)||!closed&&connection.geoNext>=this.geoBatches.length)return
+    if(!connection.geoSubscriptions.has(id)||!closed&&connection.geoNext>=this.geoBatches.length)return
+    connection.geoSubscriptions.get(id).close()
     connection.geoSubscriptions.delete(id)
-    try{
-      if(!closed)connection.socket.send(JSON.stringify(['CLOSE',id]))
-      this.sendGeoBatches(connection)
-    }catch{clearTimeout(connection.geoTimer)}
+    this.sendGeoBatches(connection)
   }
 
   private activeRelays() {
@@ -722,7 +733,7 @@ export class MarketRelayClient {
     this.requestIndex()
     for (const url of this.activeRelays()) {
       const connection = this.connections.get(url)
-      if (connection?.socket?.readyState === 1 && !connection.failed) { this.request(connection); this.requestBuying(connection); this.requestGeohashes(connection) }
+      if (connection?.relay?.connected && !connection.failed) { this.request(connection); this.requestBuying(connection); this.requestGeohashes(connection) }
       else {
         if (connection) this.dispose(connection)
         this.connect(url)
@@ -741,7 +752,7 @@ export class MarketRelayClient {
     clearTimeout(this.tagSelectionTimer);this.tagSelectionTimer=null
     for(const controller of this.indexReads)controller.abort();this.indexReads.clear()
     for (const finish of [...this.historyReaders]) finish({ error: 'Loading stopped.' })
-    clearInterval(this.expiryTimer)
+    clearInterval(this.expiryTimer); clearTimeout(this.restTimer); this.restTimer = null
     clearTimeout(this.changeTimer)
     this.expiryTimer = this.changeTimer = null
     this.verifiedById.clear()
@@ -750,90 +761,51 @@ export class MarketRelayClient {
     this.emitStatus()
   }
 
-  connect(url, attempt = 0) {
+  /** One connection a server, shared by the live feed, the map and every page of older listings. */
+  connect(url: string, attempt = 0) {
     if (!this.running) return
-    const connection: RelayConnection = { url, attempt, socket: null, failed: false, ready: false, subscription: `market-${Math.random().toString(36).slice(2, 14)}`, timer: null, retry: null, frameStart: Date.now(), frames: 0 }
+    const connection: RelayConnection = { url, attempt, relay: null, opened: Promise.resolve(false), failed: false, ready: false, reading: 0, waiting: [], timer: null, retry: null, frameStart: Date.now(), frames: 0, geoSubscriptions: new Map() }
     this.connections.set(url, connection)
-    let socket
-    try { socket = new this.WebSocket(url) }
-    catch { this.failed(connection); return }
-    connection.socket = socket
     const current = () => this.running && this.connections.get(url) === connection && !connection.failed
-    connection.timer = setTimeout(() => { if (current()) this.failed(connection) }, 10000)
-    socket.onopen = () => {
-      if (!current()) return
-      clearTimeout(connection.timer)
-      connection.timer = null
+    const relay = connection.relay = new Relay(url, {
+      websocketImplementation: this.WebSocket,
+      // parseIncoming() checks each signature, and remembers the ones it has checked.
+      verifyEvent: () => true,
+      shouldProcessMessage: data => {
+        if (data.length <= MAX_FRAME_BYTES && bytes(data) <= MAX_FRAME_BYTES) return true
+        if (current()) this.failed(connection)
+        return false
+      },
+      onclose: () => { if (current()) this.failed(connection) },
+    })
+    connection.opened = relay.connect({timeoutMs:10000}).then(() => {
+      if (!current()) { relay.close(); return false }
       this.request(connection)
       this.requestBuying(connection)
       this.requestGeohashes(connection)
       this.emitStatus()
-    }
-    socket.onmessage = ({ data }) => {
-      if (!current() || typeof data !== 'string') return
-      if (Date.now() - connection.frameStart > 10000) { connection.frames = 0; connection.frameStart = Date.now() }
-      if (++connection.frames > 600 || data.length > MAX_FRAME_BYTES || bytes(data) > MAX_FRAME_BYTES) { this.failed(connection); return }
-      let frame
-      try { frame = JSON.parse(data) } catch { return }
-      if (!Array.isArray(frame)) return
-      if (connection.buyingId && frame[1] === connection.buyingId) {
-        if (frame[0] === 'EVENT' && frame.length === 3) {
-          try {
-            const listing = this.parseIncoming(frame[2])
-            if (listing.side === 'request' || this.records.has(listing.id)) this.acceptListing(listing)
-          } catch { /* Invalid requests never enter the feed. */ }
-        }
-        return
-      }
-      if (connection.geoSubscriptions?.has(frame[1])) {
-        // No EOSE/ACK gate: each valid event becomes visible as it arrives.
-        if(frame[0]==='EOSE'||frame[0]==='CLOSED'){this.finishGeoBatch(connection,frame[1],frame[0]==='CLOSED');return}
-        if (frame[0] !== 'EVENT' || frame.length !== 3) return
-        try {
-          const listing = this.parseIncoming(frame[2])
-          if (!this.matchesFeed(listing) || !frame[2].tags.some(tag => tag[0] === 'g' && this.geohashSet.has(tag[1]))) return
-          this.acceptListing(listing)
-        } catch { /* Ignore malformed or unrelated map results. */ }
-        return
-      }
-      if (connection.url === this.mapRelay || frame[1] !== connection.subscription) return
-      if (frame[0] === 'EOSE') {
-        const history = this.history.get(url)
-        // Display partial inventory immediately, but only a completed initial
-        // page establishes where older history may safely start.
-        if (history && !history.started) history.initialOldest = connection.initialOldest ?? null
-        const bitcoin = this.bitcoinHistory.get(url)
-        if (bitcoin && !bitcoin.started) bitcoin.initialOldest = connection.bitcoinOldest ?? null
-        connection.ready = true
-        this.initialRelays.delete(url); this.initialAnswered = true
-        this.emitChange(); this.emitPagination()
-        connection.attempt = 0
-        clearTimeout(connection.timer)
-        connection.timer = null
-        this.emitStatus()
-      } else if (frame[0] === 'CLOSED') {
-        this.failed(connection)
-      } else if (frame[0] === 'EVENT' && frame.length === 3) {
-        try {
-          const listing = this.parseIncoming(frame[2])
-          const bitcoin = listing.rawEvent.kind === BITCOIN_KIND
-          if (bitcoin && listing.id !== this.targetId && !this.bitcoinHistory.has(url)) {
-            this.bitcoinHistory.set(url, {initialOldest:null,cursor:null,started:false,exhausted:false,limited:false,requests:0})
-          }
-          const history = (bitcoin ? this.bitcoinHistory : this.history).get(url)
-          // The exact shared-target query may return an ancient event alongside
-          // recent inventory. It must not skip the intervening history.
-          if (history && !history.started && !connection.ready && listing.id !== this.targetId && this.matchesFeed(listing)) {
-            const field = bitcoin ? 'bitcoinOldest' : 'initialOldest'
-            connection[field] = Math.min(connection[field] ?? listing.createdAt, listing.createdAt)
-          }
-          this.acceptListing(listing)
-        } catch { /* Untrusted malformed records never enter the visible store. */ }
-      }
-    }
-    socket.onerror = () => { if (current()) this.failed(connection) }
-    socket.onclose = () => { if (current()) this.failed(connection) }
+      return current()
+    }, () => { if (current()) this.failed(connection); return false })
     this.emitStatus()
+  }
+
+  /** Ask for events on a server's connection. A server may answer in full; after that it can't flood. */
+  private subscribe(connection: RelayConnection, id: string, filters: MarketFilter[], handlers: {event:(event:NostrEvent)=>void;end?:()=>void;closed?:(retryAfterMs?:number)=>void}): Asked {
+    let expected = filters.reduce((total, filter) => total + filter.limit, 0), stopped = false
+    const current = () => !stopped && this.running && this.connections.get(connection.url) === connection && !connection.failed
+    const subscription = connection.relay.openSubscription({
+      id, wireFilters: filters as Filter[], skipFilterMatching: true,
+      onevent: event => {
+        if (!current()) return
+        if (Date.now() - connection.frameStart > 10000) { connection.frames = 0; connection.frameStart = Date.now() }
+        if (expected > 0) expected--
+        else if (++connection.frames > 600) { this.failed(connection); return }
+        try { handlers.event(event) } catch { /* Untrusted malformed records never enter the visible store. */ }
+      },
+      oneose: () => { if (current()) handlers.end?.() },
+      onclose: (_reason, limited) => { if (current()) handlers.closed?.(limited && (limited.retryAfterMs ?? 30000)) },
+    })
+    return { close: () => { stopped = true; subscription.close() } }
   }
 
   acceptListing(listing: MarketListing, publishedLocally=false, emit=true) {
@@ -857,7 +829,7 @@ export class MarketRelayClient {
     const exhausted = !this.hasInventoryQuery || (histories.length > 0 && histories.every(item => item.exhausted))
     const limited = this.inventoryFull || (!exhausted && histories.length > 0 && histories.every(item => item.limited || item.exhausted))
     return {
-      initialLoading: this.restoring || this.initialRelays.size > 0 || this.indexReads.size > 0,
+      initialLoading: this.restoring || !this.enoughAnswered && (this.initialRelays.size > 0 || this.indexReads.size > 0),
       loading: this.pageLoading, exhausted, limited,
       hasMore: !exhausted && !limited && this.hasInventoryQuery,
       error: this.pageError, added: this.pageAdded, records: this.records.size,
@@ -958,56 +930,58 @@ export class MarketRelayClient {
     return { error: this.running ? 'History boundary needs another request.' : 'Loading stopped.' }
   }
 
+  /** The server's open connection. A read tries a lost one again at once, together with the others waiting for it. */
+  private connected(url: string): RelayConnection | undefined {
+    const known = this.connections.get(url)
+    if (known && (!known.failed || known.restUntil > Date.now())) return known
+    clearTimeout(known?.retry)
+    this.connect(url, known ? known.attempt + 1 : 0)
+    return this.connections.get(url)
+  }
+
   readHistory(url: string, until: number, limit: number,options:HistoryOptions={}): Promise<HistoryPage> {
     return new Promise<HistoryPage>(resolve => {
-      const subscription = `older-${Math.random().toString(36).slice(2, 14)}`
-      let socket, ended = false, timer, frames = 0, receivedBytes = 0, invalid = false, oldest = null
-      const accepted = new Set()
+      let ended = false, asked: Asked, reading = false, timer, frames = 0, receivedBytes = 0, invalid = false, oldest = null
+      const accepted = new Set(), wait = options.timeoutMs ?? HISTORY_TIMEOUT
       const finish = (result: HistoryPage) => {
         if (ended) return
         ended = true
         clearTimeout(timer)
         options.signal?.removeEventListener('abort',abort)
         this.historyReaders.delete(finish)
-        if (socket) {
-          socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
-          try { if (socket.readyState === 1) socket.send(JSON.stringify(['CLOSE', subscription])) } catch { /* Closed. */ }
-          try { socket.close() } catch { /* Closed. */ }
-        }
+        asked?.close()
+        if (reading) { connection.reading--; connection.waiting.shift()?.() }
+        else if (connection) connection.waiting = connection.waiting.filter(next => next !== read)
         resolve(result)
       }
       const abort=()=>finish({error:'Loading stopped.'})
-      if(options.signal?.aborted){finish({error:'Loading stopped.'});return}
+      const expire=()=>{ clearTimeout(timer); timer = setTimeout(() => finish({ error: 'Older listings timed out.' }), wait) }
+      const connection = options.signal?.aborted || !this.running ? undefined : this.connected(url)
+      if(!connection){finish({error:'Loading stopped.'});return}
       options.signal?.addEventListener('abort',abort,{once:true})
       this.historyReaders.add(finish)
-      timer = setTimeout(() => finish({ error: 'Older listings timed out.' }), options.timeoutMs??HISTORY_TIMEOUT)
-      try { socket = new this.WebSocket(url) } catch { finish({ error: 'Connection failed.' }); return }
-      socket.onopen = () => {
-        if (ended || !this.running) { finish({ error: 'Loading stopped.' }); return }
+      expire()
+      const read = () => {
+        if (ended) return
+        reading = true; connection.reading++
+        expire()
         const filter: MarketFilter = options.bitcoin ? bitcoinFilter({kinds:[],until,limit}) : {kinds:[LISTING_KIND],until,limit}
         if (this.authors !== null) filter.authors = this.authors
         const tags=options.tags??this.tags;if(options.search){filter.search=options.search;delete filter.until}else if(tags.length)filter['#t']=tags
-        try { socket.send(JSON.stringify(['REQ', subscription, filter])) }
-        catch { finish({ error: 'Request failed.' }) }
+        try {
+          asked = connection.relay.openSubscription({ id: this.requestId('older'), wireFilters: [filter as Filter], skipFilterMatching: true, onevent: receive,
+            oneose: () => finish(invalid ? { error: 'Older response was incomplete.' } : { count: accepted.size, oldest }),
+            onclose: () => finish({ error: 'Older request was closed.' }) })
+        } catch { finish({ error: 'Request failed.' }) }
       }
-      socket.onmessage = ({ data }) => {
-        if (ended || typeof data !== 'string') return
-        if (data.length > MAX_FRAME_BYTES) { finish({ error: 'Older response exceeded its limit.' }); return }
-        const size = bytes(data)
+      const receive = (event: NostrEvent) => {
+        if (ended) return
+        const size = bytes(JSON.stringify(event))
         if(options.budget){options.budget.bytes+=size;if(options.budget.bytes>options.budget.max){finish({limited:true});return}}
         receivedBytes += size
-        if (++frames > limit * 2 + 32 || size > MAX_FRAME_BYTES || receivedBytes > MAX_HISTORY_BYTES) { finish({ error: 'Older response exceeded its limit.' }); return }
-        let frame
-        try { frame = JSON.parse(data) } catch { invalid = true; return }
-        if (!Array.isArray(frame) || frame[1] !== subscription) return
-        if (frame[0] === 'CLOSED') { finish({ error: 'Older request was closed.' }); return }
-        if (frame[0] === 'EOSE') {
-          finish(invalid ? { error: 'Older response was incomplete.' } : { count: accepted.size, oldest })
-          return
-        }
-        if (frame[0] !== 'EVENT' || frame.length !== 3) return
+        if (++frames > limit * 2 + 32 || receivedBytes > MAX_HISTORY_BYTES) { finish({ error: 'Older response exceeded its limit.' }); return }
         try {
-          const listing = this.parseIncoming(frame[2])
+          const listing = this.parseIncoming(event)
           const scoped=options.search?(!this.authorSet||this.authorSet.has(listing.author))&&matchesLiteralSearch(listingSearchText(listing),options.search):options.tags?(!this.authorSet||this.authorSet.has(listing.author))&&listing.tags.some(tag=>options.tags.includes(tag)):this.matchesFeed(listing)
           if (listing.rawEvent.kind !== (options.bitcoin ? BITCOIN_KIND : LISTING_KIND) || (!options.search&&listing.createdAt > until) || !scoped) { invalid = true; return }
           if (!accepted.has(listing.eventId) && accepted.size >= limit) { finish({ error: 'Older response exceeded its limit.' }); return }
@@ -1018,8 +992,12 @@ export class MarketRelayClient {
           if (this.inventoryFull) finish({ limited: true })
         } catch { invalid = true }
       }
-      socket.onerror = () => finish({ error: 'Connection failed.' })
-      socket.onclose = () => finish({ error: 'Connection closed.' })
+      void connection.opened.then(open => {
+        if (ended) return
+        if (!open) finish({ error: 'Connection failed.' })
+        else if (connection.reading < READS_AT_ONCE) read()
+        else connection.waiting.push(read)
+      })
     })
   }
 
@@ -1029,32 +1007,72 @@ export class MarketRelayClient {
     connection.initialOldest = null
     connection.bitcoinOldest = null
     clearTimeout(connection.timer)
+    connection.live?.close(); connection.live = undefined
+    const url = connection.url, filters: MarketFilter[] = []
+    if (this.hasInventoryQuery) {
+      const inventory: MarketFilter = { kinds: [LISTING_KIND], limit: 300 }
+      if (this.authors !== null) inventory.authors = this.authors
+      if (this.tags.length) inventory['#t'] = this.tags
+      filters.push(inventory)
+    }
+    if (this.targetFilter) filters.push(this.targetFilter)
+    if (this.hasInventoryQuery) filters.push(bitcoinFilter(filters[0]))
+    if (!filters.length) return
     try {
-      const filters = []
-      if (this.hasInventoryQuery) {
-        const inventory: MarketFilter = { kinds: [LISTING_KIND], limit: 300 }
-        if (this.authors !== null) inventory.authors = this.authors
-        if (this.tags.length) inventory['#t'] = this.tags
-        filters.push(inventory)
-      }
-      if (this.targetFilter) filters.push(this.targetFilter)
-      if (this.hasInventoryQuery) filters.push(bitcoinFilter(filters[0]))
-      if (!filters.length) return
-      connection.socket.send(JSON.stringify(['REQ', connection.subscription, ...filters]))
+      connection.live = this.subscribe(connection, this.requestId('market'), filters, {
+        event: event => {
+          const listing = this.parseIncoming(event)
+          const bitcoin = listing.rawEvent.kind === BITCOIN_KIND
+          if (bitcoin && listing.id !== this.targetId && !this.bitcoinHistory.has(url)) {
+            this.bitcoinHistory.set(url, {initialOldest:null,cursor:null,started:false,exhausted:false,limited:false,requests:0})
+          }
+          const history = (bitcoin ? this.bitcoinHistory : this.history).get(url)
+          // The exact shared-target query may return an ancient event alongside
+          // recent inventory. It must not skip the intervening history.
+          if (history && !history.started && !connection.ready && listing.id !== this.targetId && this.matchesFeed(listing)) {
+            const field = bitcoin ? 'bitcoinOldest' : 'initialOldest'
+            connection[field] = Math.min(connection[field] ?? listing.createdAt, listing.createdAt)
+          }
+          this.acceptListing(listing)
+        },
+        end: () => {
+          const history = this.history.get(url)
+          // Display partial inventory immediately, but only a completed initial
+          // page establishes where older history may safely start.
+          if (history && !history.started) history.initialOldest = connection.initialOldest ?? null
+          const bitcoin = this.bitcoinHistory.get(url)
+          if (bitcoin && !bitcoin.started) bitcoin.initialOldest = connection.bitcoinOldest ?? null
+          connection.ready = true
+          this.initialRelays.delete(url); this.initialAnswered = true
+          if (this.initialRelays.size * 2 < this.relays.length && this.restTimer === null) this.restTimer = setTimeout(() => {
+            this.enoughAnswered = true; this.emitChange(); this.emitPagination()
+          }, REST_OF_SERVERS_MS)
+          this.emitChange(); this.emitPagination()
+          connection.attempt = 0
+          clearTimeout(connection.timer)
+          connection.timer = null
+          this.emitStatus()
+        },
+        closed: retryAfterMs => this.failed(connection, retryAfterMs),
+      })
       connection.timer = setTimeout(() => {
-        if (this.running && this.connections.get(connection.url) === connection && !connection.ready) this.failed(connection)
+        if (this.running && this.connections.get(url) === connection && !connection.ready) this.failed(connection)
       }, 15000)
     } catch { this.failed(connection) }
   }
 
-  failed(connection: RelayConnection) {
+  private requestId(kind: string) { return `${kind}-${Math.random().toString(36).slice(2, 14)}` }
+
+  /** Tries again later. A server that names a time is left alone until then. */
+  failed(connection: RelayConnection, retryAfterMs = 0) {
     if (!this.running || this.connections.get(connection.url) !== connection || connection.failed) return
     connection.failed = true
     this.initialRelays.delete(connection.url); this.emitPagination()
     connection.ready = false
     clearTimeout(connection.timer)
-    try { connection.socket?.close() } catch { /* Already closed. */ }
-    const delay = Math.min(30000, 1000 * 2 ** Math.min(connection.attempt, 5))
+    connection.relay?.close()
+    const delay = Math.max(retryAfterMs, Math.min(30000, 1000 * 2 ** Math.min(connection.attempt, 5)))
+    connection.restUntil = retryAfterMs ? Date.now() + retryAfterMs : 0
     connection.retry = setTimeout(() => {
       if (this.running && this.connections.get(connection.url) === connection) this.connect(connection.url, connection.attempt + 1)
     }, delay)
@@ -1066,11 +1084,9 @@ export class MarketRelayClient {
     connection.failed = true
     clearTimeout(connection.timer)
     clearTimeout(connection.retry)
-    try {
-      if (connection.url !== this.mapRelay && connection.socket?.readyState === 1) connection.socket.send(JSON.stringify(['CLOSE', connection.subscription]))
-      if(connection.socket?.readyState===1)for(const id of connection.geoSubscriptions??[])connection.socket.send(JSON.stringify(['CLOSE',id]));connection.geoSubscriptions?.clear()
-      connection.socket?.close()
-    } catch { /* Closing an already-closed socket is harmless. */ }
+    for (const asked of [connection.live, connection.buying, ...connection.geoSubscriptions.values()]) asked?.close()
+    connection.geoSubscriptions.clear()
+    connection.relay?.close()
   }
 
   scheduleChange() {
@@ -1097,7 +1113,7 @@ export class MarketRelayClient {
 
   emitStatus() {
     const contexts = [...this.connections.values()].filter(connection => connection.url !== this.mapRelay)
-    const connected = contexts.filter(item => !item.failed && item.socket?.readyState === 1).length
+    const connected = contexts.filter(item => !item.failed && item.relay?.connected).length
     const ready = contexts.filter(item => !item.failed && item.ready).length
     const attempting = contexts.some(item => !item.failed)
     const state = !this.running ? 'closed' : !this.hasQueries ? 'empty' : ready ? 'live' : attempting ? 'connecting' : 'offline'

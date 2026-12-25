@@ -17,5 +17,7 @@ export function composerTradeTools(form:HTMLFormElement,subject?:()=>'goods'|'tr
     sync(editing?:boolean){tools.sync(editing);flushNow();},
     setEditingOffer(offer){tools.setEditingOffer(offer);flushNow();},
     choices(){return tools.choices();},
+    written(){return tools.written();},
+    restore(kept){tools.restore(kept);flushNow();},
   };
 }

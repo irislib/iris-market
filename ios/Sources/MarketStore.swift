@@ -13,6 +13,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var busy = false
     @Published var messageDrafts = NativeMessageDrafts()
+    /// What somebody wrote about a protected order and has not sent, while the app runs.
+    var tradeWords = NativeMessageDrafts()
     /// Opened photos of private messages, for this account only.
     let privatePhotos: NSCache<NSString, PrivatePhoto> = { let cache = NSCache<NSString, PrivatePhoto>(); cache.totalCostLimit = 150 * 1024 * 1024; return cache }()
     @Published var alert: String?
@@ -428,11 +430,11 @@ final class MarketStore: ObservableObject {
             return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money"].contains(cmdType)
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -638,7 +640,13 @@ final class MarketStore: ObservableObject {
         guard success else { throw NativeWalletProblem(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
     /// What the wallet found out about a payment code from a message: it is here now, or somebody used it.
-    func foundMoney(_ token: String, kept: Bool) { command(["type": "found_money", "token": token, "found": kept ? "kept" : "gone"]) }
+    func foundMoney(_ token: String, came: UInt64?) {
+        var command: [String: Any] = ["type": "found_money", "token": token, "found": came == nil ? "gone" : "kept"]
+        if let came, came > 0 { command["came"] = came }
+        self.command(command)
+    }
+    /// Finds out whether money that waits for this seller is still there.
+    func checkMoney(_ orderID: String) { command(["type": "check_money", "order_id": orderID]) }
     func archiveOrder(_ order: MarketOrder, completion: ((Bool) -> Void)? = nil) {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)
     }

@@ -45,6 +45,9 @@ pub struct Activity {
     pub fee: Option<u64>,
     pub created_at: u64,
     pub operation_id: Option<String>,
+    /// How much of a payment that was taken back came in again, after fees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back: Option<u64>,
 }
 #[derive(Serialize)]
 pub struct WalletSnapshot {
@@ -133,6 +136,7 @@ fn redact_activity(entry: cashu_service::CashuWalletActivityEntry) -> Activity {
         fee: entry.fee_sat,
         created_at: entry.created_at_unix,
         operation_id: entry.operation_id,
+        back: None,
         // Never forward the service's token, invoice, quote ID or proofs.
     }
 }
@@ -262,6 +266,16 @@ fn normalize_mint(value: &str, developer_mint: Option<&str>) -> Result<String> {
     }
     mint_url(value)
 }
+/// The same payment code without the mint's extra signature proofs, which only matter offline, so its picture stays easy to scan.
+pub fn short_token(encoded: &str) -> Result<String> {
+    let mut token = Token::from_str(normalize_token(encoded)).context("Invalid ecash token")?;
+    if let Token::TokenV4(token) = &mut token {
+        for proof in token.token.iter_mut().flat_map(|part| &mut part.proofs) {
+            proof.dleq = None;
+        }
+    }
+    Ok(token.to_string())
+}
 pub fn preview_token(encoded: &str) -> Result<TokenPreview> {
     // Only a development build knows a local test mint; a release always asks for a secure address.
     preview_token_with_mint(encoded, crate::escrow::local_test_mint().as_deref())
@@ -335,6 +349,7 @@ impl Wallet {
             .into_iter()
             .map(redact_activity)
             .collect();
+        self.name_returned(&mut activity).await?;
         activity.extend(self.escrow_funding_activity().await?);
         activity.sort_by(|a, b| {
             b.created_at
@@ -595,7 +610,13 @@ impl Wallet {
         .into_iter()
         .find(|entry| entry.token.as_deref() == Some(token.as_str()));
         let amount = match sent {
-            Some(entry) if entry.status == Reclaimed => entry.amount_sat,
+            Some(entry) if entry.status == Reclaimed => {
+                let came = match &entry.operation_id {
+                    Some(id) => self.returned(id).await?,
+                    None => None,
+                };
+                came.unwrap_or(entry.amount_sat)
+            }
             Some(cashu_service::CashuWalletActivityEntry {
                 operation_id: Some(id),
                 ..
@@ -628,13 +649,16 @@ impl Wallet {
             )
             .await;
         drop(guard);
-        match (back, sent.token) {
+        let back = match (back, sent.token) {
             // The wallet has already closed this payment. Only the mint can say why.
             (Err(error), Some(token)) if format!("{error:#}").contains("Saga not found") => {
-                Ok(self.receive(&token, mint).await?.amount)
+                self.receive(&token, mint).await?.amount
             }
-            (back, _) => back.map_err(used),
-        }
+            (back, _) => back.map_err(used)?,
+        };
+        // The money is here by now, so a note that fails only leaves the older, rounder words.
+        let _ = self.note_returned(operation_id, back).await;
+        Ok(back)
     }
 }
 
@@ -987,6 +1011,7 @@ mod tests {
             fee: None,
             created_at: 0,
             operation_id: None,
+            back: None,
         };
         let spent = [
             entry("top_up", "pending"),
@@ -1282,11 +1307,26 @@ mod wallet_acceptance {
         let gone = sender.take_back(&sent.token, &mint).await.err().unwrap();
         assert!(gone.to_string().contains("already spent"), "{gone:#}");
         let waiting = sender.send(&mint, 8).await.unwrap();
+        // The seller of an order finds out without trying to collect it.
+        let used = async |token: &str| crate::escrow::code_used_at(token, Some(&mint)).await;
+        assert!(!used(&waiting.token).await.unwrap());
         let back = sender.take_back(&waiting.token, &mint).await.unwrap();
         assert!(back > 0 && back <= 8);
-        assert!(sender.take_back(&waiting.token, &mint).await.unwrap() > 0);
+        assert!(used(&waiting.token).await.unwrap());
+        assert_eq!(sender.take_back(&waiting.token, &mint).await.unwrap(), back);
+        let rows = sender.snapshot(false).await.unwrap().activity;
+        let row = rows
+            .iter()
+            .find(|row| row.operation_id.as_ref() == Some(&waiting.operation_id))
+            .unwrap();
+        assert_eq!((row.amount, row.back), (8, Some(back)));
         let elsewhere = sender.send(&mint, 8).await.unwrap();
-        assert!(receiver.take_back(&elsewhere.token, &mint).await.unwrap() > 0);
+        // The scanned picture holds a shorter code for the same money.
+        let scanned = short_token(&elsewhere.token).unwrap();
+        assert!(scanned.len() < elsewhere.token.len());
+        let worth = |code: &str| preview_token_with_mint(code, Some(&mint)).unwrap().amount;
+        assert_eq!(worth(&scanned), worth(&elsewhere.token));
+        assert!(receiver.take_back(&scanned, &mint).await.unwrap() > 0);
         let gone = sender
             .take_back(&elsewhere.token, &mint)
             .await

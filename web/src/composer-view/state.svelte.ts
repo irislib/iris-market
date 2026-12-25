@@ -13,6 +13,7 @@ import {DEFAULT_EXPIRY, relativeExpiry} from '../expiry.ts'
 import {courierListingType,isTransportCategory,isTransportTag} from '../transport-type.ts'
 import {validateDelivery} from '../delivery.ts'
 import {typedPrice} from '../currency.ts'
+import {listingDrafts, type KeptListing, type ListingDrafts} from '../composer-draft.ts'
 import {parseServiceAreas} from '../service-area.ts'
 import {setupServiceAreaPicker} from '../service-area-ui.ts'
 import type {Surface} from '../surface.ts'
@@ -26,6 +27,8 @@ export interface ComposerOptions {
   onNavigate?: () => void; onClose?: () => void; priceNode?: PriceNode
   /** False while people browsing the default network cannot see this poster yet. */
   discoverable?: () => boolean
+  /** Where a listing that was begun waits for its writer. */
+  drafts?: ListingDrafts | null
 }
 type AreaPicker = ReturnType<typeof setupServiceAreaPicker>
 export interface ComposerPreview {draft: any; files: DraftFile[]; delivery: string | null; area?: AreaPicker; areaInMedia: boolean; areaReused?: boolean}
@@ -73,7 +76,7 @@ export class ComposerState {
   areaEditor!: HTMLDetailsElement
   tradeTools!: ReturnType<typeof composerTradeTools>
 
-  private draftId = crypto.randomUUID()
+  private draftId: string = crypto.randomUUID()
   private pendingEvent: any
   private pendingShipping: any
   private shippingTouched = false
@@ -98,6 +101,7 @@ export class ComposerState {
     this.dialog = dialog
     this.areaPicker = setupServiceAreaPicker({onChange: () => { this.areaTouched = true; this.clearPending() }, onPlace: name => { if (!this.fields.location.value.trim()) this.fields.location.value = name }})
     const {account, loadUploader = () => import('../uploads.ts')} = options
+    this.drafts = options.drafts === undefined ? listingDrafts() : options.drafts
     this.selection = createAttachmentSelection(async (file, uploadOptions) => {
       if (!this.uploader) {
         const module = await loadUploader()
@@ -112,7 +116,70 @@ export class ComposerState {
 
   get fields() { return formFields(this.form) }
   private get precision() { return this.form.querySelector<HTMLSelectElement>('[name=pinPrecision]') }
-  private clearPending() { this.pendingEvent = null; this.pendingShipping = null }
+  /** Every change to the form comes through here. */
+  private clearPending() { this.pendingEvent = null; this.pendingShipping = null; this.keep() }
+
+  // What was written stays in this browser, so a reload or a closed tab loses nothing.
+  private readonly drafts: ListingDrafts | null
+  private recalled: {owner: string; from?: string; draft?: KeptListing; files?: File[]} | undefined
+  private keepTimer?: ReturnType<typeof setTimeout>
+  private keptFor: string | undefined
+  private keptFiles = ''
+  private get owner(): string { return this.options.account.state().ownerPubkey || '' }
+  /** Reads what this person left here before, also from before they signed in. */
+  async recall() {
+    const owner = this.owner
+    if (!this.drafts || this.recalled?.owner === owner) return
+    const mine: ComposerState['recalled'] = this.recalled = {owner}
+    for (const from of new Set([owner, ''])) {
+      const found = await this.drafts.read(from).catch(() => undefined)
+      if (this.recalled !== mine) return
+      if (!found) continue
+      Object.assign(mine, found, {from})
+      if (this.dialog.open && this.refill()) this.resumed = true
+      return
+    }
+  }
+  /** Puts it back into an empty form. */
+  private refill() {
+    const {draft, files = [], from} = this.recalled ?? {}
+    if (!draft || this.busy || this.editing || this.reviewedValues || this.written) return false
+    this.recalled = {owner: this.owner}
+    for (const field of this.ownFields()) {
+      const value = draft.values[field.name]
+      if (typeof value === 'boolean') field.checked = value; else if (value !== undefined) field.value = value
+    }
+    this.draftId = draft.id; this.keptFor = from; this.side = draft.side; this.escrowService = draft.escrowService; this.countries = draft.countries
+    this.shippingTouched = draft.touched.shipping; this.pinTouched = draft.touched.pin; this.currencyTouched = draft.touched.currency; this.expiryChosen = draft.touched.expiry
+    this.areaPicker.setValue(draft.areas); this.areaTouched = draft.touched.area; this.areaEditor.open = !!draft.areas
+    this.tradeTools.restore(draft.trade); this.mapPin.open = !!this.fields.pinCoordinates.value
+    try { this.selection.add(files) } catch {}
+    this.keptFiles = this.fileNames()
+    this.paintFiles(); this.paintPin(); this.paintDelivery(); this.syncAreaEditor()
+    return true
+  }
+  /** The plain fields of this form, without those the trade tools and the area picker look after. */
+  private ownFields() {
+    const trade = this.form.querySelector('.post-trade-tools'), picker = this.areaPicker.element
+    return ([...this.form.elements] as HTMLInputElement[]).filter(field => field.name && field.name !== 'side' && field.type !== 'file' && !trade?.contains(field) && !picker.contains(field))
+  }
+  private fileNames() { return this.selection.items().map(({file}) => [file.name, file.size, file.lastModified].join('/')).join('\n') }
+  private keep() {
+    clearTimeout(this.keepTimer)
+    if (this.drafts && !this.editing) this.keepTimer = setTimeout(() => this.keepNow(), 300)
+  }
+  private keepNow() {
+    clearTimeout(this.keepTimer); this.keepTimer = undefined
+    if (!this.drafts || this.editing) return
+    const owner = this.owner, before = this.keptFor
+    if (before !== undefined && (before !== owner || !this.written)) { void this.drafts.remove(before, this.draftId).catch(() => {}); this.keptFor = undefined; this.keptFiles = '' }
+    if (!this.written) return
+    const values = Object.fromEntries(this.ownFields().map(field => [field.name, field.type === 'checkbox' ? field.checked : field.value]))
+    const names = this.fileNames(), files = this.keptFor === undefined || names !== this.keptFiles ? this.selection.items().map(({file}) => file) : undefined
+    this.keptFor = owner; this.keptFiles = names
+    void this.drafts.write(owner, {id: this.draftId, values, side: this.side, countries: [...this.countries], areas: this.areaPicker.getValue(), trade: this.tradeTools.written(), escrowService: this.escrowService,
+      touched: {shipping: this.shippingTouched, pin: this.pinTouched, currency: this.currencyTouched, area: this.areaTouched, expiry: this.expiryChosen}}, files).catch(() => {})
+  }
 
   /** Runs once the form is in the document: the trade tools insert their own controls into it. */
   attach() {
@@ -322,6 +389,8 @@ export class ComposerState {
 
   /** Empties the form for a new listing. */
   private clear() {
+    if (!this.editing && this.keptFor !== undefined) void this.drafts?.remove(this.keptFor, this.draftId).catch(() => {})
+    this.keptFor = undefined; this.keptFiles = ''; this.recalled = undefined
     this.clearPending(); this.editing = null; this.escrowService = false; this.draftId = crypto.randomUUID()
     this.form.reset(); this.fields.category.value = 'other'; this.expiryChosen = false; this.resetExpiry(); this.pinTouched = false; this.pinRequest++; this.paintPin(); this.mapPin.open = false
     this.shippingTouched = false; this.countries = []; this.removeExistingDelivery = false; this.canRemoveDelivery = false; this.paintDelivery()
@@ -346,6 +415,7 @@ export class ComposerState {
 
   open(filled = false) {
     this.wanted = undefined
+    void this.recall(); this.refill()
     this.resumed = !filled && (!!this.editing || this.written)
     const {account, defaultCurrency = () => 'EUR'} = this.options
     this.tradeTools.sync(!!this.editing); this.pendingOpen = false; account.closeAccount(); this.resetExpiry()
@@ -359,6 +429,8 @@ export class ComposerState {
   edit(listing) {
     const {account} = this.options
     if (listing.author !== account.state().ownerPubkey) return
+    // A new listing that was begun waits until this one is done.
+    if (!this.editing) { this.keepNow(); this.recalled = undefined; this.keptFor = undefined; this.keptFiles = '' }
     this.editing = listing; this.escrowService = false; this.tradeTools.setEditingOffer(listing.escrow); this.draftId = listing.identifier; this.clearPending()
     this.selection.clear(); this.paintFiles()
     const fields = this.fields, precision = this.precision
@@ -399,7 +471,7 @@ export class ComposerState {
   private hasAreaDraft() { try { return !!this.areaPicker.validate() } catch { return true } }
 
   prefill(values) {
-    this.resetExpiry()
+    this.resetExpiry(); this.refill()
     const fields = this.fields
     if (this.busy || this.editing || this.reviewedValues || this.written) {
       this.open(); this.wanted = values; return false
@@ -427,5 +499,5 @@ export class ComposerState {
 
   hide({preservePending = false} = {}) { if (!preservePending) this.pendingOpen = false; this.dialog.hide() }
 
-  destroy() { clearTimeout(this.placeTimer); void this.placeSearch?.close(); this.uploadController?.abort(); this.releasePreview(); void this.areaPicker.destroy(); void this.uploader?.close() }
+  destroy() { if (this.keepTimer) this.keepNow(); clearTimeout(this.placeTimer); void this.placeSearch?.close(); this.uploadController?.abort(); this.releasePreview(); void this.areaPicker.destroy(); void this.uploader?.close() }
 }

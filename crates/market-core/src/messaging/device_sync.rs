@@ -268,6 +268,7 @@ impl Messaging {
                 escrow: None,
                 cashu: None,
                 money: None,
+                came: None,
                 update: m.update,
                 read: !m.mine && m.at < joined,
             });

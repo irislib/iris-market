@@ -27,12 +27,12 @@ data class DeliveryCost(val price: String, val currency: String, val shown: Pric
         fun parse(cost: JSONObject?, shown: JSONObject?): DeliveryCost? = cost?.let { DeliveryCost(it.optString("price"), it.optString("currency"), shown?.let(PriceDisplay::parse)) }
     }
 }
-/** The sum of several lines in their own currency, when they share one and have numeric prices. */
+/** What several lines come to, a sum for each currency, when all prices are numbers. */
 internal fun linesTotal(lines: List<OrderItem>): String? {
     val first = lines.firstOrNull() ?: return null
-    if (lines.any { it.currency != first.currency }) return null
-    val sum = lines.fold(java.math.BigDecimal.ZERO) { total, item -> total + ((item.price.toBigDecimalOrNull() ?: return null) * item.quantity.toBigDecimal()) }
-    return first.copy(price = sum.stripTrailingZeros().toPlainString(), quantity = 1).displayPrice
+    val sums = linkedMapOf<String, java.math.BigDecimal>()
+    for (item in lines) sums[item.currency] = (sums[item.currency] ?: java.math.BigDecimal.ZERO) + (item.price.toBigDecimalOrNull() ?: return null) * item.quantity.toBigDecimal()
+    return sums.entries.joinToString(" + ") { (currency, sum) -> first.copy(price = sum.stripTrailingZeros().toPlainString(), currency = currency, quantity = 1).displayPrice }
 }
 /** What the whole order costs with delivery, in the person's own currency when both prices are known in it. */
 internal fun Listing.totalWith(delivery: DeliveryCost, quantity: Int): String {
@@ -241,7 +241,7 @@ data class MarketOrder(
         return sats > agreed + if (exact) 0 else (agreed + 9) / 10
     }
     val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
-    /** The sum of several lines in their own currency, when they share one and have numeric prices. */
+    /** What several lines come to, a sum for each currency, when all prices are numbers. */
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }

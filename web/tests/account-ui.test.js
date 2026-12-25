@@ -36,11 +36,11 @@ function fakeMessaging(initial){
 const page=()=>document.getElementById('workspace-page');
 const byText=(root,text)=>[...root.querySelectorAll('*')].filter(node=>node.textContent.trim()===text).at(-1);
 let current;
-function setup(initial){
+function setup(initial,words=undefined){
   for(const node of [...page().children])node.remove();
   document.getElementById('preferences-dialog').replaceChildren();
   const fake=fakeMessaging(initial);
-  const api=setupAccount({getRelays:()=>[],isPreview:()=>false,accountPage:page(),messagePage:page(),createMessaging:fake.factory});
+  const api=setupAccount({getRelays:()=>[],isPreview:()=>false,accountPage:page(),messagePage:page(),createMessaging:fake.factory,words});
   current={api,...fake};
   return current;
 }
@@ -147,6 +147,16 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
   assert.equal(storage.get('market-message-grouping'),'people');
   api.hideInbox();flushSync();
   assert.equal(inbox.querySelectorAll('.chat-message').length,0);
+});
+
+test('a message that was begun is there again after a reload, for this person and conversation only',async()=>{
+  const kept=new Map(),words={read:async name=>kept.get(name)??'',write:(name,text)=>{text?kept.set(name,text):kept.delete(name);},flush:async()=>{}};
+  const conversations=[{pubkey:peer,messages:[{id:'m1',text:'Hello',mine:false,createdAt:1700000000,delivery:'received',reactions:[]}]}],ready={...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations};
+  const open=async()=>{const {api,calls}=setup(ready,words);await api.restored;await settle();await api.showInbox();inboxSurface().querySelector('#chat-list .chat-row').click();await settle();flushSync();return {calls,text:inboxSurface().querySelector('#chat-text')};};
+  let {text}=await open();text.value='Is it st';text.dispatchEvent(new Event('input',{bubbles:true}));assert.equal(kept.size,1);assert.match([...kept.keys()][0],new RegExp('^'+owner+'/chat/'+peer));
+  let calls;({text,calls}=await open());assert.equal(text.value,'Is it st');
+  text.value='Is it still there?';text.dispatchEvent(new Event('input',{bubbles:true}));inboxSurface().querySelector('#chat-send').requestSubmit();await settle();
+  assert.deepEqual(calls.at(-1),['send',peer,'Is it still there?']);assert.equal(kept.size,0);
 });
 
 test('Messages puts the newest conversation first, says what it is about and leads back to the list',async()=>{

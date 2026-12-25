@@ -18,7 +18,7 @@ interface EscrowRecord {trade:string; terms:string; token?:string; direction?:'r
 interface WalletOperation {escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean}
-export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
+export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
 interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
 
 export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
@@ -119,7 +119,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     return { status, busy, error, password, selectedMint: data?.selectedMint || '', balance: mints.find(mint => mint.url === data?.selectedMint)?.balance || '0', mints,
       reviewRequired: !!data?.reviewRequired,
       invoices: (data?.invoices || []).map(invoice => ({ id: invoice.id, mint: invoice.mint, request: invoice.quote.request, amount: invoice.amount, state: invoice.state, expiresAt: invoice.quote.expiry })),
-      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation) })).reverse(),
+      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation), ...(operation.type==='send'&&operation.state==='cancelled'?{back:data.ops.find(item=>item.id===operation.reclaimId)?.amount}:{}) })).reverse(),
       pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'Check the mint to finish this operation.' })) };
   };
   const emit = () => { if (!destroyed) onChange(publicState()); };
@@ -215,7 +215,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   };
   const finishSwap = async (entry, result) => {
     const amount = sum(result.send || []).toString();
-    const token = entry.type === 'send' ? getEncodedToken({ mint: entry.mint, unit: 'sat', proofs: result.send }) : undefined;
+    // The mint’s extra proofs only matter offline and for protected payments. Without them the code is short enough to scan.
+    const token = entry.type === 'send' ? getEncodedToken({ mint: entry.mint, unit: 'sat', proofs: result.send }, { removeDleq: !entry.escrow }) : undefined;
     await commit(next => {
       const record = next.ops.find(item => item.id === entry.id), mint = next.mints.find(item => item.url === entry.mint);
       for (const proof of mint.proofs) if (proof.operationId === entry.id && proof.state === 'reserved') proof.state = 'spent';
@@ -320,7 +321,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       }
       return finishMelt(entry, await wallet.completeMelt(preview));
     } catch (cause) {
-      if (!recovering && receiving(entry) && isMoneyGone(cause)) return attemptInner(entry, true);
+      // Somebody else was first, maybe only just now: ask once more what became of it, without another try.
+      if (allowSwap && (!recovering && receiving(entry) || payout(entry)) && isMoneyGone(cause)) return attemptInner(entry, true, false);
       await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The mint response was interrupted. Check this operation to recover it.'; });
       throw cause;
     }
@@ -553,9 +555,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       await persistOperation(record); return attempt(record);
     }),
     getToken: operationId => serial(async () => { assertReady(); const record = operation(operationId); if(record.escrow) fail('Open the trade to manage this escrow payment.'); if (record.type !== 'send' || record.state !== 'complete' || record.reclaimId || !record.token) fail('This token is not ready.'); return record.token; }),
-    /** Asks the mints which of the newest payments have been collected. */
+    /** Asks the mints which of the newest payments have been collected, and what became of order money on its way here. */
     checkSent:(limit=8)=>serial(async()=>{
       assertReady();
+      for(const {id} of data.ops.filter(item=>payout(item)&&item.phase==='escrow-signed'&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
       for(const parent of data.ops.filter(reclaimable).slice(-limit)){const wallet=await sdk(parent.mint);await foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs);}
       return publicState();
     }),
@@ -565,11 +568,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if(parent.type!=='send')fail('Only a sent Cashu token can be reclaimed.');
       return reclaim(parent,integer(maxFee,false));
     }),
-    /** Brings back a payment this wallet sent, from its code. False when it came from another wallet. */
-    takeBack:(token:string)=>serial(async()=>{
+    /** Brings back a payment this wallet sent, from its code, and tells how much came. False when it came from another wallet. */
+    takeBack:(token:string):Promise<false|{amount:string}>=>serial(async()=>{
       assertReady();const parent=data.ops.find(item=>item.type==='send'&&!item.escrow&&item.token===token);
-      if(parent)await reclaim(parent);
-      return !!parent;
+      return parent?reclaim(parent):false;
     }),
     createInvoice: (amount, { invoiceId }: {invoiceId?:string} = {}) => serial(async () => {
       if (invoiceId) { const previous = data.invoices.find(item => item.id === invoiceId); if (previous) { if (previous.mint !== selected() || previous.amount !== integer(amount).toString()) fail('Invoice identifier belongs to a different request.'); return {id:previous.id, request:previous.quote.request, amount:previous.amount, state:previous.state, expiresAt:previous.quote.expiry}; } }

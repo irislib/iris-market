@@ -92,7 +92,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     var delivery: MarketDeliveryCost? { deliveryCost?.shown(displayDelivery) }
     /// Everything there is to pay for: each item, and the delivery.
     var lines: [MarketOrderItem] { items + [delivery?.item].compactMap { $0 } }
-    /// The sum of several lines in their own currency, when they share one and have numeric prices.
+    /// What several lines come to, a sum for each currency, when all prices are numbers.
     var itemsTotal: String? { lines.count > 1 ? MarketOrderItem.total(lines) : nil }
     var formattedTotal: String {
         if lines.count == 1, let item = lines.first { return item.quantity > 1 ? item.lineFormattedPrice : formattedPrice }
@@ -311,12 +311,16 @@ struct MarketOrderItem: Decodable, Hashable, Identifiable {
         guard let amount = Double(price), amount.isFinite else { return price + " " + currency }
         return NativeMoney.amount(amount, currency)
     }
-    /// The sum of several lines in their own currency, when they share one and have numeric prices.
+    /// What several lines come to, a sum for each currency, when all prices are numbers.
     static func total(_ lines: [MarketOrderItem]) -> String? {
-        guard let first = lines.first, lines.allSatisfy({ $0.currency == first.currency }) else { return nil }
-        var sum = Decimal(0)
-        for line in lines { guard let unit = Decimal(string: line.price) else { return nil }; sum += unit * Decimal(line.quantity) }
-        return MarketOrderItem(id: first.id, title: "", price: NSDecimalNumber(decimal: sum).stringValue, currency: first.currency, quantity: 1).formattedPrice
+        guard let first = lines.first else { return nil }
+        var sums: [(currency: String, sum: Decimal)] = []
+        for line in lines {
+            guard let unit = Decimal(string: line.price) else { return nil }
+            let cost = unit * Decimal(line.quantity)
+            if let index = sums.firstIndex(where: { $0.currency == line.currency }) { sums[index].sum += cost } else { sums.append((line.currency, cost)) }
+        }
+        return sums.map { MarketOrderItem(id: first.id, title: "", price: NSDecimalNumber(decimal: $0.sum).stringValue, currency: $0.currency, quantity: 1).formattedPrice }.joined(separator: " + ")
     }
     /// The price of this line: unit price times count.
     var lineFormattedPrice: String {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { finalizeEvent } from 'nostr-tools/pure'
 import { SeenTags, TAG_LIMITS, literalSearchTags, relatedSearchLabels } from '../src/seen-tags.ts'
 import { MarketRelayClient } from '../src/market.ts'
+import {pretendRelay} from './support/pretend-relay.js'
 
 const now=1800000000,key=new Uint8Array(32).fill(8),second=new Uint8Array(32).fill(9)
 const event=(tags=['laptop'],options={})=>finalizeEvent({kind:30402,created_at:options.at??now-10,content:'A used item',
@@ -64,16 +65,7 @@ test('tag, event and pair storage stay bounded under signed adversarial input',(
   assert.ok(tags.select('category0').length<=TAG_LIMITS.queryTags)
 })
 
-class Socket {
-  static instances=[]
-  readyState=0;sent=[];closed=false
-  constructor(url){this.url=url;Socket.instances.push(this)}
-  send(raw){this.sent.push(JSON.parse(raw))}
-  open(){this.readyState=1;this.onopen?.()}
-  record(value){this.onmessage?.({data:JSON.stringify(['EVENT',this.sent[0][1],value])})}
-  eose(){this.onmessage?.({data:JSON.stringify(['EOSE',this.sent[0][1]])})}
-  close(){this.closed=true;this.readyState=3}
-}
+const Socket=pretendRelay({autoOpen:true})
 function client(options={}){
   Socket.instances=[];const tags=new SeenTags();tags.observe(event(['electronics','laptop'],{id:'a'}),now);tags.observe(event(['electronics','laptop'],{id:'b',key:second}),now)
   const feed=new MarketRelayClient({relays:['wss://relay.example'],WebSocketImpl:Socket,indexQuery:null,now:()=>now,tagCatalogue:tags,...options}).start()

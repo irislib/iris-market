@@ -1401,6 +1401,7 @@ impl Market {
         }
         match command {
             Command::ApproveChatDevice => return self.approve_chat_device(),
+            Command::CheckMoney { order_id } => return self.check_money(&order_id),
             Command::Curate { api_key } => return self.curate(&api_key, false, None, None, None),
             Command::CheckAi {
                 api_key,
@@ -2311,11 +2312,11 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }
-            Command::FoundMoney { token, found } => {
+            Command::FoundMoney { token, found, came } => {
                 s.messaging
                     .as_mut()
                     .context("Private orders unavailable")?
-                    .found_money(&token, found)
+                    .found_money(&token, found, came)
                     .map_err(anyhow::Error::msg)?;
             }
             Command::UpdateOrder { order_id, patch } => {
@@ -2334,6 +2335,7 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
             }
             Command::ApproveChatDevice
+            | Command::CheckMoney { .. }
             | Command::Contact { .. }
             | Command::AcceptInvite { .. }
             | Command::DiscoverEscrowProviders
@@ -2351,6 +2353,34 @@ impl Market {
             Command::Curate { .. } | Command::CheckAi { .. } => unreachable!(),
         }
         s.revision += 1;
+        Ok(())
+    }
+    /// Says nothing when it can't be found out: collecting it still tells.
+    fn check_money(&self, order_id: &str) -> Result<()> {
+        let runtime = self.runtime.lock().unwrap();
+        let runtime = runtime.as_ref().context("App has closed")?;
+        let s = self.state.lock().unwrap();
+        let Some(token) = s.messaging.as_ref().and_then(|m| m.uncollected(order_id)) else {
+            return Ok(());
+        };
+        let state = self.state.clone();
+        let stopped = self.stopped.clone();
+        runtime.spawn(async move {
+            if !matches!(escrow::code_used(&token).await, Ok(true)) {
+                return;
+            }
+            let mut s = state.lock().unwrap();
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            // Another profile opened meanwhile has no such message, so nothing changes there.
+            let found = messaging::MoneyFound::Gone;
+            if let Some(chat) = s.messaging.as_mut()
+                && chat.found_money(&token, found, None).is_ok()
+            {
+                s.revision += 1;
+            }
+        });
         Ok(())
     }
     fn approve_chat_device(&self) -> Result<()> {

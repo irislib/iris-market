@@ -15,15 +15,15 @@ const {setupComposer}=await import('../src/composer.ts');
 const secret=generateSecretKey(),owner=getPublicKey(secret);
 const postButton=document.createElement('button');postButton.id='post-button';document.body.append(postButton);
 
-function fixture({canSign=true,preview=false}={}){
+function fixture({canSign=true,preview=false,drafts=null,who=()=>owner}={}){
   const signed=[],published=[],shown=[];let ready;
   const account={
-    state:()=>({canSign,ownerPubkey:owner,mode:'local'}),
+    state:()=>({canSign,ownerPubkey:who(),mode:'local'}),
     messaging:{signEvent:async draft=>{const event=finalizeEvent(draft,secret);signed.push(event);return event;},publishSignedEvents:async events=>{published.push(...events);return events.map(event=>({id:event.id,queued:true}));}},
     showAccount:options=>shown.push(options),closeAccount(){},onReady:callback=>{ready=callback;},
   };
   const page=document.createElement('main');document.body.append(page);
-  const composer=setupComposer({account,page,isPreview:()=>preview,defaultCurrency:()=>'EUR',onPublished:(event,receipt,showSaved)=>published.push({event,receipt,showSaved})});
+  const composer=setupComposer({account,page,drafts,isPreview:()=>preview,defaultCurrency:()=>'EUR',onPublished:(event,receipt,showSaved)=>published.push({event,receipt,showSaved})});
   const root=page.lastElementChild,$=selector=>root.querySelector(selector),field=name=>root.querySelector(`[name=${name}]`);
   const type=(name,value)=>{field(name).value=value;fire(field(name),'input');};
   // happy-dom misjudges the area picker's decimal step as invalid, so submit the form as the browser would after validation.
@@ -165,4 +165,47 @@ test('a prefilled announcement stays an editable draft',()=>{
   assert.equal(f.root.hidden,false);assert.equal(f.field('side').value,'request');assert.equal(f.field('title').value,'Ride to Tampere');
   assert.equal(f.field('transportType').value,'passenger');assert.equal(f.$('#post-transport-type').hidden,false);
   assert.equal(f.$('#post-form').hidden,false);assert.equal(f.signed.length,0);assert.equal(f.published.length,0);
+});
+
+/** What a browser keeps between two visits. */
+function browserDrafts(){
+  const rows=new Map(),calls=[];
+  return {rows,calls,drafts:{
+    read:async who=>rows.has(who)?structuredClone(rows.get(who)):undefined,
+    write:async(who,draft,files)=>{calls.push(files?.length);rows.set(who,{draft:structuredClone(draft),files:files??rows.get(who)?.files??[]});},
+    remove:async(who,id)=>{if(rows.get(who)?.draft.id===id)rows.delete(who);},
+  }};
+}
+const saved=()=>new Promise(resolve=>setTimeout(resolve,340));
+test('a half-written listing is still there after the page is loaded again',async()=>{
+  const {rows,calls,drafts}=browserDrafts(),before=fixture({drafts});before.composer.open();
+  before.$('[data-post-side=request]').click();before.type('title','Old chair');before.type('price','12');before.type('description','Two legs');
+  before.field('shippingEnabled').checked=true;fire(before.field('shippingEnabled'),'input');fire(before.field('shippingEnabled'),'change');before.type('shippingPrice','4');
+  await saved();assert.equal(rows.get(owner).draft.values.title,'Old chair');assert.deepEqual(calls,[0],'typing is saved once, when it pauses');
+  before.type('title','Old wooden chair');await saved();assert.deepEqual(calls,[0,undefined],'photos are not saved again with every word');
+  const {id}=rows.get(owner).draft;
+  const after=fixture({drafts});await settle();after.composer.open();
+  assert.match(after.$('.post-resumed').textContent,/We kept what you wrote/);
+  assert.deepEqual(['title','price','description','shippingPrice','side'].map(name=>after.field(name).value),['Old wooden chair','12','Two legs','4','request']);
+  assert.equal(after.field('shippingEnabled').checked,true);assert.equal(after.$('#post-delivery-fields').hidden,false);
+  after.review();assert.equal(after.$('#post-error').textContent,'');after.$('#post-publish').click();await settle();await settle();
+  assert.equal(after.signed.at(-1).tags.find(tag=>tag[0]==='d')[1],id,'posting it twice around a reload changes one listing');
+  await saved();assert.equal(rows.size,0,'a posted listing is not offered again');
+});
+test('a kept listing arrives in a form that is already open, moves along when its writer signs in, and can be thrown away',async()=>{
+  const {rows,drafts}=browserDrafts();let who='';
+  const guest=fixture({drafts,who:()=>who});guest.composer.open();guest.type('title','Lamp');await saved();assert.deepEqual([...rows.keys()],['']);
+  who=owner;const later=fixture({drafts,who:()=>who});later.composer.open();assert.equal(later.field('title').value,'');
+  await settle();flushSync();assert.equal(later.field('title').value,'Lamp');assert.match(later.$('.post-resumed').textContent,/We kept/);
+  later.type('price','3');await saved();assert.deepEqual([...rows.keys()],[owner]);
+  later.$('#post-start-over').click();await saved();assert.equal(rows.size,0);assert.equal(later.field('title').value,'');
+});
+test('somebody else in the same browser does not see it, and changing another listing leaves it alone',async()=>{
+  const {rows,drafts}=browserDrafts(),writer=fixture({drafts});writer.composer.open();writer.type('title','Lamp');await saved();
+  const other=fixture({drafts,who:()=>'f'.repeat(64)});await settle();other.composer.open();await settle();assert.equal(other.field('title').value,'');
+  const event=finalizeEvent({kind:30402,created_at:1700000000,content:'Oak',tags:[['d','desk'],['title','Desk'],['k','sell'],['t','other'],['price','5','EUR'],['status','active']]},secret);
+  const {parseEvent}=await import('../src/market.ts');
+  writer.type('title','Tall lamp');writer.composer.edit(parseEvent(event));writer.type('title','Oak desk');await saved();
+  assert.equal(rows.get(owner).draft.values.title,'Tall lamp');
+  writer.$('#post-start-over')?.click();
 });

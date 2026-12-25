@@ -12,7 +12,8 @@ struct ReviewsView: View {
     @State private var reviews: [MarketReview] = []
     @State private var expanded = false
     @State private var writing = false
-    @State private var rating = 5
+    /// 0 until the writer has chosen: nobody gives five stars by accident.
+    @State private var rating = 0
     @State private var bodyText = ""
     @State private var publishing = false
     @State private var failure: String?
@@ -28,15 +29,16 @@ struct ReviewsView: View {
                 }
             }
             if writing {
-                HStack { ForEach(1...5, id: \.self) { value in Button { rating = value } label: { Image(systemName: value <= rating ? "star.fill" : "star").font(.title2) }.buttonStyle(.plain).accessibilityLabel("\(value) stars") } }
+                HStack { ForEach(1...5, id: \.self) { value in Button { rating = value } label: { Image(systemName: value <= rating ? "star.fill" : "star").font(.title2) }.buttonStyle(.plain).accessibilityLabel(value == 1 ? "1 star" : "\(value) stars").accessibilityAddTraits(value == rating ? .isSelected : []) } }
+                if rating == 0 { Text("Tap the stars to rate.").font(.caption).foregroundStyle(MarketTheme.muted) }
                 TextField("Your experience (optional)", text: $bodyText, axis: .vertical).lineLimit(3...6).marketField()
                 Text("Your review will be public.").font(.caption).foregroundStyle(MarketTheme.muted)
                 if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
                 Button(publishing ? "Publishing…" : "Publish review") {
                     publishing = true; failure = nil
                     let owner = store.snapshot.publicKey
-                    Task { do { let next = try await store.publishReview(target: target, rating: UInt8(rating), body: bodyText, expectedOwner: owner); guard store.snapshot.publicKey == owner else { return }; reviews = next; writing = false; bodyText = "" } catch is CancellationError { } catch { failure = marketErrorMessage(error) }; publishing = false }
-                }.disabled(publishing || bodyText.count > 3000 || store.demo || !store.snapshot.canSign)
+                    Task { do { let next = try await store.publishReview(target: target, rating: UInt8(rating), body: bodyText, expectedOwner: owner); guard store.snapshot.publicKey == owner else { return }; reviews = next; writing = false; bodyText = ""; rating = 0 } catch is CancellationError { } catch { failure = marketErrorMessage(error) }; publishing = false }
+                }.disabled(publishing || rating == 0 || bodyText.count > 3000 || store.demo || !store.snapshot.canSign)
             }
             if expanded {
                 ForEach(reviews) { review in
@@ -50,7 +52,7 @@ struct ReviewsView: View {
             }
         }
         .task(id: target + store.snapshot.publicKey) {
-            reviews = []; writing = false; bodyText = ""; failure = nil; publishing = false
+            reviews = []; writing = false; bodyText = ""; rating = 0; failure = nil; publishing = false
             if let cached = try? await store.loadReviews(target: target, product: product, refresh: false), !Task.isCancelled { reviews = cached }
             guard !Task.isCancelled else { return }
             if let fetched = try? await store.loadReviews(target: target, product: product, refresh: true), !Task.isCancelled { reviews = fetched }

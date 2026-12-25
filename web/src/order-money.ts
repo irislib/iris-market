@@ -7,6 +7,8 @@ export interface MoneyMessage {
   id:string; text:string; mine:boolean; system?:boolean; context?:{order_id?:string};
   /** What became of the money in it, once this device has found out. */
   money?:MoneyFound;
+  /** How much of it reached this person's wallet, after fees. */
+  came?:string;
 }
 /** Mints keep a small fee from each payment, so somebody who has only the money they were paid
  * cannot send all of it back. This much is still the whole refund. */
@@ -29,7 +31,7 @@ interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:
 
 /** Where a direct payment is now, the message whose money this person can still move, and the one that sent it back.
  * The phones follow the same rules. `whole` tells whether a payment code covers what was asked for, or what is sent back of it. */
-export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string, refund:boolean)=>boolean):{money?:Money; message?:T; refund?:T} {
+export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string, refund:boolean)=>boolean):{money?:Money; message?:T; refund?:T; came?:string} {
   if (!order.payment || order.escrowTradeId) return {};
   // Newest first, from the person who sent it.
   const about = messages.filter(message => !message.system && message.context?.order_id === order.id).reverse();
@@ -42,7 +44,7 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
       if (copied(message)) { if (!buyer) return {money:'returning'}; elsewhere = true; continue; }
       if (!containsCashu(message.text) || !whole(message.text, true)) continue;
       if (!message.money) return buyer ? {money:'returning', message, refund:message} : {money:'returning', refund:message};
-      if (message.money === (buyer ? 'kept' : 'gone')) return {money:'returned', refund:message};
+      if (message.money === (buyer ? 'kept' : 'gone')) return {money:'returned', refund:message, ...(buyer && message.came ? {came:message.came} : {})};
       // Another device of the buyer's collected it, unless the seller took it back. The seller knows which.
       if (buyer) elsewhere = true;
     }
@@ -52,11 +54,15 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   // Once the seller has said that it arrived, another code is not this order's payment.
   const payments = sent(buyer), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
   if (waiting) return {money:'sent', message:waiting};
-  for (const {money} of payments) {
-    if (money === 'kept') return {money:buyer ? 'back' : 'taken'};
+  let gone = false;
+  for (const {money, came} of payments) {
+    // An open order can still be paid, so there the price stays the amount.
+    if (money === 'kept') return buyer ? {money:'back', ...(came && order.status === 'cancelled' ? {came} : {})} : {money:'taken'};
     if (buyer) return {money:'taken'};
     // There is nothing in it for the seller.
+    gone = true;
   }
+  if (gone && order.payment.status !== 'received') return {money:'gone'};
   return buyer && about.some(message => message.mine && copied(message)) ? {money:'elsewhere'} : {};
 }
 

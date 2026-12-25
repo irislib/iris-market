@@ -249,7 +249,7 @@ test('late phrase filters get a connected relay even when their round-robin rela
  const relays=Array.from({length:6},(_,i)=>`wss://slot${i}.example`);
  const feed=new MarketRelayClient({relays,indexQuery:null,WebSocketImpl:Relay,now:()=>now});
  const connected=feed.relays[5];
- feed.connections.set(connected,{socket:{readyState:1}});
+ feed.connections.set(connected,{relay:{connected:true}});
  const q='Could you help me find fruit baskets?';
  feed.searchTags(q,undefined,'expanded');
  const original=feed.queryPlans.find(p=>p.search===q),budget=feed.queryRequestBudget;

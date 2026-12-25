@@ -12,6 +12,7 @@ import type {DeviceHistory} from '../messaging/device-sync.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
 import {createUnreadTracker, conversationNotifications, readingSurface} from '../notifications.ts'
 import {createChatDrafts} from '../chat-drafts.ts'
+import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
@@ -38,8 +39,9 @@ export interface AccountOptions {
   messagePage?: HTMLElement; onMessagePage?: (peer?: string) => void; onMessageClose?: () => void
   /** Tests substitute the messaging client; production always uses the real one. */
   createMessaging?: typeof createMessaging
+  words?: UnsentWords
 }
-type Defaulted = Required<Omit<AccountOptions, 'guestNotices' | 'accountPage' | 'messagePage' | 'createMessaging'>> & Pick<AccountOptions, 'guestNotices' | 'accountPage' | 'messagePage'>
+type Defaulted = Required<Omit<AccountOptions, 'guestNotices' | 'accountPage' | 'messagePage' | 'createMessaging' | 'words'>> & Pick<AccountOptions, 'guestNotices' | 'accountPage' | 'messagePage'>
 
 export type AccountView = {
   heading: string; headingHidden: boolean; existing: boolean; signingOnly: boolean; busy: boolean
@@ -122,6 +124,8 @@ export class AccountController {
   readFrame: number | undefined
   visibleProse = new Map<string, {original: string; node: HTMLElement}>()
   drafts = createChatDrafts()
+  /** Survives a reload, unlike the drafts above. */
+  private readonly words: UnsentWords
   photos = createPrivatePhotos()
   photoUrls = new Map<string, string>()
   readonly pickerState = createChatPickerState()
@@ -153,6 +157,7 @@ export class AccountController {
     this.pendingInvite = incoming?.invite ?? null
     if (incoming) history.replaceState(null, '', incoming.cleanURL)
     const {getRelays, getPublicRelays} = this.options
+    this.words = options.words ?? pageWords()
     this.turn = options.createMessaging || this.options.isPreview() ? undefined : createTabTurn()
     this.messaging = (options.createMessaging ?? createMessaging)({turn: this.turn, developerMint: configuredLocalTestMint(), getRelays, getPublicRelays, onChange: value => this.changed(value as AccountState)})
   }
@@ -363,11 +368,19 @@ export class AccountController {
     if (this.state.status !== 'ready' && !(this.state.status === 'signed-out' && this.guestRows.length)) { this.pendingInbox = true; this.showAccount(); return }
     this.renderInbox(); if (!this.inbox.open) this.inbox.showModal(); this.renderInbox()
   }
+  private wordsName(key = this.selectionKey()) { return this.state.ownerPubkey + '/chat/' + key }
+  /** Called while somebody types a message. */
+  keepWords() { if (this.selected) this.words.write(this.wordsName(), this.chatText) }
+  private async recallWords() {
+    const key = this.selectionKey(), name = this.wordsName(), kept = await this.words.read(name)
+    if (kept && key === this.selectionKey() && name === this.wordsName() && !this.chatText.trim()) this.chatText = kept
+  }
   selectChat(pubkey: string, proposal?: string, context?: MessageContext, threadKey = context ? messageThreadKey({context}) : this.threadMode ? 'general' : '*') {
     const nextKey = pubkey + '|' + threadKey
     // A photo chosen for one person never follows into another conversation.
     if (nextKey !== this.selectionKey()) this.clearPhotos()
     this.chatText = this.drafts.select(nextKey, this.chatText, proposal); this.selected = pubkey; this.selectedContext = context; this.selectedThreadKey = threadKey
+    if (!this.chatText.trim()) void this.recallWords()
     if (this.inbox.open) this.options.onMessagePage(pubkey)
     if (this.pendingDraft) {
       const current = this.chatText, next = current.trim() ? current + '\n\n' + this.pendingDraft : this.pendingDraft
@@ -601,7 +614,7 @@ export class AccountController {
       for (const photo of chosen) links.push(photo.link ??= await this.photos.send(photo.file, {number: links.length + 1}))
       if (this.state.ownerPubkey !== owner) return
       await this.messaging.send(peer, [text, ...links].filter(Boolean).join('\n'), context)
-      this.drafts.clear(key); if (this.selectionKey() !== key) return
+      this.drafts.clear(key); this.words.write(this.wordsName(key), ''); if (this.selectionKey() !== key) return
       if (this.chatText.trim() === text) this.chatText = ''
       this.clearPhotos(chosen)
     })().catch(error => { this.chatError = this.selectionKey() === key || !chosen.length ? error.message : 'Your photo was not sent. Open that conversation and send it again.' })

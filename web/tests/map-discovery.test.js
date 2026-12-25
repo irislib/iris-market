@@ -4,25 +4,19 @@ import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure'
 import { MarketRelayClient,geographicRequests } from '../src/market.ts'
 import { geohashQueryForViewport } from '../src/map/geohash.ts'
 import { createViewportDiscovery } from '../src/map/discovery.ts'
+import { pretendRelay } from './support/pretend-relay.js'
 
 const now = 1800000000, secret = generateSecretKey()
 const listing = (id, hash, extra = []) => finalizeEvent({ kind:30402, created_at:now-10, content:'A local listing', tags:[['d',id],['title',id],['g',hash],['t','Home'],...extra] },secret)
-class Socket {
-  static instances=[]
-  constructor(){this.readyState=0;this.sent=[];Socket.instances.push(this)}
-  send(raw){this.sent.push(JSON.parse(raw))}
-  open(){this.readyState=1;this.onopen?.()}
-  receive(frame){this.onmessage?.({data:JSON.stringify(frame)})}
-  close(){this.readyState=3}
-}
+const Socket=pretendRelay()
 function client(options={}) {
   Socket.instances=[]
   return new MarketRelayClient({relays:['wss://map.example'],WebSocketImpl:Socket,now:()=>now,...options}).start()
 }
-test('map discovery streams signed results before EOSE, preserves inventory and ignores replaced areas',()=>{
+test('map discovery streams signed results before EOSE, preserves inventory and ignores replaced areas',async ()=>{
   const app=client(),socket=Socket.instances[0]
   try {
-    socket.open()
+    await socket.open()
     const initial=socket.sent[0][1]
     socket.receive(['EVENT',initial,listing('recent','u6')])
     assert.equal(app.setGeohashes(['ud9','ud9w']),undefined)
@@ -48,14 +42,14 @@ test('map discovery streams signed results before EOSE, preserves inventory and 
     assert.equal(app.history.get('wss://map.example/').initialOldest,now-10)
   } finally {app.close()}
 })
-test('map requests respect author/tag filters, have bounded results and reconnect with the current area',()=>{
+test('map requests respect author/tag filters, have bounded results and reconnect with the current area',async ()=>{
   const sample=listing('sample','ud9'),app=client({authors:[sample.pubkey],tags:['Home']}),socket=Socket.instances[0]
   try {
     app.setGeohashes(['u','ud','ud9','ud9w','ud9wr','ud9wr2'])
-    socket.open();const query=socket.sent.at(-1)
+    await socket.open();const query=socket.sent.at(-1)
     assert(query.slice(2).every(filter=>JSON.stringify(filter.authors)===JSON.stringify([sample.pubkey])&&filter['#t'][0]==='Home'))
     assert.equal(query.slice(2).reduce((n,filter)=>n+filter.limit,0),240)
-    socket.readyState=3;app.refresh();const next=Socket.instances.at(-1);next.open()
+    socket.readyState=3;app.refresh();const next=Socket.instances.at(-1);await next.open()
     assert.deepEqual(next.sent.at(-1).slice(2),query.slice(2))
     for(const bad of [['u*'],['UD9'],Array(65537).fill('u'),['u'.repeat(13)],null])assert.throws(()=>app.setGeohashes(bad),/map search/)
   } finally {app.close()}
@@ -64,10 +58,10 @@ test('empty following filters never widen into map discovery',()=>{
   const app=client({authors:[]})
   try {app.setGeohashes(['ud9']);assert.equal(Socket.instances.length,0)}finally{app.close()}
 })
-test('refresh restores a closed map subscription at the same viewport',()=>{
+test('refresh restores a closed map subscription at the same viewport',async ()=>{
   const app=client(),socket=Socket.instances[0]
   try {
-    socket.open();app.setGeohashes(['ud9']);const first=socket.sent.at(-1)
+    await socket.open();app.setGeohashes(['ud9']);const first=socket.sent.at(-1)
     socket.receive(['CLOSED',first[1],'temporary limit'])
     app.refresh();const next=socket.sent.at(-1)
     assert.equal(next[0],'REQ');assert.notEqual(next[1],first[1]);assert.deepEqual(next.slice(2),first.slice(2))
@@ -75,10 +69,10 @@ test('refresh restores a closed map subscription at the same viewport',()=>{
     assert.equal(app.listings()[0].identifier,'returned')
   } finally {app.close()}
 })
-test('map discovery retains tombstones at the storage bound and exposes the limit',()=>{
+test('map discovery retains tombstones at the storage bound and exposes the limit',async ()=>{
   const app=client({maxRecords:1}),socket=Socket.instances[0]
   try {
-    socket.open();socket.receive(['EVENT',socket.sent[0][1],listing('sold','u6',[['status','sold']])])
+    await socket.open();socket.receive(['EVENT',socket.sent[0][1],listing('sold','u6',[['status','sold']])])
     app.setGeohashes(['ud9']);socket.receive(['EVENT',socket.sent.at(-1)[1],listing('new-map-result','ud9')])
     assert.equal(app.records.size,1);assert.equal(app.listings().length,0);assert.equal(app.pagination().limited,true)
   } finally {app.close()}
@@ -97,10 +91,10 @@ test('settled viewport changes debounce and deduplicate without waiting on query
   assert.equal(callback,undefined);assert(clears>=4);discovery.dispose()
 })
 
-test('moving to a city discovers an older precise-tag listing outside the recent inventory', () => {
+test('moving to a city discovers an older precise-tag listing outside the recent inventory', async () => {
   const app=client(),socket=Socket.instances[0]
   try {
-    socket.open();socket.receive(['EVENT',socket.sent[0][1],listing('recent-other-city','u6sc')])
+    await socket.open();socket.receive(['EVENT',socket.sent[0][1],listing('recent-other-city','u6sc')])
     app.setGeohashes(geohashQueryForViewport({west:24.75,south:60.1,east:25.15,north:60.3,zoom:11}))
     const query=socket.sent.at(-1)
     const event=listing('older-helsinki-only','ud9wr2')
@@ -111,12 +105,12 @@ test('moving to a city discovers an older precise-tag listing outside the recent
   } finally { app.close() }
 })
 
-test('a full U.S. viewport includes older p4 locations and streams every bounded query batch',()=>{
+test('a full U.S. viewport includes older p4 locations and streams every bounded query batch',async ()=>{
  const viewport={west:-125,east:-66,south:24,north:50,zoom:4},hashes=geohashQueryForViewport(viewport);
  // Real missing public locations observed in relay history: Chicago and Oklahoma.
  for(const hash of ['dp3q','9y5q','9vg4'])assert(hashes.includes(hash));
  const app=client(),socket=Socket.instances[0];try{
-  socket.open();const before=socket.sent.length;app.setGeohashes(hashes);
+  await socket.open();const before=socket.sent.length;app.setGeohashes(hashes);
   const requests=socket.sent.slice(before).filter(f=>f[0]==='REQ');assert(requests.length>1&&requests.length<=9);
   assert(requests.every(f=>Buffer.byteLength(JSON.stringify(f))<=28*1024&&f.length<=10));
   assert(requests.flatMap(f=>f.slice(2)).every(q=>q['#g'].length<=512));
@@ -139,10 +133,10 @@ test('long geohashes and large audiences retain complete covers without oversize
  for(const filters of requests)assert(Buffer.byteLength(JSON.stringify(['REQ','map-0000000000000000',...filters]))<=28*1024);
 });
 
-test('a full browsing feed still admits moved-area pins and can retry a dropped event for search',()=>{
+test('a full browsing feed still admits moved-area pins and can retry a dropped event for search',async ()=>{
   const app=client({browseDiscovery:true,maxRecords:2}),socket=Socket.instances[0]
   try{
-    socket.open();const main=socket.sent[0][1]
+    await socket.open();const main=socket.sent[0][1]
     socket.receive(['EVENT',main,listing('sold','u6',[['status','sold']])])
     socket.receive(['EVENT',main,listing('recent','u6')])
     const apple=listing('apple','dp3q');socket.receive(['EVENT',main,apple])
@@ -161,12 +155,12 @@ test('a full browsing feed still admits moved-area pins and can retry a dropped 
 })
 
 
-test('a wide continental map finishes its complete four-character cover within nine simultaneous reads',()=>{
+test('a wide continental map finishes its complete four-character cover within nine simultaneous reads',async ()=>{
   const cells=geohashQueryForViewport({west:-134,east:-62,south:23,north:54,zoom:3.6},true)
   assert(cells.length>32768&&cells.length<=65536)
   const remaining=new Set(cells),app=client(),socket=Socket.instances[0]
   try{
-    socket.open();app.setGeohashes(cells)
+    await socket.open();app.setGeohashes(cells)
     const sent=()=>socket.sent.filter(f=>f[0]==='REQ'&&f[1].startsWith('map-'))
     assert.equal(sent().length,9)
     const live=new Set()
@@ -185,16 +179,16 @@ test('a wide continental map finishes its complete four-character cover within n
   }finally{app.close()}
 })
 
-test('map movement asks for observed precise spellings immediately and closes the extra map relay on exit', ()=>{
+test('map movement asks for observed precise spellings immediately and closes the extra map relay on exit', async()=>{
   const app=client({mapRelay:'wss://geo.example',browseDiscovery:true,maxRecords:1}),ordinary=Socket.instances[0]
   try {
-    ordinary.open()
+    await ordinary.open()
     const main=ordinary.sent[0][1]
     ordinary.receive(['EVENT',main,listing('full','u60g')])
     const hash='dr5rgf150', cells=['d','dr5']
     app.setBuying(true)
     app.setGeohashes(cells,[hash])
-    const extra=Socket.instances[1];extra.open()
+    const extra=Socket.instances[1];await extra.open()
     assert.equal(Socket.instances.length,2)
     assert(extra.sent.every(frame=>frame[0]==='REQ' && frame.slice(2).every(filter=>filter.kinds[0]===30402 && filter['#g'])))
     for (const sock of [ordinary,extra]) {

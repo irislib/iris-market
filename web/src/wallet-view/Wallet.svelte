@@ -2,10 +2,12 @@
   import {onMount} from 'svelte'
   import {SHARED_WALLET_PROTOCOL} from '@iris/wallet'
   import {formFields} from '../dom.ts'
+  import {paymentCodeImage} from '../wallet/lightning-presentation.ts'
   import {mintName, type WalletView} from './state.svelte.ts'
 
   let {wallet: w}: {wallet: WalletView} = $props()
   const view = $derived(w.view)
+  const tokenImage = $derived(paymentCodeImage(w.tokenText))
   const hasShare = !!w.options.onShareMessage
   let embedFrame = $state<HTMLIFrameElement | null>(null)
 
@@ -183,6 +185,7 @@
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.clearQuote()} onsubmit={submit(() => void w.reviewPayment())}><label>Lightning invoice<textarea name="invoice" rows="3" autocomplete="off" spellcheck="false" required bind:value={w.payInvoice}></textarea></label><button class="button primary" disabled={view.disabled}>Review payment</button></form>
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>
     <div id="wallet-token" hidden={!w.tokenShown}>
+      {#if tokenImage}<img id="wallet-token-qr" class="wallet-invoice-qr wallet-token-qr" alt="Payment code" src={tokenImage}><p class="small muted">The other person can scan this, or you can send it to them.</p>{/if}
       <label>Payment code<textarea id="wallet-token-text" readonly rows="3" value={w.tokenText}></textarea></label><p class="small muted">Anyone who has this code can take the money.</p>
       <div class="wallet-actions"><button id="wallet-copy-token" class="button primary" onclick={() => void w.copy(w.tokenText)}>Copy payment code</button><button id="wallet-share-token" class="button secondary" hidden={!hasShare} onclick={() => w.shareToken()}>Add to message</button></div>
     </div>

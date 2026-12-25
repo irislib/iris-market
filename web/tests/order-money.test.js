@@ -25,3 +25,12 @@ test('after the seller has the money, another code sent about the order changes 
   assert.deepEqual(at('received',[about('paid','gone'),about('extra')]),{money:'taken'});
   assert.equal(at('requested',[about('paid','gone'),about('extra')]).message.id,'extra','before that it waits to be collected');
 });
+test('money that came back counts as what reached the wallet, and only for the person who has it',()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',about=(mine,money,came)=>({id:'m',text:code,mine,money,came,context:{order_id:'o'}});
+  const at=(status,buyer,message,payment='received')=>directMoney({id:'o',status,payment:{status:payment}},buyer,[message],()=>true);
+  assert.deepEqual([at('cancelled',true,about(false,'kept','17')).money,at('cancelled',true,about(false,'kept','17')).came],['returned','17']);
+  assert.equal(at('cancelled',true,about(false,'kept')).came,undefined,'an older mark says no amount');
+  assert.deepEqual(at('cancelled',true,about(true,'kept','19'),'requested'),{money:'back',came:'19'});
+  assert.deepEqual(at('accepted',true,about(true,'kept','19'),'requested'),{money:'back'},'the order can be paid again, in full');
+  assert.equal(at('cancelled',false,about(true,'kept','9')).came,undefined);
+});

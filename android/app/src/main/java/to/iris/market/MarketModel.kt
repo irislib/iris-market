@@ -485,6 +485,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         saveSettings(settings,ai.optString("provider"),"",false,done={})
     }
     private val drafts=NativeMessageDrafts()
+    /** What somebody wrote about a protected order and has not sent, while the app runs. */
+    internal val tradeWords=NativeMessageDrafts()
     private val mutableMessageDrafts=MutableStateFlow<Map<NativeMessageDrafts.Key,String>>(emptyMap())
     val messageDrafts=mutableMessageDrafts.asStateFlow()
     fun setMessageDraft(key:NativeMessageDrafts.Key,text:String) {
@@ -877,7 +879,9 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     /** What the wallet found out about a payment code from a message: it is here now, or somebody used it. */
-    internal fun foundMoney(token:String,kept:Boolean) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone"),null,{})
+    internal fun foundMoney(token:String,kept:Boolean,came:Long=0) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone").apply {if(kept&&came>0)put("came",came)},null,{})
+    /** Finds out whether money that waits for this seller is still there. */
+    internal fun checkMoney(orderID:String) = submit(JSONObject().put("type","check_money").put("order_id",orderID),null,{})
     internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {
         val app=core ?: error("Open your profile first")
         check(!preview && state.value.publicKey==owner)
@@ -943,7 +947,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money") &&
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money") &&
             request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }

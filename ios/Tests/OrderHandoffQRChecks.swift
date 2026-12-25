@@ -22,6 +22,14 @@ import UniformTypeIdentifiers
             precondition(decoded == source)
             precondition((completed ? MarketOrderHandoff.receiptInput(decoded) : MarketOrderHandoff.passInput(decoded)) == source)
         }
+        // The longest payment code shown as a picture, drawn no larger than on screen.
+        let payment = "cashuB" + String((0..<(MarketQRCode.scannable - 6)).map { Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789_-")[($0 * 7 + $0 / 11) % 60] })
+        guard let long = MarketQRCode.raster(payment, long: true),
+              let picture = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else { fatalError("Could not produce a payment code picture") }
+        CGImageDestinationAddImage(picture, long, nil)
+        precondition(CGImageDestinationFinalize(picture))
+        let readBack = try MarketQRImage.read(url)
+        precondition(readBack == payment)
         try Data("invalid image".utf8).write(to: url)
         do { _ = try MarketQRImage.read(url); fatalError("Invalid image accepted") } catch MarketQRImage.ReadError.unreadable {}
         print("QR image round trip and invalid image checks passed.")

@@ -136,7 +136,7 @@ private struct WalletPage: View {
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
-            .onAppear { wallet.found = { store.foundMoney($0, kept: $1) }; if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
+            .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { incoming = incomingToken }; start(); if untouched { reviewCode() } }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; accepted = nil; if adding == nil { kept = nil }; wallet.clear() }
             .onChange(of: store.ready) { if $0 { start() } }
@@ -342,13 +342,15 @@ private struct WalletPage: View {
     }
     private func row(_ item: NativeWalletActivity) -> some View {
         let entry = WalletWords.entry(kind: item.kind, status: item.status)
-        let value = text(item.amount, item.mint, test: item.testOnly), sats = exact(item.amount, item.mint, test: item.testOnly)
+        let amount = item.back ?? item.amount
+        let value = text(amount, item.mint, test: item.testOnly), sats = exact(amount, item.mint, test: item.testOnly)
+        let note = entry.note ?? (amount < item.amount ? "You sent " + exact(item.amount, item.mint, test: item.testOnly) + ". Fees took the rest." : nil)
         let fee = entry.direction < 0 ? item.fee.flatMap { $0 > 0 ? "Fee " + exact($0, item.mint, test: item.testOnly) : nil } : nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.title).marketFont(size: 16, weight: .medium)
-                    if let note = entry.note { small(note) }
+                    if let note { small(note) }
                     small([date(item.createdAt), fee].compactMap { $0 }.joined(separator: " · "))
                 }
                 Spacer(minLength: 0)
@@ -439,6 +441,13 @@ private struct WalletPage: View {
                 small((value != sats ? sats + " · " : "") + "Fee " + exact(token.fee, token.mint, test: token.testOnly))
             }
             Text("Anyone with this code can take the money. You can take it back until someone uses it.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            let picture = shortPaymentCode(code: token.token)
+            if picture.utf8.count <= MarketQRCode.scannable {
+                VStack(spacing: 8) {
+                    MarketQRCode(text: picture, label: "Payment code", size: 300, long: true).privacySensitive().accessibilityIdentifier("walletCodeQR")
+                    small("The other person can scan this, or you can send it to them.")
+                }.frame(maxWidth: .infinity)
+            }
             ShareLink(item: token.token) { Text("Share code") }.buttonStyle(PrimaryButton()).accessibilityIdentifier("walletShareCode")
             Button(copied ? "Copied" : "Copy code") { MarketPlatform.copyPaymentToClipboard(token.token); copied = true }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("walletCopyCode")
             if let item = snapshot.activity.first(where: { $0.operationId == token.operationId }) { quiet("Take back") { takingBack = item }.disabled(!ready) }

@@ -8,8 +8,7 @@ export const packPreview = preview => ({ ...json({ ...preview, outputData: undef
 export const unpackPreview = preview => ({ ...preview, quote: quoteFromJson(preview.quote), inputs: preview.inputs ? hydrateProofs(preview.inputs) : undefined, outputData: preview.outputData.map(OutputData.deserialize) });
 
 // No cookies, redirects, unbounded responses, background retries or secret-bearing logs.
-export function createSdk(mintUrl:string, { seed, counterSource }:{seed:Uint8Array;counterSource:CounterSource}) {
-  const mint = new Mint(mintUrl, { customRequest: async <T=unknown>({ endpoint, requestBody, method, headers }:RequestOptions):Promise<T> => {
+const mintAt = (mintUrl:string) => new Mint(mintUrl, { customRequest: async <T=unknown>({ endpoint, requestBody, method, headers }:RequestOptions):Promise<T> => {
     if (!endpoint.startsWith(`${mintUrl}/`)) throw new Error('Unexpected mint endpoint.');
     const response = await fetch(endpoint, { method: method || (requestBody ? 'POST' : 'GET'), headers: { ...headers, ...(requestBody ? { 'Content-Type': 'application/json' } : {}) }, body: requestBody ? JSONInt.stringify(requestBody) : undefined,
       credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15_000) });
@@ -25,7 +24,13 @@ export function createSdk(mintUrl:string, { seed, counterSource }:{seed:Uint8Arr
     }
     return JSONInt.parse(text) as T;
   } });
-  return new Wallet(mint, { unit: 'sat', bip39seed: seed, counterSource });
+export const createSdk = (mintUrl:string, { seed, counterSource }:{seed:Uint8Array;counterSource:CounterSource}) => new Wallet(mintAt(mintUrl), { unit: 'sat', bip39seed: seed, counterSource });
+
+/** Whether somebody has used any part of an ordinary payment code. Asks only the mint that issued it. */
+export async function codeUsed(token:string):Promise<boolean> {
+  const {mint, incompleteProofs} = getTokenMetadata(token);
+  const states = await new Wallet(mintAt(mint.replace(/\/+$/, '')), {unit: 'sat'}).checkProofsStates(incompleteProofs);
+  return states.some(({state}) => state === 'SPENT');
 }
 
 /** NUT-09 recovery uses the exact persisted outputs, never a fresh counter range. */

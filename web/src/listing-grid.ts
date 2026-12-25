@@ -84,16 +84,18 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     const busy = loading || Boolean(remote.loading || !shown.length && remote.emptyLoading);
     const failed = !busy && Boolean(remote.error);
     unresolved = !shown.length && (busy || failed || Boolean(remote.incomplete));
-    ownsEmptyState = !shown.length && (unresolved || Boolean(hasMore && remote.emptyMore));
+    ownsEmptyState = !shown.length && unresolved;
+    // Nothing found, but there is more to look through: the page says so, and this offers to go on.
+    const further = !shown.length && !unresolved && hasMore && remote.emptyMore;
     const autoScroll = Boolean(observer && scrolled && shown.length && hasMore && !autoPaused && !remote.error && !remote.paused);
-    controls.hidden = !visible || !shown.length && !ownsEmptyState;
+    controls.hidden = !visible || !shown.length && !ownsEmptyState && !further;
     button.hidden = (!hasMore && !(failed && remote.retryable !== false)) || autoScroll;
     button.disabled = (busy && !localMore) || loading;
-    button.textContent = button.disabled ? 'Loading…' : failed && (!shown.length || pageFeedback) ? 'Try again' : 'Load more';
+    button.textContent = button.disabled ? 'Loading…' : failed && (!shown.length || pageFeedback) ? 'Try again' : further || 'Load more';
     const count = `${shown.length} ${shown.length===1?'listing':'listings'} shown`;
     status.textContent = busy ? shown.length ? (autoScroll ? 'Loading more…' : count) : remote.emptyPending || '' :
       failed && (!shown.length || pageFeedback) ? remote.emptyError || 'Could not load listings.' :
-      remote.incomplete || pageFeedback || (shown.length ? count : (hasMore ? remote.emptyMore : '') || '');
+      remote.incomplete || pageFeedback || (shown.length ? count : '');
     grid.setAttribute('aria-busy', String(busy));
     const shouldObserve = Boolean(autoScroll && visible && !loading && !remote.loading);
     if (shouldObserve && !observing) { observer.observe(controls); observing = true; }

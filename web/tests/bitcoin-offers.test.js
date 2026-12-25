@@ -6,6 +6,7 @@ import {parseEvent, applyEvent, visibleListings, MarketRelayClient} from '../src
 import {fiatQuoteLabel} from '../src/escrow-offer.ts';
 import {parseMarketRoute, listingURL} from '../src/routes.ts';
 import {createPublicListingCache} from '../src/offline-listings.ts';
+import {pretendRelay} from './support/pretend-relay.js';
 
 const now=Math.floor(Date.now()/1000),key=generateSecretKey();
 const values={side:'offer',title:'Bitcoin for euros',description:'Fixed amount',price:'61.15',currency:'EUR',category:'other',
@@ -39,26 +40,19 @@ test('both bitcoin sides and ordinary classifieds retain distinct coordinates th
   assert.throws(()=>parseEvent(outside),/Unsupported bitcoin/);
 });
 test('live, older and shared bitcoin queries retain platform and independent revision boundaries',async()=>{
-  class Socket {
-    static all=[];
-    constructor(){this.sent=[];Socket.all.push(this);}
-    open(){this.readyState=1;this.onopen();}
-    send(text){this.sent.push(JSON.parse(text));}
-    frame(msg){this.onmessage({data:JSON.stringify(msg)});}
-    close(){this.readyState=3;}
-  }
+  const Socket=pretendRelay();
   const goods=signed({...values,escrow:undefined},'goods',now-10),btc=signed(values,'btc',now-100),older=signed({...values,side:'request'},'older',now-300);
   const client=new MarketRelayClient({relays:['wss://example.com'],WebSocketImpl:Socket,historyPageSize:10,indexQuery:null,
     targetId:parseEvent(btc).id,authors:[btc.pubkey],tags:['other']}).start();
   try{
-    const live=Socket.all[0];live.open();
+    const live=Socket.sockets[0];await live.open();
     const [,sub,...filters]=live.sent[0];
     assert.ok(filters.find(f=>f.kinds[0]===38383&&f['#d']?.includes('btc')&&f['#y']?.includes('iris-market')));
     assert.ok(filters.find(f=>f.kinds[0]===38383&&f['#t']?.includes('other')&&f['#y']?.includes('iris-market')));
     live.frame(['EVENT',sub,goods]);live.frame(['EVENT',sub,btc]);live.frame(['EVENT',sub,signed(values,'another',now-65)]);
     live.frame(['EOSE',sub]);const loading=client.loadOlder();await new Promise(r=>setTimeout(r,0));
-    assert.equal(Socket.all.length,3);
-    for(const socket of Socket.all.slice(1)){
+    assert.equal(Socket.sockets.length,3);
+    for(const socket of Socket.sockets.slice(1)){
       socket.open();
       const [,id,filter]=socket.sent[0];
       if(filter.kinds[0]===38383){

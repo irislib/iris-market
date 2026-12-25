@@ -61,6 +61,12 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     val blocked = busy || state.demo || wallet.busy
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
+    // The buyer may have taken the money back since.
+    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key == "collect-payment" }
+    LaunchedEffect(order.id, uncollectedPayment) { if (uncollectedPayment != null && !state.demo) model.checkMoney(order.id) }
+    // What went wrong was about the order as it was then.
+    val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id
+    LaunchedEffect(order.status, order.payment?.status, order.payment?.amount, news) { error = null; session.forgetError() }
     fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
     fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
@@ -195,7 +201,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
         if (step == null) StepBody()
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        (error ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        // The next step says it already when the money is gone.
+        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key != "payment-gone" })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
             paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." }) }
         // The time the seller or carrier set. A live position says more.

@@ -706,6 +706,7 @@ mod tests {
             escrow: None,
             cashu: None,
             money: None,
+            came: None,
             reactions: Vec::new(),
             update: false,
             read: false,

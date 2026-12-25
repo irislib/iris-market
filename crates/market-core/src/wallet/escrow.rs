@@ -147,10 +147,55 @@ impl Wallet {
                     fee: Some(funding.fee()?),
                     created_at: funding.created_at,
                     operation_id: None,
+                    back: None,
                 });
             }
         }
         Ok(activity)
+    }
+    /// Remembers how much of a payment that was taken back came in: the wallet itself only knows what was sent.
+    pub(super) async fn note_returned(&self, operation: &str, came: u64) -> Result<()> {
+        let db = self.escrow_db().await?;
+        let came = came.to_string();
+        db.kv_write("iris_market", "returned", operation, came.as_bytes())
+            .await?;
+        Ok(())
+    }
+    pub(super) async fn returned(&self, operation: &str) -> Result<Option<u64>> {
+        let db = self.escrow_db().await?;
+        let noted = db.kv_read("iris_market", "returned", operation).await?;
+        Ok(noted.and_then(|came| std::str::from_utf8(&came).ok()?.parse().ok()))
+    }
+    /// Money that came back is not money that was earned.
+    pub(super) async fn name_returned(&self, activity: &mut [super::Activity]) -> Result<()> {
+        let db = self.escrow_db().await?;
+        let refunds = db.kv_list("iris_market", "refunds").await?;
+        for row in activity {
+            if row.status == "reclaimed"
+                && let Some(id) = &row.operation_id
+            {
+                row.back = self.returned(id).await?;
+            }
+            if row.kind == "escrow_received" && refunds.contains(&row.id) {
+                row.kind = "escrow_refunded".into();
+            }
+        }
+        Ok(())
+    }
+    /// The wallet keeps no reason with money it takes in, so the newest entry is noted as a refund.
+    async fn note_refund(&self, sats: u64) -> Result<()> {
+        use cashu_service::CashuWalletActivityKind::ChannelCollect;
+        let entries = self.service.load_wallet_activity().await?;
+        let newest = entries
+            .iter()
+            .filter(|entry| entry.kind == ChannelCollect && entry.amount_sat == sats)
+            .max_by_key(|entry| entry.created_at_unix);
+        if let Some(entry) = newest {
+            let db = self.escrow_db().await?;
+            db.kv_write("iris_market", "refunds", &entry.id, b"1")
+                .await?;
+        }
+        Ok(())
     }
     /// Keys of protected orders come from this wallet's seed, also before any money is locked. Nobody needs those
     /// of a `finished` one. Which orders another wallet's keys belong to is unknown, so those always count.
@@ -410,8 +455,12 @@ impl Wallet {
             let credited = self
                 .complete_escrow(terms, &client, &wallet, &choice, signed)
                 .await?;
-            row.received = Some(credited);
+            let first = row.received.replace(credited).is_none();
             self.escrow_save(id, &row).await?;
+            if first && direction == "refund" {
+                // The money is safe by now, so a note that fails only leaves plainer words.
+                let _ = self.note_refund(credited).await;
+            }
             return Ok(json!({"received":credited}).to_string());
         }
         let checked = terms

@@ -172,6 +172,42 @@ impl Terms {
     }
 }
 
+/// Whether somebody has used any part of an ordinary payment code. Asks only the mint that issued it.
+pub async fn code_used(encoded: &str) -> Result<bool> {
+    code_used_at(encoded, super::local_test_mint().as_deref()).await
+}
+pub(crate) async fn code_used_at(encoded: &str, developer_mint: Option<&str>) -> Result<bool> {
+    ensure!(encoded.len() <= 256 * 1024, "Payment code is too large");
+    let token: Token = encoded.trim().parse()?;
+    let mint = token.mint_url()?.to_string();
+    let mint = mint.trim_end_matches('/');
+    let ys = token
+        .token_secrets()
+        .into_iter()
+        .map(|secret| cashu::dhke::hash_to_curve(secret.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        !ys.is_empty() && ys.len() <= 1000,
+        "Unexpected payment code"
+    );
+    let client = reqwest::Client::builder()
+        .https_only(developer_mint != Some(mint))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let asked: HashSet<_> = ys.iter().copied().collect();
+    let answer: CheckStateResponse = response(
+        client
+            .post(format!("{mint}/v1/checkstate"))
+            .json(&CheckStateRequest { ys }),
+    )
+    .await?;
+    Ok(answer
+        .states
+        .iter()
+        .any(|state| state.state == State::Spent && asked.contains(&state.y)))
+}
+
 #[derive(Debug, Serialize)]
 pub struct FundingCheck {
     pub sats: u64,

@@ -45,5 +45,6 @@ test('basket prices show line totals and one order total',()=>{
   assert.equal(orderPrice({items:[{price:'',currency:'EUR',quantity:1}],deliveryCost},price),price({price:'',currency:'EUR'}),'an open price stays open');
   assert.deepEqual(orderTotals([order('1',{quantity:2,...{}}),{...order('2'),deliveryCost}]).find(total=>total.currency==='EUR')?.amount,orderTotals([order('1',{quantity:2}),order('2')]).find(total=>total.currency==='EUR').amount+5);
   assert.match(ordersCsv([{...order('1'),deliveryCost}],'me'),/,Delivery,1,5,EUR,5,/);
-  assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:1},{price:'100',currency:'SATS',quantity:1}]},price),'3 EUR + 1 more');
+  assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:1},{price:'100',currency:'SATS',quantity:1},{price:'2',currency:'EUR',quantity:2}]},price),'7 EUR + 100 SATS','each currency has its own sum');
+  assert.equal(orderPrice({items:[{price:'3',currency:'EUR',quantity:1},{price:'',currency:'SATS',quantity:1}]},price),'3 EUR + 1 more','an open price can’t be added up');
 });

@@ -36,6 +36,9 @@
     const on = subject() !== 'escrow' && marketplaceToolEnabled('escrow') && (!edit || editingOffer?.trade === 'bitcoin_fiat') && protect
     return {escrow: on ? (trade === 'goods' ? {trade: 'goods'} : {trade: 'bitcoin_fiat', sats: Number(sats), method}) : undefined}
   }
+  /** What was chosen here, for a listing that is finished later. */
+  export function written() { return {protect, trade, sats, method} }
+  export function restore(kept: any) { if (kept) { ({protect, trade, sats, method} = kept); sync() } }
   onMount(() => {
     const changed = () => sync()
     window.addEventListener('market-tools-change', changed)

@@ -16,6 +16,7 @@
 .esc-primary,.esc-secondary {font:600 .95rem/1.3 system-ui,sans-serif;padding:.7rem 1rem;border-radius:.7rem;min-height:44px;cursor:pointer}
 .esc-primary {color:var(--ec-on);background:var(--ec-primary);border:1px solid var(--ec-primary)}
 .esc-secondary {color:var(--ec-ink);background:var(--ec-bg);border:1px solid var(--ec-line)}
+.esc-secondary.esc-quiet {justify-self:start;color:var(--ec-muted);background:none;border:0;padding:0;text-decoration:underline;text-underline-offset:.2em}
 .esc-root button:disabled {opacity:.6}
 .esc-progress {display:flex;gap:.3rem;list-style:none;margin:0;padding:0}
 .esc-progress li {flex:1;color:var(--ec-muted);font-size:.68rem;border-top:3px solid var(--ec-line);padding-top:.3rem}

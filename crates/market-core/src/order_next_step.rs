@@ -57,6 +57,8 @@ pub enum Money {
     Taken,
     /// The buyer took it back before the seller collected it.
     Back,
+    /// The seller found nothing left in the buyer's payment code.
+    Gone,
     /// The order was cancelled, and the seller sent the money back.
     Returning,
     /// The buyer has collected what the seller sent back.
@@ -155,6 +157,9 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             return Some(key);
         }
         // Money that goes back closes a protected order too, and nobody cancelled that.
+        if facts.trouble == Some(Trouble::Refunded) && (buyer || role == "seller") {
+            return Some(pick("refunded-buyer", "refunded-seller"));
+        }
         return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
             if buyer && facts.declined {
                 "declined"
@@ -200,6 +205,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let collect = match facts.money.filter(|_| requested && !escrow) {
         Some(Money::Sent | Money::Elsewhere) => Some(pick("wait-collect", "collect-payment")),
         Some(Money::Taken) => Some(pick("wait-confirm", "confirm-money")),
+        Some(Money::Gone) if !buyer => Some("payment-gone"),
         _ => None,
     };
     // The goods have arrived, but protected money waits until the buyer has checked them.
@@ -385,7 +391,11 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
                 .as_ref()
                 .is_some_and(|paid| due.is_returned_by(paid))
         };
-        let refunded = |message: &Message| message.cashu.as_ref().map(|paid| paid.amount.clone());
+        let refunded = |message: &Message| {
+            // What reached the wallet counts, not what the code was worth before fees.
+            let came = message.came.map(|came| came.to_string());
+            came.or_else(|| message.cashu.as_ref().map(|paid| paid.amount.clone()))
+        };
         let mut elsewhere = false;
         for message in sent(!buyer) {
             if message.is_payment_copy() {
@@ -437,15 +447,29 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             ..Money::Sent.into()
         });
     }
+    let mut gone = false;
     for message in sent(buyer).filter(whole) {
         match (message.money, buyer) {
-            (Some(MoneyFound::Kept), true) => return Some(Money::Back.into()),
+            (Some(MoneyFound::Kept), true) => {
+                // An open order can still be paid, so there the price stays the amount.
+                let came = message
+                    .came
+                    .filter(|_| order.status == OrderStatus::Cancelled);
+                return Some(DirectMoney {
+                    refunded: came.map(|came| came.to_string()),
+                    ..Money::Back.into()
+                });
+            }
             (Some(MoneyFound::Gone), true) | (Some(MoneyFound::Kept), false) => {
                 return Some(Money::Taken.into());
             }
             // There is nothing in it for the seller.
+            (Some(MoneyFound::Gone), false) => gone = true,
             _ => {}
         }
+    }
+    if gone && !received {
+        return Some(Money::Gone.into());
     }
     // Another device of this person got the message without the code in it.
     (buyer && sent(true).any(Message::is_payment_copy)).then(|| Money::Elsewhere.into())

@@ -187,6 +187,11 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 JSONObject(model.escrowRead("listing", listing, owner)).optJSONArray("escrow_candidates") ?: JSONArray()
             }
             "profileKey" -> escrowProfileKey(args.getString("value"))
+            "words", "keepWords" -> {
+                val kept = model.tradeWords; val key = { place: String -> NativeMessageDrafts.key(owner, "trade:" + args.getString("trade_id"), place) }
+                if (method == "words") JSONObject().put("wrong", kept[key("wrong")]).put("comment", kept[key("comment")])
+                else { for (place in listOf("wrong", "comment")) kept[key(place)] = args.optString(place); true }
+            }
             "records" -> {
                 check(covers(id))
                 val rows = JSONArray(model.escrowRead(method, "", owner))

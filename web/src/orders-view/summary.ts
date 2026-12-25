@@ -48,10 +48,14 @@ export function linePrice<T extends PricedItem>(item: T, price: (item: T) => str
   return item.quantity > 1 && item.price !== '' && Number.isFinite(unit) ? price({...item, price: exact(unit * item.quantity)}) : price(item);
 }
 
-/** The order total, delivery included, when every price is a number in one currency; otherwise the first item with a count. */
+/** The order total, delivery included, with a sum for each currency when every price is a number; otherwise the first item with a count. */
 export function orderPrice<T extends PricedItem>(order: {items?: T[]; deliveryCost?: DeliveryCost}, price: (item: T) => string): string {
   const items = orderLines(order), first = items[0] ?? ({price: '', currency: '', quantity: 1} as T);
-  if (items.length > 1 && items.every(item => item.currency === first.currency && item.price !== '' && Number.isFinite(Number(item.price)))) return price({...first, price: exact(items.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0))});
+  if (items.length > 1 && items.every(item => item.price !== '' && Number.isFinite(Number(item.price)))) {
+    const sums = new Map<string, number>();
+    for (const item of items) sums.set(item.currency, (sums.get(item.currency) ?? 0) + Number(item.price) * item.quantity);
+    return [...sums].map(([currency, sum]) => price({...first, currency, price: exact(sum)})).join(' + ');
+  }
   return `${price(first)}${first.quantity > 1 ? ` × ${first.quantity}` : ''}${(order.items?.length ?? 0) > 1 ? ` + ${order.items!.length - 1} more` : ''}`;
 }
 

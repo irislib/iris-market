@@ -97,6 +97,9 @@ pub struct Message {
     /// What became of the money in it, once this device has found out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub money: Option<MoneyFound>,
+    /// How much of it reached this person's wallet, after fees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came: Option<u64>,
 }
 
 impl Message {
@@ -892,7 +895,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None, reactions:Vec::new(), update:false, read:false });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -911,6 +914,7 @@ impl Messaging {
                     escrow,
                     cashu: None,
                     money: None,
+                    came: None,
                 reactions: Vec::new(),
                 update: false,
                 read: false,
@@ -1263,6 +1267,7 @@ impl Messaging {
                     order_id: None,
                     cashu: None,
                     money: None,
+                    came: None,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -1620,8 +1625,30 @@ impl Messaging {
         })
     }
 
+    /// The payment code that waits for this seller to collect it.
+    pub fn uncollected(&self, order_id: &str) -> Option<String> {
+        let (owner, device) = (self.owner.to_hex(), self.keys.public_key().to_hex());
+        let views = self.state.orders.views(&owner, &device, now());
+        let order = &views.iter().find(|view| view.order.id == order_id)?.order;
+        let threads = self.conversations();
+        let thread = threads.iter().find(|thread| thread.id == order.buyer)?;
+        let seller = order.seller == owner;
+        let found = crate::order_next_step::direct_money(order, false, &thread.messages)
+            .filter(|found| seller && found.money == crate::order_next_step::Money::Sent)?;
+        let message = thread
+            .messages
+            .iter()
+            .find(|m| Some(&m.id) == found.message.as_ref())?;
+        Some(message.cashu.as_ref()?.token.clone())
+    }
+
     /// Remembers what became of a payment code, so that nobody is asked to collect it again.
-    pub fn found_money(&mut self, token: &str, found: MoneyFound) -> MessagingResult<()> {
+    pub fn found_money(
+        &mut self,
+        token: &str,
+        found: MoneyFound,
+        came: Option<u64>,
+    ) -> MessagingResult<()> {
         let token = token.trim();
         if token.is_empty() || token.len() > MAX_MESSAGE_BYTES {
             return Err("Invalid payment token size".into());
@@ -1632,6 +1659,7 @@ impl Messaging {
                     // What is known to be in the wallet stays known, whatever a later try says.
                     if message.money != Some(MoneyFound::Kept) && message.text.contains(token) {
                         message.money = Some(found);
+                        message.came = came.filter(|_| found == MoneyFound::Kept);
                     }
                 }
             }
@@ -1703,6 +1731,7 @@ impl Messaging {
                         escrow: None,
                         cashu: None,
                         money: None,
+                        came: None,
                         reactions: Vec::new(),
                         update: true,
                         read: false,
@@ -2346,6 +2375,7 @@ impl Messaging {
             escrow,
             cashu: None,
             money: None,
+            came: None,
             reactions: Vec::new(),
             update,
             read: false,
@@ -2719,6 +2749,7 @@ mod chronology_tests {
             escrow: None,
             cashu: None,
             money: None,
+            came: None,
             reactions: Vec::new(),
             update: false,
             read: false,

@@ -21,6 +21,7 @@ internal object WalletWords {
             kind == "lightning_payment" && known -> if (pending) Entry("Sending", "On its way", -1) else Entry("Sent", direction = -1)
             kind == "escrow_funded" && status == "complete" -> Entry("Locked for an order", direction = -1)
             kind == "escrow_received" && status == "complete" -> Entry("Order money received", direction = 1)
+            kind == "escrow_refunded" && status == "complete" -> Entry("Order money came back", direction = 1)
             else -> Entry("Payment", when (status) { "pending" -> "Not finished yet"; "expired" -> "Not completed"; "reclaimed" -> "Taken back"; else -> null })
         }
     }

@@ -11,7 +11,7 @@ internal class LocalEngineSession<E : AutoCloseable, F : Any>(
     private val verify: suspend () -> Unit,
     private val create: () -> E,
     private val initialize: (E) -> Unit,
-    private val idleMillis: Long = 10_000,
+    private val idleMillis: Long = 90_000,
     private val afterUse: () -> Unit = {},
 ) {
     private data class Entry<E, F>(val epoch: Long, val run: Long?, val file: F, val engine: E)

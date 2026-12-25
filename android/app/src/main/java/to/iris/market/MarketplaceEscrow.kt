@@ -31,14 +31,13 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import to.iris.market.core.MarketWallet
 import to.iris.market.core.escrowProfileKey
 
 internal data class EscrowCheckout(val quantity: Int, val note: String, val delivery: OrderDeliveryRequest? = null, val resumeOrder: MarketOrder? = null,
@@ -72,28 +71,33 @@ internal class EscrowEvents(val orderCreated: (String) -> Unit = {}, val contact
 private const val escrowOrigin = "https://escrow.iris.invalid/"
 private val assets = mapOf("index.html" to "text/html", "default-provider.js" to "text/javascript", "trade.js" to "text/javascript", "screen.js" to "text/javascript", "native.js" to "text/javascript", "trade.css" to "text/css")
 
-private class TradeBridge(val model: MarketModel, val owner: String, val listing: String?, var trade: String?, val checkout: EscrowCheckout?, val mode: EscrowMode, val scope: CoroutineScope) {
-    var view: WebView? = null
+private class TradeBridge(val model: MarketModel, val owner: String, val listing: String?, @Volatile var trade: String?, val checkout: EscrowCheckout?, val mode: EscrowMode, val scope: CoroutineScope) {
+    @Volatile var view: WebView? = null
     var revision: Int? = null
-    var events = EscrowEvents()
+    @Volatile var events = EscrowEvents()
     /** The page waits here while somebody chooses photos. */
     var photos: ValueCallback<Array<Uri>>? = null
     @JavascriptInterface fun request(id: Int, raw: String) {
         // Only a photo is this long: 32 MB as text.
         if (id < 1 || raw.length > if (raw.startsWith("{\"method\":\"sendPhoto\"")) 45_000_000 else 350_000) return
-        // Android invokes JavaScript interfaces on a bridge thread; WebView belongs to the UI thread.
-        scope.launch(Dispatchers.Main.immediate) {
-            val web = view ?: return@launch
+        // Parse large envelopes (up to 45 MB), filter records, encode Base64, and quote replies off the Main thread.
+        scope.launch(Dispatchers.Default) {
+            val (web, url) = withContext(Dispatchers.Main.immediate) { val w = view; w to w?.url }
+            if (web == null) return@launch
             val response = JSONObject()
             try {
-                check(web.url == escrowOrigin + "index.html" && model.state.value.publicKey == owner && !model.state.value.demo && permitted) { "Close this trade and reopen it." }
+                check(url == escrowOrigin + "index.html" && model.state.value.publicKey == owner && !model.state.value.demo && permitted) { "Close this trade and reopen it." }
                 val envelope = JSONObject(raw)
                 response.put("result", call(envelope.getString("method"), envelope.optJSONObject("args") ?: JSONObject()))
             } catch (_: CancellationException) { return@launch }
             catch (e: Exception) { response.put("error", (marketErrorMessage(e) ?: (e as? IllegalStateException)?.message ?: "The trade could not complete this action.").take(300)) }
-            if (view === web && model.state.value.publicKey == owner) web.evaluateJavascript("window.escrowAnswer($id,JSON.parse(" + JSONObject.quote(response.toString()) + "));", null)
+            val js = "window.escrowAnswer($id,JSON.parse(" + JSONObject.quote(response.toString()) + "));"
+            withContext(Dispatchers.Main.immediate) {
+                if (view === web && model.state.value.publicKey == owner) web.evaluateJavascript(js, null)
+            }
         }
     }
+    private suspend fun onMain(action: () -> Unit) = withContext(Dispatchers.Main.immediate) { action() }
     /** The trade belongs to an order already in Orders, which stays usable when the escrow setting is off. */
     private fun linked(id: String?) = id != null && model.state.value.orders.any { it.escrowTradeId == id }
     private val permitted: Boolean get() = model.state.value.let { s -> mode == EscrowMode.Background || s.escrowUi || linked(trade) || s.escrowInvites.any { it.id == trade && it.joined } }
@@ -113,20 +117,20 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                     is EscrowMode.Request -> put("request", JSONObject().put("id", mode.id).put("provider", mode.provider))
                 }
             }
-            "size" -> { val height = args.optDouble("height"); if (mode == EscrowMode.Inline && height in 1.0..20_000.0) events.height(height); true }
+            "size" -> { val height = args.optDouble("height"); if (mode == EscrowMode.Inline && height in 1.0..20_000.0) onMain { events.height(height) }; true }
             "show" -> {
                 val top = args.optDouble("top"); val bottom = args.optDouble("bottom")
-                if (mode == EscrowMode.Inline && top >= 0 && bottom > top && bottom < 20_000) events.show(top, bottom)
+                if (mode == EscrowMode.Inline && top >= 0 && bottom > top && bottom < 20_000) onMain { events.show(top, bottom) }
                 true
             }
-            "requested" -> { check(mode is EscrowMode.Request); events.finished(args.textOrNull("error")); true }
+            "requested" -> { check(mode is EscrowMode.Request); onMain { events.finished(args.textOrNull("error")) }; true }
             "trades" -> JSONObject().put("owner", owner).put("ids", JSONArray(if (mode == EscrowMode.Background) s.unattendedTrades else emptyList<String>()))
             // The order page shows the rest.
-            "sent" -> { events.sent(); true }
-            "chooseProvider" -> { events.chooseProvider(); true }
+            "sent" -> { onMain { events.sent() }; true }
+            "chooseProvider" -> { onMain { events.chooseProvider() }; true }
             "openWallet" -> {
                 val mint = args.textOrNull("mint"); val sats = args.optLong("sats")
-                if (mint != null && sats > 0) events.addMoney(MoneyNeeded(mint, sats)) else events.wallet()
+                onMain { if (mint != null && sats > 0) events.addMoney(MoneyNeeded(mint, sats)) else events.wallet() }
                 true
             }
             "received", "returned" -> {
@@ -165,8 +169,8 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 check(peer != owner && trade != null && trade == id && s.escrowCards.any { it.id == trade && peer in it.participants }) { "Choose another participant in this trade." }
                 model.escrowSend(JSONObject().put("type", "contact").put("author", peer), owner)
                 // What was written for everyone goes along, so it isn't sent there by mistake.
-                args.textOrNull("text")?.let { model.addToMessageDraft(NativeMessageDrafts.key(owner, peer, "general"), it) }
-                events.contact(peer)
+                args.textOrNull("text")?.let { text -> onMain { model.addToMessageDraft(NativeMessageDrafts.key(owner, peer, "general"), text) } }
+                onMain { events.contact(peer) }
                 true
             }
             "context" -> {
@@ -217,8 +221,8 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 check(op != "fund" || s.escrowUi || linked(id)) { "Enable escrow in Settings before funding this order." }
                 check(op !in setOf("fund", "prepare", "cosign", "complete") || s.messagingReady) { "Approve this device for private messages before moving funds." }
                 val material = model.walletMaterial(owner)
-                // The wallet has one writer, so it is open only for as long as each request takes.
-                withContext(Dispatchers.IO) { walletGate.withLock { MarketWallet(material.baseDirectory.absolutePath, material.owner, material.device, material.seed).use { wallet -> JSONTokener(wallet.escrow(args.toString())).nextValue() } } }
+                // Reuses a short-lived pooled wallet handle under walletGate; yields immediately when a full wallet screen opens.
+                EscrowWalletPool.withWallet(material) { wallet -> JSONTokener(wallet.escrow(args.toString())).nextValue() }
             }
             "rate" -> { check(trade != null && id == trade); val rating = args.getInt("rating"); check(rating in 1..5); model.publishReview(args.getString("profile"), rating, "", owner); true }
             else -> error("Unknown trade action.")
@@ -226,7 +230,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
     }
     private suspend fun held(): JSONObject {
         val material = model.walletMaterial(owner)
-        val balances = withContext(Dispatchers.IO) { walletGate.withLock { MarketWallet(material.baseDirectory.absolutePath, material.owner, material.device, material.seed).use { JSONObject(it.snapshot(false)).optJSONArray("balances") } } }
+        val balances = EscrowWalletPool.withWallet(material) { JSONObject(it.snapshot(false)).optJSONArray("balances") }
         val held = JSONObject()
         for (i in 0 until (balances?.length() ?: 0)) balances!!.getJSONObject(i).let { if (it.optString("unit") == "sat") held.put(it.getString("mint"), held.optLong(it.getString("mint")) + it.optLong("amount")) }
         return held
@@ -250,7 +254,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
             model.escrowSend(request, owner)
         }
         val order = previous ?: existing() ?: error("Could not save this order.")
-        if (checkout.resumeOrder == null) events.orderCreated(order.id)
+        if (checkout.resumeOrder == null) onMain { events.orderCreated(order.id) }
         return order.id
     }
 }
@@ -264,6 +268,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
         val bridge = remember { TradeBridge(model, model.state.value.publicKey, listing, trade, checkout, mode, scope) }
         SideEffect { bridge.events = events }
         val choosePhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { bridge.photos?.onReceiveValue(it.toTypedArray()); bridge.photos = null }
+        WebViewLifecycle { bridge.view }
         DisposableEffect(bridge) { onDispose { bridge.view?.let { it.removeJavascriptInterface("IrisNativeEscrow"); it.stopLoading(); it.destroy() }; bridge.view = null } }
         AndroidView(factory = { base ->
             // The page follows the app's own light or dark choice.
@@ -337,7 +342,7 @@ private class EscrowDestinations {
 }
 
 @Composable internal fun EscrowDialog(model: MarketModel, listing: String?, trade: String?, checkout: EscrowCheckout? = null, orderCreated: (String) -> Unit = {}, done: () -> Unit) {
-    val state by model.state.collectAsState()
+    val state by model.state.collectAsStateWithLifecycle()
     val owner = remember { state.publicKey }
     val pages = remember { EscrowDestinations() }
     LaunchedEffect(state.publicKey) { if (state.publicKey != owner) done() }

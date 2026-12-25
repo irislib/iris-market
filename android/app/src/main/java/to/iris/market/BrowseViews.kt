@@ -47,9 +47,13 @@ import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import to.iris.market.core.listingLink
+
+private class Ref<T>(var value: T)
 
 @Composable
 private fun rememberListLayout(): MutableState<Boolean> {
@@ -128,13 +132,13 @@ private fun BrowseViewModeControl(
     var sortMenu by remember { mutableStateOf(false) }
     var filtersSheet by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { model.setBrowseVisible(true); onDispose { model.setBrowseVisible(false) } }
-    val ai = remember(state.settings) { JSONObject(state.settings).optJSONObject("ai") }
-    val localModel by model.localModelState.collectAsState()
-    val localInference = NativeAIReadiness.isLocal(ai?.optString("provider")) && localModel.phase in setOf(LocalModelPhase.VERIFYING, LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)
+    val parsed = state.parsedSettings
+    val localModel by model.localModelState.collectAsStateWithLifecycle()
+    val localInference = NativeAIReadiness.isLocal(parsed.aiProvider) && localModel.phase in setOf(LocalModelPhase.VERIFYING, LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)
     val localReady = NativeAIReadiness.localReady(localModel.phase)
-    val aiSearch = NativeAIReadiness.isOn(ai?.optBoolean("enabled")==true,ai?.optString("provider") ?: "",ai?.optString("model") ?: "",ai?.optString("base_url") ?: "",localReady,state.demo)
-    val homeFeed = model.homeFilterActive()
-    val canCurate = homeFeed || ai?.optBoolean("enabled") == true && state.aiSearch && state.query.isNotBlank()
+    val aiSearch = NativeAIReadiness.isOn(parsed.aiEnabled, parsed.aiProvider, parsed.aiModel, parsed.aiBaseUrl, localReady, state.demo)
+    val homeFeed = state.homeFilterActive(localReady)
+    val canCurate = homeFeed || parsed.aiEnabled && state.aiSearch && state.query.isNotBlank()
     val searching = localInference || state.searchDiscovery?.loading == true || canCurate && busy
     val matchCount = if (canCurate) remember(state.listings) { state.listings.count { it.matchesSearch } } else 0
     val anyPhotos = remember(state.listings) { state.listings.any { !it.imageUrl.isNullOrEmpty() } }
@@ -145,23 +149,24 @@ private fun BrowseViewModeControl(
     val onlyMatches = canCurate && !showAll && !homeFallback
     // Cards already shown keep their places when more load; new ones join at the end (as on the web).
     val shown = remember(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap) {
-        mutableStateOf(emptyList<Listing>())
+        Ref(emptyList<Listing>())
     }
     val visibleListings = remember(state.listings, shown, onlyMatches, wantsPhotos) {
         val eligible = if (!onlyMatches && !wantsPhotos) state.listings else state.listings.filter { listing ->
             (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer || listing.isTransport)
         }
-        if (shown.value.isEmpty()) eligible else {
+        val ordered = if (shown.value.isEmpty()) eligible else {
             val remaining = eligible.associateByTo(LinkedHashMap()) { it.id }
             buildList(eligible.size) {
                 for (previous in shown.value) remaining.remove(previous.id)?.let { add(it) }
                 addAll(remaining.values)
             }
         }
+        shown.value = ordered
+        ordered
     }
     val mappedCount = remember(visibleListings) { visibleListings.count { it.hasMapLocation() } }
     val mapFitKey = "${state.query}|${state.side}|${state.networkOnly}|$onlyMatches|$wantsPhotos"
-    SideEffect { shown.value = visibleListings }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { dismissKeyboard() }) }) {
     LazyVerticalGrid(columns = listingColumns(listLayout), horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(start=22.dp,end=22.dp,bottom=90.dp),
@@ -200,7 +205,7 @@ private fun BrowseViewModeControl(
                     } },
                     keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search), keyboardActions=KeyboardActions(onSearch={
                         dismissKeyboard()
-                        when(NativeAIReadiness.searchAction(!showAll&&ai?.optBoolean("enabled")==true,aiSearch,busy,localInference,query)) {
+                        when(NativeAIReadiness.searchAction(!showAll&&parsed.aiEnabled,aiSearch,busy,localInference,query)) {
                             NativeAISearchAction.WAIT -> Unit
                             NativeAISearchAction.SETTINGS -> settings()
                             NativeAISearchAction.AI -> { asked = query; model.searchAI(query,state.side) }
@@ -210,7 +215,7 @@ private fun BrowseViewModeControl(
                     singleLine = true, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line, focusedBorderColor = Forest,
                         unfocusedContainerColor = White, focusedContainerColor = White))
-                if(NativeAIReadiness.isLocal(ai?.optString("provider"))&&!localModel.available&&!localInference) {
+                if(NativeAIReadiness.isLocal(parsed.aiProvider)&&!localModel.available&&!localInference) {
                     Text("The on-device model is not ready. Open AI settings to download or check it.",color=Muted,style=MaterialTheme.typography.bodySmall)
                 }
                 if(searching) Column(Modifier.fillMaxWidth()) {
@@ -243,7 +248,7 @@ private fun BrowseViewModeControl(
                         Text(if(active==0) "Filters" else "Filters ($active)")
                     }
                 }
-                if (ai?.optBoolean("enabled")==true) Surface(color = Mint, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
+                if (parsed.aiEnabled) Surface(color = Mint, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 5.dp)) {
                     Row(Modifier.padding(start = 12.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         if(canCurate) Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp), tint = Forest)
                         Spacer(Modifier.width(8.dp))
@@ -311,8 +316,8 @@ private fun BrowseViewModeControl(
     }
     }
     if(filtersSheet) MarketSheet({ filtersSheet = false }, whole = false) {
-        var homeEnabled by remember { mutableStateOf(ai?.optBoolean("curate_feed",true) ?: true) }
-        var homePrompt by remember { mutableStateOf(ai?.optString("interests") ?: "") }
+        var homeEnabled by remember { mutableStateOf(parsed.aiCurateFeedDefaultTrue) }
+        var homePrompt by remember { mutableStateOf(parsed.aiInterests) }
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp).testTag("listingFiltersSheet")) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("Filters",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f))
@@ -328,7 +333,7 @@ private fun BrowseViewModeControl(
                 Switch(checked=state.networkOnly, onCheckedChange={model.filter(state.query, state.side, state.aiSearch, networkOnly=it, remembered = true)},
                     modifier=Modifier.semantics { contentDescription="In my network" }.testTag("networkFilter"))
             }
-            if (ai?.optString("provider") == CompactSearchFiles.PROVIDER) {
+            if (parsed.aiProvider == CompactSearchFiles.PROVIDER) {
                 Text("Compact search reviews submitted searches. Home shows all listings.", style=MaterialTheme.typography.bodySmall, color=Muted)
             } else {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -360,7 +365,7 @@ private fun BrowseViewModeControl(
 @Composable fun ListingCard(listing: Listing, demo: Boolean, open: () -> Unit, save: () -> Unit, compact:Boolean=false) {
     val art: @Composable (Modifier) -> Unit = { modifier ->
         Box(modifier.clip(RoundedCornerShape(20.dp))) {
-            ListingArt(listing, demo, Modifier.fillMaxSize())
+            ListingArt(listing, demo, Modifier.fillMaxSize(), edge = if (compact) 260 else 480)
             IconButton(onClick=save, modifier=Modifier.align(Alignment.TopEnd).padding(7.dp).size(34.dp)
                 .background(White.copy(alpha=.92f),CircleShape)) {
                 Icon(if(listing.saved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -408,7 +413,7 @@ private fun BrowseViewModeControl(
 
 @Composable fun SavedView(state: MarketSnapshot, model: MarketModel, selected: (Listing)->Unit) {
     var listLayout by rememberListLayout()
-    val saved = state.savedListings ?: state.listings.filter { it.saved }
+    val saved = remember(state.savedListings, state.listings) { state.savedListings ?: state.listings.filter { it.saved } }
     LazyVerticalGrid(columns=listingColumns(listLayout),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(20.dp),
         contentPadding=PaddingValues(start=22.dp,end=22.dp,bottom=90.dp)) {
         item(span={GridItemSpan(maxLineSpan)}) {
@@ -474,7 +479,7 @@ private fun BrowseViewModeControl(
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
     var editing by remember(listing.id) { mutableStateOf(false) }
     if(editing) ListingEditView(listing,model,busy) { editing=false }
-    val snapshot by model.state.collectAsState()
+    val snapshot by model.state.collectAsStateWithLifecycle()
     val gone=!listing.mine&&snapshot.isGone(listing.id)
     val buyable=!listing.mine&&!gone&&listing.side=="offer"&&!listing.isBitcoinOffer&&listing.externalOrder==null
     Column(Modifier.fillMaxWidth()) {
@@ -509,8 +514,17 @@ private fun BrowseViewModeControl(
             Icon(Icons.Filled.VerifiedUser,null,Modifier.size(18.dp),tint=Forest);Spacer(Modifier.width(7.dp))
             Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until ${if(listing.isTransport)"the job is done" else "you have your order"}.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
         }
-        var expiryNow by remember(listing.id) { mutableStateOf(System.currentTimeMillis()/1000) }
-        LaunchedEffect(listing.id) { while(true) { expiryNow=System.currentTimeMillis()/1000; kotlinx.coroutines.delay(60_000) } }
+        var expiryNow by remember(listing.id) { mutableLongStateOf(System.currentTimeMillis()/1000) }
+        if (listing.expiresAt != null) {
+            LaunchedEffect(listing.id, listing.expiresAt, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    while (true) {
+                        expiryNow = System.currentTimeMillis() / 1000
+                        kotlinx.coroutines.delay(60_000)
+                    }
+                }
+            }
+        }
         Text(NativeListingExpiry.detail(listing.expiresAt,expiryNow),color=Muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.testTag("listingExpiryDetail"))
         if(listing.externalOrder!=null) Text(listing.externalOrder.platform, color=Muted)
         else TextButton(onClick={openProfile(listing.author)},modifier=Modifier.fillMaxWidth().padding(top=12.dp).semantics { contentDescription = "View author" }) {
@@ -539,7 +553,7 @@ private fun BrowseViewModeControl(
         },modifier=Modifier.fillMaxWidth()) { Text(if (NativeTransportType.classify(listing.tags) == null) "Message seller" else "Message") }
         if (!demo && !gone && !listing.mine && listing.externalOrder == null && listing.side == "offer")
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
-        if(!listing.mine && !demo && !gone && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && JSONObject(model.state.value.settings).optBoolean("escrow_ui"))
+        if(!listing.mine && !demo && !gone && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && snapshot.escrowUi)
             OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange escrow")}
     }
     // Buying stays in reach however long the page is, as on iPhone.
@@ -680,18 +694,24 @@ private fun ListingVariationsSection(
 private fun MerchantNoticeButton(listingId: String, model: MarketModel) {
     var status by remember { mutableStateOf("") }
     var requested by remember { mutableStateOf(false) }
+    var sent by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf(false) }
-    LaunchedEffect(requested) {
-        try {
-            status = model.merchantNotice(listingId, requested)
-            while (status == "queued") {
-                delay(2000)
-                status = model.merchantNotice(listingId, false)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(listingId, requested, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                val shouldSend = requested && !sent
+                status = model.merchantNotice(listingId, shouldSend)
+                if (shouldSend) sent = true
+                while (status == "queued") {
+                    delay(2000)
+                    status = model.merchantNotice(listingId, false)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (requested) { requested = false; sent = false; problem = true }
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (requested) { requested = false; problem = true }
         }
     }
     when (status) {

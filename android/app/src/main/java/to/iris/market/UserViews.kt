@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -22,25 +23,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 val PublicPerson.displayName: String
     get() = name.trim().takeUnless { it.isEmpty() || it == "Unnamed user" } ?: NativeProfileNames.name(author)
 
 @Composable fun UserAvatar(person: PublicPerson, size: Dp = 40.dp) {
-    val photo by produceState<android.graphics.Bitmap?>(null, person.pictureUrl) {
-        value = person.pictureUrl?.let { withContext(Dispatchers.IO) { loadPhoto(it) } }
+    val edge = if (size <= 48.dp) 128 else 192
+    val url = person.pictureUrl
+    val cached = url?.let { MarketPhotoCache.peek(it, edge) }
+    val photo by produceState<android.graphics.Bitmap?>(cached, url, edge) {
+        value = cached
+        if (url != null && value == null) value = loadPhoto(url, edge)
     }
-    val picture=remember(person.author) {NativeDefaultPicture.of(person.author)}
+    val picture = remember(person.author) { NativeDefaultPicture.of(person.author) }
+    val fallbackColor = remember(picture) { Color.hsl(picture.hue.toFloat(), .65f, .55f) }
+    val current = photo
     Box(Modifier.size(size).clip(CircleShape).background(Mint)) {
-        if(photo!=null) Image(photo!!.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
-        else Canvas(Modifier.fillMaxSize()) {
-            val cell=this.size.width/8f
+        if (current != null) Image(remember(current) { current.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Box(Modifier.fillMaxSize().drawWithCache {
+            val cell = this.size.width / 8f
             // One shape, so no thin lines show between neighbours.
-            val shape=Path().apply {for((x,y) in picture.cells) addRect(Rect(Offset((x+1.5f)*cell,(y+1.5f)*cell),Size(cell,cell)))}
-            drawPath(shape,Color.hsl(picture.hue.toFloat(),.65f,.55f))
-        }
+            val shape = Path().apply { for ((x, y) in picture.cells) addRect(Rect(Offset((x + 1.5f) * cell, (y + 1.5f) * cell), Size(cell, cell))) }
+            onDrawBehind { drawPath(shape, fallbackColor) }
+        })
     }
 }
 

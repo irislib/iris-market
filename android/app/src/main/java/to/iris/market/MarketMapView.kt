@@ -26,6 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -96,7 +101,7 @@ private fun trustedMap(url: String?): Boolean = runCatching {
 }.getOrDefault(false)
 
 /** Only ready/marker-id messages are exposed. No keys, credentials or private messages. */
-private class MapBridge {
+private class MapBridge(private val scope: CoroutineScope) {
     var web: WebView?=null
     var listings: List<Listing> = emptyList()
     var onSelect: (Listing)->Unit={}
@@ -111,51 +116,76 @@ private class MapBridge {
     var loaded=false
     private var lastPayload=""
     private var lastFitKey: String?=null
-    @JavascriptInterface fun ready() { web?.post { if(trustedMap(web?.url)) {loaded=true;lastPayload="";send()} } }
+    private var lastSentListings: List<Listing>? = null
+    private var lastSentDark: Boolean? = null
+    private var lastSentCacheMiB: Int? = null
+    private var lastSentFitKey: String? = null
+    private var sendJob: Job? = null
+    @JavascriptInterface fun ready() { web?.post { if(trustedMap(web?.url)) {loaded=true;lastPayload="";lastSentListings=null;send()} } }
     @JavascriptInterface fun select(id: String) { if(id.length>230) return; web?.post { if(trustedMap(web?.url)) listings.firstOrNull{it.id==id}?.let(onSelect) } }
-    fun navigated() {loaded=false;lastPayload="";lastFitKey=null}
+    fun navigated() {loaded=false;lastPayload="";lastFitKey=null;lastSentListings=null;sendJob?.cancel()}
+    fun dispose() { sendJob?.cancel(); sendJob = null }
     fun send() {
         val view=web ?: return
         if(!loaded || !trustedMap(view.url)) return
-        val array=JSONArray()
-        var areaBytes = 0
-        listings.take(1000).forEach { listing ->
-            val row = JSONObject().put("id", listing.id).put("title", listing.title.take(160))
-            listing.coordinates?.takeIf { it.size == 2 && it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
-                ?.let { row.put("coordinates", JSONArray(it)) }
-            listing.serviceAreas?.let { raw ->
-                val size = raw.toByteArray(Charsets.UTF_8).size
-                if (size <= 32832 && areaBytes + size <= 1048576) runCatching { JSONObject(raw) }.getOrNull()?.let { areas ->
-                    row.put("serviceAreas", areas); areaBytes += size
+        val curListings = listings
+        val curDark = dark
+        val curCacheMiB = cacheMiB
+        val curFitKey = fitKey
+        // Short-circuit BEFORE serializing JSON when inputs haven't changed.
+        if (lastSentListings === curListings && lastSentDark == curDark && lastSentCacheMiB == curCacheMiB && lastSentFitKey == curFitKey) return
+        lastSentListings = curListings
+        lastSentDark = curDark
+        lastSentCacheMiB = curCacheMiB
+        lastSentFitKey = curFitKey
+        val shouldFit = lastFitKey != curFitKey
+        sendJob?.cancel()
+        sendJob = scope.launch(Dispatchers.Default) {
+            val array = JSONArray()
+            var areaBytes = 0
+            curListings.take(1000).forEach { listing ->
+                val row = JSONObject().put("id", listing.id).put("title", listing.title.take(160))
+                listing.coordinates?.takeIf { it.size == 2 && it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
+                    ?.let { row.put("coordinates", JSONArray(it)) }
+                listing.serviceAreas?.let { raw ->
+                    val size = raw.toByteArray(Charsets.UTF_8).size
+                    if (size <= 32832 && areaBytes + size <= 1048576) runCatching { JSONObject(raw) }.getOrNull()?.let { areas ->
+                        row.put("serviceAreas", areas); areaBytes += size
+                    }
                 }
+                if (!row.has("coordinates") && !row.has("serviceAreas")) return@forEach
+                listing.imageUrl?.takeIf { it.length <= 8192 }?.let { photo ->
+                    val url = Uri.parse(photo)
+                    if (url.scheme == "https" && !url.host.isNullOrEmpty() && url.userInfo == null) row.put("imageUrl", photo)
+                }
+                if (listing.price.isNotBlank()) row.put("priceLabel", listing.displayPrice.take(160))
+                array.put(row)
             }
-            if (!row.has("coordinates") && !row.has("serviceAreas")) return@forEach
-            listing.imageUrl?.takeIf { it.length <= 8192 }?.let { photo ->
-                val url = Uri.parse(photo)
-                if (url.scheme == "https" && !url.host.isNullOrEmpty() && url.userInfo == null) row.put("imageUrl", photo)
+            val options = if (shouldFit) ",{fit:true}" else ""
+            val script = "document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings($array$options);window.marketMap?.setDark($curDark);window.marketMap?.setCacheMiB?.($curCacheMiB);"
+            withContext(Dispatchers.Main.immediate) {
+                if (web !== view || !loaded || !trustedMap(view.url)) return@withContext
+                if (!shouldFit && script == lastPayload) return@withContext
+                lastFitKey = curFitKey
+                lastPayload = script
+                view.evaluateJavascript(script, null)
             }
-            if (listing.price.isNotBlank()) row.put("priceLabel", listing.displayPrice.take(160))
-            array.put(row)
         }
-        val shouldFit = lastFitKey != fitKey
-        val options = if (shouldFit) ",{fit:true}" else ""
-        val script="document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings($array$options);window.marketMap?.setDark($dark);window.marketMap?.setCacheMiB?.($cacheMiB);"
-        if(!shouldFit && script==lastPayload) return
-        lastFitKey = fitKey
-        lastPayload=script;view.evaluateJavascript(script,null)
     }
 }
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable fun MarketMapView(listings: List<Listing>, onSelect:(Listing)->Unit, modifier: Modifier=Modifier, fitKey: String="", onArea:(JSONArray)->Unit={}) {
     val context=LocalContext.current
+    val scope=rememberCoroutineScope()
     val dark=MaterialTheme.colorScheme.background.luminance()<.5f
     val cacheMiB=remember(context) { MapStoragePreferences.cacheMiB(context) }
-    val bridge=remember { MapBridge() }
+    val bridge=remember(scope) { MapBridge(scope) }
     val failed=remember { mutableStateOf(false) }
     val pages=remember { WebPages() }
     val callback by rememberUpdatedState(onSelect)
     val areaCallback by rememberUpdatedState(onArea)
-    DisposableEffect(bridge) {onDispose {areaCallback(JSONArray());bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
+    WebViewLifecycle { bridge.web }
+    DisposableEffect(bridge) {onDispose {bridge.dispose();areaCallback(JSONArray());bridge.web?.apply {stopLoading();removeJavascriptInterface("MarketMapBridge");destroy()};bridge.web=null}}
     MapFrame(modifier,failed.value,{bridge.web?.reload()}) {
     key(pages.current) { AndroidView(modifier=Modifier.fillMaxSize(),factory={
         WebView(context).apply {
@@ -218,6 +248,7 @@ private class ShipmentBridge {
     val bridge = remember { ShipmentBridge() }
     val failed = remember { mutableStateOf(false) }
     val pages = remember { WebPages() }
+    WebViewLifecycle { bridge.web }
     DisposableEffect(bridge) {
         onDispose { bridge.route = null; bridge.web?.apply { stopLoading(); removeJavascriptInterface("MarketMapBridge"); destroy() }; bridge.web = null }
     }

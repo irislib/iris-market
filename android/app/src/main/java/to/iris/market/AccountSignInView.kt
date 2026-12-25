@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -32,8 +33,8 @@ import kotlinx.coroutines.withContext
     var showsSigner by remember { mutableStateOf(false) }
     var signerLink by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
-    val invitation by model.deviceLinkUrl.collectAsState()
-    val state by model.state.collectAsState()
+    val invitation by model.deviceLinkUrl.collectAsStateWithLifecycle()
+    val state by model.state.collectAsStateWithLifecycle()
     val initialOwner = remember { state.publicKey }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -65,6 +66,11 @@ import kotlinx.coroutines.withContext
         if (secret.isBlank() || busy) return
         dismissKeyboard()
         model.signIn(secret.trim()) { secret = ""; close() }
+    }
+    LaunchedEffect(secret, busy) {
+        if (busy || !PastedText.looksLikeKey(secret)) return@LaunchedEffect
+        val valid = withContext(Dispatchers.Default) { PastedText.isKey(secret) }
+        if (valid && !busy) submitSecret()
     }
     Column(
         Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
@@ -118,7 +124,7 @@ import kotlinx.coroutines.withContext
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
                     value = secret,
-                    onValueChange = { secret = it; if (PastedText.isKey(it)) submitSecret() },
+                    onValueChange = { secret = it },
                     label = { Text("Backup key") },
                     placeholder = { Text("nsec1…") },
                     visualTransformation = PasswordVisualTransformation(),

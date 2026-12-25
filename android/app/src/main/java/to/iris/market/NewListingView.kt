@@ -34,7 +34,7 @@ internal val listingCurrencies = listOf("EUR", "USD", "GBP", "SATS", "BTC")
 private val listingCategories = listOf("Food", "Home", "Clothing", "Electronics", "Services", "Transport", "Work", "Other")
 
 /** Everything someone writes for a listing. It stays on this device until they publish. */
-private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
+internal class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     var side by mutableStateOf("offer")
     val files = mutableStateListOf<ListingDraftFile>()
     var title by mutableStateOf(if (kind.provider) "Escrow services" else kind.transport?.serviceTitle.orEmpty())
@@ -87,10 +87,10 @@ private class Publishing(val progress: String?, val problem: String?, val start:
 /** Writes and publishes a listing, with a look at it first for whoever wants one. `published` opens the live one, so its seller can look at it and share it. */
 @Composable fun PostListing(state: MarketSnapshot, model: MarketModel, busy: Boolean, kind: NewListing = NewListing(), published: (Listing?) -> Unit, close: () -> Unit) {
     val key = state.publicKey to kind
-    var draft by remember(key) { mutableStateOf(keptListings[key]?.takeIf { it.written } ?: ListingDraft(kind, state)) }
+    var draft by remember(key) { mutableStateOf(model.keptListings[key]?.takeIf { it.written } ?: ListingDraft(kind, state)) }
     var resumed by remember(key) { mutableStateOf(draft.written) }
     var reviewing by remember(key) { mutableStateOf(false) }
-    SideEffect { keptListings[key] = draft }
+    SideEffect { model.keptListings[key] = draft }
     val scope = rememberCoroutineScope()
     var progress by remember(key) { mutableStateOf<String?>(null) }
     var problem by remember(key) { mutableStateOf<String?>(null) }
@@ -111,16 +111,13 @@ private class Publishing(val progress: String?, val problem: String?, val start:
             } catch (e: CancellationException) { progress = null; throw e }
             catch (_: Exception) { progress = null; problem = "Your photos didn’t go through. Check your connection and try again, or publish without them. Your draft is still here."; return@launch }
             progress = "Publishing…"
-            model.publishListing(sent.json(state), sent.expiry, { progress = null; problem = it }) { live -> progress = null; draft = ListingDraft(kind, state); keptListings.remove(key); published(live) }
+            model.publishListing(sent.json(state), sent.expiry, { progress = null; problem = it }) { live -> progress = null; draft = ListingDraft(kind, state); model.keptListings.remove(key); published(live) }
         }
     }
     val publishing = Publishing(progress, problem, ::publish) { uploading?.cancel(); progress = null }
     if (reviewing) ListingReview(draft, state, busy, publishing) { publishing.stop(); reviewing = false }
     else ListingForm(draft, state, busy, publishing, { problem = null; reviewing = true }, close, if (!resumed || progress != null) null else ({ draft = ListingDraft(kind, state); resumed = false }))
 }
-
-/** What people wrote and have not published yet. Kept while the app is open, so closing the form to look something up loses nothing. */
-private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>()
 
 @Composable private fun ListingForm(draft: ListingDraft, state: MarketSnapshot, busy: Boolean, publishing: Publishing, review: () -> Unit, close: () -> Unit, startOver: (() -> Unit)?) {
     var preparing by remember { mutableStateOf(false) }
@@ -184,8 +181,10 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
     MarketButton("Publish listing", Modifier.testTag("publishListing"), enabled = !state.demo && state.canSign && !busy && publishing.progress == null && draft.ready(state), onClick = publishing.start)
 }
 
+private val READABLE_PRICE_REGEX = Regex("""\d+\.?\d*|\.\d+|\d+,(\d{0,2}|\d{4,})|0,\d{3}""")
+
 /** The same prices the market itself reads: `18,50` and `1 200` are fine, but `1,200` is a thousand to some and one to others. */
-internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhitespace).let { it.isEmpty() || it.length <= 24 && Regex("""\d+\.?\d*|\.\d+|\d+,(\d{0,2}|\d{4,})|0,\d{3}""").matches(it) }
+internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhitespace).let { it.isEmpty() || it.length <= 24 && READABLE_PRICE_REGEX.matches(it) }
 
 @Composable private fun PriceHint(price: String) {
     if (!readablePrice(price)) Text("Write the price like 1200 or 18.50", Modifier.testTag("priceHint"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

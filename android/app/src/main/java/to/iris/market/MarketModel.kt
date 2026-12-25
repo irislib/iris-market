@@ -1,10 +1,14 @@
 package to.iris.market
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Base64
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -13,13 +17,17 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -35,11 +43,11 @@ import to.iris.market.core.registerRemoteIdentityDevice
 import to.iris.market.core.registerIdentityDevice
 import to.iris.market.core.secretKeyBackup
 
-data class ListingSpec(val name: String, val value: String)
-data class VariationChoice(val listing: Listing, val label: String)
-data class VariationAxisOption(val value: String, val listingId: String, val selected: Boolean)
-data class VariationAxis(val name: String, val options: List<VariationAxisOption>)
-data class ListingVariations(
+@Immutable data class ListingSpec(val name: String, val value: String)
+@Immutable data class VariationChoice(val listing: Listing, val label: String)
+@Immutable data class VariationAxisOption(val value: String, val listingId: String, val selected: Boolean)
+@Immutable data class VariationAxis(val name: String, val options: List<VariationAxisOption>)
+@Immutable data class ListingVariations(
     val activeId: String,
     val groupId: String,
     val loading: Boolean,
@@ -79,7 +87,7 @@ data class ListingVariations(
     }
 }
 
-data class Listing(
+@Immutable data class Listing(
     val id: String, val author: String, val title: String, val description: String, val side: String,
     val price: String, val currency: String, val location: String, val category: String,
     val imageUrl: String?, val saved: Boolean, val mine: Boolean, val status: String,
@@ -105,11 +113,13 @@ data class Listing(
         (expiresAt == null || expiresAt > System.currentTimeMillis() / 1000)
     val reviewAddress: String get() = if(isBitcoinOffer) id else "30402:" + id
     val matchesSearch: Boolean get() = externalOrder != null || relevanceShow == true
-    val localSearchRevision: String get() {
-        if (eventId.isNotEmpty()) return eventId
-        val content = (listOf(title, description, side, price, currency, location, category) + tags).joinToString("\u0000")
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
-        return "$id|$createdAt|${digest.joinToString("") { "%02x".format(it) }}"
+    val localSearchRevision: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (eventId.isNotEmpty()) eventId
+        else {
+            val content = (listOf(title, description, side, price, currency, location, category) + tags).joinToString("\u0000")
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(content.toByteArray(Charsets.UTF_8))
+            "$id|$createdAt|${digest.joinToString("") { "%02x".format(it) }}"
+        }
     }
     /** Location words, or a note that the listing has a map area without words. */
     /** The kind of thing it is, as the listing page names it. */
@@ -155,29 +165,29 @@ data class Listing(
     }
 
 }
-data class ExternalBitcoinOrder(val platform:String, val amounts:List<String>, val methods:String, val link:String)
-data class EscrowOffer(val trade:String,val sats:Long?,val method:String) {
+@Immutable data class ExternalBitcoinOrder(val platform:String, val amounts:List<String>, val methods:String, val link:String)
+@Immutable data class EscrowOffer(val trade:String,val sats:Long?,val method:String) {
     val bitcoinTerms: String? get() {
         if(trade!="bitcoin_fiat" || sats==null)return null
         val methodLabel=if(method=="cash") "Cash in person" else "Bank transfer"
-        return java.text.NumberFormat.getIntegerInstance().format(sats) + " sats · " + methodLabel
+        return MarketMoney.integer(sats) + " sats · " + methodLabel
     }
 }
-data class PriceDisplay(val amount: Double, val currency: String, val approximate: Boolean, val stale: Boolean) {
+@Immutable data class PriceDisplay(val amount: Double, val currency: String, val approximate: Boolean, val stale: Boolean) {
     val formatted: String get() = MarketMoney.amount(amount, currency) + if (stale) " · older rate" else ""
     companion object { fun parse(d: JSONObject) = PriceDisplay(d.optDouble("amount"), d.optString("currency"), d.optBoolean("approximate"), d.optBoolean("stale")) }
 }
 /** The escrow provider suggested at checkout, once one is configured. */
-data class EscrowDefault(val profile: String, val name: String, val notice: String) {
+@Immutable data class EscrowDefault(val profile: String, val name: String, val notice: String) {
     companion object { fun parse(o: JSONObject) = EscrowDefault(o.getString("profile"), o.optString("name"), o.optString("notice")) }
 }
 /** One basket line: a listing, its count and the line total. */
-data class BasketLine(val listing: Listing, val quantity: Int, val total: PriceDisplay?) {
+@Immutable data class BasketLine(val listing: Listing, val quantity: Int, val total: PriceDisplay?) {
     val offersEscrowCheckout: Boolean get() = listing.offersOrderEscrow && !listing.isTransport
     val formattedTotal: String get() = total?.formatted ?: listing.displayPrice
 }
 /** One seller's basket lines; requesting them makes one order. */
-data class BasketGroup(val seller: String, val items: List<BasketLine>, val total: PriceDisplay?,
+@Immutable data class BasketGroup(val seller: String, val items: List<BasketLine>, val total: PriceDisplay?,
     /** What the seller charges to bring all of it, and the sum with that. */
     val deliveryCost: DeliveryCost? = null, val deliveredTotal: PriceDisplay? = null) {
     val count: Int get() = items.sumOf { it.quantity }
@@ -191,17 +201,17 @@ data class BasketGroup(val seller: String, val items: List<BasketLine>, val tota
     }
 }
 /** A listing somebody has open or in the basket that nobody can order any more. */
-data class GoneListing(val id: String, val title: String, val inBasket: Boolean)
-data class MessageContext(val threadId:String,val orderId:String?=null,val listing:String?=null) {
+@Immutable data class GoneListing(val id: String, val title: String, val inBasket: Boolean)
+@Immutable data class MessageContext(val threadId:String,val orderId:String?=null,val listing:String?=null) {
     val key:String get()=orderId?.let { "order:$it" }?:"thread:$threadId"
     fun json()=JSONObject().put("thread_id",threadId).apply { orderId?.let { put("order_id",it) };listing?.let { put("listing",it) } }
     companion object { fun order(id:String)=MessageContext(id.substringAfterLast(':'),id)
         fun parse(value:JSONObject)=MessageContext(value.getString("thread_id"),value.optional("order_id"),value.optional("listing")) }
 }
-data class MessageReaction(val emoji:String,val count:Int,val reactedByMe:Boolean)
+@Immutable data class MessageReaction(val emoji:String,val count:Int,val reactedByMe:Boolean)
 /** A locked photo or file in a private message. */
-data class MessageFile(val nhash:String,val name:String,val image:Boolean)
-data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
+@Immutable data class MessageFile(val nhash:String,val name:String,val image:Boolean)
+@Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
     /** One line for a list of chats. */
     val line:String get() {
         if(text.isNotEmpty()||files.isEmpty())return text
@@ -212,10 +222,9 @@ data class Message(val id: String, val text: String, val mine: Boolean, val orde
 }
 /** The newest message from the other person has not been opened. */
 internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine}?.unread==true
-internal val MarketSnapshot.unreadThreads:Int get()=conversations.sumOf { c->c.messages.groupBy {it.threadKey}.values.count {it.hasUnread} }
-data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
-data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
-data class PersonalHomeSummary(
+@Immutable data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
+@Immutable data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
+@Immutable data class PersonalHomeSummary(
     val stage: String = "insufficient-data",
     val engaged: Int = 0,
     val purchases: Int = 0,
@@ -247,6 +256,40 @@ data class PersonalHomeSummary(
         )
     }
 }
+@Immutable
+internal data class ParsedSettings(
+    val currency: String = "USD",
+    val escrowUi: Boolean = false,
+    val personalizeHome: Boolean = true,
+    val aiEnabled: Boolean = false,
+    val aiProvider: String = "compatible",
+    val aiModel: String = "",
+    val aiBaseUrl: String = "",
+    val aiCurateFeed: Boolean = false,
+    val aiCurateFeedDefaultTrue: Boolean = true,
+    val aiInterests: String = "",
+) {
+    companion object {
+        fun from(raw: String): ParsedSettings = runCatching {
+            val o = JSONObject(raw)
+            val ai = o.optJSONObject("ai")
+            ParsedSettings(
+                currency = o.optString("currency", "USD"),
+                escrowUi = o.optBoolean("escrow_ui"),
+                personalizeHome = o.optBoolean("personalize_home", true),
+                aiEnabled = ai?.optBoolean("enabled") ?: false,
+                aiProvider = ai?.optString("provider", "compatible") ?: "compatible",
+                aiModel = ai?.optString("model") ?: "",
+                aiBaseUrl = ai?.optString("base_url") ?: "",
+                aiCurateFeed = ai?.optBoolean("curate_feed") ?: false,
+                aiCurateFeedDefaultTrue = ai?.optBoolean("curate_feed", true) ?: true,
+                aiInterests = ai?.optString("interests") ?: "",
+            )
+        }.getOrDefault(ParsedSettings())
+    }
+}
+
+@Immutable
 data class MarketSnapshot(
     val chatRetention:LocalChatRetention=LocalChatRetention(),
     val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val deviceHistory: DeviceHistory? = null, val demo: Boolean = false, val status: String = "Opening your market…",
@@ -272,11 +315,40 @@ data class MarketSnapshot(
     /** The listing that was just posted, only in the reply to posting it. */
     val published: Listing? = null
 ) {
-    val escrowUi: Boolean get() = runCatching { JSONObject(settings).optBoolean("escrow_ui") }.getOrDefault(false)
-    val currency: String get() = runCatching { JSONObject(settings).optString("currency", "USD") }.getOrDefault("USD")
+    internal val parsedSettings: ParsedSettings by lazy(LazyThreadSafetyMode.PUBLICATION) { ParsedSettings.from(settings) }
+    val escrowUi: Boolean get() = parsedSettings.escrowUi
+    val currency: String get() = parsedSettings.currency
+    val personalizeHome: Boolean get() = parsedSettings.personalizeHome
+    val unreadThreads: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        conversations.sumOf { c -> c.messages.groupBy { it.threadKey }.values.count { it.hasUnread } }
+    }
+    /** An order in Orders keeps its payment usable whatever the setting says. */
+    val escrowCards: List<EscrowInboxCard> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (escrowUi) escrowInvites else {
+            val linked = orders.mapNotNullTo(mutableSetOf()) { it.escrowTradeId }
+            escrowInvites.filter { it.joined || it.id in linked }
+        }
+    }
+    /** Trades this person settles for others, the ones that need them first. */
+    val escrowJobs: List<EscrowInboxCard> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        escrowCards.filter { it.participants[2] == publicKey }.sortedByDescending { it.needsProvider }
+    }
+    /** This person already has a listing where people find them as a provider. */
+    val offersEscrow: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        listings.any { it.mine && "escrow-provider" in it.tags }
+    }
+    /** How many orders and escrow jobs wait for this person. */
+    val waitingForMe: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        orders.count { it.waitsForMe } + escrowJobs.count { it.needsProvider }
+    }
+    fun homeFilterActive(localReady: Boolean): Boolean {
+        val ai = parsedSettings
+        return !showAllResults && ai.aiProvider != CompactSearchFiles.PROVIDER && query.isBlank() && ai.aiEnabled && ai.aiCurateFeed &&
+            NativeAIReadiness.isOn(true, ai.aiProvider, ai.aiModel, ai.aiBaseUrl, localReady, demo)
+    }
     fun person(author: String): PublicPerson = people[author] ?: PublicPerson.unnamed(author)
     fun isGone(id: String): Boolean = gone.any { it.id == id }
-    val goneFromBasket: List<GoneListing> get() = gone.filter { it.inBasket }
+    val goneFromBasket: List<GoneListing> by lazy(LazyThreadSafetyMode.PUBLICATION) { gone.filter { it.inBasket } }
     /** The newest version of a listing that is open on its own. */
     fun latest(id: String): Listing? = listings.firstOrNull { it.id == id }
         ?: savedListings?.firstOrNull { it.id == id }
@@ -356,43 +428,112 @@ private fun JSONObject.optional(name: String): String? =
     if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
 private fun JSONObject.fields(): Map<String, Any?> = keys().asSequence().associateWith { get(it) }
 
-/** The Keystore key is non-exportable. Only authenticated ciphertext is written to disk. */
-class SecureRecord(application: Application, namespace: String = "market") {
-    private companion object { val recordLock = Any() }
-    private val file = AtomicFile(File(application.noBackupFilesDir, if(namespace=="market") "market-secrets.v1" else "market-notifications.v1"))
-    private val alias = if(namespace=="market") "iris-market-record-v1" else "iris-market-notifications-v1"
-    private val aad = (if(namespace=="market") "to.iris.market.secrets.v1" else "to.iris.market.notifications.v1").toByteArray()
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true).setKeySize(256).build())
-            generateKey()
+/** Shared in-memory cache for encrypted record files, validated against on-disk stat metadata. */
+internal class SecureRecordCacheStore(
+    private val baseFile: File,
+    private val readBacking: () -> Map<String, String>,
+    private val writeBacking: (Map<String, String>) -> Unit,
+    private val sharedCache: MutableMap<String, Pair<String, Map<String, String>>> = sharedEntries,
+    private val lock: Any = recordLock,
+) {
+    private val cacheKey: String = runCatching { baseFile.canonicalPath }.getOrElse { baseFile.absolutePath }
+
+    private fun readLocked(): Map<String, String> {
+        val stamp = fileStamp(baseFile)
+        val cached = sharedCache[cacheKey]
+        if (cached != null && cached.first == stamp) return cached.second
+        val loaded = if (stamp == "missing") emptyMap() else readBacking()
+        sharedCache[cacheKey] = stamp to loaded
+        return loaded
+    }
+
+    fun get(name: String): String = synchronized(lock) { readLocked()[name].orEmpty() }
+    fun contains(name: String): Boolean = synchronized(lock) { readLocked().containsKey(name) }
+    fun put(name: String, value: String) = synchronized(lock) {
+        val current = readLocked()
+        if (current.containsKey(name) && current[name] == value) return
+        val next = LinkedHashMap<String, String>(current.size + 1).apply {
+            putAll(current)
+            put(name, value)
+        }
+        writeBacking(next)
+        sharedCache[cacheKey] = fileStamp(baseFile) to next
+    }
+
+    internal companion object {
+        val recordLock = Any()
+        val sharedEntries = HashMap<String, Pair<String, Map<String, String>>>()
+        val keyCache = HashMap<String, SecretKey>()
+
+        fun fileStamp(base: File): String {
+            val bak = File(base.path + ".bak")
+            val target = when {
+                base.exists() -> base
+                bak.exists() -> bak
+                else -> return "missing"
+            }
+            val key = runCatching {
+                Files.readAttributes(target.toPath(), BasicFileAttributes::class.java).fileKey()?.toString()
+            }.getOrNull().orEmpty()
+            return "${target.name}|${target.length()}|${target.lastModified()}|$key"
         }
     }
-    private fun read(): JSONObject {
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return JSONObject()
+}
+
+/** The Keystore key is non-exportable. Only authenticated ciphertext is written to disk. */
+class SecureRecord(application: Application, namespace: String = "market") {
+    private val baseFile = File(application.noBackupFilesDir, if (namespace == "market") "market-secrets.v1" else "market-notifications.v1")
+    private val file = AtomicFile(baseFile)
+    private val alias = if (namespace == "market") "iris-market-record-v1" else "iris-market-notifications-v1"
+    private val aad = (if (namespace == "market") "to.iris.market.secrets.v1" else "to.iris.market.notifications.v1").toByteArray()
+    private val store = SecureRecordCacheStore(baseFile, ::readDisk, ::writeDisk)
+
+    private fun key(): SecretKey {
+        SecureRecordCacheStore.keyCache[alias]?.let { return it }
+        val keystore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val resolved = (keystore.getKey(alias, null) as? SecretKey)
+            ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true).setKeySize(256).build())
+                generateKey()
+            }
+        SecureRecordCacheStore.keyCache[alias] = resolved
+        return resolved
+    }
+
+    private fun readDisk(): Map<String, String> {
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return emptyMap()
         val envelope = JSONObject(String(file.readFully(), Charsets.UTF_8))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)))
         cipher.updateAAD(aad)
-        return JSONObject(String(cipher.doFinal(Base64.decode(envelope.getString("data"), Base64.NO_WRAP)), Charsets.UTF_8))
+        val json = JSONObject(String(cipher.doFinal(Base64.decode(envelope.getString("data"), Base64.NO_WRAP)), Charsets.UTF_8))
+        val result = LinkedHashMap<String, String>(json.length())
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            result[k] = json.optString(k)
+        }
+        return result
     }
-    fun get(name: String): String = synchronized(recordLock) { read().optString(name) }
-    fun contains(name: String): Boolean = synchronized(recordLock) { read().has(name) }
-    fun put(name: String, value: String) = synchronized(recordLock) {
-        val values = read().put(name, value)
+
+    private fun writeDisk(values: Map<String, String>) {
+        val json = JSONObject()
+        for ((k, v) in values) json.put(k, v)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key()); cipher.updateAAD(aad)
         val envelope = JSONObject().put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("data", Base64.encodeToString(cipher.doFinal(values.toString().toByteArray()), Base64.NO_WRAP))
+            .put("data", Base64.encodeToString(cipher.doFinal(json.toString().toByteArray()), Base64.NO_WRAP))
         val stream = file.startWrite()
         try { stream.write(envelope.toString().toByteArray()); file.finishWrite(stream) }
         catch (e: Exception) { file.failWrite(stream); throw e }
     }
+
+    fun get(name: String): String = store.get(name)
+    fun contains(name: String): Boolean = store.contains(name)
+    fun put(name: String, value: String) = store.put(name, value)
 }
 
 class MarketModel(application: Application, private val preview: Boolean) : AndroidViewModel(application) {
@@ -448,7 +589,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         pairing = null
         approval.value = null
     }
-    @Volatile private var active = true
+    private val activeFlow = MutableStateFlow(true)
+    private val active: Boolean get() = activeFlow.value
     @Volatile private var lastSnapshot: Pair<String, MarketSnapshot>? = null
     private fun snapshotIsCurrent(raw: String): Boolean {
         val cached = lastSnapshot ?: return false
@@ -463,21 +605,19 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private val compact = CompactSearchModel(application, viewModelScope)
     private fun engineFor(provider: String): NativeLocalModel =
         if (provider == CompactSearchFiles.PROVIDER) compact else gemma
-    private val localModel get() = engineFor(JSONObject(state.value.settings).optJSONObject("ai")?.optString("provider").orEmpty())
+    private val localModel get() = engineFor(state.value.parsedSettings.aiProvider)
     val localModelState get() = localModel.state
     fun localStateFor(provider: String) = engineFor(provider).state
     private fun stopLocalModels() { gemma.stop(); compact.stop() }
+    /** What people wrote and have not published yet. Kept while this profile is open. */
+    internal val keptListings = ConcurrentHashMap<Pair<String, NewListing>, ListingDraft>()
     private var localCurationJob: Job? = null
     @Volatile private var remoteCurationRunning = false
     @Volatile private var remoteSnapshotLease: Pair<MarketApp, Long>? = null
     private val searchContinuation = NativeSearchContinuation()
     private var browseVisible = false
     private var homeStartedContext: String? = null
-    fun homeFilterActive(): Boolean {
-        val ai=JSONObject(state.value.settings).optJSONObject("ai") ?: return false
-        return !state.value.showAllResults && ai.optString("provider") != CompactSearchFiles.PROVIDER && state.value.query.isBlank() && ai.optBoolean("enabled") && ai.optBoolean("curate_feed") &&
-            NativeAIReadiness.isOn(true,ai.optString("provider"),ai.optString("model"),ai.optString("base_url"),NativeAIReadiness.localReady(localModelState.value.phase),state.value.demo)
-    }
+    fun homeFilterActive(): Boolean = state.value.homeFilterActive(NativeAIReadiness.localReady(localModelState.value.phase))
     fun setBrowseVisible(value: Boolean) {
         browseVisible=value
         if(value){homeStartedContext=null;viewModelScope.launch {continueLocalSearch()}}
@@ -519,6 +659,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private var pushDeviceSecret: String? = null
     @Volatile private var pushAccountReady=false
     @Volatile private var pushConsentRevision=0L
+    @Volatile private var lastPublishedPushFilters: Pair<String, String>? = null
+    private val pushWriteMutex = Mutex()
     @Volatile private var pendingPushIntent: android.content.Intent? = null
     private val mutableAITest=MutableStateFlow(NativeAITestUI())
     val aiTest=mutableAITest.asStateFlow()
@@ -566,8 +708,9 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             })return
         }
         mutablePushRoute.value=null;activePushPeerID=null;activePushThreadID=null
-        accountGeneration += 1; privatePhotos.evictAll()
+        accountGeneration += 1; privatePhotos.evictAll(); keptListings.clear(); lastPublishedPushFilters = null
         lastSnapshot = null
+        viewModelScope.launch(Dispatchers.IO) { EscrowWalletPool.close() }
         aiIntentGate.advance()
         core?.shutdown();core?.close();core=null
         val application=getApplication<Application>()
@@ -630,7 +773,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             val initialGeneration = accountGeneration
             val initialAIIntent = aiIntentEpoch
             viewModelScope.launch(Dispatchers.IO) {
-                val installed = gemma.verifyInstalled()
+                val installed = gemma.checkInstalledQuick()
                 mutex.withLock {
                     if (installed && accountGeneration == initialGeneration && !state.value.aiConfigured && !aiPreferencesEditing) {
                         val settings = JSONObject(state.value.settings)
@@ -764,18 +907,21 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     fun closeDeviceLink() {linkJob?.cancel();linkJob=null;linking.value=null}
     fun setActive(value: Boolean) {
-        val returning = value && !active
-        active = value
+        val returning = value && !activeFlow.value
+        activeFlow.value = value
         if (!value) { setActivePushContext(null,null);cancelLocalAI() } else { homeStartedContext=null;syncPush(); updates.checkIfDue() }
         // Orders may have moved on while the app was away: show that now, not at the next turn of the loop.
         if (returning) viewModelScope.launch(Dispatchers.IO) { runCatching { pollSnapshot() } }
+    }
+    fun onStop() {
+        stopLocalModels()
     }
     private fun publishSnapshot(next: MarketSnapshot, raw: String? = null) {
         mutable.update { previous ->
             if (previous.publicKey == next.publicKey && next.revision < previous.revision) previous else next
         }
         val current = state.value
-        if (current == next) lastSnapshot = raw?.let { it to current }
+        if (current === next) lastSnapshot = raw?.let { it to current }
         if (!state.value.profileNameRequired || state.value.demo) dismissProfileSetup()
         viewModelScope.launch { continueLocalSearch(); syncPush() }
     }
@@ -785,6 +931,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         // The command holds the lifecycle mutex; UniFFI also retains each concurrent call.
         // A completed/closed lease is harmless: discard its snapshot or closed-object error.
         runCatching {
+            // SNAPSHOT_IF_CHANGED_HOOK: swap lease.first.snapshot() -> lease.first.snapshotIfChanged(state.value.revision.toULong()) ?: return@runCatching null
             val raw = lease.first.snapshot()
             if (snapshotIsCurrent(raw)) return@runCatching null
             raw to MarketSnapshot.parse(raw)
@@ -794,14 +941,15 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             }
         }
     }
-    private fun refreshSnapshot(reset: Boolean = false) { core?.let {
-        val raw = it.snapshot()
+    private fun refreshSnapshot(reset: Boolean = false) { core?.let { app ->
+        // SNAPSHOT_IF_CHANGED_HOOK: when !reset, swap app.snapshot() -> app.snapshotIfChanged(state.value.revision.toULong()) ?: return
+        val raw = app.snapshot()
         if (!reset && snapshotIsCurrent(raw)) return
         val next = MarketSnapshot.parse(raw)
         if (reset) {
             mutable.value = next
             val current = state.value
-            if (current == next) lastSnapshot = raw to current
+            if (current === next) lastSnapshot = raw to current
         } else publishSnapshot(next, raw)
     } }
     fun dismissNotice() { alert.value = null }
@@ -812,9 +960,17 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         check(generation==accountGeneration)
         return ListingMediaUpload.parse(raw)
     }
-    /** Opened photos of private messages, for this account only. */
-    private val privatePhotos=object:android.util.LruCache<String,android.graphics.Bitmap>(64*1024) { override fun sizeOf(key:String,value:android.graphics.Bitmap)=maxOf(1,value.byteCount/1024) }
-    internal fun privatePhoto(file:MessageFile):android.graphics.Bitmap?=privatePhotos.get(file.nhash)
+    /** Opened photos of private messages, for this account only. Sized to ~10% of memory class, capped at 32 MiB. */
+    private val privatePhotos: android.util.LruCache<String, android.graphics.Bitmap> = run {
+        val am = getApplication<Application>().getSystemService(ActivityManager::class.java)
+        val memClassMiB = (am?.memoryClass ?: 128).coerceIn(64, 512)
+        val maxKiB = (memClassMiB * 1024 * 10 / 100).coerceIn(4 * 1024, 32 * 1024)
+        object : android.util.LruCache<String, android.graphics.Bitmap>(maxKiB) {
+            override fun sizeOf(key: String, value: android.graphics.Bitmap) = maxOf(1, value.allocationByteCount / 1024)
+        }
+    }
+    internal fun privatePhoto(file: MessageFile, maxEdge: Int = CHAT_THUMBNAIL_EDGE): android.graphics.Bitmap? =
+        privatePhotos.get("$maxEdge|${file.nhash}")
     /** Locks and uploads one photo. Returns the line that goes into the message. */
     internal suspend fun sendPrivatePhoto(file:PreparedListingFile,number:Int,expectedOwner:String):String {
         val generation=accountGeneration;val app=core ?: error("App is opening")
@@ -830,12 +986,13 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         check(generation==accountGeneration)
         return bytes
     }
-    internal suspend fun openPrivatePhoto(file:MessageFile):android.graphics.Bitmap {
-        privatePhoto(file)?.let {return it}
-        val generation=accountGeneration;val bytes=openPrivateFile(file.nhash)
-        val photo=withContext(Dispatchers.Default){decodePhoto(bytes)}
-        check(generation==accountGeneration)
-        privatePhotos.put(file.nhash,photo)
+    internal suspend fun openPrivatePhoto(file: MessageFile, maxEdge: Int = CHAT_THUMBNAIL_EDGE): android.graphics.Bitmap {
+        privatePhoto(file, maxEdge)?.let { return it }
+        val generation = accountGeneration
+        val bytes = openPrivateFile(file.nhash)
+        val photo = withContext(Dispatchers.Default) { decodePhoto(bytes, maxEdge) }
+        check(generation == accountGeneration)
+        privatePhotos.put("$maxEdge|${file.nhash}", photo)
         return photo
     }
     internal suspend fun privateMatchCandidates(entry:String): List<JSONObject> {
@@ -946,7 +1103,9 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         if (secure.get("active-account") == owner) return JSONObject(secure.get("account-$owner")).optional("secret")?.let { secretKeyBackup(it) }
         return secure.get("identity").takeIf { it.isNotBlank() && publicKeyForSecret(it) == owner }?.let { secretKeyBackup(it) }
     }
-    internal val locationShare by lazy { LocationShare(getApplication(), viewModelScope, this) }
+    @Volatile private var locationShareInitialized = false
+    internal val locationShare by lazy { locationShareInitialized = true; LocationShare(getApplication(), viewModelScope, this) }
+    private fun isSharingLocation(): Boolean = locationShareInitialized && locationShare.state.value.order != null
     fun updateOrder(id: String, patch: JSONObject, onSuccess: () -> Unit = {}, onError: (String) -> Unit) =
         submit(JSONObject().put("type", "update_order").put("order_id", id).put("patch", patch), onSuccess, onError)
     fun orderCommand(request: JSONObject, onSuccess: () -> Unit = {}, onError: (String) -> Unit) = submit(request, onSuccess, onError)
@@ -1121,7 +1280,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     fun ai(type: String) {
         if (remoteCurationRunning || mutableAITest.value.busy) return
-        val provider = JSONObject(state.value.settings).optJSONObject("ai")?.optString("provider", "compatible") ?: "compatible"
+        val provider = state.value.parsedSettings.aiProvider
         if (NativeAIReadiness.isLocal(provider)) { runLocalCuration(checkOnly = type == "check_ai"); return }
         val requestEpoch=aiIntentEpoch
         val generation=accountGeneration
@@ -1293,8 +1452,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun markMessagesRead(messageIDs:List<String>,onComplete:(Boolean)->Unit) = submit(JSONObject().put("type","mark_messages_read").put("message_ids",JSONArray(messageIDs.take(256))),{onComplete(true)},{onComplete(false)})
     fun recordListingView(listingId: String, dwellMs: Long? = null) {
         if (listingId.isBlank()) return
-        val enabled = runCatching { JSONObject(state.value.settings).optBoolean("personalize_home", true) }.getOrDefault(true)
-        if (!enabled) return
+        if (!state.value.personalizeHome) return
         val payload = JSONObject().put("type", "record_listing_view").put("id", listingId)
         if (dwellMs != null && dwellMs >= 4_000L) payload.put("dwell_ms", dwellMs.coerceAtMost(45_000L))
         submit(payload, null, null)
@@ -1333,22 +1491,42 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         if(preview || NativePushBridge.current()!==this || !pushAccountReady || state.value.publicKey.isBlank() || state.value.profileNameRequired || expectedOwner!=null&&expectedOwner!=state.value.publicKey || expectedScope!=null&&expectedScope!=pushConsentScope())return
         pushConsentRevision+=1
         mutablePushEnabled.value=enabled
-        runCatching {com.google.firebase.messaging.FirebaseMessaging.getInstance().isAutoInitEnabled=enabled}
+        lastPublishedPushFilters = null
         val owner=state.value.publicKey
-        pushSecure.put("enabled-$owner",enabled.toString())
-        if(enabled) {
-            val directory=pushDirectory ?: return;val device=pushDeviceSecret ?: return
-            pushSecure.put("preview",JSONObject().put("owner",owner).put("device",device).put("directory",directory).toString())
-        } else pushSecure.put("preview","")
-        pushRuntime.setEnabled(owner,enabled)
-        command(JSONObject().put("type","set_push_enabled").put("enabled",enabled)){syncPush()}
+        val directory=pushDirectory
+        val device=pushDeviceSecret
+        if(enabled && (directory == null || device == null)) return
+        val generation = accountGeneration
+        val revision = pushConsentRevision
+        viewModelScope.launch {
+            val persisted = withContext(Dispatchers.IO) {
+                pushWriteMutex.withLock {
+                    if (accountGeneration != generation || pushConsentRevision != revision) return@withLock false
+                    runCatching {com.google.firebase.messaging.FirebaseMessaging.getInstance().isAutoInitEnabled=enabled}
+                    pushSecure.put("enabled-$owner",enabled.toString())
+                    if(enabled) {
+                        pushSecure.put("preview",JSONObject().put("owner",owner).put("device",device).put("directory",directory).toString())
+                    } else pushSecure.put("preview","")
+                    pushRuntime.setEnabled(owner,enabled)
+                    true
+                }
+            }
+            if (persisted && accountGeneration == generation && pushConsentRevision == revision) {
+                command(JSONObject().put("type","set_push_enabled").put("enabled",enabled)){syncPush(force = !enabled)}
+            }
+        }
     }
-    fun syncPush() {
+    fun syncPush(force: Boolean = false) {
         if(preview || !state.value.publicKey.isNotBlank())return
+        if(!force && !mutablePushEnabled.value)return
         val app=core ?: return;val owner=state.value.publicKey;val generation=accountGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val filters=runCatching {app.pushSnapshot()}.getOrNull() ?: return@launch
-            if(accountGeneration==generation)pushRuntime.publish(owner,filters)
+            if(accountGeneration!=generation)return@launch
+            val next = owner to filters
+            if (!force && lastPublishedPushFilters == next) return@launch
+            lastPublishedPushFilters = next
+            pushRuntime.publish(owner,filters)
         }
     }
     fun ingestBackgroundPush(payload:String) {
@@ -1376,26 +1554,67 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             }}?.let {mutablePushRoute.value=it}
         }}
     }
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        @Suppress("DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                    privatePhotos.evictAll()
+                    stopLocalModels()
+                    viewModelScope.launch(Dispatchers.IO) { EscrowWalletPool.close() }
+                }
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    privatePhotos.trimToSize(privatePhotos.maxSize() / 2)
+                    stopLocalModels()
+                }
+            }
+        }
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            privatePhotos.evictAll()
+            stopLocalModels()
+            viewModelScope.launch(Dispatchers.IO) { EscrowWalletPool.close() }
+        }
+    }
     // Last on purpose: this starts on another thread at once and uses everything declared above.
     init {
+        MarketPhotoCache.init(application)
+        application.registerComponentCallbacks(memoryCallbacks)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 mutex.withLock { openSavedAccount() }
-                var turn = 0
                 // Someone sharing the way behind another app still hears, more slowly, when the order is done.
-                while (isActive) { delay(2_000); turn += 1; if (active || turn % 5 == 0 && locationShare.state.value.order != null) pollSnapshot() }
+                // When backgrounded and not sharing location, suspend with 0 background wakeups.
+                while (isActive) {
+                    if (activeFlow.value) {
+                        delay(2_000)
+                        if (activeFlow.value) pollSnapshot()
+                    } else if (isSharingLocation()) {
+                        withTimeoutOrNull(10_000) { activeFlow.first { it } }
+                        if (!activeFlow.value && isSharingLocation()) pollSnapshot()
+                    } else {
+                        activeFlow.first { it }
+                    }
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { alert.value = "Your market could not open. Close and reopen the app to try again." }
         }
     }
     override fun onCleared() {
-        locationShare.end()
+        getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
+        keptListings.clear()
+        privatePhotos.evictAll()
+        if (locationShareInitialized) locationShare.end()
         stopLocalModels()
         NativePushBridge.detach(this)
         invalidateAITest()
         val app=core
         super.onCleared()
         CoroutineScope(Dispatchers.IO).launch {
+            EscrowWalletPool.close()
             runCatching { app?.shutdown() }
             mutex.withLock {
                 val opened=core
@@ -1406,7 +1625,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
 }
 
-data class ProfileListings(val author: String, val listings: List<Listing>, val loading: Boolean, val canLoadMore: Boolean, val error: String?,
+@Immutable data class ProfileListings(val author: String, val listings: List<Listing>, val loading: Boolean, val canLoadMore: Boolean, val error: String?,
     val collections: List<ProfileCollection> = emptyList(), val collectionsError: String? = null) {
     companion object {
         fun parse(o: JSONObject): ProfileListings {
@@ -1420,8 +1639,8 @@ data class ProfileListings(val author: String, val listings: List<Listing>, val 
     }
 }
 
-data class ProfileCollection(val identifier: String, val title: String, val eventId: String, val delivery: String, val members: List<Member>) {
-    data class Member(val id: String, val listing: Listing?)
+@Immutable data class ProfileCollection(val identifier: String, val title: String, val eventId: String, val delivery: String, val members: List<Member>) {
+    @Immutable data class Member(val id: String, val listing: Listing?)
     companion object {
         fun parse(o: JSONObject): ProfileCollection {
             val members = o.getJSONArray("members")
@@ -1434,16 +1653,16 @@ data class ProfileCollection(val identifier: String, val title: String, val even
     }
 }
 
-data class PublicConnection(val badge: String?, val distance: Int?, val knownFollowers: Int, val description: String) {
+@Immutable data class PublicConnection(val badge: String?, val distance: Int?, val knownFollowers: Int, val description: String) {
     companion object { fun parse(o: JSONObject) = PublicConnection(o.optional("badge"), if(o.isNull("follow_distance")) null else o.optInt("follow_distance"), o.optInt("followed_by_friends"), o.optString("description")) }
 }
-data class PublicPerson(val author: String, val name: String, val pictureUrl: String?, val connection: PublicConnection) {
+@Immutable data class PublicPerson(val author: String, val name: String, val pictureUrl: String?, val connection: PublicConnection) {
     companion object {
         fun unnamed(author: String) = PublicPerson(author,NativeProfileNames.name(author),null,PublicConnection(null,null,0,""))
         fun parse(o: JSONObject) = PublicPerson(o.getString("author"), o.optString("name","Unnamed user"), o.optional("picture_url"), PublicConnection.parse(o.getJSONObject("connection")))
     }
 }
-data class PublicProfile(val person: PublicPerson, val about: String, val website: String?, val following: List<PublicPerson>, val followingCount: Int,
+@Immutable data class PublicProfile(val person: PublicPerson, val about: String, val website: String?, val following: List<PublicPerson>, val followingCount: Int,
     val followers: List<PublicPerson>, val known: List<PublicPerson>, val graphLabel: String, val graphLoaded: Boolean, val coverage: String, val loading: Boolean, val error: String?, val followersLoaded: Boolean = false, val followersLoading: Boolean = false, val followersError: String? = null) {
     companion object {
         fun parse(o: JSONObject): PublicProfile {

@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,7 +59,7 @@ class NativeUpdates(private val application: Application, private val scope: Cor
         background = { work -> scope.launch(Dispatchers.IO) { work() } },
         main = { work -> scope.launch(Dispatchers.Main.immediate) { work() } },
         poll = { action ->
-            val job = scope.launch(Dispatchers.Main.immediate) { while (isActive) { delay(200); action() } }
+            val job = scope.launch(Dispatchers.IO) { while (isActive) { delay(200); action() } }
             ({ job.cancel() })
         },
     )) { mutable.value = it }
@@ -110,8 +111,8 @@ class NativeUpdates(private val application: Application, private val scope: Cor
 }
 
 @Composable fun AppUpdatesView(updates: NativeUpdates, preview: Boolean) {
-    val step by updates.state.collectAsState()
-    val automatic by updates.automatic.collectAsState()
+    val step by updates.state.collectAsStateWithLifecycle()
+    val automatic by updates.automatic.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("App updates", style = MaterialTheme.typography.titleMedium)
         Text("Version ${updates.version}", color = Muted, style = MaterialTheme.typography.bodySmall)

@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -40,7 +41,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
 
 @Composable private fun ColumnScope.OrderPaymentReview(order: MarketOrder, payment: OrderPayment, before: String?, returning: Boolean, state: MarketSnapshot, model: MarketModel, addMoney: (Long) -> Unit, close: () -> Unit) {
     val session = remember { NativeWalletSession(model, state.publicKey) }
-    val wallet by session.state.collectAsState()
+    val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
     // The order changes while this page is open, for example when the payment reaches it.
     val request = remember { orderPaymentRequestId(order.id, payment.mint, payment.amount, returning, order.takenBack) }

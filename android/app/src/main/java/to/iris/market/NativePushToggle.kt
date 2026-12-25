@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** Turning notifications on asks the phone first; [denied] means it said no. */
 internal class NotificationAsk(val denied: Boolean, val turnOn: () -> Unit)
@@ -42,7 +43,7 @@ internal class NotificationAsk(val denied: Boolean, val turnOn: () -> Unit)
 }
 
 @Composable fun NativePushToggle(model: MarketModel, state: MarketSnapshot) {
-    val enabled by model.pushEnabled.collectAsState()
+    val enabled by model.pushEnabled.collectAsStateWithLifecycle()
     val ask = rememberNotificationAsk(model, state)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Notifications", Modifier.weight(1f))

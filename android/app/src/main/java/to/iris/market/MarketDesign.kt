@@ -1,7 +1,6 @@
 package to.iris.market
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,12 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
 
 enum class Appearance { System, Light, Dark }
 
@@ -83,6 +77,11 @@ private val DarkColors = darkColorScheme(
             bodyLarge = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp)), content = content)
 }
 
+private val IrisGradient = Brush.sweepGradient(
+    listOf(Color(0xFFF43F5E), Color(0xFFF75E34), Color(0xFFF98216), Color(0xFFFAB615), Color(0xFFB1CA2E), Color(0xFF33C658), Color(0xFF14BD9A), Color(0xFF0BB1D7), Color(0xFF2A93EB), Color(0xFF4F78F6), Color(0xFF7E62F6), Color(0xFFB750B6), Color(0xFFF43F5E)),
+    Offset(32f, 32f),
+)
+
 @Composable fun IrisMark(modifier: Modifier = Modifier) {
     val paths = remember { listOf(
         PathParser().parsePathString("M10.14 45.13A25.5 25.5 0 0 1 39.88 7.75L41.49 2.8L47.13 19.3L34.72 23.63L36.33 18.69A14 14 0 0 0 20 39.21Z").toPath(),
@@ -91,8 +90,7 @@ private val DarkColors = darkColorScheme(
     Canvas(modifier) {
         val scale = minOf(size.width, size.height) / 64f
         withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
-            val gradient = Brush.sweepGradient(listOf(Color(0xFFF43F5E), Color(0xFFF75E34), Color(0xFFF98216), Color(0xFFFAB615), Color(0xFFB1CA2E), Color(0xFF33C658), Color(0xFF14BD9A), Color(0xFF0BB1D7), Color(0xFF2A93EB), Color(0xFF4F78F6), Color(0xFF7E62F6), Color(0xFFB750B6), Color(0xFFF43F5E)), Offset(32f,32f))
-            paths.forEach { drawPath(it, gradient) }
+            paths.forEach { drawPath(it, IrisGradient) }
         }
     }
 }
@@ -170,7 +168,7 @@ private val DarkColors = darkColorScheme(
     }
 }
 
-@Composable fun ListingArt(listing: Listing, demo: Boolean, modifier: Modifier = Modifier) {
+@Composable fun ListingArt(listing: Listing, demo: Boolean, modifier: Modifier = Modifier, edge: Int = 480) {
     if(listing.externalOrder!=null) {
         Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerLow), contentAlignment=Alignment.Center) {
             Column(horizontalAlignment=Alignment.CenterHorizontally) {
@@ -180,11 +178,14 @@ private val DarkColors = darkColorScheme(
         }
         return
     }
-    val photo by produceState<Bitmap?>(null, listing.imageUrl, demo) {
-        value = null
-        if (!demo && listing.imageUrl != null) value = withContext(Dispatchers.IO) { loadPhoto(listing.imageUrl) }
+    val url = listing.imageUrl
+    val cached = if (!demo && url != null) MarketPhotoCache.peek(url, edge) else null
+    val photo by produceState<Bitmap?>(cached, url, demo, edge) {
+        value = cached
+        if (!demo && url != null && value == null) value = loadPhoto(url, edge)
     }
-    if (photo != null) Image(photo!!.asImageBitmap(), listing.title, modifier.background(White), contentScale = ContentScale.Fit)
+    val current = photo
+    if (current != null) Image(remember(current) { current.asImageBitmap() }, listing.title, modifier.background(White), contentScale = ContentScale.Fit)
     else ListingPlaceholder(listing, modifier)
 }
 
@@ -194,26 +195,4 @@ private val DarkColors = darkColorScheme(
         modifier = Modifier.size(minOf(maxWidth, maxHeight) * 0.24f), tint = Color.Gray.copy(alpha = 0.20f))
 }
 
-/** As large as the photos people can add to a listing. */
-private const val PHOTO_BYTES = 8 * 1024 * 1024
-internal fun loadPhoto(source: String, edge: Int = 900): Bitmap? = runCatching {
-    val url = URI(source).toURL()
-    // The demo on this computer has its own photos.
-    if (url.protocol != "https" && !(BuildConfig.DEBUG && url.host == "127.0.0.1")) return null
-    val c = url.openConnection() as HttpURLConnection
-    c.connectTimeout = 6_000; c.readTimeout = 6_000; c.instanceFollowRedirects = false
-    try {
-        if (c.responseCode != 200 || c.contentLengthLong > PHOTO_BYTES) return null
-        val bytes = c.inputStream.use { input ->
-            val out = ByteArrayOutputStream(); val chunk = ByteArray(16_384)
-            while (true) { val count = input.read(chunk); if (count < 0) break
-                if (out.size() + count > PHOTO_BYTES) return null
-                out.write(chunk, 0, count) }
-            out.toByteArray()
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val factor = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / edge)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = factor })
-    } finally { c.disconnect() }
-}.getOrNull()
+internal suspend fun loadPhoto(source: String, edge: Int = 900): Bitmap? = MarketPhotoCache.load(source, edge)

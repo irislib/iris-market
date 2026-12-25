@@ -61,13 +61,16 @@ internal fun isPhoto(bytes: ByteArray): Boolean {
     return starts(0xff, 0xd8, 0xff) || starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) || starts(0x47, 0x49, 0x46, 0x38) ||
         starts(0x52, 0x49, 0x46, 0x46) && starts(0x57, 0x45, 0x42, 0x50, at = 8)
 }
+internal const val CHAT_THUMBNAIL_EDGE = 640
+internal const val CHAT_FULLSCREEN_EDGE = 2560
+
 /** Large enough to look at closely, small enough for this phone. */
-internal fun decodePhoto(bytes: ByteArray): Bitmap {
+internal fun decodePhoto(bytes: ByteArray, maxEdge: Int = CHAT_FULLSCREEN_EDGE): Bitmap {
     require(isPhoto(bytes))
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     require(bounds.outWidth > 0 && bounds.outHeight > 0)
-    var sample = 1; while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2560) sample *= 2
+    val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
     return requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }))
 }
 
@@ -129,7 +132,7 @@ internal fun decodePhoto(bytes: ByteArray): Bitmap {
 @Composable internal fun ChatFileView(file: MessageFile, open: Boolean, model: MarketModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var photo by remember(file) { mutableStateOf(model.privatePhoto(file)) }
+    var photo by remember(file) { mutableStateOf(model.privatePhoto(file, CHAT_THUMBNAIL_EDGE)) }
     var working by remember(file) { mutableStateOf(false) }
     var failed by remember(file) { mutableStateOf(false) }
     var large by remember(file) { mutableStateOf(false) }
@@ -146,7 +149,7 @@ internal fun decodePhoto(bytes: ByteArray): Bitmap {
     }
     fun load() = scope.launch {
         working = true; failed = false
-        try { photo = model.openPrivatePhoto(file) } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true } catch (_: OutOfMemoryError) { failed = true } finally { working = false }
+        try { photo = model.openPrivatePhoto(file, CHAT_THUMBNAIL_EDGE) } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true } catch (_: OutOfMemoryError) { failed = true } finally { working = false }
     }
     LaunchedEffect(file, open) { if (open && photo == null) load() }
     val shown = photo
@@ -155,13 +158,22 @@ internal fun decodePhoto(bytes: ByteArray): Bitmap {
         if (shown != null) Image(remember(shown) { shown.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(if (working) "Opening photo…" else if (failed) "Photo not available. Try again" else "Show photo", Modifier.padding(12.dp), color = Ink, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
     }
-    if (large && shown != null) ChatPhotoPage(shown) { large = false }
+    if (large && shown != null) ChatPhotoPage(file, shown, model) { large = false }
 }
 
 /** One photo as large as the screen. Pinch or tap twice for details. */
-@Composable private fun ChatPhotoPage(photo: Bitmap, close: () -> Unit) = Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+@Composable private fun ChatPhotoPage(file: MessageFile, preview: Bitmap, model: MarketModel, close: () -> Unit) = Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    val full by produceState<Bitmap?>(model.privatePhoto(file, CHAT_FULLSCREEN_EDGE), file) {
+        if (value == null) {
+            value = try { model.openPrivatePhoto(file, CHAT_FULLSCREEN_EDGE) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            catch (_: OutOfMemoryError) { null }
+        }
+    }
+    val photo = full ?: preview
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Image(remember(photo) { photo.asImageBitmap() }, "Photo", Modifier.fillMaxSize()
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f }) }

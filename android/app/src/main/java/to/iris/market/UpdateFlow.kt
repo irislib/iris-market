@@ -81,9 +81,10 @@ class UpdatePlatform(
 )
 
 class UpdateFlow(private val platform: UpdatePlatform, private val publish: (UpdateStep) -> Unit) {
-    var step: UpdateStep = UpdateStep.Idle
+    @Volatile var step: UpdateStep = UpdateStep.Idle
         private set(value) { field = value; publish(value) }
-    private var service: UpdateService? = null
+    private val serviceLock = Any()
+    @Volatile private var service: UpdateService? = null
     private var latest: String? = null
     private var download: File? = null
     private var stopPolling: (() -> Unit)? = null
@@ -153,7 +154,8 @@ class UpdateFlow(private val platform: UpdatePlatform, private val publish: (Upd
 
     fun pollProgress() {
         val current = service ?: return
-        if (!step.busy || step == UpdateStep.Verifying) return
+        val observed = step
+        if (!observed.busy || observed == UpdateStep.Verifying) return
         val progress = current.progress() ?: return
         val next = when (progress.stage) {
             "fetching" -> UpdateStep.Fetching
@@ -161,7 +163,11 @@ class UpdateFlow(private val platform: UpdatePlatform, private val publish: (Upd
             "verifying" -> UpdateStep.Verifying
             else -> return
         }
-        if (next != step) step = next
+        if (next != observed) {
+            platform.main {
+                if (step.busy && step != UpdateStep.Verifying && next != step) step = next
+            }
+        }
     }
 
     private fun handOff(file: File) {
@@ -171,24 +177,30 @@ class UpdateFlow(private val platform: UpdatePlatform, private val publish: (Upd
             return
         }
         step = UpdateStep.Opening
-        try {
-            platform.openInstaller(file)
-        } catch (error: Exception) {
-            download = null
-            step = UpdateStep.Failed(if (error is UpdateProblem) error.message!! else "Couldn’t open the installer. Please retry.", UpdateStep.Retry.Install)
-            return
-        }
         val version = latest ?: ""
-        platform.setPending(version)
-        step = UpdateStep.Handed(version)
+        platform.background {
+            val failure = try {
+                platform.openInstaller(file)
+                null
+            } catch (error: Exception) {
+                error
+            }
+            platform.main {
+                if (failure != null) {
+                    download = null
+                    step = UpdateStep.Failed(if (failure is UpdateProblem) failure.message!! else "Couldn’t open the installer. Please retry.", UpdateStep.Retry.Install)
+                } else {
+                    platform.setPending(version)
+                    step = UpdateStep.Handed(version)
+                }
+            }
+        }
     }
 
     private fun run(operation: (UpdateService) -> UpdateResult, done: (UpdateResult?, String?) -> Unit) {
-        val client = try { service ?: platform.service().also { service = it } } catch (error: Exception) {
-            done(null, platform.describe(error)); return
-        }
         platform.background {
             val outcome = try {
+                val client = synchronized(serviceLock) { service ?: platform.service().also { service = it } }
                 val result = operation(client)
                 if (!result.verified) throw UpdateProblem("The update could not be verified. It was not installed.")
                 result to null

@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
+        MarketPhotoCache.init(application)
         if (isTrustedInternal(intent)) marketModel.handlePushIntent(intent)
         setContent {
             val preferences = remember { getSharedPreferences("market-appearance", MODE_PRIVATE) }
@@ -88,6 +89,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);if (isTrustedInternal(intent)) marketModel.handlePushIntent(intent)}
     override fun onResume() { super.onResume(); marketModel.setActive(true) }
     override fun onPause() { marketModel.setActive(false); super.onPause() }
+    override fun onStop() { marketModel.onStop(); super.onStop() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,11 +127,19 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         }
     }
     // A name comes first, then straight on into the form.
-    val compose = { form: NewListing -> if (state.demo) posting = form else model.whenNamed { posting = form } }
+    val compose = remember(state.demo, model) { { form: NewListing -> if (state.demo) posting = form else model.whenNamed { posting = form } } }
     EscrowBackground(state, model)
     val hasProfile = !state.demo && !state.profileNameRequired && state.publicKey.isNotBlank()
-    val ownPerson = state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey)
-    CompositionLocalProvider(LocalWalletAmountFormatter provides { amount,mint,test -> displayWalletAmount(amount,mint,state,test) }, LocalWalletOpener provides { token -> walletToken=token;walletOpen=true }) {
+    val ownPerson = remember(state.publicKey, state.people) { state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey) }
+    val walletFormatter = remember(state.currency, state.satsDisplayPrice) {
+        val currency = state.currency
+        val rate = state.satsDisplayPrice
+        { amount: String, mint: String, test: Boolean -> displayWalletAmount(amount, mint, currency, rate, test) }
+    }
+    val walletOpener = remember {
+        { token: String? -> walletToken = token; walletOpen = true }
+    }
+    CompositionLocalProvider(LocalWalletAmountFormatter provides walletFormatter, LocalWalletOpener provides walletOpener) {
     Scaffold(
         containerColor = Cream,
         bottomBar = {
@@ -179,7 +189,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                         DropdownMenuItem(text = { Text("Settings") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menuExpanded = false; tab = 5 })
                         DropdownMenuItem(text = { Text("AI settings") }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) }, onClick = { menuExpanded = false; settings = true })
                         HorizontalDivider()
-                        val currency = org.json.JSONObject(state.settings).optString("currency", "EUR")
+                        val currency = state.currency
                         DropdownMenuItem(text = { Text("Display currency · $currency") }, onClick = {
                             menuExpanded = false
                             currencyExpanded = true

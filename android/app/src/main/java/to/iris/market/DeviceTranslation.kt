@@ -3,6 +3,7 @@ package to.iris.market
 import android.content.Context
 import android.icu.util.ULocale
 import android.os.Build
+import android.os.SystemClock
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
 import androidx.compose.runtime.*
@@ -18,6 +19,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+/** Thread-safe bounded LRU cache supporting small string/list entries. */
+internal class BoundedLruMap<K : Any, V>(private val maxEntries: Int) {
+    private val map = object : LinkedHashMap<K, V>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean = size > maxEntries
+    }
+
+    @Synchronized fun get(key: K): V? = map[key]
+    @Synchronized fun put(key: K, value: V) { map[key] = value }
+    @Synchronized fun clear() { map.clear() }
+    @Synchronized fun size(): Int = map.size
+}
 
 /** Android's likely-subtag data resolves regional script conventions, e.g. zh-TW → zh-Hant. */
 internal fun translationTag(locale: ULocale): String =
@@ -55,6 +68,10 @@ internal class DeviceTranslation(private val context: Context) {
     private val system = if (Build.VERSION.SDK_INT >= 31) SystemTranslation(context) else null
     private val google = GoogleDeviceTranslation()
     private val refreshMutex = Mutex()
+    private val idCache = BoundedLruMap<String, String>(256)
+    private val translationCache = BoundedLruMap<String, List<String>>(128)
+    @Volatile private var lastRefreshElapsedMs = 0L
+    @Volatile private var pendingSettingsReturn = false
     private var byLanguage by mutableStateOf(emptyMap<Pair<String, String>, ReaderLanguagePair>())
     val pairs get() = byLanguage.values
     var targets by mutableStateOf(emptySet<String>())
@@ -65,17 +82,35 @@ internal class DeviceTranslation(private val context: Context) {
         private set
     private val downloads = mutableStateMapOf<String, String>()
 
+    suspend fun refreshIfDue(minIntervalMs: Long = 60_000L) {
+        val now = SystemClock.elapsedRealtime()
+        if (!pendingSettingsReturn && lastRefreshElapsedMs > 0L && now - lastRefreshElapsedMs < minIntervalMs) return
+        refresh()
+    }
+
     suspend fun refresh() = refreshMutex.withLock {
+        pendingSettingsReturn = false
         val systemPairs = withContext(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT >= 31) try { system?.refresh().orEmpty() } catch (_: Exception) { emptyList() }
             else emptyList()
         }
         val available = if (systemPairs.isEmpty()) google.pairs() else systemPairs
+        val computed = withContext(Dispatchers.Default) {
+            val map = available.associateBy { it.source to it.target }
+            val targetSet = available.mapTo(HashSet()) { it.target }
+            val variants = available.flatMap { listOf(it.source, it.target) }.distinct()
+                .groupBy { Locale.forLanguageTag(it).language }.values.filter { it.size > 1 }.flatten()
+            Triple(map, targetSet, variants)
+        }
         usesGoogle = systemPairs.isEmpty()
-        byLanguage = available.associateBy { it.source to it.target }
-        targets = available.map { it.target }.toSet()
-        scriptVariants = available.flatMap { listOf(it.source, it.target) }.distinct()
-            .groupBy { Locale.forLanguageTag(it).language }.values.filter { it.size > 1 }.flatten()
+        byLanguage = computed.first
+        targets = computed.second
+        scriptVariants = computed.third
+        lastRefreshElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    fun close() {
+        google.closeAll()
     }
 
     fun pair(source: String, target: String) = byLanguage[source to target]
@@ -85,7 +120,8 @@ internal class DeviceTranslation(private val context: Context) {
         val key = pair.source + "/" + pair.target
         if (!usesGoogle) {
             val opened = Build.VERSION.SDK_INT >= 31 && runCatching { system?.openLanguageSettings() == true }.getOrDefault(false)
-            if (!opened) downloads[key] = "Install this language pair in your device’s translation settings."
+            if (opened) pendingSettingsReturn = true
+            else downloads[key] = "Install this language pair in your device’s translation settings."
             return
         }
         if (downloads[key] == "Downloading languages…") return
@@ -105,22 +141,35 @@ internal class DeviceTranslation(private val context: Context) {
     }
 
     suspend fun identify(sample: String): String? = withContext(Dispatchers.IO) {
-        if (sample.count(Char::isLetter) < 4) return@withContext null
-        val result = classifier?.detectLanguage(TextLanguage.Request.Builder(sample.take(2048)).build()) ?: return@withContext null
-        if (result.localeHypothesisCount == 0) return@withContext null
-        val best = result.getLocale(0)
-        translationTag(best).takeIf { result.getConfidenceScore(best) >= 0.8f }
+        val bounded = sample.take(2048)
+        idCache.get(bounded)?.let { cached -> return@withContext cached.ifEmpty { null } }
+        if (bounded.count(Char::isLetter) < 4) {
+            idCache.put(bounded, "")
+            return@withContext null
+        }
+        val result = classifier?.detectLanguage(TextLanguage.Request.Builder(bounded).build()) ?: return@withContext null
+        val detected = if (result.localeHypothesisCount == 0) null else {
+            val best = result.getLocale(0)
+            translationTag(best).takeIf { result.getConfidenceScore(best) >= 0.8f }
+        }
+        idCache.put(bounded, detected.orEmpty())
+        detected
     }
 
     suspend fun translate(pair: ReaderLanguagePair, fields: List<TranslationText>): List<String>? {
         if (!pair.installed) return null
+        val cacheKey = buildString {
+            append(pair.source).append('|').append(pair.target)
+            for (field in fields) append('\u0000').append(field.original)
+        }
+        translationCache.get(cacheKey)?.let { return it }
         val phrases = fields.flatMap { it.phrases }
         if (phrases.isEmpty()) return null
         val values = if (usesGoogle) google.translate(pair, phrases)
             else if (Build.VERSION.SDK_INT >= 31) system?.translate(pair, phrases) else null
         if (values == null || values.size != phrases.size || values.any(String::isBlank)) return null
         val result = values.iterator()
-        return fields.map { it.assemble(result) }
+        return fields.map { it.assemble(result) }.also { translationCache.put(cacheKey, it) }
     }
 }
 
@@ -132,9 +181,10 @@ private val LocalTranslationScope = staticCompositionLocalOf<CoroutineScope?> { 
     val prefs = remember(context) { TranslationPreferences(context) }
     val engine = remember(context) { DeviceTranslation(context) }
     val scope = rememberCoroutineScope()
-    var refresh by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
-    LaunchedEffect(engine, refresh) { engine.refresh() }
+    var resumeCount by remember { mutableIntStateOf(0) }
+    DisposableEffect(engine) { onDispose { engine.close() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeCount++ }
+    LaunchedEffect(engine, resumeCount) { engine.refreshIfDue() }
     CompositionLocalProvider(LocalReader provides prefs, LocalDeviceTranslation provides engine, LocalTranslationScope provides scope, content = content)
 }
 
@@ -155,7 +205,7 @@ internal data class ReadingTranslation(
     val prefs = LocalReader.current
     val engine = LocalDeviceTranslation.current
     val target = translationTarget()
-    val targetTag = translationTag(ULocale.forLocale(target))
+    val targetTag = remember(target) { translationTag(ULocale.forLocale(target)) }
     if (prefs == null || engine == null || targetTag !in engine.targets) {
         return ReadingTranslation(fields)
     }
@@ -168,18 +218,24 @@ internal data class ReadingTranslation(
     fields: List<String>, sample: String, engine: DeviceTranslation,
     prefs: TranslationPreferences, targetTag: String
 ): ReadingTranslation {
-    val parts = remember { fields.map(::TranslationText) }
+    var parts by remember { mutableStateOf<List<TranslationText>?>(null) }
     var source by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(engine) {
-        if (parts.any { it.phrases.isNotEmpty() }) {
-            source = try { engine.identify(TranslationText(sample.take(4096)).phrases.joinToString(" ")) }
+        val (parsed, samplePhrases) = withContext(Dispatchers.IO) {
+            val textParts = fields.map(::TranslationText)
+            val cleaned = if (textParts.any { it.phrases.isNotEmpty() }) TranslationText(sample.take(4096)).phrases.joinToString(" ") else ""
+            textParts to cleaned
+        }
+        parts = parsed
+        if (samplePhrases.isNotEmpty()) {
+            source = try { engine.identify(samplePhrases) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         }
     }
     val from = source ?: return ReadingTranslation(fields)
     if (!translationNeeded(from, targetTag, prefs.languagesRead)) return ReadingTranslation(fields)
     val pair = engine.pair(from, targetTag) ?: return ReadingTranslation(fields)
-    val sourceName = Locale.forLanguageTag(from).displayLanguage
+    val sourceName = remember(from) { Locale.forLanguageTag(from).displayLanguage }
     val manualAction = if (engine.usesGoogle) "Translate with Google" else "Translate from $sourceName"
     var show by remember { mutableStateOf(prefs.automatic) }
     if (!pair.installed) {
@@ -194,10 +250,11 @@ internal data class ReadingTranslation(
     }
     var result by remember { mutableStateOf<List<String>?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(show, pair) {
-        if (show && result == null) {
+    val readyParts = parts
+    LaunchedEffect(show, pair, readyParts) {
+        if (show && result == null && readyParts != null) {
             status = "Translating…"
-            result = try { engine.translate(pair, parts) }
+            result = try { engine.translate(pair, readyParts) }
             catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             status = if (result == null) "Translation unavailable." else null
             if (result == null) show = false

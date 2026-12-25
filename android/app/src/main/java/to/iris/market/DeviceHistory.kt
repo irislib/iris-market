@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -15,7 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** What this person's other devices have, or lack, of what came before they joined. */
-data class DeviceHistory(
+@Immutable data class DeviceHistory(
     /** Signed in after this one, and nobody has said yet whether they get what came before. */
     val asking: List<String> = emptyList(),
     val declined: List<String> = emptyList(),

@@ -2,6 +2,7 @@ package to.iris.market
 
 import java.text.NumberFormat
 import java.util.Currency
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.log10
@@ -11,18 +12,52 @@ import kotlin.math.pow
 internal object MarketMoney {
     private val sats = setOf("SAT", "SATS")
     private val testSats = setOf("TESTSAT", "TESTSATS")
+    private val allSats = sats + testSats
+
+    private val numberFormat = object : ThreadLocal<Pair<Locale, NumberFormat>>() {}
+    private val integerFormat = object : ThreadLocal<Pair<Locale, NumberFormat>>() {}
+    private val currencyFormat = object : ThreadLocal<Pair<Locale, NumberFormat>>() {}
+
+    private fun localNumberFormat(): NumberFormat {
+        val locale = Locale.getDefault()
+        val cached = numberFormat.get()
+        if (cached != null && cached.first == locale) return cached.second
+        return NumberFormat.getNumberInstance(locale).also { numberFormat.set(locale to it) }
+    }
+
+    private fun localIntegerFormat(): NumberFormat {
+        val locale = Locale.getDefault()
+        val cached = integerFormat.get()
+        if (cached != null && cached.first == locale) return cached.second
+        return NumberFormat.getIntegerInstance(locale).also { integerFormat.set(locale to it) }
+    }
+
+    private fun localCurrencyFormat(): NumberFormat {
+        val locale = Locale.getDefault()
+        val cached = currencyFormat.get()
+        if (cached != null && cached.first == locale) return cached.second
+        return NumberFormat.getCurrencyInstance(locale).also { currencyFormat.set(locale to it) }
+    }
+
+    fun integer(value: Long): String = localIntegerFormat().format(value)
+    fun decimal(value: Double, maxFractionDigits: Int = 2): String = localNumberFormat().run {
+        maximumFractionDigits = maxFractionDigits
+        minimumFractionDigits = 0
+        format(value)
+    }
+
     /** Prices already written in the unit that is paid. */
-    fun inSats(currency: String): Boolean = currency.uppercase() in sats + testSats
+    fun inSats(currency: String): Boolean = currency.uppercase() in allSats
     fun amount(value: Double, currency: String): String {
         val code = currency.uppercase()
         if (code == "BTC" || inSats(code)) {
-            val text = NumberFormat.getNumberInstance().apply { maximumFractionDigits = if (code == "BTC") 8 else 0 }.format(value)
+            val text = decimal(value, if (code == "BTC") 8 else 0)
             return text + if (code == "BTC") " BTC" else if (code in testSats) " test sats" else " sats"
         }
         return runCatching {
             val unit = Currency.getInstance(code)
             val digits = unit.defaultFractionDigits.coerceAtLeast(0)
-            NumberFormat.getCurrencyInstance().apply {
+            localCurrencyFormat().apply {
                 this.currency = unit
                 // Two digits that mean something, as on the web.
                 maximumFractionDigits = if (value != 0.0 && (abs(value) < 0.01 || abs(value) < 10.0.pow(-digits) / 2)) minOf(8, ceil(-log10(abs(value))).toInt() + 1) else digits

@@ -16,6 +16,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 
 /** Adds what one payment needs, notices when it arrives and goes back to that payment. Zero sats: any amount, for the wallet itself. */
@@ -26,7 +30,7 @@ import kotlinx.coroutines.delay
     var start by remember { mutableStateOf<Long?>(null) }
     if (fullWallet) { FullPage({ fullWallet = false }) { WalletView(model, state) { fullWallet = false } }; return }
     val session = remember(state.publicKey) { NativeWalletSession(model, state.publicKey) }
-    val wallet by session.state.collectAsState()
+    val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
     var amount by remember { mutableStateOf(needed.sats.takeIf { it > 0 }?.toString().orEmpty()) }
     var before by remember { mutableStateOf<Long?>(null) }
@@ -48,7 +52,22 @@ import kotlinx.coroutines.delay
         if (had == null) start = balance else if (balance >= had + needed.sats) close()
     }
     LaunchedEffect(arrived) { if (arrived) { delay(1_200); close() } }
-    LaunchedEffect(invoice?.optString("invoice"), arrived) { while (invoice != null && !arrived) { delay(3_000); session.run { refresh(true) } } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val invoiceCode = invoice?.optString("invoice")
+    LaunchedEffect(invoiceCode, arrived, lifecycle) {
+        if (invoiceCode == null || arrived) return@LaunchedEffect
+        var resuming = false
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var waitMs = 3_000L
+            if (resuming) session.run { refresh(true) }
+            resuming = true
+            while (true) {
+                delay(waitMs)
+                session.run { refresh(true) }
+                waitMs = if (waitMs == 3_000L) 5_000L else 10_000L
+            }
+        }
+    }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         PageHeader("Add money", "Cancel", close)
         if (arrived) {

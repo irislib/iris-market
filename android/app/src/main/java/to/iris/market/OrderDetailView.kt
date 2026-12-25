@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,7 +55,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     var tookBack by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
-    val wallet by session.state.collectAsState()
+    val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
     // An open order shows its updates, so they are no longer new in Messages either.
     val read = remember(owner, order.id) { mutableSetOf<String>() }

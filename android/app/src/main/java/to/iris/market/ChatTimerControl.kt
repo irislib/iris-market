@@ -12,7 +12,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-data class LocalChatRetention(val mode:String="follow", val seconds:Long?=null)
+@Immutable data class LocalChatRetention(val mode:String="follow", val seconds:Long?=null)
 private val units = listOf("days" to 86400L,"hours" to 3600L,"minutes" to 60L,"seconds" to 1L)
 private fun duration(seconds:Long?):String {
     if(seconds==null || seconds<=0) return "Off"

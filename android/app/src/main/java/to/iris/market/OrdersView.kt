@@ -28,6 +28,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,15 +47,17 @@ import org.json.JSONObject
     }) }
     LaunchedEffect(showJobs) { if (!showJobs && tab == OrderList.ESCROW) tab = OrderList.PURCHASES }
     var period by remember { mutableStateOf(OrderPeriod.ALL) }
-    val sectionOrders = state.orders.filter { tab.contains(it, owner) }.sortedByDescending { it.updatedAt }
-    val orders = if (tab.history) sectionOrders.filter { period.includes(it.createdAt) } else sectionOrders
+    val sectionOrders = remember(state.orders, tab, owner) { state.orders.filter { tab.contains(it, owner) }.sortedByDescending { it.updatedAt } }
+    val orders = remember(sectionOrders, tab, period) { if (tab.history) sectionOrders.filter { period.includes(it.createdAt) } else sectionOrders }
     val context = LocalContext.current
     var backupDue by remember(owner) { mutableStateOf(ProfileBackupReminder.due(context, owner)) }
     val canBackUp = rememberCanBackUp(model, owner)
     var offerNotifications by remember(owner) { mutableStateOf(NotificationOffer.due(context, owner)) }
-    val pushEnabled by model.pushEnabled.collectAsState()
+    val pushEnabled by model.pushEnabled.collectAsStateWithLifecycle()
     val basketShown = tab == OrderList.PURCHASES && (state.basket.isNotEmpty() || state.goneFromBasket.isNotEmpty())
     var checkoutSeller by remember { mutableStateOf<String?>(null) }
+    var activeEscrowJob by remember(owner) { mutableStateOf<String?>(null) }
+    activeEscrowJob?.let { id -> EscrowDialog(model, null, id) { activeEscrowJob = null } }
     checkoutSeller?.let { seller ->
         FullPage({ checkoutSeller = null }) {
             BasketCheckout(seller, state, model, busy, openProfile) { id -> checkoutSeller = null; id?.let(openOrder) }
@@ -89,10 +95,10 @@ import org.json.JSONObject
             // A few orders need no history tools.
             if (tab.history && sectionOrders.size > 5) item(key = "history") { OrderHistoryTools(period, { period = it }, orders, tab, state) }
             if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
-            if (tab == OrderList.ESCROW && showJobs) item(key = "jobs") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    EscrowJobsList(state, model)
-                    if (state.escrowUi && !state.offersEscrow) {
+            if (tab == OrderList.ESCROW && showJobs) {
+                escrowJobsItems(state) { activeEscrowJob = it }
+                if (state.escrowUi && !state.offersEscrow) item(key = "offer-escrow") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(enabled = state.canSign && !busy, onClick = offerEscrow) { Text("Offer escrow services") }
                         if (!state.canSign) Text("Use the device holding your profile key to offer escrow services.", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
@@ -115,19 +121,29 @@ import org.json.JSONObject
 
 @Composable private fun OrderHistoryTools(period: OrderPeriod, choose: (OrderPeriod) -> Unit, orders: List<MarketOrder>, tab: OrderList, state: MarketSnapshot) = Column {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    val summary = remember(orders) { OrderHistory.summary(orders) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box {
             TextButton(onClick = { choosing = true }, modifier = Modifier.testTag("ordersPeriod")) { Text(period.label); Icon(Icons.Filled.ArrowDropDown, null) }
             DropdownMenu(choosing, { choosing = false }) { OrderPeriod.entries.forEach { value -> DropdownMenuItem({ Text(value.label) }, { choosing = false; choose(value) }) } }
         }
         Spacer(Modifier.weight(1f))
-        TextButton(enabled = orders.isNotEmpty(), onClick = {
-            val csv = OrderHistory.csv(orders, state.publicKey) { key -> state.people[key]?.displayName ?: "" }
-            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_SUBJECT, "${tab.label} — Iris Market").putExtra(Intent.EXTRA_TEXT, csv), "Export CSV"))
+        TextButton(enabled = orders.isNotEmpty() && !exporting, onClick = {
+            exporting = true
+            val owner = state.publicKey
+            val people = state.people
+            scope.launch {
+                try {
+                    val csv = withContext(Dispatchers.Default) { OrderHistory.csv(orders, owner) { key -> people[key]?.displayName ?: "" } }
+                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_SUBJECT, "${tab.label} — Iris Market").putExtra(Intent.EXTRA_TEXT, csv), "Export CSV"))
+                } finally { exporting = false }
+            }
         }) { Text("Export CSV") }
     }
-    Text(OrderHistory.summary(orders), color = Muted, style = MaterialTheme.typography.bodySmall)
+    Text(summary, color = Muted, style = MaterialTheme.typography.bodySmall)
 }
 
 /** [person] tells two orders for the same thing apart. */
@@ -186,8 +202,12 @@ import org.json.JSONObject
 
 /** The ordered item's photo, loaded like listing photos. */
 @Composable private fun OrderThumb(url: String) {
-    val photo by produceState<android.graphics.Bitmap?>(null, url) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadPhoto(url) } }
+    val cached = MarketPhotoCache.peek(url, 192)
+    val photo by produceState<android.graphics.Bitmap?>(cached, url) {
+        value = cached
+        if (value == null) value = loadPhoto(url, 192)
+    }
     Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-        photo?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+        photo?.let { Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
     }
 }

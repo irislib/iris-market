@@ -67,7 +67,11 @@ android {
             "/META-INF/*.version",
             "/DebugProbesKt.bin",
         )
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // LocalModel uses Backend.CPU only; omit unused OpenCL/OpenGL GPU accelerator (~1.36 MB APK / ~2.78 MB installed).
+            excludes += "**/libLiteRtClGlAccelerator.so"
+        }
         dex { useLegacyPackaging = true }
     }
 }

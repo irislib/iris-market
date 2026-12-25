@@ -29,10 +29,10 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
     /** A wallet found that the money is here, or that somebody used the code. */
     val used: Boolean get() = status == "kept" || status == "gone"
     /** What a person should know about the money in a payment message. */
-    fun state(mine: Boolean): String = when (status) {
+    fun state(mine: Boolean, refund: Boolean = false): String = when (status) {
         "kept" -> if (mine) "You took it back" else "In your wallet"
         "gone" -> if (mine) "Collected" else "Already collected, or taken back"
-        else -> if (mine) "Sent. Whoever gets it still has to collect it." else "Open it in your wallet to keep the money."
+        else -> if (mine) "Sent. Whoever gets it still has to collect it." else if (refund) "Your money back from the cancelled order. Open it in your wallet to keep it." else "Open it in your wallet to keep the money."
     }
     val mintLabel: String get() = runCatching { java.net.URI(mint).host }.getOrNull() ?: "Mint"
     companion object {
@@ -40,7 +40,7 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
     }
 }
 
-@Composable fun PaymentMessage(payment: CashuPayment, mine: Boolean) {
+@Composable fun PaymentMessage(payment: CashuPayment, mine: Boolean, refund: Boolean = false) {
     val openWallet = LocalWalletOpener.current
     val formatAmount = LocalWalletAmountFormatter.current
     val displayAmount = if(payment.unit.lowercase() in listOf("sat","sats")) formatAmount(payment.amount,payment.mint,payment.testOnly) else payment.displayAmount
@@ -52,7 +52,7 @@ data class CashuPayment(val token: String, val amount: String, val mint: String,
         Text(displayAmount, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         if(displayAmount!=payment.displayAmount)Text(payment.displayAmount,style=MaterialTheme.typography.bodySmall)
         Text(payment.mintLabel, style = MaterialTheme.typography.bodySmall)
-        Text(payment.state(mine), Modifier.testTag("paymentState"), style = MaterialTheme.typography.bodySmall)
+        Text(payment.state(mine, refund), Modifier.testTag("paymentState"), style = MaterialTheme.typography.bodySmall)
         // A used code is history: there is nothing left in it to open or copy.
         if (payment.used) return@Column
         if (!mine) TextButton(onClick={openWallet(payment.token)}) { Text("Open in wallet") }

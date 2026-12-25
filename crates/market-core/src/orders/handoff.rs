@@ -161,6 +161,24 @@ impl Record {
         })
     }
 
+    /// Where an order belongs after the code that this device checked.
+    pub(super) fn handed_over(&self, owner: &str) -> Option<OrderStatus> {
+        let checked = |kind| {
+            self.handoff(owner, kind).is_some_and(|p| {
+                p.action == HandoffAction::Scan && self.checked_handoffs.contains(&p.receipt_key())
+            })
+        };
+        let collected = checked(HandoffKind::Pickup);
+        let in_person = self.order.fulfillment == Some(Fulfillment::Pickup);
+        if checked(HandoffKind::Dropoff) || collected && in_person {
+            Some(OrderStatus::Delivered)
+        } else if collected && self.order.status == OrderStatus::Accepted {
+            Some(OrderStatus::InTransit)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn handoff_views(&self, owner: &str) -> Vec<HandoffView> {
         [HandoffKind::Pickup, HandoffKind::Dropoff]
             .into_iter()

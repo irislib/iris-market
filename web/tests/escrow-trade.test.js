@@ -226,6 +226,7 @@ test('a seller can give the money back at any time, and the buyer collects it by
   await p.cosign(seller,'refund');await p.settle();
   assert.deepEqual(p.spent,[[buyer,'refund']]);
   assert.equal((await p.view(seller)).settled.refund,true);
+  const back=await screenOf(p,buyer);await back.until(/Money returned/);assert.doesNotMatch(back.host.textContent,/ cancelled/,'the buyer asked for it');
   assert.equal(p.order.status,'cancelled','a refunded order is over');
 });
 test('an order is over as soon as the seller gives the money back, also while the buyer is away',async()=>{
@@ -401,12 +402,12 @@ test('a payment nobody could check yet is never shown as locked to the seller',a
   const page=E.mount(host,async(method,args={})=>{
     if(method==='context')return {owner:seller,names:{},contacts:[],enabled:true,mints:[mint],allowFunding:true};
     if(method==='records')return p.log.filter(r=>(r.from===seller||r.to===seller)&&r.step.action!=='payout').map(r=>({mine:r.from===seller,peer:r.from===seller?r.to:r.from,created_at:r.created_at,step:r.step}));
-    if(method==='wallet'&&args.op==='check')throw Error('Could not reach this money’s mint.');
+    if(method==='wallet'&&args.op==='check')throw Error('Could not reach the payment service. Check your connection and try again.');
     return api(method,args);
   },{trade_id:id,listing_id:listing.id},{inline:true});
   try{
-    for(let i=0;i<20 && !/Could not reach/.test(host.textContent);i++)await settle();
-    assert.match(host.textContent,/Checking the payment/);assert.match(host.textContent,/Don’t hand anything over yet/);assert.doesNotMatch(host.textContent,/go ahead|Hand over the order/);
+    for(let i=0;i<20 && !/isn’t answering you/.test(host.textContent);i++)await settle();
+    assert.match(host.textContent,/isn’t answering you right now\. The money stays locked there/);assert.match(host.textContent,/Checking the payment/);assert.match(host.textContent,/Don’t hand anything over yet/);assert.doesNotMatch(host.textContent,/go ahead|Hand over the order/);
     assert.equal([...host.querySelectorAll('.esc-progress li')].find(li=>li.textContent==='Money locked').className,'');
   }finally{page.close();}
 });
@@ -812,6 +813,8 @@ test('a seller who can’t deliver cancels and returns the locked money in one s
   await sells.press(/^Cancel and return the money$/);assert.match(sells.host.textContent,/send [^ ]+ sats back to Bea Buyer\? You can’t undo this/);
   await sells.press(/^Cancel and return$/);assert.deepEqual(p.log.filter(r=>r.from===seller&&r.step.action==='cosign').map(r=>r.step.direction).filter((d,i,all)=>all.indexOf(d)===i),['refund']);
   await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);assert.equal(p.order.status,'cancelled');
+  const back=await screenOf(p,buyer);await back.until(/Sam Seller cancelled/);assert.match(back.host.textContent,/ is in your wallet\./);
+  const gave=await screenOf(p,seller);await gave.until(/Money returned/);assert.doesNotMatch(gave.host.textContent,/ cancelled/);
   const sent=threePeople({refund_at:soon()});await sent.agree();await sent.pay();sent.order.status='in-transit';
   const late=await screenOf(sent,seller);await late.until(/Something wrong/);assert.ok(!late.buttons().some(b=>/^Cancel/.test(b)));assert.ok(late.buttons().includes('Give the money back'),'still possible under “Something wrong?”');
 });

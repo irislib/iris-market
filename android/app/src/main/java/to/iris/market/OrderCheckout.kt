@@ -56,6 +56,9 @@ private class Receiving(state: MarketSnapshot) {
 @Composable fun OrderReview(listing: Listing, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, done: (String?) -> Unit) {
     var quantity by remember(listing.id) { mutableIntStateOf(1) }
     var note by remember(listing.id) { mutableStateOf("") }
+    // Somebody who takes both has to know what to come with.
+    val either = NativeTransportType.classify(listing.tags) == NativeTransportType.BOTH
+    var cargo by remember(listing.id) { mutableStateOf<String?>(null) }
     var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup")) }
     var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination")) }
     val receiving = remember(listing.id) { Receiving(state) }
@@ -70,17 +73,19 @@ private class Receiving(state: MarketSnapshot) {
     checkout?.let { EscrowDialog(model, listing.id, null, it, orderCreated = { id -> created = id }) { checkout = null; created?.let(done) } }
     fun submit() {
         error = null
+        if (either && cargo == null) { error = "Choose whether a person or a parcel is going."; return }
+        val message = listOfNotNull(cargo, note.trim().ifEmpty { null }).joinToString(". ")
         if (listing.isGoodsOffer && !receiving.ready() || offersEscrow && !payment.ready()) return
         runCatching {
             val delivery = if (listing.isTransport) OrderDeliveryRequest(pickup, destination).also { it.json() } else null
             val fulfillment = receiving.fulfillment.takeIf { listing.isGoodsOffer }
             val deliverTo = receiving.deliverTo.takeIf { listing.isGoodsOffer }
             if (protected) {
-                val review = EscrowCheckout(quantity, note.trim(), delivery, fulfillment = fulfillment, deliverTo = deliverTo, choosesProvider = payment.otherProvider)
+                val review = EscrowCheckout(quantity, message, delivery, fulfillment = fulfillment, deliverTo = deliverTo, choosesProvider = payment.otherProvider)
                 model.whenNamed { model.startEscrowCheckout({ error = it }) { if (payment.choosesProvider) checkout = review else payment.send(listing.id, review) } }
             } else {
                 val existing = state.orders.mapTo(mutableSetOf()) { it.id }
-                val request = JSONObject().put("type", "request_order").put("listing_id", listing.id).put("quantity", quantity).put("note", note.trim())
+                val request = JSONObject().put("type", "request_order").put("listing_id", listing.id).put("quantity", quantity).put("note", message)
                     .putOpt("fulfillment", fulfillment?.wire).putOpt("deliver_to", deliverTo?.json()).putOpt("delivery_request", delivery?.json())
                 model.orderCommand(request, { done(model.state.value.orders.firstOrNull { order -> order.id !in existing && order.buyer == state.publicKey && order.items.any { it.id == listing.id } }?.id) }) { error = it }
             }
@@ -97,6 +102,7 @@ private class Receiving(state: MarketSnapshot) {
         }
         UserRow(state.person(listing.author))
         if (!listing.isTransport) QuantityStepper(quantity) { quantity = it }
+        if (either) CargoChoice(cargo) { cargo = it }
         MarketField(note, { note = it.take(2000) }, if (listing.isTransport) "When, and anything they should know · optional" else "Note · optional", lines = 3)
         if (listing.isTransport) { PrivateDeliveryPlaceField(pickup) { pickup = it }; PrivateDeliveryPlaceField(destination) { destination = it } }
         if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)
@@ -108,6 +114,15 @@ private class Receiving(state: MarketSnapshot) {
         MarketButton(if (protected && payment.choosesProvider) "Choose escrow provider" else NativeTransportType.classify(listing.tags)?.requestLabel ?: "Send order request",
             Modifier.testTag("requestOrder"), enabled = !busy && !state.demo && state.canSign && payment.sending == null, onClick = ::submit)
         OrderPaymentSender(payment, model) { done(it) }
+    }
+}
+
+@Composable private fun CargoChoice(value: String?, choose: (String) -> Unit) = Column {
+    Text("Who or what is going?", style = MaterialTheme.typography.titleMedium)
+    listOf("A person", "A parcel").forEach { kind ->
+        Row(Modifier.fillMaxWidth().testTag(kind).selectable(kind == value, role = Role.RadioButton) { choose(kind) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(kind == value, onClick = null); Spacer(Modifier.width(10.dp)); Text(kind)
+        }
     }
 }
 

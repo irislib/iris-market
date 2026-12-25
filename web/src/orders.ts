@@ -485,13 +485,27 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     return local(id,'route',shipment({stops:[{...pickup,id:'pickup'},{...destination,id:'destination'}].map(place=>({...place,label:place.label||(place.id==='pickup'?'Pickup':'Destination'),status:'pending'}))}));
   }
   /**
+   * Somebody whose code was checked has the goods, so the order moves on by itself
+   * and the other person can no longer cancel it as if nothing had happened.
+   */
+  async function followHandoffs():Promise<boolean> {
+    let changed=false;
+    for(const {order:{id}} of [...data.records]){
+      const record=find(id),order=record?.order;if(!order||!['accepted','in-transit'].includes(order.status))continue;
+      const checked=available(record).filter(expected=>expected.action==='scan'&&record.checkedHandoffs?.includes(checkId(expected))).map(({kind})=>kind);
+      const next=checked.includes('dropoff')||checked.includes('pickup')&&order.fulfillment==='pickup'?'delivered':checked.includes('pickup')&&order.status==='accepted'?'in-transit':undefined;
+      if(next){await moveJob(id,next);changed=true;}
+    }
+    return changed;
+  }
+  /**
    * The person who booked a courier has both the goods order and the courier's job.
    * Their app passes the courier's progress on to the goods order, and frees the
    * order for another courier when one turns the job down before collecting.
    * A cancelled order also calls off its courier, unless they already have it.
    */
   async function followDeliveries():Promise<boolean> {
-    let changed=false;
+    let changed=await followHandoffs();
     for(const {order:{id},deliveryOrderId} of [...data.records]){
       const order=find(id)?.order,job=deliveryOrderId&&find(deliveryOrderId)?.order;
       if(!job||!order||deliveryOrganizer(order)!==owner)continue;
@@ -638,8 +652,8 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         storePickup(matches,complete);enqueuePickup(next,record,complete,[ctx.collector,record.order.buyer]);await persist(next);
         return project(record);
       });
-      // A buyer who collects in person has the goods now; protected money still waits for their release.
-      if(confirmed.fulfillment==='pickup')return confirmed.escrowTradeId?confirmed:setStatus(id,'delivered');
+      // A buyer who collects in person has the goods now; protected money then waits for their release.
+      if(confirmed.fulfillment==='pickup')return terminal(confirmed)?confirmed:setStatus(id,'delivered');
       return confirmed.status==='accepted'?setStatus(id,'in-transit'):confirmed;
     },
     followDeliveries,

@@ -17,7 +17,7 @@
   const day=at=>new Date(at*1000).toLocaleDateString(locale,{day:'numeric',month:'long',year:'numeric'});
   const RETRY=15000, LONGEST=600000;
   /** The mint did not answer, or answers this connection no more for a while. */
-  const unanswered=text=>/\b(?:403|429|50[234])\b|rate.?limit|limiting requests|too many requests|failed to fetch|load failed|network ?error|error sending request|timed? ?out/i.test(text||'');
+  const unanswered=text=>/\b(?:403|429|50[234])\b|rate.?limit|limiting requests|too many requests|failed to fetch|load failed|network ?error|error sending request|could not reach the payment service|timed? ?out/i.test(text||'');
   const supportedLocale=tag=>{try{return Intl.getCanonicalLocales(tag||[])[0];}catch{return undefined;}};
   function field(label,control){const l=node('label',label,'esc-field');l.append(control);return l;}
   const row=(label,value)=>{const el=node('div',null,'esc-row');el.append(node('span',label),node('strong',value));return el;};
@@ -216,7 +216,7 @@
       if(moved&&!disposed&&!pending)await render(true);
     }
     const retry=(label='Try again')=>button(label,async()=>{auto.error='';auto.at=0;auto.tries=0;},true);
-    const plain=(text,t)=>!unanswered(text)?text:globalThis.navigator?.onLine===false?'You’re offline. This continues when you’re back.'
+    const plain=(text,t)=>!unanswered(text)?text:globalThis.navigator?.onLine===false?'You’re offline. '+(t.token?'The money stays locked, and this':'This')+' continues when you’re back.'
       :'The payment service isn’t answering you right now. '+(t.token?'The money stays locked there':'No money has moved')+', and this tries again by itself.';
     /** Too little money is a step for the buyer, not a fault. */
     const short=text=>/insufficient|not enough/i.test(text||'');
@@ -256,7 +256,9 @@
         if(order_ && me===d.buyer && t.declined===d.provider)box.append(another());
         return box;}
       if(done){
-        const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.'):person(payee)+' has received '+total+'.','esc-now');
+        // The seller gave it back though nobody had asked them or the provider: the buyer hears why.
+        const called=done==='refund' && me===d.funder && !t.disputed && !t.returnAsked && t.cosigners.refund.includes(d.beneficiary);
+        const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':called?person(d.beneficiary)+' cancelled':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.')+(called&&t.trip?' Nobody is coming, so you can book someone else.':''):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);
         if(me===d.provider)unpaid(box);
         if(me!==d.provider && t.disputed && !t.rated){

@@ -169,7 +169,7 @@ private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Local
             // The field keeps its own name; the map only fills in where it is.
             named = it.address; change(it.copy(label = value.label))
         }
-        if (missing) Text("Then everyone in the order can follow the delivery.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (missing) Text("Then everyone in the order can follow it on the map.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 

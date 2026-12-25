@@ -27,7 +27,8 @@
         </service>
         <service android:name=".LocationShareService" android:exported="false" android:foregroundServiceType="location" />
         <!-- The pages adapt by themselves: turning the phone or a new theme keeps the open page. -->
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+        <!-- One market at a time: a second copy could not open the same private data. -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|keyboard|keyboardHidden|navigation|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

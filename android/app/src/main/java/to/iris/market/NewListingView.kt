@@ -64,7 +64,7 @@ private class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     val delivers: Boolean get() = offer && !bitcoinTrade && !kind.provider && transport == null && category.lowercase() !in setOf("services", "work", "transport")
     val servesArea: Boolean get() = transport != null && category == "Transport"
     fun escrow(state: MarketSnapshot) = protectedPayment && state.escrowUi && !kind.provider
-    fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && (!servesArea || serviceAreas != null) &&
+    fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && readablePrice(price) && (!delivers || readablePrice(deliveryCost)) && (!servesArea || serviceAreas != null) &&
         (!escrow(state) || !bitcoinTrade || (bitcoinAmount.toLongOrNull() ?: 0) > 0 && currency != "BTC" && expiry != NativeListingExpiry.NEVER && (price.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0)
 
     fun json(state: MarketSnapshot): JSONObject {
@@ -116,6 +116,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
             Box(Modifier.weight(1f)) { MarketField(draft.price, { draft.price = it }, if (draft.offer) "Price · optional" else "Budget · optional", keyboard = KeyboardType.Decimal) }
             Choice(draft.currency, listingCurrencies, { it }, Modifier.width(112.dp).testTag("listingCurrency")) { draft.currency = it }
         }
+        PriceHint(draft.price)
         MarketField(draft.description, { draft.description = it }, "Description", lines = 4, hint = when {
             draft.kind.provider -> "How you settle disputes, how fast you answer and what you charge"
             draft.servesArea && draft.offer -> "When you’re available, what you can take and how you charge"
@@ -125,6 +126,7 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         if (!draft.kind.provider) ListingPlace(draft, state) { choosingAreas = true }
         if (draft.delivers) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MarketField(draft.deliveryCost, { draft.deliveryCost = it }, "Delivery cost · optional", hint = "0 for free delivery", keyboard = KeyboardType.Decimal)
+            PriceHint(draft.deliveryCost)
             Text(if (draft.deliveryCost.isBlank()) "Leave it empty to agree on it with each buyer." else "In ${if (draft.currency == "SATS") "sats" else draft.currency}, for the whole order. It is added to the total.", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         if (state.escrowUi && !draft.kind.provider) ProtectedPaymentOffer(draft)
@@ -141,6 +143,13 @@ private val keptListings = mutableMapOf<Pair<String, NewListing>, ListingDraft>(
         MarketButton("Review listing", Modifier.testTag("reviewListing"), enabled = !state.demo && state.canSign && !busy && !preparing && draft.ready(state), onClick = review)
         if (draft.servesArea && draft.serviceAreas == null) Text("Choose the areas you serve first.", Modifier.align(Alignment.CenterHorizontally), color = Muted, style = MaterialTheme.typography.bodySmall)
     }
+}
+
+/** The same prices the market itself reads: `18,50` and `1 200` are fine, but `1,200` is a thousand to some and one to others. */
+internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhitespace).let { it.isEmpty() || it.length <= 24 && Regex("""\d+\.?\d*|\.\d+|\d+,(\d{0,2}|\d{4,})|0,\d{3}""").matches(it) }
+
+@Composable private fun PriceHint(price: String) {
+    if (!readablePrice(price)) Text("Write the price like 1200 or 18.50", Modifier.testTag("priceHint"), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable private fun ListingPlace(draft: ListingDraft, state: MarketSnapshot, chooseAreas: () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

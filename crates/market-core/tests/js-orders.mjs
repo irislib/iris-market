@@ -78,27 +78,19 @@ try {
   const next=await native({incoming:frames.slice(start).filter(e=>[1059,1060].includes(e.kind)),expected_order:linked.id,order_patch:{status:'accepted'}});
   const received=next.orders.find(o=>o.id===linked.id);
   await waitFor(()=>app.state().orders.find(o=>o.id===linked.id)?.status==='accepted');
-  const pass=await app.showOrderHandoff(linked.id,'pickup');
-  const nativeCheck=await native({expected_order:linked.id,pickup_pass:pass});
-  const checked=nativeCheck.orders.find(o=>o.id===linked.id);
-  assert.deepEqual(checked.handoffs,[{kind:'pickup',action:'checked'}]);
-  assert.equal(checked.status,'accepted');
-  assert.ok(!JSON.stringify(nativeCheck).includes(pass));
-  assert(!checked.pickupReceipt,'An authority check cannot issue a receipt');
 
   // No messages are delivered to Rust between these calls. The merchant receives
-  // the collector signature by scan and reopens its own private storage to confirm.
+  // the collector signature by scan, which confirms the handover on both sides.
   const acknowledgment=await app.acknowledgeOrderPickup(linked.id);
-  const pending=await native({expected_order:linked.id,pickup_pass:acknowledgment});
-  assert.equal(pending.orders.find(o=>o.id===linked.id).pickupReceipt.state,'awaiting-confirmation');
   assert.equal(app.state().orders.find(o=>o.id===linked.id).pickupReceipt.state,'acknowledged');
-  const merchant=await native({expected_order:linked.id,confirm_pickup:true});
+  const merchant=await native({expected_order:linked.id,pickup_pass:acknowledgment});
   const merchantView=merchant.orders.find(o=>o.id===linked.id);
   assert.equal(merchantView.pickupReceipt.state,'confirmed');
   await waitFor(()=>app.state().orders.find(o=>o.id===linked.id)?.pickupReceipt?.state==='confirmed');
   const buyer=app.state().orders.find(o=>o.id===linked.id);
   assert.equal(buyer.pickupReceipt.confirmedAt,merchantView.pickupReceipt.confirmedAt);
-  assert.equal(buyer.status,'accepted');
+  // The buyer has the goods; protected money still waits for their release.
+  await waitFor(()=>app.state().orders.find(o=>o.id===linked.id)?.status==='delivered');
   assert.equal(buyer.escrowTradeId,tradeId);
   assert(!buyer.payment);
   for(const data of [frames,app.state().conversations,merchant.conversations]){
@@ -106,9 +98,20 @@ try {
   }
 
   assert.equal(received.fulfillment,'pickup');assert.equal(received.escrowProvider,provider);assert.equal(received.escrowTradeId,tradeId);
-  await waitFor(()=>app.state().orders.find(o=>o.id===linked.id)?.status==='accepted');
   assert(frames.slice(start).every(e=>!JSON.stringify(e).includes(provider)&&!JSON.stringify(e).includes(tradeId)));
   console.log('PASS: direct and escrow JS requests → Rust accept → JS projection; authenticated NDR, no public provider or trade ID');
+
+  // The short code alone is enough to finish a pickup, without a signed receipt.
+  const beforeCounter=frames.length,counter=await app.requestOrder({...listing,escrow:undefined,title:'Counter sale'},{fulfillment:'pickup'});
+  await waitFor(()=>app.state().orders.find(o=>o.id===counter.id)?.sync==='sent');
+  await native({incoming:frames.slice(beforeCounter).filter(e=>[1059,1060].includes(e.kind)),subscribed_only:true,expected_order:counter.id,order_patch:{status:'accepted'}});
+  await waitFor(()=>app.state().orders.find(o=>o.id===counter.id)?.status==='accepted');
+  const pass=await app.showOrderHandoff(counter.id,'pickup'),scanned=await native({expected_order:counter.id,pickup_pass:pass});
+  const checked=scanned.orders.find(o=>o.id===counter.id);
+  assert.deepEqual([checked.handoffs,checked.status],[[{kind:'pickup',action:'checked'}],'delivered']);
+  assert.ok(!JSON.stringify(scanned).includes(pass));
+  assert(!checked.pickupReceipt,'An authority check cannot issue a receipt');
+  await waitFor(()=>app.state().orders.find(o=>o.id===counter.id)?.status==='delivered');
 
   // Three distinct accounts. The delivery customer appoints a courier; the
   // merchant can return the signed receipt without joining their delivery job.
@@ -135,7 +138,7 @@ try {
   assert(!JSON.stringify(booked).includes('Synthetic buyer destination'));
   const collectorPass=await carrier.acknowledgeOrderPickup(job.id);
   // Scan once. Both remote recipients get their own independently verified copies.
-  const complete=await native({expected_order:goods.id,pickup_pass:collectorPass,confirm_pickup:true});
+  const complete=await native({expected_order:goods.id,pickup_pass:collectorPass});
   const merchantReceipt=complete.orders.find(o=>o.id===goods.id).pickupReceipt;
   assert.equal(merchantReceipt.state,'confirmed');
   await waitFor(()=>[carrierView(),app.state().orders.find(o=>o.id===goods.id)].every(o=>o?.pickupReceipt?.state==='confirmed'));

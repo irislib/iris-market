@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {askedMore,directMoney,leastRefund} from '../src/order-money.ts';
+import {askedLess,askedMore,directMoney,leastRefund} from '../src/order-money.ts';
 
 test('a refund may be smaller by a payment fee, with the same limits as on the phones',()=>{
   for(const [amount,least] of [[1,1],[10,1],[13,1],[24,12],[1000,980],[1000000,999800]])assert.equal(leastRefund(amount),least,String(amount));
@@ -12,6 +12,13 @@ test('asking for more than the order comes to is noticed, with the same limits a
   assert.equal(more('5','EUR',11000),undefined,'the rate may have moved');assert.equal(more('5','EUR',11001),10000);
   assert.equal(more('5','XYZ',11001),undefined,'unknown without a rate');
   assert.equal(more('6','SATS',10,{deliveryCost:{price:'4',currency:'SATS'}}),undefined);assert.equal(more('6','SATS',11,{deliveryCost:{price:'4',currency:'SATS'}}),10);
+});
+test('asking for less than the order comes to is noticed, with the same limits as on the phones',()=>{
+  const rates={TESTSAT:1,EUR:2000},satsFor=line=>rates[line.currency]?Number(line.price)*line.quantity*rates[line.currency]:null;
+  const less=(price,currency,asked)=>askedLess({items:[{price,currency,quantity:1}]},asked,satsFor);
+  assert.equal(less('35','TESTSAT',20),35);assert.equal(less('35','TESTSAT',35),undefined);assert.equal(less('35','TESTSAT',NaN),undefined,'nothing typed yet');
+  assert.equal(less('5','EUR',9000),undefined,'the rate may have moved');assert.equal(less('5','EUR',8999),10000);
+  assert.equal(less('5','XYZ',1),undefined,'unknown without a rate');
 });
 test('only what the seller sends back is allowed to be smaller',()=>{
   const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',order={id:'o',status:'cancelled',payment:{status:'received'}},seen=[];

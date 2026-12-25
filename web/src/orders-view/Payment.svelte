@@ -3,7 +3,7 @@
   import {DEFAULT_SUPPORTED_MINTS, closedMints, configuredLocalTestMint, isTestMint} from '../wallet/mints.ts'
   import {isSharedWalletEnabled, sharedWallet} from '../shared-wallet.ts'
   import type {OrdersState} from './state.svelte.ts'
-  import {askedMore, orderSats} from '../order-money.ts'
+  import {askedLess, askedMore, orderSats} from '../order-money.ts'
   import {orderPrice} from './summary.ts'
   import {nameFor} from '../people.ts'
 
@@ -50,6 +50,7 @@
   const suggested = allowed ? orderSats(order, line => s.satsFor(line)) : undefined
   let typed = $state(order?.payment?.amount ?? (suggested ? String(suggested) : ''))
   const more = $derived(allowed && askedMore(order, Number(typed), line => s.satsFor(line)) !== undefined)
+  const less = $derived(allowed && askedLess(order, Number(typed), line => s.satsFor(line)) !== undefined)
   const agreed = allowed && order.items.every(line => Number(line.price) > 0) ? orderPrice(order, value => s.price(value)) : ''
   const converts = agreed && !['SAT', 'SATS', 'TESTSAT', 'TESTSATS'].includes(String(item?.currency).toUpperCase())
   let mint = $state(baseMints.find(url => url === order?.payment?.mint) ?? usual(baseMints))
@@ -71,6 +72,7 @@
     <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input type="number" bind:value={typed} required min="1" step="1"></label>
     {#if converts}<p class="small muted">{suggested ? 'Converted at today’s rate.' : 'Today’s exchange rate isn’t available right now, so enter the amount yourself.'}</p>{/if}
     {#if more}<p class="small" role="status">This is more than the agreed price. {payer} is warned before paying, so tell them why in messages.</p>{/if}
+    {#if less}<p class="small" role="status">This is less than the agreed price. {payer} won’t owe you the rest.</p>{/if}
     <p class="small muted">{payer} sees the amount and pays from their wallet. You collect the money on this order.</p>
     {#if closed.includes(mint)}<p class="error" role="alert">{new URL(mint).hostname} takes no new money right now. Choose another service under More options, or agree on another way to pay.</p>{/if}
     <button type="submit" class="button primary" data-order-action disabled={s.busy || closed.includes(mint)}>{order.payment ? 'Change the amount' : 'Request payment'}</button>

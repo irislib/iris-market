@@ -37,6 +37,7 @@ import org.json.JSONObject
             singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
         if (value != null && rate != null && !isTestMint(mint)) ValueRow("At today’s rate", MarketMoney.display(value, rate.currency, false, rate))
         if (value != null && order.isMoreThanAgreed(value)) Text("This is more than the agreed price. $payer is warned before paying, so tell them why in messages.", Modifier.testTag("asksMore"))
+        if (value != null && order.isLessThanAgreed(value)) Text("This is less than the agreed price. $payer won’t owe you the rest.", Modifier.testTag("asksLess"))
         Text("$payer sees the amount and pays from their wallet. You collect the money on this order.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         if (PaymentMints.isClosed(mint)) Text("${mintLabel(mint)} takes no new money right now. Choose another service under More options, or agree on another way to pay.", color = MaterialTheme.colorScheme.error)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

@@ -99,9 +99,9 @@ private fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<List
 }
 
 @Composable private fun CourierJobs(state: MarketSnapshot, open: (String) -> Unit) {
-    val jobs = state.orders.filter { !it.archived && it.handlesDelivery(state.publicKey) }.sortedWith(compareBy<MarketOrder> { it.terminal }.thenByDescending { it.updatedAt })
+    val jobs = state.orders.filter { !it.archived && it.handlesDelivery(state.publicKey) }.sortedWith(compareBy<MarketOrder> { !it.isOpenJob }.thenByDescending { it.updatedAt })
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("${jobs.count { !it.terminal }} active", color = Muted)
+        Text("${jobs.count { it.isOpenJob }} active", color = Muted)
         Text("${jobs.count { it.status == "delivered" }} completed", color = Muted)
     }
     if (jobs.isEmpty()) EmptyView("No jobs yet", "When someone books you, the job appears here. Offer your service, or look under Find work.", Icons.Filled.DirectionsCar)

@@ -133,7 +133,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if (destroyed) fail('Wallet is closed.');
       busy = true; error = ''; emit();
       try { return await alone(async () => { await catchUp(); return fn(); }); }
-      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : isMoneyGone(cause) ? MONEY_GONE : unreachable(cause) ? 'Could not reach this money’s mint. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
+      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : isMoneyGone(cause) ? MONEY_GONE : unreachable(cause) ? 'Could not reach the payment service. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
       finally { busy = false; emit(); }
     });
     queue = result.catch(() => {}); return result;

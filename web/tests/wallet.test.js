@@ -414,7 +414,7 @@ test('a wallet that never used the mint of an accepted trade can still check its
 test('a mint that cannot be reached is named as the reason', async () => {
   const service = mintService(), offline = (...args) => ({ ...service.factory(...args), loadMint: async () => { throw new TypeError('Failed to fetch'); } });
   const wallet = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: offline });
-  await assert.rejects(wallet.enable(), /Could not reach this money’s mint/);
+  await assert.rejects(wallet.enable(), /Could not reach the payment service/);
 });
 test('a backup from the phone app opens in a browser, with the keys of its protected orders', async () => {
   const text = JSON.stringify(backups.app), app = make();

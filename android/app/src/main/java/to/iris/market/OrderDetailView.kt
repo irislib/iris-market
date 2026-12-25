@@ -206,7 +206,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
         // The next step says it already when the money is gone.
         (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key != "payment-gone" })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
-            paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." }) }
+            paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." },
+            differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }
         // The time the seller or carrier set. A live position says more.
         if (order.live?.title == null) ArrivalEstimate(order.shipment.eta, order.status)
         if (!order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
@@ -258,7 +259,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     }
 }
 
-@Composable private fun OrderPaymentSummary(payment: OrderPayment, title: String, agreed: Long?, state: MarketSnapshot, paid: String?) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+@Composable private fun OrderPaymentSummary(payment: OrderPayment, title: String, agreed: Long?, state: MarketSnapshot, paid: String?, differs: String? = null) = Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     val test = isTestMint(payment.mint)
     Text(title, Modifier.testTag("orderPaymentTitle"), style = MaterialTheme.typography.titleMedium)
     val shown = displayWalletAmount(payment.amount, payment.mint, state)
@@ -267,6 +268,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "send", "finish", "
     Text(listOfNotNull(exact.takeIf { it != shown }, mintLabel(payment.mint)).joinToString(" · "), color = Muted, style = MaterialTheme.typography.bodySmall)
     paid?.let { Text(it, Modifier.testTag("orderRefundLess"), style = MaterialTheme.typography.bodyMedium) }
     agreed?.let { Text("The order comes to " + listOf(displayWalletAmount(it.toString(), payment.mint, state), MarketMoney.whole(it, test)).distinct().joinToString(" · ") + ".", Modifier.testTag("orderAgreed")) }
+    differs?.let { Text(it, Modifier.testTag("orderAskDiffers")) }
     if (test) Text("Test money · no bitcoin value", color = Muted, style = MaterialTheme.typography.bodySmall)
 }
 

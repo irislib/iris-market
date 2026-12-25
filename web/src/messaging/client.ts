@@ -1104,7 +1104,12 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async showPickupReceipt(id:string,reference?:string){requireReady();return orders.showPickupReceipt(id,reference);},
     async verifyPickupReceipt(id:string,receipt:string){requireReady();return orders.verifyPickupReceipt(id,receipt);},
     async showOrderHandoff(id:string,kind:HandoffKind){requireReady();return orders.showHandoff(id,kind);},
-    async checkOrderHandoff(id:string,kind:HandoffKind,qr:string){requireReady();return orders.checkHandoff(id,kind,qr);},
+    /** A valid code says the goods changed hands, so nobody has to say that once more. */
+    async checkOrderHandoff(id:string,kind:HandoffKind,qr:string){
+      requireReady();await orders.checkHandoff(id,kind,qr);
+      if(qr.startsWith('iris-handoff:2:'))await orders.confirmOrderPickup(id);
+      await orders.followDeliveries();void syncOrders();
+    },
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
     /** Remembers what became of a payment code, so that nobody is asked to collect it again. */

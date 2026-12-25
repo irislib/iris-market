@@ -1366,6 +1366,7 @@ impl Messaging {
         )
     }
 
+    /// A valid code says the goods changed hands, so nobody has to say that once more.
     pub fn verify_order_handoff(
         &mut self,
         id: &str,
@@ -1374,16 +1375,22 @@ impl Messaging {
     ) -> MessagingResult<()> {
         if kind == crate::orders::HandoffKind::Pickup && pass.starts_with("iris-handoff:2:") {
             let proof = crate::orders::pickup_receipt::Statement::from_qr(pass, false)?;
-            return self.transaction(|this| {
+            self.transaction(|this| {
                 this.state
                     .orders
                     .accept_pickup(Some(id), &this.owner.to_hex(), None, &proof, now())
-            });
+            })?;
+            // Only a device that holds the profile key can sign the receipt.
+            return match self.owner_keys {
+                Some(_) => self.confirm_order_pickup(id),
+                None => Ok(()),
+            };
         }
         self.transaction(|this| {
             this.state
                 .orders
-                .verify_handoff(id, &this.owner.to_hex(), kind, pass, now())
+                .verify_handoff(id, &this.owner.to_hex(), kind, pass, now())?;
+            this.prepare_order_threads()
         })
     }
 

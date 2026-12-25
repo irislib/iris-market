@@ -29,7 +29,7 @@
   "send-agreed": {"yours": true, "protected": true, "title": "Get the order to {other}", "detail": "Agree in messages how. Mark it on the way when it leaves."},
   "pickup-ready": {"yours": true, "title": "Get the order ready for pickup", "detail": "Add your address and opening hours so {other} can find you."},
   "pickup-go": {"yours": true, "title": "Pick up your order", "detail": "Agree on a time with {other} in messages."},
-  "wait-pickup": {"yours": false, "title": "Ready for {other} to pick up", "detail": "Mark it picked up after you hand it over."},
+  "wait-pickup": {"yours": false, "title": "Ready for {other} to pick up", "detail": "Scan their pickup code, or mark it picked up, when you hand it over."},
   "wait-pickup-address": {"yours": false, "title": "Waiting for {other} to add a pickup address", "detail": "Then you can book a courier here."},
   "add-pickup-address": {"yours": true, "title": "Add your pickup address", "detail": "{other} needs it to book a courier."},
   "book-courier": {"yours": true, "title": "Book a courier", "detail": "Choose who picks up your order and brings it to you."},
@@ -97,6 +97,8 @@
   "decided-buyer": {"yours": false, "protected": true, "title": "The money goes to {other}", "detail": "The escrow provider decided this. The reason is in the shared chat."},
   "decided-seller": {"yours": false, "protected": true, "title": "The money is yours", "detail": "The escrow provider decided this. The reason is in the shared chat."},
   "refunded-buyer": {"yours": false, "protected": true, "title": "Your money came back", "detail": "This order is over."},
+  "refunded-other": {"yours": false, "protected": true, "title": "{other} cancelled. Your money came back", "detail": "This order is over."},
+  "refunded-other-job": {"yours": false, "protected": true, "title": "{other} cancelled. Your money came back", "detail": "Nobody is coming. You can book someone else."},
   "refunded-seller": {"yours": false, "protected": true, "title": "The money went back to {other}", "detail": "This order is over."},
   "refund-sent": {"yours": false, "title": "You sent {other} their money back", "detail": "They collect it here. There is nothing more for you to do."}
 }

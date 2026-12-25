@@ -44,10 +44,10 @@ function hiddenText(doc,text,label) {
 }
 
 /** What a person should know about the money in a payment message. */
-export const moneyState=(mine:boolean,found?:MoneyFound)=>found==='kept'?mine?'You took it back':'In your wallet':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':'Open it in your wallet to keep the money.';
+export const moneyState=(mine:boolean,found?:MoneyFound,refund=false)=>found==='kept'?mine?'You took it back':'In your wallet':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':refund?'Your money back from the cancelled order. Open it in your wallet to keep it.':'Open it in your wallet to keep the money.';
 
 /** Caller guards attachment across conversation changes. Actions never run on render. */
-export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found}: {/** Sent by this person. */mine?:boolean;/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
+export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found,refund=false}: {/** Sent by this person. */mine?:boolean;/** Sent back after an order was cancelled. */refund?:boolean;/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
   const parts=await cashuParts(text),fragment=doc.createDocumentFragment();
   if(!isActive())return fragment;
   const node=<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,className?:string)=>element(doc,tag,text,className);
@@ -59,7 +59,7 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
     }
     const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Payment code');
     card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Payment code','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
-    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found),'small muted');status.setAttribute('role','status');
+    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found,refund),'small muted');status.setAttribute('role','status');
     // A used code is history: there is nothing left in it to open or copy.
     if(found){card.append(status);fragment.append(card);continue;}
     if(onToken&&!mine){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}

@@ -25,6 +25,9 @@
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersOrderEscrow(listing))
   const service = !!listing && isTransportService(listing)
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
+  /** Somebody who takes both has to know what to come with. */
+  const either = service && courierListingType(listing) === 'both'
+  let cargo = $state<string>()
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
   let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
@@ -67,7 +70,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
-    const count = Number(quantity), message = note.value.trim()
+    const count = Number(quantity), message = [either && cargo, note.value.trim()].filter(Boolean).join('. ')
     if (!Number.isInteger(count) || count < 1 || count > 999) { (event.currentTarget as HTMLFormElement).reportValidity(); return }
     // The browser cannot check this itself: the field is hidden, not gone, for the other choices.
     const delivered = physical && fulfillment === 'merchant-delivery', address = delivered ? places[0]?.readOptional() : undefined
@@ -133,6 +136,12 @@
     {/if}
     {#if delivery && Number(delivery.price) > 0}
       <p class="order-basket-row order-basket-total"><span>Total with delivery</span><span>{orderPrice({items: [{...listing, quantity: counted ? quantity! : 1}, ...extra.map(item => ({...item.listing, quantity: item.quantity}))], deliveryCost: delivery}, value => s.price(value))}</span></p>
+    {/if}
+    {#if either}
+      <fieldset class="order-protection">
+        <legend>Who or what is going?</legend>
+        {#each ['A person', 'A parcel'] as kind (kind)}<label class="order-choice"><input type="radio" name="cargo" value={kind} required bind:group={cargo}><span>{kind}</span></label>{/each}
+      </fieldset>
     {/if}
     <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}

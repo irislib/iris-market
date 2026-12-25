@@ -194,12 +194,14 @@ data class MarketOrder(
     /** What the order comes to in sats, when the seller asks for more than that. */
     val agreedSats: Long? = null,
     /** The seller said no before accepting it. */
-    val declined: Boolean = false
+    val declined: Boolean = false,
+    /** What the order comes to in sats, when the seller asks for less. The rest is not owed. */
+    val wholeSats: Long? = null
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
     val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
@@ -237,13 +239,30 @@ data class MarketOrder(
     /** Exchange rates move a little, so only a price in sats is exact. */
     fun isMoreThanAgreed(sats: Long): Boolean {
         val agreed = askSats ?: return false
-        val exact = items.all { it.currency.uppercase() in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") }
-        return sats > agreed + if (exact) 0 else (agreed + 9) / 10
+        return sats > agreed + askingRoom
+    }
+    fun isLessThanAgreed(sats: Long): Boolean {
+        val agreed = askSats ?: return false
+        return sats < agreed - askingRoom
+    }
+    private val askingRoom: Long get() = if (items.all { it.currency.uppercase() in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") }) 0 else ((askSats ?: 0) + 9) / 10
+    /** What is asked for now, when the money was sent before the seller changed that. */
+    val changedAsk: Long? get() = payment?.takeIf { status != "cancelled" && it.status == "requested" && refunded != null && moneyMessage != null }?.amount?.toLongOrNull()
+    /** Why the amount is not what the order comes to, or not what was sent. */
+    fun askDiffers(owner: String?, other: String): String? {
+        val test = isTestMint(payment?.mint ?: return null)
+        changedAsk?.let { MarketMoney.whole(it, test) }?.let { return if (buyer == owner) "$other now asks for $it. You had already sent this." else "You now ask for $it. $other had already sent this." }
+        val whole = MarketMoney.whole(wholeSats ?: return null, test)
+        return "The order comes to $whole. " + if (buyer == owner) "You are asked for less, and won’t owe the rest." else "You asked for less, so they won’t owe you the rest."
     }
     val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
     /** What several lines come to, a sum for each currency, when all prices are numbers. */
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
     val terminal: Boolean get() = status in listOf("delivered", "cancelled")
+    /** A job that was cancelled or paid back is history, unless this person still has something to do. */
+    val isOpenJob: Boolean get() = openStep.let { step ->
+        step?.yours == true || (!terminal || step != null) && listOf("cancelled", "refund", "decided", "declined").none { step?.key?.startsWith(it) == true }
+    }
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
     /** The money went back, or is on its way. */
     val isRefunded: Boolean get() = nextStep?.key?.startsWith("refunded") == true || isRefunding
@@ -292,7 +311,7 @@ data class MarketOrder(
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"))
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 })
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

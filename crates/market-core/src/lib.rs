@@ -778,6 +778,7 @@ impl State {
             stopped,
             released,
             trouble,
+            given_back,
         } = self
             .messaging
             .as_ref()
@@ -797,8 +798,22 @@ impl State {
         view.agreed_sats = asked.and_then(|asked| {
             rates::asked_more(view.order.lines(), asked, &self.rates, listing::now())
         });
+        view.whole_sats = order
+            .payment
+            .as_ref()
+            .filter(|due| {
+                due.status == orders::PaymentStatus::Requested
+                    && order.status != orders::OrderStatus::Cancelled
+                    && order.escrow.escrow_trade_id.is_none()
+                    && (buyer || role == "seller")
+            })
+            .and_then(|due| due.amount.parse().ok())
+            .and_then(|asked| {
+                rates::asked_less(view.order.lines(), asked, &self.rates, listing::now())
+            });
         let facts = order_next_step::Facts {
             trouble,
+            given_back,
             helper,
             locked,
             elsewhere,

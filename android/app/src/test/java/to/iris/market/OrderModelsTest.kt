@@ -166,6 +166,29 @@ class OrderModelsTest {
         assertEquals(listOf(false, true), listOf(11_000L, 11_001L).map(euros::isMoreThanAgreed))
         assertEquals(false, order.copy(askSats = null).isMoreThanAgreed(60))
     }
+    @Test fun askingForLessSaysThatTheRestIsNotOwed() {
+        val order = order("accepted").copy(items = listOf(OrderItem("lamp", "Lamp", "35", "TESTSAT", 1)), askSats = 35)
+        assertEquals(listOf(true, false, false), listOf(20L, 35L, 36L).map(order::isLessThanAgreed))
+        val euros = order.copy(items = listOf(OrderItem("lamp", "Lamp", "5", "EUR", 1)), askSats = 10_000)
+        assertEquals(listOf(true, false), listOf(8_999L, 9_000L).map(euros::isLessThanAgreed))
+        val asked = order.copy(payment = OrderPayment("https://testnut.cashu.space", "20", "sat", "requested"), wholeSats = 35)
+        assertEquals("The order comes to 35 test sats. You are asked for less, and won’t owe the rest.", asked.askDiffers(order.buyer, "Sam"))
+        assertEquals("The order comes to 35 test sats. You asked for less, so they won’t owe you the rest.", asked.askDiffers(order.seller, "Bea"))
+        // The buyer sent the whole price just before the seller asked for less.
+        val sent = asked.copy(refunded = "35", moneyMessage = "m")
+        assertEquals("You now ask for 20 test sats. Bea had already sent this.", sent.askDiffers(order.seller, "Bea"))
+        assertEquals("Sam now asks for 20 test sats. You had already sent this.", sent.askDiffers(order.buyer, "Sam"))
+        assertNull(asked.copy(wholeSats = null).askDiffers(order.buyer, "Sam"))
+    }
+    @Test fun aRefundedJobIsHistory() {
+        val job = { status: String, key: String, yours: Boolean -> order(status).copy(nextStep = OrderNextStep(key, yours, "", "")).isOpenJob }
+        assertEquals(listOf(true, true, true), listOf(job("accepted", "job-pickup", true), job("delivered", "ask-payment", true), job("cancelled", "cancelled-collect", true)))
+        assertEquals(listOf(false, false, false), listOf(job("accepted", "refunded-seller", false), job("cancelled", "cancelled-other", false), job("delivered", "done-seller", false)))
+    }
+    @Test fun onlyPricesTheMarketCanReadAreReviewed() {
+        assertEquals(emptyList<String>(), listOf("", "12", "18,50", "1 200", "0,125", "18.", ".5", "1200.55").filterNot(::readablePrice))
+        assertEquals(emptyList<String>(), listOf("abc12", "1,200", "12€", "-4", "1.200,50", "1,2,3").filter(::readablePrice))
+    }
     @Test fun checkoutKnowsTheTotalInSats() {
         val listing = Listing(id = "seller:desk", author = "seller", title = "Desk", description = "", side = "offer",
             price = "12", currency = "EUR", location = "", category = "Home", imageUrl = null, saved = false, mine = false,

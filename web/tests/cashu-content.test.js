@@ -42,6 +42,11 @@ test('rendering creates a hidden token card and makes no wallet or mint calls',a
     assert.equal(fetched,0);
   }finally{globalThis.fetch=previous;}
 });
+test('money from a cancelled order says whose it is and why it is there',async()=>{
+  const read=async options=>visibleText(await renderCashuContent(token(),{document,...options}));
+  assert.match(await read({refund:true}),/Your money back from the cancelled order\. Open it in your wallet to keep it/);
+  assert.match(await read({refund:true,found:'kept'}),/In your wallet/);
+});
 test('unparsed, extra and oversized bearer candidates remain hidden in the UI',async()=>{
   for(const text of ['cashuBbad',Array(5).fill(token()).join(' '),'a'.repeat(16001)+token()]){
     const fragment=await renderCashuContent(text,{document});assert(!visibleText(fragment).includes('cashuB'));assert(descendants(fragment).some(node=>node.tag==='details'));

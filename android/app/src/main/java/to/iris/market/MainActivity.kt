@@ -79,7 +79,8 @@ class MainActivity : ComponentActivity() {
                     appearance = value
                     preferences.edit().putString("mode", value.name).apply()
                 }) { preview ->
-                    startActivity(Intent(this, MainActivity::class.java).putExtra("demo", preview).putExtra(INTERNAL_TOKEN_EXTRA, INTERNAL_TOKEN)); finish()
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        .putExtra("demo", preview).putExtra(INTERNAL_TOKEN_EXTRA, INTERNAL_TOKEN))
                 }
             }
         }

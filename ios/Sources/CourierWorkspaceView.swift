@@ -21,7 +21,7 @@ struct CourierWorkspaceView: View {
     private var type: NativeTransportType { NativeTransportType(rawValue: typeValue) ?? .parcel }
     private var jobs: [MarketOrder] {
         store.snapshot.orders.filter { !$0.archived && $0.handlesDelivery(store.snapshot.publicKey) }
-            .sorted { $0.terminal == $1.terminal ? $0.updatedAt > $1.updatedAt : !$0.terminal }
+            .sorted { $0.isOpenJob == $1.isOpenJob ? $0.updatedAt > $1.updatedAt : $0.isOpenJob }
     }
     private var listings: [MarketListing] {
         let now = Int64(Date().timeIntervalSince1970)
@@ -41,7 +41,7 @@ struct CourierWorkspaceView: View {
                     }.pickerStyle(.segmented).accessibilityIdentifier("transportSections")
                     if section == "jobs" {
                         let jobs = self.jobs
-                        HStack { Label("\(jobs.lazy.filter { !$0.terminal }.count) active", systemImage: "car.fill"); Spacer(); Text("\(jobs.lazy.filter { $0.status == "delivered" }.count) completed") }.font(.subheadline).foregroundStyle(MarketTheme.muted)
+                        HStack { Label("\(jobs.lazy.filter { $0.isOpenJob }.count) active", systemImage: "car.fill"); Spacer(); Text("\(jobs.lazy.filter { $0.status == "delivered" }.count) completed") }.font(.subheadline).foregroundStyle(MarketTheme.muted)
                         if jobs.isEmpty { MarketEmptyState(symbol: "car.fill", title: "No jobs yet", description: "When someone books you, the job appears here. Offer your service, or look under Find work.") }
                         ForEach(jobs) { job in
                             // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.

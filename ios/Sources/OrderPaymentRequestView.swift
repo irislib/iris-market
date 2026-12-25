@@ -34,6 +34,7 @@ struct OrderPaymentRequestView: View {
                     }
                     if let estimate { LabeledContent("At today’s rate", value: estimate).font(.subheadline).foregroundStyle(MarketTheme.muted) }
                     if let value, order.isMoreThanAgreed(value) { Text("This is more than the agreed price. \(payer) is warned before paying, so tell them why in messages.").font(.callout).accessibilityIdentifier("asksMore") }
+                    if let value, order.isLessThanAgreed(value) { Text("This is less than the agreed price. \(payer) won’t owe you the rest.").font(.callout).accessibilityIdentifier("asksLess") }
                 } footer: {
                     Text("\(payer) sees the amount and pays from their wallet. You collect the money on this order.")
                 }

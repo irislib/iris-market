@@ -133,6 +133,15 @@ test('someone who stands still or loses the signal stays on the map',async t=>{
   }finally{f.cleanup();}
 });
 
+test('sharing goes on while a courier asks for payment, and the job is history once the money went back',async()=>{
+  const f=fixture();try{
+    f.setState({ownerPubkey:seller});f.job.seller=seller;f.job.deliveryRequest={pickup:{label:'A',address:'A'},destination:{label:'B',address:'B'}};
+    f.job.shipment.stops=f.job.shipment.stops.map(stop=>({...stop,courierPubkey:seller}));f.setState({});
+    f.ui.open('job','deliveries');await settle();find(f.page,'Share live location').click();
+    find(f.page,'Request payment').click();await settle();assert.deepEqual(geo.cleared,[],'another page of the same order');
+    f.ui.open('job','deliveries');await settle();assert(find(f.page,'Stop sharing location'));
+  }finally{f.cleanup();}
+});
 test('leaving a job ends sharing; a hidden page only pauses it',async()=>{
   const f=fixture();try{
     f.ui.open('job','deliveries');find(f.page,'Share live location').click();f.ui.hide();await settle();
@@ -550,6 +559,30 @@ test('cancelling always asks first, and says who hears about it',async()=>{
     find(f.page,'Keep order').click();await settle();assert.equal(f.updates.length,before);
     find(f.page,'Cancel order').click();await settle();[...f.page.querySelectorAll('button')].filter(b=>/^Cancel (order|anyway)$/.test(b.textContent.trim())).at(-1).click();await settle();
     assert.deepEqual(f.updates.at(-1).patch,{status:'cancelled'});
+  }finally{f.cleanup();}
+});
+test('both people read why the amount is not what the order comes to',async()=>{
+  const text=token(45),f=fixture({buyerView:true,payment:{amount:'20',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>'45'}),says=()=>f.page.querySelector('.order-payment').textContent;
+  try{
+    f.job.items[0]={...f.job.items[0],price:'45',currency:'TESTSAT'};f.setState({});f.ui.open('job');await settle();
+    assert.match(says(),/The order comes to 45 test sats\. You are asked for less, and won’t owe the rest\./);
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();assert.match(says(),/You asked for less, so they won’t owe you the rest\./);
+    // The buyer sent the whole price just before the seller asked for less.
+    f.setState({conversations:[{pubkey:buyer,messages:[{mine:false,text,context:{order_id:'job'}}]}]});await settle();
+    assert.match(says(),/You now ask for 20 test sats\. .* had already sent this\./);assert(find(f.page,'Collect 45 test sats'));assert.doesNotMatch(says(),/asked for less/);
+    f.setState({ownerPubkey:buyer,conversations:[{pubkey:seller,messages:[{mine:true,text,context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
+    assert.match(says(),/ now asks for 20 test sats\. You had already sent this\./);
+  }finally{f.cleanup();}
+});
+test('somebody who takes people and parcels hears which of them it is',async()=>{
+  const drafts=[],f=fixture({buyerView:true,requestOrder:async(_listing,options)=>{drafts.push(options);return f.job;}});
+  const book=tags=>f.ui.buy({id:seller+':van',author:seller,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags});
+  try{
+    book(['courier','parcel','passenger']);const form=f.page.querySelector('.order-review'),kinds=[...form.querySelectorAll('input[name="cargo"]')];
+    assert.deepEqual(kinds.map(input=>[input.value,input.required,input.checked]),[['A person',true,false],['A parcel',true,false]]);
+    kinds[0].click();for(const field of form.querySelectorAll('[aria-label*="address or meeting point"]'))enter(field,home.address);
+    enter(form.querySelector('textarea'),'At nine, two bags');submit(form);await settle();assert.equal(drafts.at(-1).note,'A person. At nine, two bags');
+    book(['courier','parcel']);assert.equal(f.page.querySelectorAll('.order-review input[name="cargo"]').length,0);
   }finally{f.cleanup();}
 });
 test('a seller collects money that waits before handing the order over',async()=>{

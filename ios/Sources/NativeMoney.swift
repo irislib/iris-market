@@ -2,6 +2,11 @@ import Foundation
 
 /// Presentation uses the existing cached price rate; the ledger remains exact sats.
 enum NativeMoney {
+    /// The same prices the market itself reads: `18,50` and `1 200` are fine, but `1,200` is a thousand to some and one to others.
+    static func readable(_ text: String) -> Bool {
+        let price = text.filter { !$0.isWhitespace }
+        return price.isEmpty || price.count <= 24 && price.range(of: #"^(\d+\.?\d*|\.\d+|\d+,(\d{0,2}|\d{4,})|0,\d{3})$"#, options: .regularExpression) != nil
+    }
     static func display(sats: UInt64, currency: String, testOnly: Bool, rate: Double?, rateCurrency: String?, stale: Bool = false) -> String {
         if testOnly { return sats.formatted() + " test sats" }
         let currency = currency.uppercased()

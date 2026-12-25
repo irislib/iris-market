@@ -504,7 +504,8 @@ mod tests {
         assert!(saved.starts_with("nsec1"));
         assert_eq!(public_key(&saved).unwrap(), public_key(&secret).unwrap());
         assert!(backup_key("not a key").is_err());
-        let mistyped = format!("{}qq", &saved[..saved.len() - 2]);
+        let last = if saved.ends_with('q') { 'p' } else { 'q' };
+        let mistyped = format!("{}{last}", &saved[..saved.len() - 1]);
         let problem = public_key(&mistyped).unwrap_err().to_string();
         assert_eq!(problem, "That key has a typing mistake. Copy it again.");
     }

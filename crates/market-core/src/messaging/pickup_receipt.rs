@@ -194,6 +194,39 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn a_checked_pickup_code_finishes_the_order_and_a_late_cancellation_changes_nothing() {
+        let bd = TempDir::new().unwrap();
+        let sd = TempDir::new().unwrap();
+        let bk = Keys::generate();
+        let sk = Keys::generate();
+        let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+        let mut s = Messaging::open(sd.path(), sk.clone()).unwrap();
+        b.accept_invite(&s.invite().unwrap()).unwrap();
+        for crossing in [false, true] {
+            let id = order(&mut b, &sk, Fulfillment::Pickup);
+            relay(&mut [&mut b, &mut s]);
+            s.update_order(&id, json!({"status":"accepted"})).unwrap();
+            relay(&mut [&mut b, &mut s]);
+            let pass = b.show_order_handoff(&id, HandoffKind::Pickup).unwrap();
+            if crossing {
+                // The buyer cancels before their device hears that they have the goods.
+                b.update_order(&id, json!({"status":"cancelled"})).unwrap();
+            }
+            s.verify_order_handoff(&id, HandoffKind::Pickup, &pass)
+                .unwrap();
+            assert_eq!(record(&s, &id).order.status, OrderStatus::Delivered);
+            relay(&mut [&mut b, &mut s]);
+            assert_eq!(record(&s, &id).order.status, OrderStatus::Delivered);
+            if !crossing {
+                assert_eq!(record(&b, &id).order.status, OrderStatus::Delivered);
+                assert!(
+                    b.update_order(&id, json!({"status":"cancelled"})).is_err(),
+                    "nobody cancels what was handed over"
+                );
+            }
+        }
+    }
+    #[test]
     fn private_pickup_ack_and_confirmation_survive_restart_and_relay_and_finish_the_pickup() {
         let bd = TempDir::new().unwrap();
         let sd = TempDir::new().unwrap();
@@ -207,8 +240,6 @@ mod tests {
         s.update_order(&id, json!({"status":"accepted"})).unwrap();
         relay(&mut [&mut b, &mut s]);
         let k = HandoffKind::Pickup;
-        let old = b.show_order_handoff(&id, k).unwrap();
-        s.verify_order_handoff(&id, k, &old).unwrap();
         assert!(state(&s, &id).is_none());
         assert!(s.confirm_order_pickup(&id).is_err());
         let before = record(&s, &id).order;
@@ -221,7 +252,9 @@ mod tests {
         assert!(b.verify_order_handoff(&id, k, &ack).is_err());
         relay(&mut [&mut b, &mut s]); // Merchant learns the signed statement even without a camera.
         assert_eq!(state(&s, &id).as_deref(), Some("awaiting-confirmation"));
+        // Scanning the statement confirms it; saying so again is harmless.
         s.verify_order_handoff(&id, k, &ack).unwrap();
+        assert_eq!(state(&s, &id).as_deref(), Some("confirmed"));
         s.confirm_order_pickup(&id).unwrap();
         let count = s.state.pending_contact_messages.len();
         s.confirm_order_pickup(&id).unwrap();

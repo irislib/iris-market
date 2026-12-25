@@ -83,6 +83,8 @@ pub enum Helper {
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub trouble: Option<Trouble>,
+    /// The seller gave protected money back though nobody had asked for it: they cancelled.
+    pub given_back: bool,
     /// What a protected payment still waits for from its escrow provider.
     pub helper: Option<Helper>,
     /// The buyer's money for a protected order is locked.
@@ -122,6 +124,11 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
     let (by_other, left) = (facts.cancelled_by_other, facts.left && role == "seller");
+    let unasked = if order.escrow.escrow_trade_id.is_some() {
+        facts.given_back
+    } else {
+        by_other
+    };
     let courier_told = facts.courier_booked && facts.courier == Some(OrderStatus::Cancelled);
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
@@ -131,6 +138,12 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         Some("returning-seller") if left || order.status == OrderStatus::InTransit => {
             Some("returning-left")
         }
+        // The buyer hears that it was not them, and that nobody is on the way.
+        Some("refunded-buyer") if unasked => Some(if order.delivery_request.is_some() {
+            "refunded-other-job"
+        } else {
+            "refunded-other"
+        }),
         // The seller hears who cancelled, and that the goods are still out there.
         Some("cancelled-other") if left => Some("cancelled-left"),
         Some("cancelled-return") if left => Some("cancelled-return-left"),
@@ -762,7 +775,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             !shown,
         );
     }
+    // Whoever said they have the goods sorts out the rest with the seller.
+    let has_it = buyer && pickup && view.pickup_receipt.is_some();
     if !done
+        && !has_it
         && !facts.locked
         && !facts.elsewhere
         && !(order.delivery_request.is_some() && order.status == InTransit)
@@ -868,6 +884,7 @@ mod tests {
             let order: Order = serde_json::from_value(full).unwrap();
             let facts = Facts {
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
+                given_back: given["givenBack"] == true,
                 helper: serde_json::from_value(given["helper"].clone()).unwrap(),
                 locked: given["locked"] == true,
                 elsewhere: given["elsewhere"] == true,

@@ -301,21 +301,41 @@ pub fn sats<'a>(
     (price.amount > 0.0 && price.amount < 1e12).then(|| price.amount.round().max(1.0) as u64)
 }
 
-/// What an order comes to in sats, when much more than that is asked for it.
+/// What an order comes to in sats, and how much may be asked for more or less than that.
 /// Exchange rates move a little between asking and paying, so only a price in sats is exact.
+fn agreed<'a>(
+    lines: impl IntoIterator<Item = (&'a str, &'a str, u16)>,
+    rates: &RateBook,
+    now: u64,
+) -> Option<(u64, u64)> {
+    let lines: Vec<_> = lines.into_iter().collect();
+    let exact = lines.iter().all(|(_, currency, _)| {
+        normalize_currency(currency).is_some_and(|code| code == "SATS" || code.contains("TESTSAT"))
+    });
+    let agreed = sats(lines, rates, now)?;
+    Some((agreed, if exact { 0 } else { agreed.div_ceil(10) }))
+}
+
+/// What an order comes to in sats, when much more than that is asked for it.
 pub fn asked_more<'a>(
     lines: impl IntoIterator<Item = (&'a str, &'a str, u16)>,
     asked: u64,
     rates: &RateBook,
     now: u64,
 ) -> Option<u64> {
-    let lines: Vec<_> = lines.into_iter().collect();
-    let exact = lines.iter().all(|(_, currency, _)| {
-        normalize_currency(currency).is_some_and(|code| code == "SATS" || code.contains("TESTSAT"))
-    });
-    let agreed = sats(lines, rates, now)?;
-    let room = if exact { 0 } else { agreed.div_ceil(10) };
+    let (agreed, room) = agreed(lines, rates, now)?;
     (asked > agreed + room).then_some(agreed)
+}
+
+/// What an order comes to in sats, when much less than that is asked for it.
+pub fn asked_less<'a>(
+    lines: impl IntoIterator<Item = (&'a str, &'a str, u16)>,
+    asked: u64,
+    rates: &RateBook,
+    now: u64,
+) -> Option<u64> {
+    let (agreed, room) = agreed(lines, rates, now)?;
+    (asked < agreed - room).then_some(agreed)
 }
 
 pub fn project(listing: &mut crate::model::Listing, rates: &RateBook, preferred: &str, now: u64) {
@@ -677,5 +697,10 @@ mod tests {
         assert_eq!(more("5", "EUR", 11_000), None);
         assert_eq!(more("5", "EUR", 11_001), Some(10_000));
         assert_eq!(more("5", "XYZ", 11_001), None, "unknown without a rate");
+        let less = |price, currency, asked| asked_less([(price, currency, 1)], asked, &book, 1000);
+        assert_eq!(less("35", "TESTSAT", 20), Some(35));
+        assert_eq!(less("35", "TESTSAT", 35), None);
+        assert_eq!(less("5", "EUR", 9_000), None);
+        assert_eq!(less("5", "EUR", 8_999), Some(10_000));
     }
 }

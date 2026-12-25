@@ -72,18 +72,15 @@ try {
   const order=seller.state().orders.find(order=>accepted.has(order.id));
   assert.equal(order.fulfillment,'pickup');
   const pass=await readFile(passFile,'utf8');
-  await seller.checkOrderHandoff(order.id,'pickup',pass);
-  assert.equal(seller.state().orders.find(value=>value.id===order.id).handoffs[0].action,'checked');
-  await assert.rejects(seller.checkOrderHandoff(order.id,'pickup',pass));
-  assert([...events.values()].every(event=>!JSON.stringify(event).includes(pass)));
-
-  // This path uses the encrypted acknowledgment, independently of the v1 scan.
   const view=()=>seller.state().orders.find(value=>value.id===order.id);
   await waitFor(()=>view().pickupReceipt?.state==='awaiting-confirmation');
   await seller.confirmOrderPickup(order.id);
   assert.equal(view().pickupReceipt.state,'confirmed');
   // The buyer collected it, so nothing is left to deliver.
   assert.equal(view().status,'delivered');
+  // The short code that the buyer also showed is good for nothing any more, and nobody else ever saw it.
+  await assert.rejects(seller.checkOrderHandoff(order.id,'pickup',pass));
+  assert([...events.values()].every(event=>!JSON.stringify(event).includes(pass)));
   const timer=setTimeout(()=>child.kill('SIGTERM'),45000);
   try {assert.equal(await finished,0,'Native buyer did not receive the signed receipt')}
   finally {clearTimeout(timer)}

@@ -545,22 +545,30 @@ private fun BrowseViewModeControl(
     // Buying stays in reach however long the page is, as on iPhone.
     if(buyable) {
         HorizontalDivider(color=Line)
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=24.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+        // Side by side the words would be cut off for people with large text.
+        val large=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.3f
+        BuyingBar(large) { side ->
             val transport=NativeTransportType.classify(listing.tags)
             // A basket orders several listings from one seller together.
             if(!demo&&transport==null&&listing.price.isNotBlank()) {
                 val inBasket=snapshot.basket.any { group -> group.items.any { it.listing.id==listing.id } }
                 OutlinedButton(enabled=if(inBasket) viewBasket!=null else !busy,onClick={
                     if(inBasket) viewBasket?.invoke() else model.command(JSONObject().put("type","add_to_basket").put("id",listing.id))
-                },modifier=Modifier.weight(1.2f).height(51.dp),shape=RoundedCornerShape(15.dp),contentPadding=PaddingValues(horizontal=10.dp)) {
+                },modifier=side(1.2f).heightIn(min=51.dp),shape=RoundedCornerShape(15.dp),contentPadding=PaddingValues(horizontal=10.dp)) {
                     Icon(Icons.Filled.ShoppingBasket,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp))
                     Text(if(!inBasket) "Add to basket" else if(viewBasket!=null) "View basket" else "In basket",maxLines=1)
                 }
-            } else Text(listing.displayPrice,Modifier.weight(1f),fontSize=20.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-            Button(enabled=!busy&&!demo,onClick=buy,modifier=Modifier.weight(1f).height(51.dp).testTag("buyListing"),shape=RoundedCornerShape(15.dp)) { Text(transport?.requestLabel ?: "Buy") }
+            } else Text(listing.displayPrice,side(1f),fontSize=20.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Button(enabled=!busy&&!demo,onClick=buy,modifier=side(1f).heightIn(min=51.dp).testTag("buyListing"),shape=RoundedCornerShape(15.dp)) { Text(transport?.requestLabel ?: "Buy") }
         }
     }
     }
+}
+
+@Composable private fun BuyingBar(stacked: Boolean, content: @Composable (side: (Float) -> Modifier) -> Unit) {
+    val around = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp)
+    if (stacked) Column(around, verticalArrangement = Arrangement.spacedBy(8.dp)) { content { Modifier.fillMaxWidth() } }
+    else Row(around, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { content { Modifier.weight(it) } }
 }
 
 @Composable private fun ListingIsLive(state: MarketSnapshot) = Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("listingIsLive"), color = Mint, shape = RoundedCornerShape(18.dp)) {

@@ -508,14 +508,17 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
         }
         s
     };
-    let state = |t: &Trade| {
+    let money = |t: &Trade| {
         let order = serde_json::from_value(json!({
             "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":"accepted",
             "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
             "escrowTradeId":id(0),"escrowProvider":t.provider,
         }))
         .unwrap();
-        let money = t.chat.protected_payment(&order, false);
+        t.chat.protected_payment(&order, false)
+    };
+    let state = |t: &Trade| {
+        let money = money(t);
         (money.locked, money.released, money.stopped, money.trouble)
     };
     let mut t = trade();
@@ -526,15 +529,7 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     t.receive(t.buyer, 4, &step(&t, "funded", ""));
     assert_eq!(state(&t), (true, false, false, None));
     // The buyer's word is not enough: this device has to check the money before anything is handed over.
-    let checking = |t: &Trade| {
-        let order = serde_json::from_value(json!({
-            "id":"order","buyer":t.buyer,"seller":t.chat.owner,"items":[],"status":"accepted",
-            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},
-            "escrowTradeId":id(0),"escrowProvider":t.provider,
-        }))
-        .unwrap();
-        t.chat.protected_payment(&order, false).checking
-    };
+    let checking = |t: &Trade| money(t).checking;
     assert!(checking(&t));
     t.receive(t.buyer, 41, &step(&t, "payout", "release"));
     assert!(checking(&t));
@@ -564,6 +559,7 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Returning)));
     t.receive(t.buyer, 12, &step(&t, "settled", "refund"));
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Refunded)));
+    assert!(!money(&t).given_back, "the buyer had asked for it");
 
     // The seller gives the money back, and the buyer is not there to collect it.
     let mut t = trade();
@@ -585,6 +581,7 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     );
     t.receive(t.buyer, 7, &step(&t, "payout", "refund"));
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Returning)));
+    assert!(money(&t).given_back, "nobody had asked the seller for it");
 
     // The provider decides that the seller gets the money, which only counts after a call for help.
     let mut t = trade();

@@ -121,6 +121,14 @@ import Foundation
             let stored = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
             check(stored.moneyWaits == waits, "Locked money keeps the order in the list: \(key)")
         }
+        for (status, key, yours, open) in [("accepted", "job-pickup", true, true), ("cancelled", "cancelled-collect", true, true), ("accepted", "refunded-seller", false, false), ("cancelled", "cancelled-other", false, false), ("delivered", "done-seller", false, false)] {
+            let job = try product(.merchantDelivery, status: status, extra: ["nextStep": ["key": key, "yours": yours, "title": "", "detail": ""]])
+            check(job.isOpenJob == open, "A job that was cancelled or paid back is history: \(status) \(key)")
+        }
+        var cheaper = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "35", "currency": "TESTSAT", "quantity": 1]]])
+        cheaper.askSats = 35
+        check(cheaper.isLessThanAgreed(20) && !cheaper.isLessThanAgreed(35) && !cheaper.isMoreThanAgreed(35), "Asking for less than agreed is noticed")
+        check(["", "12", "18,50", "1 200", "0,125", "18.", ".5", "1200.55"].allSatisfy(NativeMoney.readable) && !["abc12", "1,200", "12€", "-4", "1.200,50", "1,2,3"].contains(where: NativeMoney.readable), "Only prices the market can read are reviewed")
         check(MarketFulfillment.merchantDelivery.label(buyer: false) == "You arrange delivery" && MarketFulfillment.merchantDelivery.label(buyer: true) == "Seller arranges delivery" && MarketFulfillment.buyerCourier.label(buyer: true) == "You arrange delivery", "Each person reads who arranges the delivery")
         checkout["payment"] = ["mint": "https://testnut.cashu.space", "amount": "16", "unit": "sat", "status": "requested"]
         checkout["deliveryRequest"] = ["pickup": ["label": "Shop", "address": "Shop entrance", "coordinates": [24.9, 60.2]], "destination": ["label": "Home", "address": "Private meeting point"], "collection": ["merchant": "seller", "reference": "opaque-reference"]]

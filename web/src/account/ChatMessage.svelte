@@ -23,6 +23,8 @@
     // The chat's own heading already leads there.
     && message.orderId !== c.selectedContext?.order_id
   const canSend = !!c.state.canSend
+  /** The seller of a cancelled order sent this back. */
+  const refund = () => { const order = c.state.orders?.find(order => order.id === (message.context?.order_id ?? message.orderId)); return !message.mine && order?.status === 'cancelled' && order.buyer === c.state.ownerPubkey }
   let item: HTMLElement, picker: HTMLDetailsElement, options: HTMLElement
   const active = () => c.active(revision)
 
@@ -32,7 +34,7 @@
     if (translated) { node.append(c.prose(message, () => translatedParagraph(words.text))); return }
     if (!cashu) return
     const placeholder = document.createElement('p'); placeholder.className = 'muted'; placeholder.textContent = 'Payment code'; node.append(placeholder)
-    void Promise.resolve(message.money ?? c.collected(message)).then(found => renderCashuContent(message.text, {mine: message.mine, found, isActive: active, onToken: token => { if (!active()) return; c.inbox.hide(); return c.options.onToken(token) }}))
+    void Promise.resolve(message.money ?? c.collected(message)).then(found => renderCashuContent(message.text, {mine: message.mine, found, refund: refund(), isActive: active, onToken: token => { if (!active()) return; c.inbox.hide(); return c.options.onToken(token) }}))
       .then(content => { if (active()) { node.replaceChildren(content); if (nearBottom) c.area.scrollTop = c.area.scrollHeight } })
       .catch(() => { if (active()) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Token unavailable. Reopen this conversation to retry.'; node.replaceChildren(p) } })
   }

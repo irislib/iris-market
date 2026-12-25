@@ -151,6 +151,8 @@ pub(crate) struct ProtectedPayment {
     /// The buyer let the money go, even if the seller has not collected it yet.
     pub released: bool,
     pub trouble: Option<Trouble>,
+    /// The seller gave the money back though nobody had asked for it: they cancelled.
+    pub given_back: bool,
 }
 
 impl Messaging {
@@ -271,6 +273,7 @@ impl Messaging {
                     !r.elsewhere && matches!(r.step["action"].as_str(), Some("invite" | "join"))
                 }),
             trouble,
+            given_back: given_back && !asked && !payer_did("return", None),
             helper,
             locked,
             checking: locked

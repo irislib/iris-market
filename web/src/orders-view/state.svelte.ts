@@ -15,7 +15,7 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { cancelQuestion, nothingLeft, orderNextStep, paymentTitle } from '../order-next-step.ts';
-import { askedMore, directMoney, leastRefund, takenBack } from '../order-money.ts';
+import { askedLess, askedMore, directMoney, leastRefund, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
@@ -144,7 +144,7 @@ export class OrdersState {
     this.dialog = createSurface({className:'orders-dialog', label:'Orders', pageHost:page, onOpen:() => this.onNavigate(this.view === 'detail' ? this.selected : undefined, this.tab), onClose});
     this.dialog.id = 'orders-dialog'; this.dialog.setAttribute('aria-labelledby', 'orders-title');
     const courier = this.courier;
-    this.courierUI = courier ? setupCourierWorkspace({...courier, getOwner:() => this.data.status === 'ready' ? this.owner() : undefined, getOrders:() => this.orders(), isOpen:order => !terminal(order) || !!this.openStep(order), renderOrder:order => this.card(order),
+    this.courierUI = courier ? setupCourierWorkspace({...courier, getOwner:() => this.data.status === 'ready' ? this.owner() : undefined, getOrders:() => this.orders(), isOpen:order => this.isOpen(order), renderOrder:order => this.card(order),
       onReviews:key => { this.dialog.hide(); this.onReview(key); }, onSignIn:() => { this.pending = {type:'history', section:'deliveries'}; account.showAccount(); }, isPreview:this.isPreview}) : undefined;
     this.#listen();
   }
@@ -181,6 +181,10 @@ export class OrdersState {
   agreedSats(order:OrderView) {
     return order.payment?.status === 'requested' && !order.escrowTradeId && this.role(order) === 'buyer' ? askedMore(order, Number(order.payment.amount), line => this.satsFor(line)) : undefined;
   }
+  /** The same, when the seller asks for less. */
+  wholeSats(order:OrderView) {
+    return order.payment?.status === 'requested' && !order.escrowTradeId && order.status !== 'cancelled' ? askedLess(order, Number(order.payment.amount), line => this.satsFor(line)) : undefined;
+  }
   askedTooMuch = (order:OrderView) => {
     const agreed = this.agreedSats(order);
     return agreed ? `This order comes to ${new Intl.NumberFormat().format(agreed)} ${mintUnitLabel(order.payment!.mint)}. You are asked for more than that.` : '';
@@ -210,7 +214,7 @@ export class OrdersState {
   nextStep(order:OrderView) {
     const role = this.role(order), receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return orderNextStep({...order, cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(this.peer(order)));
+    return orderNextStep({...order, cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)}, role, nameFor(this.peer(order)));
   }
   announce(text:string) { this.announcement = text; }
 
@@ -229,6 +233,11 @@ export class OrdersState {
   }
   /** A finished order's status already says so. */
   openStep(order:OrderView) { const step = this.nextStep(order); return nothingLeft(step?.key) ? undefined : step; }
+  /** A job that was cancelled or paid back is history, unless this person still has something to do. */
+  private isOpen(order:OrderView) {
+    const step = this.openStep(order);
+    return !!step?.yours || !/^(cancelled|refund|decided|declined)/.test(step?.key ?? '') && (!terminal(order) || !!step);
+  }
   /** The next move is this person's, so Orders says so until they make it. */
   waitsForMe(order:OrderView) { return !order.archived && this.openStep(order)?.yours === true; }
   async perform(task:() => unknown) {
@@ -250,7 +259,7 @@ export class OrdersState {
     clearTimeout(stopped.timeout); clearInterval(stopped.repeat); void stopped.awake?.release().catch(() => {});
     if (publish && this.data.status === 'ready' && this.data.ownerPubkey === stopped.owner) void this.account.messaging.updateOrder(stopped.orderId, { location: null }).catch(() => {});
   }
-  changeView(next:View) { this.clearEditors(); if (next !== 'history') this.courierUI?.hide(); if (next !== 'detail') this.stopLocation(); this.view = next; this.error = ''; if (next !== 'detail') this.dropMap(); }
+  changeView(next:View) { this.clearEditors(); if (next !== 'history') this.courierUI?.hide(); if (['history', 'review'].includes(next)) this.stopLocation(); this.view = next; this.error = ''; if (next !== 'detail') this.dropMap(); }
   openRoute(ownCarrier = false) { this.changeView('route'); this.ownCarrier = ownCarrier; this.render(); }
   showHistory() { this.changeView('history'); this.selected = undefined; this.render(); if (this.dialog.open) this.onNavigate(undefined, this.tab); }
   showDetail(order) {
@@ -392,7 +401,7 @@ export class OrdersState {
   }
   resumeLocation() {
     const paused = this.paused; this.paused = undefined;
-    if (!paused || paused.until <= Date.now() || !this.dialog.open || this.view !== 'detail' || this.selected !== paused.orderId) return;
+    if (!paused || paused.until <= Date.now() || !this.dialog.open || this.selected !== paused.orderId) return;
     const order = this.current(), stop = this.sharedStop(order, paused.stopId);
     if (stop) this.startLocation(order, stop, paused.until);
   }
@@ -403,7 +412,7 @@ export class OrdersState {
     // A tunnel or a lift is no reason to stop once there has been a position.
     const failed = cause => { if (this.sharing !== session || session.latest && cause?.code !== 1) return; this.stopLocation(); this.error = cause?.code === 1 ? 'Location permission was not granted.' : 'Could not get your location. Try again.'; this.render(); };
     const send = () => {
-        if (this.sharing !== session || !session.latest || document.visibilityState === 'hidden' || !this.dialog.open || this.view !== 'detail' || this.selected !== session.orderId) return;
+        if (this.sharing !== session || !session.latest || document.visibilityState === 'hidden' || !this.dialog.open || this.selected !== session.orderId) return;
         const at = Date.now(); if (session.sending || at - session.lastAt < 15000) return;
         session.lastAt = at; session.sending = true;
         void this.account.messaging.updateOrder(order.id, { location: { coordinates: session.latest.coordinates, stopId: session.stopId } }).catch(cause => { if (this.sharing === session) { this.stopLocation(); this.error = cause.message || 'Could not share location.'; this.render(); } }).finally(() => { session.sending = false; });

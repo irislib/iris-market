@@ -19,6 +19,8 @@ export interface OrderFacts {
   /** Something is wrong with a protected payment: tell or wait for help, money back asked, money on its way back or there,
    * or the escrow provider decided that the seller gets it. */
   trouble?:'tell'|'wait'|'return'|'returning'|'refunded'|'decided';
+  /** The seller gave protected money back though nobody had asked for it: they cancelled. */
+  givenBack?:boolean;
   /** The escrow provider of a protected payment has not accepted yet, or said no. */
   helper?:'awaited'|'declined';
   /** The buyer's money for a protected order is locked. */
@@ -55,6 +57,8 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   if (key === 'pay' && order.asksMore) return 'pay-more';
   // Whoever booked a courier hears that nobody comes for nothing.
   if ((key === 'cancelled' || key === 'cancelled-other') && order.deliveryOrderId && order.courierStatus === 'cancelled') return `${key}-courier`;
+  // The buyer hears that it was not them, and that nobody is on the way.
+  if (key === 'refunded-buyer' && (order.escrowTradeId ? order.givenBack : order.cancelledByOther)) return order.deliveryRequest ? 'refunded-other-job' : 'refunded-other';
   // The seller hears who cancelled, and that the goods are still out there.
   if (key === 'returning-seller' && (order.left || order.status === 'in-transit')) return 'returning-left';
   if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return order.left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;

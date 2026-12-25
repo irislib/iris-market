@@ -21,10 +21,17 @@ export function orderSats(order:{items:readonly Line[];deliveryCost?:DeliveryCos
   const parts = orderLines(order).filter((line, index) => index < order.items.length || Number(line.price) > 0).map(line => satsFor(line));
   return parts.length && parts.every(value => value) ? parts.reduce<number>((sum, value) => sum + value!, 0) : undefined;
 }
-/** The same, when much more than that is asked for. Exchange rates move a little between asking and paying, so only a price in sats is exact. */
+/** How far from that a request may be. Exchange rates move a little between asking and paying, so only a price in sats is exact. */
+const room = (order:{items:readonly Line[]}, agreed:number) => order.items.every(item => /^(TEST)?SATS?$/i.test(item.currency)) ? 0 : Math.ceil(agreed / 10);
+/** The same, when much more than that is asked for. */
 export function askedMore(order:{items:readonly Line[];deliveryCost?:DeliveryCost}, asked:number, satsFor:SatsFor):number|undefined {
-  const agreed = orderSats(order, satsFor), exact = order.items.every(item => /^(TEST)?SATS?$/i.test(item.currency));
-  return agreed && asked > agreed + (exact ? 0 : Math.ceil(agreed / 10)) ? agreed : undefined;
+  const agreed = orderSats(order, satsFor);
+  return agreed && asked > agreed + room(order, agreed) ? agreed : undefined;
+}
+/** The same, when much less than that is asked for. The rest is not owed. */
+export function askedLess(order:{items:readonly Line[];deliveryCost?:DeliveryCost}, asked:number, satsFor:SatsFor):number|undefined {
+  const agreed = orderSats(order, satsFor);
+  return agreed && asked > 0 && asked < agreed - room(order, agreed) ? agreed : undefined;
 }
 
 interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string}|null}

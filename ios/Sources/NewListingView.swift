@@ -75,6 +75,8 @@ struct NewListingView: View {
         if providerService { return "How you settle disputes, how fast you answer and what you charge" }
         return servesArea && side == "offer" ? "When you’re available, what you can take and how you charge" : "Condition, size and anything a buyer should know"
     }
+    private var readablePrices: Bool { NativeMoney.readable(price) && (!delivers || NativeMoney.readable(deliveryCost)) }
+    private var priceHint: some View { Text("Write the price like 1200 or 18.50").font(.footnote).foregroundStyle(.red).accessibilityIdentifier("priceHint") }
     private enum Entry { case title, price }
     @FocusState private var entry: Entry?
     /// The same set as web and Android; the core stores each as its lowercase tag.
@@ -128,6 +130,7 @@ struct NewListingView: View {
                         TextField("Price or budget", text: $price, prompt: Text(side == "offer" ? "Price · optional" : "Budget · optional").foregroundColor(MarketTheme.muted)).labelsHidden().marketDecimalKeyboard().focused($entry, equals: .price).accessibilityIdentifier("listingPrice")
                         Picker("Currency", selection: $currency) { ForEach(Self.currencies, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(width: 96)
                     }
+                    if !NativeMoney.readable(price) { priceHint }
                     TextField("Description", text: $description, prompt: Text(descriptionPrompt).foregroundColor(MarketTheme.muted), axis: .vertical).labelsHidden().lineLimit(4...8).accessibilityIdentifier("listingDescription")
                 }
                 // Escrow works from anywhere, so it asks for no place.
@@ -159,6 +162,7 @@ struct NewListingView: View {
                 if delivers {
                     Section {
                         TextField("Delivery cost", text: $deliveryCost, prompt: Text("Delivery cost · optional").foregroundColor(MarketTheme.muted)).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("listingDeliveryCost")
+                        if !NativeMoney.readable(deliveryCost) { priceHint }
                     } footer: {
                         Text(deliveryCost.isEmpty ? "Leave it empty to agree on it with each buyer. 0 is free." : "In \(currency == "SATS" ? "sats" : currency), for the whole order. It is added to the total.")
                     }
@@ -182,7 +186,7 @@ struct NewListingView: View {
                     if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
                     else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
                     Button("Review listing") { problem = nil; reviewPublish = true }.buttonStyle(PrimaryButton(fullWidth: true))
-                        .disabled(!validBitcoin || store.demo || store.busy || filesPreparing || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || servesArea && serviceAreas == nil).accessibilityIdentifier("publishListing")
+                        .disabled(!readablePrices || !validBitcoin || store.demo || store.busy || filesPreparing || !store.snapshot.canSign || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || servesArea && serviceAreas == nil).accessibilityIdentifier("publishListing")
                     if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
             }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle(knownService ? "Your service" : "New listing").marketInlineTitle()

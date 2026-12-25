@@ -123,7 +123,7 @@ struct ListingPlaceholder: View {
     var category = ""
     private var symbol: String {
         let name = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if name == "transport" { return "shippingbox.fill" }
+        if name == "transport" { return "car.fill" }
         return ["service", "services", "help", "skills", "jobs", "delivery", "errands"].contains(name) ? "briefcase.fill" : "tag.fill"
     }
     var body: some View {

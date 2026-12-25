@@ -346,6 +346,9 @@ pub struct OrderView {
     /// What the order comes to in sats, when the seller asks for more than that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed_sats: Option<u64>,
+    /// The same, when the seller asks for less. The rest is not owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_sats: Option<u64>,
     #[serde(
         default,
         rename = "display_delivery",
@@ -1466,6 +1469,7 @@ impl OrderBook {
                         left: r.left,
                         reported: r.reported,
                         agreed_sats: None,
+                        whole_sats: None,
                         display_price: None,
                         display_delivery: None,
                         ask_sats: None,
@@ -1932,12 +1936,9 @@ impl OrderBook {
     ) -> Result<()> {
         let order = &self.records.get(id).ok_or("Order not found")?.order;
         // A buyer who collects in person has the goods now; protected money
-        // still waits for their release.
+        // then waits for their release.
         let status = if order.fulfillment == Some(Fulfillment::Pickup) {
-            if order.seller != owner
-                || order.escrow.escrow_trade_id.is_some()
-                || order.status.terminal()
-            {
+            if order.seller != owner || order.status.terminal() {
                 return Ok(());
             }
             OrderStatus::Delivered
@@ -1948,12 +1949,27 @@ impl OrderBook {
         };
         self.move_job(id, status, owner, device, now)
     }
+    /// Somebody whose code was checked has the goods, so the order moves on by
+    /// itself and the other person can no longer cancel it as if nothing had
+    /// happened.
+    fn follow_handoffs(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
+        let moved: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|(id, r)| Some((id.clone(), r.handed_over(owner)?)))
+            .collect();
+        for (id, status) in moved {
+            self.move_job(&id, status, owner, device, now)?;
+        }
+        Ok(())
+    }
     /// The person who booked a courier has both the goods order and the
     /// courier's job. Their app passes the courier's progress on to the goods
     /// order, and frees it for another courier when one turns the job down
     /// before collecting. A cancelled order also calls off its courier, unless
     /// they already have it.
     pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
+        self.follow_handoffs(owner, device, now)?;
         let booked: Vec<_> = self
             .records
             .iter()
@@ -2721,6 +2737,21 @@ mod tests {
         driver
             .verify_handoff(&job, &courier, HandoffKind::Dropoff, &dropoff, 1000)
             .unwrap();
+        // What was checked is said once: the shop's order is on its way, the courier's job done.
+        merchant.follow_deliveries(&seller, &seller, 1000).unwrap();
+        driver.follow_deliveries(&courier, &courier, 1000).unwrap();
+        assert_eq!(merchant.records[&id].order.status, OrderStatus::InTransit);
+        let done = &driver.records[&job].order;
+        assert_eq!(done.status, OrderStatus::Delivered);
+        assert!(
+            done.shipment
+                .stops
+                .iter()
+                .all(|stop| stop.status == StopStatus::Completed)
+        );
+        let queued = driver.jobs.len();
+        driver.follow_deliveries(&courier, &courier, 1000).unwrap();
+        assert_eq!(driver.jobs.len(), queued);
     }
 
     #[test]

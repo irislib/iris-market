@@ -60,6 +60,9 @@
     /** What was paid, when fees took a part of what came back. */
     const before = ['returned', 'back', 'returning'].includes(money ?? '') && order.status === 'cancelled' && BigInt(s.amount(order)) < BigInt(order.payment!.amount) ? inMoney(order.payment!.amount) : ''
     const agreedSats = s.agreedSats(order), agreed = agreedSats ? inMoney(agreedSats) : ''
+    const wholeSats = s.wholeSats(order), whole = wholeSats ? inMoney(wholeSats) : ''
+    /** What is asked for now, when the money was sent before the seller changed that. */
+    const asks = money === 'sent' && order.status !== 'cancelled' && BigInt(s.amount(order)) !== BigInt(order.payment!.amount) ? inMoney(order.payment!.amount) : ''
     const job = s.courierJob(order)
     // The protected payment shows its own next step until the order is on its way.
     // A protected payment shows its own step; collecting and delivering are this page's.
@@ -117,7 +120,9 @@
       else also(label, finish)
     }
     if (['buyer', 'seller'].includes(role)) (next?.key === 'cancelled-owed' || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
-    if (!done && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { cancelling = order.id })
+    // Whoever said they have the goods sorts out the rest with the seller.
+    const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
+    if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
     if (listed && !done && closing !== order.id) also('Take the listing down', () => { closing = order.id })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
@@ -125,7 +130,7 @@
     // A payment of another amount cannot be collected here, but the seller can look at it.
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
-      order, source, owner, role, done, nextKey: next?.key, due, agreed, before, listed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -249,6 +254,8 @@
       <h3>{d.paymentTitle}</h3>
       <strong>{d.due}</strong>
       {#if d.agreed}<p>The order comes to {d.agreed}.</p>{/if}
+      {#if d.asks}<p>{d.role === 'seller' ? `You now ask for ${d.asks}. ${nameFor(order.buyer)} had already sent this.` : `${nameFor(order.seller)} now asks for ${d.asks}. You had already sent this.`}</p>
+      {:else if d.whole}<p>The order comes to {d.whole}. {d.role === 'seller' ? 'You asked for less, so they won’t owe you the rest.' : 'You are asked for less, and won’t owe the rest.'}</p>{/if}
       {#if d.before}<p>{d.role === 'buyer' ? 'You' : 'They'} paid {d.before}. Payment fees took the rest.</p>{/if}
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>

@@ -22,6 +22,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     var askSats: UInt64?
     /// What the order comes to in sats, when the seller asks for more than that.
     var agreedSats: UInt64? = nil
+    /// The same, when the seller asks for less. The rest is not owed.
+    var wholeSats: UInt64? = nil
     let escrowTradeId: String?
     let escrowProvider: String?
     let payment: MarketOrderPayment?
@@ -108,8 +110,14 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// Exchange rates move a little, so only a price in sats is exact.
     func isMoreThanAgreed(_ sats: UInt64) -> Bool {
         guard let askSats else { return false }
-        let exact = items.allSatisfy { ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) }
-        return sats > askSats + (exact ? 0 : (askSats + 9) / 10)
+        return sats > askSats + askingRoom
+    }
+    func isLessThanAgreed(_ sats: UInt64) -> Bool {
+        guard let askSats else { return false }
+        return sats + askingRoom < askSats
+    }
+    private var askingRoom: UInt64 {
+        items.allSatisfy { ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } ? 0 : ((askSats ?? 0) + 9) / 10
     }
     var isPickup: Bool { fulfillment == MarketFulfillment.pickup.rawValue }
     var terminal: Bool { status == "delivered" || status == "cancelled" }
@@ -150,8 +158,16 @@ extension MarketOrder {
     var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
+    /// A job that was cancelled or paid back is history, unless this person still has something to do.
+    var isOpenJob: Bool {
+        let step = openStep
+        if step?.yours == true { return true }
+        return (!terminal || step != nil) && !["cancelled", "refund", "decided", "declined"].contains { step?.key.hasPrefix($0) == true }
+    }
+    /// What is asked for now, when the money was sent before the seller changed that.
+    var changedAsk: UInt64? { status != "cancelled" && payment?.status == "requested" && refunded != nil && moneyMessage != nil ? payment.flatMap { UInt64($0.amount) } : nil }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier"].contains(nextStep?.key) ? nil : nextStep }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {
@@ -386,11 +402,11 @@ struct CashuPayment: Decodable, Hashable {
     /// A wallet found that the money is here, or that somebody used the code.
     var used: Bool { status == "kept" || status == "gone" }
     /// What a person should know about the money in a payment message.
-    func state(mine: Bool) -> String {
+    func state(mine: Bool, refund: Bool = false) -> String {
         switch status {
         case "kept": return mine ? "You took it back" : "In your wallet"
         case "gone": return mine ? "Collected" : "Already collected, or taken back"
-        default: return mine ? "Sent. Whoever gets it still has to collect it." : "Open it in your wallet to keep the money."
+        default: return mine ? "Sent. Whoever gets it still has to collect it." : refund ? "Your money back from the cancelled order. Open it in your wallet to keep it." : "Open it in your wallet to keep the money."
         }
     }
 }

@@ -110,6 +110,12 @@ test('separate delivery shares the scoped destination key, authenticates the cou
     const destinationQr=await a.book.showHandoff(order.id,'dropoff');
     await assert.rejects(b.book.checkHandoff(order.id,'dropoff',destinationQr),/unavailable/);
     await c.book.checkHandoff(separate.id,'dropoff',destinationQr);
+    if(organizer===b){
+      await b.book.followDeliveries();await c.book.followDeliveries();
+      assert.equal(b.book.state().find(o=>o.id===order.id).status,'in-transit');
+      const job=c.book.state().find(o=>o.id===separate.id);assert.equal(job.status,'delivered');
+      assert(job.shipment.stops.every(stop=>stop.status==='completed'));
+    }
     const replace=crypto.randomUUID();
     await organizer.book.update(order.id,{pickupAuthorization:{courierPubkey:c.owner,reference:replace}});
     if(organizer!==b)await deliver(organizer,b,'pickup');
@@ -138,6 +144,27 @@ test('own delivery and route-only privacy keep distinct scanners; escrow retries
 });
 
 const view=(person,id)=>person.book.state().find(order=>order.id===id);
+
+test('a checked code moves the order on for both, once, and a late cancellation changes nothing',async()=>{
+  for(const crossing of [false,true]){
+    const {a,b,order:{id}}=await accepted('pickup'),qr=await a.book.showHandoff(id,'pickup');
+    if(crossing)await a.book.update(id,{status:'cancelled'});
+    await b.book.checkHandoff(id,'pickup',qr);
+    assert.equal(await b.book.followDeliveries(),true);assert.equal(await b.book.followDeliveries(),false,'said once');
+    if(crossing){
+      const late=jobs(a,b,'status').rumor;await b.book.receive(late,a.owner,getPublicKey(a.identity.deviceSecret()));
+      assert.equal(view(b,id).status,'delivered');
+    }else{
+      const done=b.book.jobs().filter(job=>job.recipient===a.owner&&job.action==='status').at(-1).rumor;
+      await a.book.receive(done,b.owner,getPublicKey(b.identity.deviceSecret()));
+      assert.equal(view(a,id).status,'delivered');await assert.rejects(a.book.update(id,{status:'cancelled'}));
+    }
+    assert.deepEqual(actions(b,id),[{kind:'pickup',action:'checked'}]);
+  }
+  const {a,b,order:{id}}=await accepted('merchant-delivery');
+  await b.book.checkHandoff(id,'dropoff',await a.book.showHandoff(id,'dropoff'));await b.book.followDeliveries();
+  assert.equal(view(b,id).status,'delivered');
+});
 const sendPickup=(from,to,action)=>to.book.receivePickup(jobs(from,to,action).rumor,from.owner);
 
 test('shared pickup signatures verify as two separate statements and use only canonical QR/tag encodings',async()=>{

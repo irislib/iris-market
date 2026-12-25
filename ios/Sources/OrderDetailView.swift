@@ -320,6 +320,12 @@ struct OrderDetailView: View {
                 let shown = NativeMoney.display(sats: agreed, currency: store.snapshot.settings.currency, testOnly: NativeWalletUnits.isTest(payment.mint), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false), whole = NativeWalletUnits.amount(agreed, mint: payment.mint)
                 Text("The order comes to \(shown == whole ? whole : shown + " · " + whole).").accessibilityIdentifier("orderAgreed")
             }
+            if let changed = order.changedAsk {
+                let asked = NativeWalletUnits.amount(changed, mint: payment.mint), other = store.snapshot.people[order.buyer == owner ? order.seller : order.buyer]?.displayName ?? "The other person"
+                Text(order.buyer == owner ? "\(other) now asks for \(asked). You had already sent this." : "You now ask for \(asked). \(other) had already sent this.").accessibilityIdentifier("orderAskChanged")
+            } else if let whole = order.wholeSats {
+                Text("The order comes to \(NativeWalletUnits.amount(whole, mint: payment.mint)). " + (order.buyer == owner ? "You are asked for less, and won’t owe the rest." : "You asked for less, so they won’t owe you the rest.")).accessibilityIdentifier("orderAsksLess")
+            }
             if NativeWalletUnits.isTest(payment.mint) { Text("Test money · no bitcoin value").font(.caption).foregroundStyle(MarketTheme.muted) }
         }
     }

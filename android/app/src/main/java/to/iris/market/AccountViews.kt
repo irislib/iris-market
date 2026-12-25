@@ -275,7 +275,7 @@ private fun inboxContextTitle(context:MessageContext?,state:MarketSnapshot):Stri
                     Surface(color=if(m.mine) Action else White,contentColor=if(m.mine) OnInk else Ink,
                         shape=RoundedCornerShape(19.dp),modifier=Modifier.widthIn(max=290.dp)) {
                         Column(Modifier.padding(horizontal=15.dp,vertical=12.dp)) {
-                            if (m.cashu != null) PaymentMessage(m.cashu, m.mine)
+                            if (m.cashu != null) PaymentMessage(m.cashu, m.mine, refund = !m.mine && escrowState.orders.any { it.id == (m.context?.orderId ?: m.orderId) && it.status == "cancelled" && it.buyer == escrowState.publicKey })
                             else if (m.text.isEmpty() && m.files.isNotEmpty()) Unit
                             else if (!m.mine && !m.id.startsWith("notice-") && !m.escrow)
                                 TranslatedText(m.text) { Text(it, style = MaterialTheme.typography.bodyLarge) }

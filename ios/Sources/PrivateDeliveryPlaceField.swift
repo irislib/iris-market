@@ -33,7 +33,7 @@ struct PrivateDeliveryPlaceField: View {
                 let label = place.label
                 place = found; place.label = label; named = found.address
             }
-            if missing { Text("Then everyone in the order can follow the delivery.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
+            if missing { Text("Then everyone in the order can follow it on the map.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }

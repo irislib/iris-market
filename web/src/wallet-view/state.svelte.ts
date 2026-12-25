@@ -322,7 +322,7 @@ export class WalletView {
       estimate: converted ? sats(state.balance, state.selectedMint) : '',
       testMoney: isTestMint(state.selectedMint || ''),
       order: payment ? {
-        title: order.items[0].title,
+        title: order.items.map(item => item.title).join(', '),
         short, missing: short ? this.reviewedAmount(String(short), payment.mint) : '',
         mintUrl: payment.mint,
         amount: this.preferred(settled, payment.mint),

@@ -218,12 +218,12 @@ test('ordinary buyer order books a separate courier after reviewing private dest
 test('after a driver or courier cancels, the trip is filled in again and they come last',async()=>{
   const finn='e'.repeat(64),service=(id,author)=>({id,author,title:'Parcel delivery '+id,side:'offer',category:'transport',tags:['parcel'],price:'8',currency:'TESTSAT'});
   const f=fixture({buyerView:true,offers:[service('one',finn),service('two',courier)]}),at=Math.floor(Date.now()/1000);
-  const gone={id:'gone',buyer,seller:finn,items:[{id:'one',title:'Ride',price:'8',currency:'EUR',quantity:1}],status:'cancelled',cancelledBy:finn,createdAt:at,updatedAt:at,shipment:{stops:[]},deliveryRequest:{pickup:{label:'Pickup',address:'Station'},destination:{label:'Destination',address:'Hotel'}}};
+  const gone={id:'gone',buyer,seller:finn,items:[{id:'one',title:'Ride',price:'8',currency:'EUR',quantity:1}],status:'cancelled',cancelledBy:finn,createdAt:at,updatedAt:at,shipment:{stops:[]},deliveryRequest:{pickup:{label:'Pickup',address:'Station'},destination:{label:'Destination',address:'Hotel'},passengers:3}};
   const typed=()=>all(f.page).filter(el=>/address or meeting point/.test(el.getAttribute?.('aria-label')??'')).map(el=>el.value);
   try{
     f.ui.buy({id:courier+':van',author:courier,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags:['passenger']});assert.deepEqual(typed(),['','']);
     f.setState({orders:[f.job,gone]});
-    f.ui.buy({id:courier+':van',author:courier,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags:['passenger']});assert.deepEqual(typed(),['Station','Hotel']);
+    f.ui.buy({id:courier+':van',author:courier,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags:['passenger']});assert.deepEqual(typed(),['Station','Hotel']);assert.equal(f.page.querySelector('.order-people [aria-live]').textContent,'3');
     f.ui.open('job');find(f.page,'Book a courier').click();
     const options=[...f.page.querySelectorAll('.order-service-option')].map(el=>el.textContent);
     assert.match(options[0],/delivery two/);assert.match(options[1],/delivery one/);assert.match(options[1],/Couldn’t do it last time/);
@@ -682,10 +682,16 @@ test('somebody who takes people and parcels hears which of them it is',async()=>
   const book=tags=>f.ui.buy({id:seller+':van',author:seller,title:'Van',price:'8',currency:'EUR',side:'offer',category:'transport',tags});
   try{
     book(['courier','parcel','passenger']);const form=f.page.querySelector('.order-review'),kinds=[...form.querySelectorAll('input[name="cargo"]')];
-    assert.deepEqual(kinds.map(input=>[input.value,input.required,input.checked]),[['A person',true,false],['A parcel',true,false]]);
-    kinds[0].click();for(const field of form.querySelectorAll('[aria-label*="address or meeting point"]'))enter(field,home.address);
-    enter(form.querySelector('textarea'),'At nine, two bags');submit(form);await settle();assert.equal(drafts.at(-1).note,'A person. At nine, two bags');
-    book(['courier','parcel']);assert.equal(f.page.querySelectorAll('.order-review input[name="cargo"]').length,0);
+    assert.deepEqual(kinds.map(input=>[input.value,input.required,input.checked]),[['People',true,false],['A parcel',true,false]]);
+    const more=()=>form.querySelector('[aria-label="One person more"]');assert(!more(),'asked only when people are going');
+    kinds[0].click();await settle();more().click();more().click();form.querySelector('[aria-label="One person fewer"]').click();
+    for(const field of form.querySelectorAll('[aria-label*="address or meeting point"]'))enter(field,home.address);
+    enter(form.querySelector('textarea'),'At nine, two bags');submit(form);await settle();assert.equal(drafts.at(-1).note,'At nine, two bags');
+    assert.equal(drafts.at(-1).deliveryRequest.passengers,2);assert.equal(drafts.at(-1).quantity,1);
+    book(['courier','parcel','passenger']);[...f.page.querySelectorAll('.order-review input[name="cargo"]')][1].click();await settle();
+    for(const field of f.page.querySelectorAll('.order-review [aria-label*="address or meeting point"]'))enter(field,home.address);
+    submit(f.page.querySelector('.order-review'));await settle();assert.equal(drafts.at(-1).note,'A parcel');assert.equal(drafts.at(-1).deliveryRequest.passengers,undefined);
+    book(['courier','parcel']);assert.equal(f.page.querySelectorAll('.order-review input[name="cargo"]').length,0);assert(!f.page.querySelector('.order-people'));
   }finally{f.cleanup();}
 });
 test('a seller collects money that waits before handing the order over',async()=>{

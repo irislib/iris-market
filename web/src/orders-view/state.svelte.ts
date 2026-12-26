@@ -10,7 +10,7 @@ import { nextTransportStop } from '../transport-job.ts';
 import { isTransportService } from '../transport-type.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
 import type { DeliveryPlaceInputOptions } from '../service-area-view/place-state.svelte.ts';
-import type { Coordinates, DeliveryPlace, OrderListing, OrderView } from '../orders.ts';
+import { peopleLabel, type Coordinates, type DeliveryPlace, type OrderListing, type OrderView } from '../orders.ts';
 import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
@@ -406,7 +406,7 @@ export class OrdersState {
   trip(order:OrderView):string|undefined {
     const from = order.shipment.stops[0]?.address ?? order.deliveryRequest?.pickup.address, to = order.shipment.stops.at(-1)?.address ?? order.deliveryRequest?.destination.address;
     if (!order.deliveryRequest || terminal(order) || !from || !to) return;
-    return [order.status === 'requested' ? this.live(order)?.title : undefined, `${from} → ${to}`].filter(Boolean).join(' · ');
+    return [order.status === 'requested' ? this.live(order)?.title : undefined, order.deliveryRequest.passengers && peopleLabel(order.deliveryRequest.passengers), `${from} → ${to}`].filter(Boolean).join(' · ');
   }
   live(order = this.current()):Live|null { return order ? liveDelivery(order, this.courierJob(order), this.owner()) : null; }
   shipmentMap(order):HTMLElement|null {

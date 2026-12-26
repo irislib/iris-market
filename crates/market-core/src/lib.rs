@@ -98,6 +98,9 @@ pub(crate) struct State {
     remote_ai_cancel: Option<Arc<Notify>>,
     remote_ai_is_check: bool,
     buying_request: u64,
+    /// Counts requests for a fresh list; `feed_order` also counts the answers that brought something.
+    feed_request: u64,
+    feed_order: u64,
     map_cells: Vec<String>,
     search_request: u64,
     search_terms: Vec<String>,
@@ -818,6 +821,7 @@ impl State {
                 sort: self.sort.clone(),
                 people,
                 revision: self.revision,
+                feed_order: self.feed_order,
                 listings,
                 saved_count,
                 saved_listings,
@@ -1340,6 +1344,8 @@ impl Market {
             remote_ai_cancel: None,
             remote_ai_is_check: false,
             buying_request: 0,
+            feed_request: 0,
+            feed_order: 0,
             map_cells: Vec::new(),
             search_request: 0,
             search_terms: Vec::new(),
@@ -2042,6 +2048,8 @@ impl Market {
                     if s.side == "request" {
                         s.buying_request += 1;
                     }
+                    s.feed_request += 1;
+                    s.feed_order += 1;
                     s.status = "Refreshing".into();
                     self.notify.notify_waiters();
                 }

@@ -260,7 +260,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         catch(e:Exception){throw WalletProblem(WalletWords.restoreProblem(marketErrorMessage(e)))}
         refresh(false)
         fun sats(key:String)=found.optLong(key).takeIf {it>0}?.let {MarketMoney.whole(it,found.optBoolean("test_only"))}
-        val text=WalletWords.collected(sats("amount"),sats("left"),found.optBoolean("unfinished"))
+        val text=WalletWords.collected(sats("amount"),sats("left"),found.optBoolean("unfinished"),sats("locked"))
         if(found.optLong("amount")==0L&&found.optLong("left")>0)throw WalletProblem(text)
         state.value=state.value.copy(message=text)
     }

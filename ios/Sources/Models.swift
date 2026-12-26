@@ -23,6 +23,7 @@ struct MarketSnapshot: Decodable {
     var searchGeneration: UInt64?
     var relatedSearchTerms: [String]?
     var networkOnly: Bool?
+    var feedOrder: UInt64?
     var showAllResults: Bool?
     var searchPlanTags: [String]?
     var searchPlanPending: Bool?
@@ -433,7 +434,7 @@ struct MarketMessage: Decodable, Identifiable, Hashable {
     let cashu: CashuPayment?
     /// One line for a list of chats.
     var line: String {
-        guard text.isEmpty, let files, !files.isEmpty else { return text }
+        guard text.isEmpty, let files, !files.isEmpty else { return text == "Cashu payment" ? "Payment" : text }
         let photos = files.allSatisfy(\.image)
         return files.count == 1 ? (photos ? "Photo" : "File") : "\(files.count) \(photos ? "photos" : "files")"
     }

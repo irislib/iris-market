@@ -179,7 +179,7 @@ test('reopening an order with zero remaining balance resends the durable token w
  const {ui,field,state}=fixture(t,{overrides:{previewSend:async()=>{previews++;if(walletState.balance==='0')throw Error('Insufficient balance');return{amount:'16',fee:'2'};},send:async()=>{spends++;walletState.balance='0';walletState.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'complete',createdAt:1700000000});return{token:exactToken};},getToken:async key=>{tokenReads++;assert.equal(key,id);return exactToken;}}});walletState=state;
  const delivered=[];await ui.payOrder(order(),async token=>{delivered.push(token);throw Error('Chat unavailable');},()=>{});
  await click(field('wallet-order-pay'));await click(field('wallet-order-pay'));assert.equal(state.balance,'0');ui.hide();
- let done=0;await ui.payOrder(order(),async token=>delivered.push(token),()=>done++);assert.equal(field('wallet-order-pay').textContent,'Retry sending payment');assert.match(field('wallet-order-fee').textContent,/Fee 2 test sats/);
+ let done=0;await ui.payOrder(order(),async token=>delivered.push(token),()=>done++);assert.equal(field('wallet-order-pay').textContent,'Finish paying');assert.match(field('wallet-order-unfinished').textContent,/you only pay once/);assert.match(field('wallet-order-fee').textContent,/Fee 2 test sats/);
  await click(field('wallet-order-pay'));assert.deepEqual(delivered,[exactToken,exactToken]);assert.equal(done,1);assert.equal(spends,1);assert.equal(previews,1);assert.equal(tokenReads,1);
 });
 test('pending saved order payment recovers exact token before delivery without a new quote or spend',async t=>{

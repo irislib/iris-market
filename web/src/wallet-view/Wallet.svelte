@@ -48,6 +48,7 @@
   <section id="wallet-order-payment" class="wallet-flow">
     <p id="wallet-order-title">{order.title}</p>
     <p id="wallet-order-amount">{order.amount}</p>
+    {#if order.unfinished}<p id="wallet-order-unfinished" role="status">{order.unfinished}</p>{/if}
     {#if order.changed}<p id="wallet-order-changed" role="status">{order.changed}</p>{/if}
     {#if order.warning}<p id="wallet-order-warning" class="error" role="alert">{order.warning}</p>{/if}
     {#if order.less}<p id="wallet-order-less" class="small muted">{order.less}</p>{/if}

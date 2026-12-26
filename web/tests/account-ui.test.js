@@ -229,7 +229,7 @@ test('seller notice control moves with listing renders and reflects queued state
   button.click();await settle();
   assert.deepEqual(queued,[peer]);
   assert.equal(button.hidden,true);
-  assert.equal(control.root.querySelector('[role=status]').textContent,'Anonymous notice queued.');
+  assert.equal(control.root.querySelector('[role=status]').textContent,'Sending the notice…');
   control.show('unavailable');assert.equal(control.root.hidden,true);
   host.remove();
 });

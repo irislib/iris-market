@@ -80,6 +80,7 @@ final class MarketStore: ObservableObject {
     #endif
     private var timer: Timer?
     private var resting = false
+    private var leftAt: Date?
     private var aiAvailabilityChecked = Date.distantPast
     private var snapshotRefreshInFlight = false
     // Updated on MainActor to skip FFI copies, decoding, and SwiftUI re-renders when 2s polls are unchanged.
@@ -361,18 +362,24 @@ final class MarketStore: ObservableObject {
         #endif
         guard timer == nil || resting else { return }
         resting = false
+        // After a longer break Home starts with what is new, not with what was there before.
+        let away = leftAt.map { Date().timeIntervalSince($0) } ?? 0
+        leftAt = nil
+        if away > 30 * 60 && snapshot.query.isEmpty { command(["type": "refresh"]) }
         refreshAIAvailability(); syncPush()
         if refreshImmediately { refreshSnapshot() } else { continueForegroundWork() }
         schedulePolling(every: 2)
     }
     func stopPolling() {
         timer?.invalidate(); timer = nil; resting = false
+        leftAt = leftAt ?? Date()
         stopForegroundWork()
     }
     /// Behind other windows, or while someone shares the way behind another app, orders and messages update slowly and without AI work.
     func rest() {
         guard ready, !resting else { return }
         resting = true
+        leftAt = leftAt ?? Date()
         stopForegroundWork()
         schedulePolling(every: 10)
     }

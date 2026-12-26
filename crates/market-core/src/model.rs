@@ -484,6 +484,8 @@ pub struct Snapshot {
     pub sort: String,
     pub people: std::collections::BTreeMap<String, crate::profiles::Person>,
     pub revision: u64,
+    /// Lists keep the places of cards already shown. A new number means the person asked for a fresh list: put it in order again.
+    pub feed_order: u64,
     pub listings: Vec<Listing>,
     pub saved_count: usize,
     pub trade_steps: Vec<serde_json::Value>,

@@ -57,10 +57,13 @@ private class Receiving(state: MarketSnapshot) {
     var quantity by remember(listing.id) { mutableIntStateOf(1) }
     var note by remember(listing.id) { mutableStateOf("") }
     // Somebody who takes both has to know what to come with.
-    val either = NativeTransportType.classify(listing.tags) == NativeTransportType.BOTH
-    var cargo by remember(listing.id) { mutableStateOf<String?>(null) }
-    var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.trip?.first)) }
-    var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(state.used.trip?.second)) }
+    val transport = NativeTransportType.classify(listing.tags); val either = transport == NativeTransportType.BOTH
+    // Somebody looking for another driver has said this before.
+    var cargo by remember(listing.id) { mutableStateOf(state.used.trip?.let { if (it.passengers != null) "People" else "A parcel" }.takeIf { either }) }
+    var people by remember(listing.id) { mutableIntStateOf(state.used.trip?.passengers ?: 1) }
+    val riding = if (either) cargo == "People" else transport == NativeTransportType.PASSENGER
+    var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.trip?.pickup)) }
+    var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(state.used.trip?.destination)) }
     val receiving = remember(listing.id) { Receiving(state) }
     val payment = remember(listing.id) { OrderPaymentChoice(state.escrowUi) }
     var checkout by remember(listing.id) { mutableStateOf<EscrowCheckout?>(null) }
@@ -73,11 +76,11 @@ private class Receiving(state: MarketSnapshot) {
     checkout?.let { EscrowDialog(model, listing.id, null, it, orderCreated = { id -> created = id }) { checkout = null; created?.let(done) } }
     fun submit() {
         error = null
-        if (either && cargo == null) { error = "Choose whether a person or a parcel is going."; return }
-        val message = listOfNotNull(cargo, note.trim().ifEmpty { null }).joinToString(". ")
+        if (either && cargo == null) { error = "Choose whether people or a parcel are going."; return }
+        val message = listOfNotNull(cargo.takeIf { it == "A parcel" }, note.trim().ifEmpty { null }).joinToString(". ")
         if (listing.isGoodsOffer && !receiving.ready() || offersEscrow && !payment.ready()) return
         runCatching {
-            val delivery = if (listing.isTransport) OrderDeliveryRequest(pickup, destination).also { it.json() } else null
+            val delivery = if (listing.isTransport) OrderDeliveryRequest(pickup, destination, passengers = people.takeIf { riding }).also { it.json() } else null
             val fulfillment = receiving.fulfillment.takeIf { listing.isGoodsOffer }
             val deliverTo = receiving.deliverTo.takeIf { listing.isGoodsOffer }
             if (protected) {
@@ -101,8 +104,9 @@ private class Receiving(state: MarketSnapshot) {
             } else Text(listing.displayPrice, style = MaterialTheme.typography.titleLarge)
         }
         UserRow(state.person(listing.author))
-        if (!listing.isTransport) QuantityStepper(quantity) { quantity = it }
+        if (!listing.isTransport) NumberStepper("Quantity", quantity, 999, "orderQuantity", "Quantity $quantity") { quantity = it }
         if (either) CargoChoice(cargo) { cargo = it }
+        if (riding) NumberStepper("How many people are going?", people, 99, "ridePeople", if (people == 1) "1 person" else "$people people") { people = it }
         MarketField(note, { note = it.take(2000) }, if (listing.isTransport) "When, and anything they should know · optional" else "Note · optional", lines = 3)
         if (listing.isTransport) { PrivateDeliveryPlaceField(pickup) { pickup = it }; PrivateDeliveryPlaceField(destination) { destination = it } }
         if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)
@@ -119,7 +123,7 @@ private class Receiving(state: MarketSnapshot) {
 
 @Composable private fun CargoChoice(value: String?, choose: (String) -> Unit) = Column {
     Text("Who or what is going?", style = MaterialTheme.typography.titleMedium)
-    listOf("A person", "A parcel").forEach { kind ->
+    listOf("People", "A parcel").forEach { kind ->
         Row(Modifier.fillMaxWidth().testTag(kind).selectable(kind == value, role = Role.RadioButton) { choose(kind) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(kind == value, onClick = null); Spacer(Modifier.width(10.dp)); Text(kind)
         }
@@ -131,11 +135,11 @@ private class Receiving(state: MarketSnapshot) {
     if (listing.asks != asked) Text(if (listing.asks.take(2) != asked.take(2)) "The seller just changed the price${if (named) " of ${listing.title}" else ""}. It’s now ${listing.displayPrice}." else "The seller just changed the delivery cost. Check it before you send.", Modifier.testTag("priceChanged"), style = MaterialTheme.typography.titleMedium)
 }
 
-@Composable private fun QuantityStepper(quantity: Int, change: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    Text("Quantity", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-    OutlinedIconButton(enabled = quantity > 1, onClick = { change(quantity - 1) }) { Icon(Icons.Filled.Remove, "One fewer") }
-    Text("$quantity", Modifier.testTag("orderQuantity").semantics { contentDescription = "Quantity $quantity" }, style = MaterialTheme.typography.titleMedium)
-    OutlinedIconButton(enabled = quantity < 999, onClick = { change(quantity + 1) }) { Icon(Icons.Filled.Add, "One more") }
+@Composable private fun NumberStepper(title: String, value: Int, most: Int, tag: String, spoken: String, change: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    OutlinedIconButton(enabled = value > 1, onClick = { change(value - 1) }) { Icon(Icons.Filled.Remove, "One fewer") }
+    Text("$value", Modifier.testTag(tag).semantics { contentDescription = spoken }, style = MaterialTheme.typography.titleMedium)
+    OutlinedIconButton(enabled = value < most, onClick = { change(value + 1) }) { Icon(Icons.Filled.Add, "One more") }
 }
 
 /** One seller's basket, reviewed before it becomes an order request. */

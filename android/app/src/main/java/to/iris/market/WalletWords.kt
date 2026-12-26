@@ -19,7 +19,7 @@ internal object WalletWords {
             kind == "token_send" && known -> Entry("Sent", if (pending) "Payment code not used yet" else null, -1)
             kind == "token_receive" && known -> if (pending) Entry("Receiving", "Not finished yet") else Entry("Received", direction = 1)
             kind == "lightning_payment" && known -> if (pending) Entry("Sending", "On its way", -1) else Entry("Sent", direction = -1)
-            kind == "escrow_funded" && status == "complete" -> Entry("Locked for an order", direction = -1)
+            kind == "escrow_funded" && known -> if (pending) Entry("Locking for an order", "Not finished yet", -1) else Entry("Locked for an order", direction = -1)
             kind == "escrow_received" && status == "complete" -> Entry("Order money received", direction = 1)
             kind == "escrow_refunded" && status == "complete" -> Entry("Order money came back", direction = 1)
             else -> Entry("Payment", when (status) { "pending" -> "Not finished yet"; "expired" -> "Not completed"; "reclaimed" -> "Taken back"; else -> null })
@@ -63,9 +63,10 @@ internal object WalletWords {
     const val EMPTY_BACKUP = "There is no money left in this backup."
     const val UNREACHED_BACKUP = "The money in this backup could not be reached. Check your connection and try again."
     /** What opening a browser's backup brought here. Amounts are already in words, or null for nothing. */
-    fun collected(amount: String?, left: String?, unfinished: Boolean): String = listOfNotNull(
-        when { amount != null -> "$amount moved here from your browser wallet."; left != null -> UNREACHED_BACKUP; else -> EMPTY_BACKUP },
+    fun collected(amount: String?, left: String?, unfinished: Boolean, locked: String? = null): String = listOfNotNull(
+        when { amount != null -> "$amount moved here from your browser wallet."; left != null -> UNREACHED_BACKUP; locked != null -> "There is nothing to move from this backup."; else -> EMPTY_BACKUP },
         left?.takeIf { amount != null }?.let { "$it could not be reached yet. Open the same backup again later." },
+        locked?.let { "$it stays locked in a protected order until that order is settled." },
         "The browser had not finished a payment. Open this backup in a browser to see it.".takeIf { unfinished },
     ).joinToString(" ")
 

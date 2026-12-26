@@ -218,27 +218,19 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         {
             return Some(key);
         }
-        // Money that goes back closes a protected order too, and nobody cancelled that.
-        if buyer || role == "seller" {
-            match facts.trouble {
-                Some(Trouble::Refunded) => {
-                    return Some(pick("refunded-buyer", "refunded-seller"));
+        // Money that goes back closes a protected order too, and nobody cancelled that. Money that
+        // is still locked when somebody cancels is what has to be settled.
+        if facts.trouble.is_none() || !(buyer || role == "seller") {
+            return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
+                if buyer && facts.declined {
+                    "declined"
+                } else {
+                    "cancelled-other"
                 }
-                Some(Trouble::Returning) => {
-                    return Some(pick("returning-buyer", "returning-seller"));
-                }
-                _ => {}
-            }
-        }
-        return Some(if facts.cancelled_by_other && !(escrow && facts.locked) {
-            if buyer && facts.declined {
-                "declined"
             } else {
-                "cancelled-other"
-            }
-        } else {
-            "cancelled"
-        });
+                "cancelled"
+            });
+        }
     }
     if !buyer && role != "seller" {
         return match status {
@@ -342,10 +334,14 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             "job-deliver"
         } else if !stops {
             "job-route"
-        } else if request.collection.is_some() {
-            "job-collect"
         } else {
-            "job-pickup"
+            // Asked for already, so whoever sets off knows that it hasn't come.
+            match (request.collection.is_some(), requested) {
+                (true, false) => "job-collect",
+                (true, true) => "job-collect-unpaid",
+                (false, false) => "job-pickup",
+                (false, true) => "job-pickup-unpaid",
+            }
         });
     }
     let how = order.fulfillment;
@@ -607,7 +603,14 @@ fn cancel_key(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'stat
             _ => {}
         }
     }
-    (!buyer && order.status != OrderStatus::Requested && parcel(order)).then_some("cancel-job")
+    if !parcel(order) {
+        return None;
+    }
+    match (buyer, &order.status) {
+        (false, OrderStatus::Accepted | OrderStatus::InTransit) => Some("cancel-job"),
+        (true, OrderStatus::InTransit) => Some("cancel-job-moving"),
+        _ => None,
+    }
 }
 
 /// The question before cancelling an order that has been paid.
@@ -703,6 +706,12 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         && !escrow
         && view.pickup_receipt_role == Some(PickupReceiptRole::Collector)
         && view.pickup_receipt.is_none();
+    // Confirming the handover finishes an order that is collected.
+    let confirming = pickup
+        && view.pickup_receipt_role == Some(PickupReceiptRole::Merchant)
+        && facts.acknowledged
+        && !facts.confirmed;
+    let has_it = buyer && pickup && view.pickup_receipt.is_some();
     let mut add = |id: &str, label: &str, primary: bool, other: bool| {
         list.push(Action {
             id: id.into(),
@@ -852,7 +861,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
     let collecting = pickup && buyer && collects && !pays;
-    if !held && moving && !(escrow && buyer) && !(driving && accepted) && !collecting {
+    if !held && moving && !(escrow && buyer) && !(driving && accepted) && !collecting && !confirming
+    {
         // A driver finishes a trip; only a parcel is delivered.
         let job = order.delivery_request.as_ref();
         let label = match (pickup, buyer, job.map(|job| job.collection.is_some())) {
@@ -864,7 +874,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
         // Whoever collects pays first.
-        let shown = order.status == InTransit || pickup && !(buyer && pays);
+        let shown = order.status == InTransit || pickup && !(buyer && pays) && !has_it;
         add(
             "finish",
             label,
@@ -873,20 +883,18 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         );
     }
     // Whoever said they have the goods sorts out the rest with the seller.
-    let has_it = buyer && pickup && view.pickup_receipt.is_some();
-    if !done
-        && !has_it
-        && !facts.locked
-        && !facts.elsewhere
-        && !(order.delivery_request.is_some() && order.status == InTransit)
-    {
+    if !done && !has_it && !facts.locked && !facts.elsewhere {
         let decline = order.status == Requested && seller;
+        let job = order.delivery_request.as_ref().filter(|_| seller);
         add(
             "cancel",
-            if decline {
-                "Decline request"
-            } else {
-                "Cancel order"
+            match job {
+                _ if decline => "Decline request",
+                Some(job) if order.status == InTransit && job.collection.is_some() => {
+                    "I can’t deliver this"
+                }
+                Some(_) if order.status == InTransit => "I can’t finish this trip",
+                _ => "Cancel order",
             },
             false,
             !(decline && !escrow),
@@ -1208,7 +1216,7 @@ mod tests {
         assert!(hands_over(&none), "paid in cash at the counter");
         assert!(!hands_over(&sent), "the buyer could still take it back");
         // Waiting money is collected, never waved through, and comes before setting off.
-        let ids = |role, change, facts: &Facts| {
+        let offered = |role, change, facts: &Facts| {
             let mut full = json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,"updatedAt":1,
                 "shipment":{"stops":[]},"status":"accepted","fulfillment":"merchant-delivery",
                 "archived":false,"role":role,"sync":"sent","locationFresh":false});
@@ -1217,6 +1225,9 @@ mod tests {
             }
             let view: OrderView = serde_json::from_value(full).unwrap();
             actions(&view, facts, false)
+        };
+        let ids = |role, change, facts: &Facts| {
+            offered(role, change, facts)
                 .into_iter()
                 .map(|a| (a.id, a.primary, a.other))
                 .collect::<Vec<_>>()
@@ -1304,7 +1315,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(named(ids("buyer", counter, &none)), ["collected"]);
-        assert_eq!(named(ids("buyer", told, &none)), ["finish"]);
+        // The seller confirms next. Only when that never comes does the buyer finish it, further down the page.
+        assert!(ids("buyer", told.clone(), &none).contains(&("finish".into(), false, true)));
+        told["pickupReceiptRole"] = json!("merchant");
+        let handed = Facts {
+            acknowledged: true,
+            ..Facts::default()
+        };
+        let counter = ids("seller", told, &handed);
+        assert!(counter.contains(&("confirm-handover".into(), true, false)));
+        assert!(!counter.iter().any(|a| a.0 == "finish"));
         assert_eq!(of("buyer", json!({"status":"in-transit"})).0, ["finish"]);
         assert_eq!(
             of(
@@ -1342,6 +1362,13 @@ mod tests {
         assert_eq!(of("seller", ride).0, ["send"]);
         let mut trip = job;
         trip["status"] = json!("in-transit");
+        // Whoever carries it can give up, and whoever booked them can look for somebody else.
+        let cancel = |role: &'static str| {
+            let all = offered(role, trip.clone(), &none);
+            all.into_iter().find(|a| a.id == "cancel").unwrap().label
+        };
+        assert_eq!(cancel("seller"), "I can’t deliver this");
+        assert_eq!(cancel("buyer"), "Cancel order");
         assert_eq!(of("seller", trip).0, ["finish"]);
         // The merchant confirms a fresh acknowledgment.
         let handed = Facts {

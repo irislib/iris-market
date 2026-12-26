@@ -53,8 +53,6 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 import to.iris.market.core.listingLink
 
-private class Ref<T>(var value: T)
-
 @Composable
 private fun rememberListLayout(): MutableState<Boolean> {
     val context = LocalContext.current
@@ -147,22 +145,13 @@ private fun BrowseViewModeControl(
     // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
     val homeFallback = homeFeed && state.error != null
     val onlyMatches = canCurate && !showAll && !homeFallback
-    // Cards already shown keep their places when more load; new ones join at the end, and what this person just posted at the start (as on the web).
-    val shown = remember(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap) {
-        Ref(emptyList<Listing>())
-    }
-    val visibleListings = remember(state.listings, shown, onlyMatches, wantsPhotos) {
+    val order = remember { FeedOrder() }
+    val orderKey = listOf(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap, state.feedOrder).joinToString("|")
+    val visibleListings = remember(state.listings, orderKey, onlyMatches, wantsPhotos) {
         val eligible = if (!onlyMatches && !wantsPhotos) state.listings else state.listings.filter { listing ->
             (!onlyMatches || listing.matchesSearch) && NativePhotoFilter.includes(listing.imageUrl,photoChoice,state.query,state.side,showMap,listing.isBitcoinOffer || listing.isTransport || listing.mine)
         }
-        val ordered = if (shown.value.isEmpty()) eligible else {
-            val remaining = eligible.associateByTo(LinkedHashMap()) { it.id }
-            val kept = shown.value.mapNotNull { remaining.remove(it.id) }
-            val (posted, others) = remaining.values.partition { it.justPosted }
-            posted + kept + others
-        }
-        shown.value = ordered
-        ordered
+        order.arrange(eligible, orderKey, { it.id }, { it.justPosted && state.query.isBlank() })
     }
     val mappedCount = remember(visibleListings) { visibleListings.count { it.hasMapLocation() } }
     val mapFitKey = "${state.query}|${state.side}|${state.networkOnly}|$onlyMatches|$wantsPhotos"
@@ -301,7 +290,10 @@ private fun BrowseViewModeControl(
                 if(canCurate && !showAll && state.error != null) "Check your AI settings, then try again." else if(searching) "New matches appear here as they arrive." else if(canCurate && !showAll && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "Load more to keep searching, or choose Show all." else if(canCurate && !showAll) "Choose Show all or change your AI settings." else if(state.query.isBlank()) "Sell something or post what you want to buy." else "Try a different search or clear the filters.",
                 Icons.Filled.Storefront)
         }
-        if(!showMap) items(visibleListings, key={it.id}) { listing -> ListingCard(listing, state.demo, { dismissKeyboard(); selected(listing) }, {model.save(listing.id)}, compact=listLayout) }
+        if(!showMap) items(visibleListings, key={it.id}) { listing ->
+            DisposableEffect(listing.id) { order.appeared(listing.id); onDispose { order.disappeared(listing.id) } }
+            ListingCard(listing, state.demo, { dismissKeyboard(); selected(listing) }, {model.save(listing.id)}, compact=listLayout)
+        }
         // A list this short says what it leaves out.
         if (!showMap && visibleListings.size in 1..7 && (!(canCurate && !showAll) || homeFallback) && !searching && !state.demo && state.networkOnly) item(span={GridItemSpan(maxLineSpan)}) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -714,14 +706,14 @@ private fun MerchantNoticeButton(listingId: String, model: MarketModel) {
         }
     }
     when (status) {
-        "available", "no-inbox" -> {
-            OutlinedButton(onClick = { problem = false; requested = true }, enabled = !requested && status == "available",
+        "available" -> {
+            OutlinedButton(onClick = { problem = false; requested = true }, enabled = !requested,
                 modifier = Modifier.fillMaxWidth().testTag("merchantNotice")) { Text("Notify seller anonymously") }
-            Text(if (status == "no-inbox") "This seller hasn’t published an inbox for anonymous notices." else "Sends “Someone wants to buy from you on market.iris.to. Open Iris Market to set up private messaging.”",
+            Text("Sends “Someone wants to buy from you on market.iris.to. Open Iris Market to set up private messaging.”",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
         }
-        "queued" -> Text("Anonymous notice queued.", color = Muted)
-        "sent" -> Text("Notice accepted by the seller’s inbox relay.", color = Muted)
+        "queued" -> Text("Sending the notice…", color = Muted)
+        "sent" -> Text("Notice sent.", color = Muted)
     }
     if (problem) Text("Could not save the notice. Try again.", color = MaterialTheme.colorScheme.error)
 }

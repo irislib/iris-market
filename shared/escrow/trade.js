@@ -290,13 +290,21 @@
       // Nothing is left to do for somebody whose money went the other way.
       if(over && (t.settled.refund || t.settled.release || owner!==recipient(d,over==='returned'?'refund':'release')))return;
     }
-    if(t.declined || t.settled.release || t.settled.refund)return;
+    if(t.settled.release || t.settled.refund)return;
+    const payer=owner===d.funder && !!t.terms && t.approved.size===3 && !t.token;
+    if(t.declined && !payer)return;
     if(!t.joins[owner] && owner!==d.taker)return;
-    if(owner!==d.provider && d.order_id && !t.token){
-      const order=await api('order',{id:d.order_id});
-      // Cancelling the order also tells the provider that no payment is coming.
-      if(order?.status==='cancelled'){await say(api,owner,t,'decline');return 'decline';}
+    const order=owner!==d.provider && d.order_id && !t.token ? await api('order',{id:d.order_id}) : null;
+    const over=!!t.declined || order?.status==='cancelled';
+    // A payment that was cut off may have gone through after all, also when the order was cancelled since.
+    if(payer && seen.recovered!==(over?'over':'open')){
+      const saved=await wallet(api,t.id,'recover_funding',{terms:t.terms,...(over?{over}:{})});
+      if(!saved.waiting)seen.recovered=over?'over':'open';
+      if(saved.token){await say(api,owner,t,'funded',{token:saved.token});return 'funded';}
     }
+    if(t.declined)return;
+    // Cancelling the order also tells the provider that no payment is coming.
+    if(over){await say(api,owner,t,'decline');return 'decline';}
     // Inviting the others was this person's own decision, so an interrupted order goes on without asking them again.
     if(!t.joins[owner]){await join(api,owner,t);return 'join';}
     if(!t.terms)return;
@@ -310,14 +318,12 @@
       await say(api,owner,t,'approve');return 'approve';
     }
     if(t.approved.size<3)return;
-    if(!t.token){
-      if(owner!==d.funder || seen.recovered)return;
-      const saved=await wallet(api,t.id,'recover_funding',{terms:t.terms});
-      seen.recovered=true;
-      if(!saved.token)return;
-      await say(api,owner,t,'funded',{token:saved.token});return 'funded';
-    }
+    if(!t.token)return;
     if(owner===d.provider)return;
+    // The money got there after the order was cancelled, so its owner asks for it back without another press.
+    if(owner===d.funder && d.order_id && !t.returnAsked && !t.disputed && !Object.values(t.cosigners).some(c=>c.length) && (await api('order',{id:d.order_id}))?.status==='cancelled'){
+      await say(api,owner,t,'return',{message_id:await hash([t.id,'cancelled']),text:'The order was cancelled before my payment arrived. Please send the money back.'});return 'return';
+    }
     const direction=owner===d.beneficiary?'release':'refund';
     if(t.payoutConflicts[direction])return;
     if(t.cosigns[direction]?.length){

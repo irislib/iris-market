@@ -351,6 +351,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function unattended(){
     const s=account()?.state();if(isPreview()||s?.status!=='ready'||!s.canSend)return [];
     return listedTrades(s.tradeSteps,s.ownerPubkey).filter(t=>t.joined&&![...showing.values()].some(trade=>trade()===t.id)&&(!['Release receipt','Refund receipt','Declined'].includes(t.status)||
+      // A payment that was cut off before may have gone through.
+      t.status==='Declined'&&s.orders?.some(o=>o.id===t.deal.order_id&&o.buyer===s.ownerPubkey&&Date.now()/1000-o.updatedAt<2*86400)||
       // The money has settled it, and the order still has to say so.
       s.orders?.some(o=>o.id===t.deal.order_id&&!['delivered','cancelled'].includes(o.status)&&['refunded','decided'].includes(trouble(o)??'')))).map(t=>t.id);
   }

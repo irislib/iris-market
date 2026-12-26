@@ -24,6 +24,8 @@ class WalletWordsTest {
         assertEquals("90 sats moved here from your browser wallet.", WalletWords.collected("90 sats", null, false))
         assertEquals(WalletWords.EMPTY_BACKUP, WalletWords.collected(null, null, false))
         assertEquals(WalletWords.UNREACHED_BACKUP, WalletWords.collected(null, "8 sats", false))
+        assertEquals("90 sats moved here from your browser wallet. 20 sats stays locked in a protected order until that order is settled.", WalletWords.collected("90 sats", null, false, "20 sats"))
+        assertTrue(WalletWords.collected(null, null, false, "20 sats").startsWith("There is nothing to move"))
         val some = WalletWords.collected("90 sats", "8 sats", true)
         assertTrue(some.contains("8 sats could not be reached yet") && some.contains("in a browser to see it"))
     }
@@ -41,6 +43,7 @@ class WalletWordsTest {
         assertEquals(Entry("Taken back"), WalletWords.entry("token_send", "reclaimed"))
         assertEquals(Entry("Received", direction = 1), WalletWords.entry("token_receive", "complete"))
         assertEquals(Entry("Sent", direction = -1), WalletWords.entry("lightning_payment", "complete"))
+        assertEquals(Entry("Locking for an order", "Not finished yet", -1), WalletWords.entry("escrow_funded", "pending"))
         assertEquals(Entry("Locked for an order", direction = -1), WalletWords.entry("escrow_funded", "complete"))
         assertEquals(Entry("Order money received", direction = 1), WalletWords.entry("escrow_received", "complete"))
         assertEquals(Entry("Order money came back", direction = 1), WalletWords.entry("escrow_refunded", "complete"))

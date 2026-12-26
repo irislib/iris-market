@@ -26,7 +26,9 @@ export const MAX_ITEMS=20;
 export interface OrderItem {id:string;title:string;price:string;currency:string;quantity:number;eventId?:string;image?:string}
 export interface DeliveryPlace {label:string;address:string;coordinates?:Coordinates}
 export type Fulfillment='merchant-delivery'|'pickup'|'buyer-courier';
-export interface DeliveryRequest {pickup:DeliveryPlace;destination:DeliveryPlace;collection?:{merchant:string;reference:string}}
+/** `passengers` is how many people ride: missing for a parcel, and when an older app made the booking. */
+export interface DeliveryRequest {pickup:DeliveryPlace;destination:DeliveryPlace;collection?:{merchant:string;reference:string};passengers?:number}
+export const peopleLabel=(count:number)=>count===1?'1 person':`${count} people`;
 export interface PickupAuthorization {courierPubkey:string;reference:string}
 export interface OrderPayment {mint:string;amount:string;unit:'sat';status:'requested'|'received'}
 export interface OrderEscrow {escrowTradeId?:string;escrowProvider?:string}
@@ -115,7 +117,8 @@ export function deliveryOrganizer(order:Pick<Order,'fulfillment'|'buyer'|'seller
 }
 function deliveryRequest(raw:unknown):DeliveryRequest {
   const value=raw as DeliveryRequest;if(!value||typeof value!=='object')fail('Invalid delivery request.');
-  return {pickup:deliveryPlace(value.pickup),destination:deliveryPlace(value.destination),...(value.collection?{collection:{merchant:pubkey(value.collection.merchant),reference:text(value.collection.reference,80,'collection reference')}}:{})};
+  if(value.passengers!=null&&(!Number.isInteger(value.passengers)||value.passengers<1||value.passengers>99||value.collection))fail('Choose between 1 and 99 people.');
+  return {pickup:deliveryPlace(value.pickup),destination:deliveryPlace(value.destination),...(value.collection?{collection:{merchant:pubkey(value.collection.merchant),reference:text(value.collection.reference,80,'collection reference')}}:{}),...(value.passengers!=null?{passengers:value.passengers}:{})};
 }
 function escrowAttachment(value:OrderEscrow,buyer:string,seller:string):OrderEscrow {
   const {escrowTradeId,escrowProvider}=value;
@@ -154,7 +157,8 @@ function validateSnapshot(raw:unknown,options:OrderValidationOptions={}):Order {
   if(value.recipientHandoff!==undefined && !value.fulfillment && !value.deliveryRequest?.collection)fail('Recipient handoff requires a goods order or a booked delivery.');
   return {...escrow,...(value.deliveryCost!==undefined?{deliveryCost:{price:value.deliveryCost.price,currency:value.deliveryCost.currency}}:{}),...(value.deliverTo!==undefined?{deliverTo:deliveryPlace(value.deliverTo)}:{}),...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
 }
-const immutable = (order:Order) => JSON.stringify([order.id,order.buyer,order.seller,order.items,order.note,order.createdAt,order.deliveryRequest,order.escrowTradeId,order.escrowProvider]);
+// Older apps leave out how many people ride when they send the booking back, so that is not compared.
+const immutable = (order:Order) => JSON.stringify([order.id,order.buyer,order.seller,order.items,order.note,order.createdAt,order.deliveryRequest&&{...order.deliveryRequest,passengers:undefined},order.escrowTradeId,order.escrowProvider]);
 // Older clients must not silently interpret an escrow checkout as direct payment.
 function wireVersion(event:OrderEnvelope){
   const linked=event.snapshot?.escrowTradeId!=null || (event.action==='request' && event.payload?.escrowTradeId!=null);
@@ -170,7 +174,7 @@ export const isPickupMessage=(rumor:Pick<OrderRumor,'tags'>)=>rumor?.tags?.some(
 export const isOrderMessage = (rumor:Pick<OrderRumor,'tags'>) => rumor?.tags?.some(tag=>tag[0]===ORDER_TAG) === true;
 export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   const title=order.items.length>1?`${order.items[0].title} and ${order.items.length-1} more`:order.items[0].title;
-  if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.note?`\n${order.note}`:''}`;
+  if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.deliveryRequest?.passengers?`, ${peopleLabel(order.deliveryRequest.passengers)}`:''}${order.note?`\n${order.note}`:''}`;
   if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':'Payment requested.';
   if(event.action==='pickup')return event.payload?`A courier will pick up: ${title}.`:`No courier is booked now: ${title}.`;
   if(event.action==='route')return `Delivery details updated for ${title}.`;

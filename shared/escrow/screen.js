@@ -206,10 +206,10 @@
     }
     async function advance(t){
       if(auto.busy||pending||disposed||auto.error&&Date.now()-auto.at<Math.min(LONGEST,RETRY*2**(auto.tries-1)))return;
-      auto.busy=true;let moved;const known=seen.token;
+      auto.busy=true;let moved;const known=seen.token, looked=seen.recovered;
       try{moved=await E.advance(call,context.owner,t,seen);
         // A payment that just passed its check is news, even when nothing had to be sent.
-        if(seen.token!==known)moved||='checked';
+        if(seen.token!==known || t.declined && seen.recovered!==looked)moved||='checked';
         if(!moved && !t.elsewhere && !t.token && !t.declined && t.approved.size===3 && context.owner===t.d.funder && !fee && context.allowFunding!==false){
           fee=await E.wallet(call,t.id,'preview_fund',{terms:t.terms});moved='fee';
         }
@@ -220,8 +220,8 @@
     }
     const retry=(label='Try again')=>button(label,async()=>{auto.error='';auto.at=0;auto.tries=0;},true);
     /** A press does nothing more by itself after it failed; the steps in between do. */
-    const plain=(text,t,pressed)=>!unanswered(text)?text:pressed?(globalThis.navigator?.onLine===false?'You’re offline. Try again when you’re back.':'The payment service isn’t answering you right now. Try again in a moment.')+(t.token?'':' You only pay once.'):globalThis.navigator?.onLine===false?'You’re offline. '+(t.token?'The money stays locked, and this':'This')+' continues when you’re back.'
-      :'The payment service isn’t answering you right now. '+(t.token?'The money stays locked there':'No money has moved')+', and this tries again by itself.';
+    const plain=(text,t,pressed)=>!unanswered(text)?text:pressed?(globalThis.navigator?.onLine===false?'You’re offline. Try again when you’re back.':'The payment service isn’t answering you right now. Try again in a moment.')+(t.token||t.cancelled||t.declined?'':' You only pay once.'):globalThis.navigator?.onLine===false?'You’re offline. '+(t.token?'The money stays locked, and this':'This')+' continues when you’re back.'
+      :'The payment service isn’t answering you right now. '+(t.token?'The money stays locked there':context.owner!==t.d.funder?'No money has moved':t.cancelled||t.declined?'Your money isn’t lost':'You only pay once')+', and this tries again by itself.';
     /** Too little money is a step for the buyer, not a fault. */
     const short=text=>/insufficient|not enough/i.test(text||'');
     const missing=text=>Number(/Add (\d+) sats/.exec(text||'')?.[1])||0;
@@ -251,12 +251,14 @@
       /** Both sides read who the provider decided for and why, before anything else. */
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
+      // A payment that was cut off may still have gone through.
+      const nothing=me===d.funder && !t.elsewhere && t.approved.size===3 && seen.recovered!=='over'?'Checking whether your payment went through…':'No money was locked.';
       if(t.cancelled){
         const by=t.cancelled.by;
-        return panel(by?(by===me?'You':person(by))+(t.cancelled.declined?' declined this':' cancelled this'):'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':'No money was locked.');
+        return panel(by?(by===me?'You':person(by))+(t.cancelled.declined?' declined this':' cancelled this'):'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':nothing);
       }
       // Only the buyer and the seller know who cancelled an order: a trader’s app then declines by itself.
-      if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';const box=panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,'No money was locked.'+(order_ && t.declined===d.provider?me===d.buyer?' '+again:me===d.seller?' '+buyer+' can choose another provider.':'':''),order_ && me===d.buyer && t.declined===d.provider?'esc-now':'');
+      if(t.declined){const verb=order_ && t.declined!==d.provider?' cancelled this':' declined';const box=panel(order_ && me===d.provider && t.declined!==me?'Cancelled':(t.declined===me?'You':person(t.declined))+verb,nothing+(order_ && t.declined===d.provider?me===d.buyer?' '+again:me===d.seller?' '+buyer+' can choose another provider.':'':''),order_ && me===d.buyer && t.declined===d.provider?'esc-now':'');
         if(order_ && me===d.buyer && t.declined===d.provider)box.append(another());
         return box;}
       if(done){
@@ -323,12 +325,16 @@
         const box=panel('Pay '+total,'The money is locked, not sent. '+seller+' gets it when you release it. If you two disagree, '+helper+' decides.','esc-now');
         if(context.allowFunding===false){box.append(caption('Turn on escrow in Settings to pay.'));return box;}
         if(fee){
+          // Cut off after Pay was pressed. The same money goes out, however often this is pressed.
+          if(fee.started)box.append(caption('Your payment didn’t finish. Finish it here: you only pay once.'));
           if(fee.fee)box.append(row('Payment service fee',amount(fee.fee,d.mint)));
           box.append(caption('You release this money, or get it back, on this device. Keep it until '+of('you have your order.','the job is done.')));
-          box.append(button('Pay '+amount(fee.max_total,d.mint),async()=>{
+          box.append(button((fee.started?'Finish paying ':'Pay ')+amount(fee.max_total,d.mint),async()=>{
             const s=await fresh();if(s.token)throw Error('This is already paid.');
             await E.sameKey(call,me,s);if(!order_)await E.exactListing(call,d);await E.exactOrder(call,me,t.id,d,true);E.fairDeadline(d);
             const limit=fee.fee;fee=null;
+            // If this is cut off, what became of it is looked up without another press.
+            seen.recovered='';
             const {token}=await E.wallet(call,s.id,'fund',{terms:s.terms,max_fee:limit});await say('funded',{token});
           }));
         }else if(short(auto.error))box.append(caption('Your wallet doesn’t have enough for this and the fee yet.'),walletButton('Add money',{mint:d.mint,sats:missing(auto.error)||d.sats}),retry('Check again'));
@@ -355,12 +361,13 @@
           :t.sent==='delivered'?panel(of('Your order has arrived',seller+' says it’s done'),of('Check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
           :panel('Paid and locked',(t.sent?of('Your order is on the way. ','The trip has started. '):'')+of('Release the money when you have your order and it’s right.','Release the money when the job is done.'),'esc-now');
         box.append(row('Locked',total));
-        ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});
+        if(!t.off)ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});
         if(E.refundDue(t,me))ask(box,'timeout',{label:'Take the money back',question:'The refund date has passed. Only take the money back if you didn’t get what you paid for.',confirm:'Take '+total+' back',action:async()=>{const s=await fresh();if(!s.payouts.refund)await E.claim(call,me,s,'refund',await E.verify(call,s));await E.collect(call,me,await state(),'refund',seen.token||t.token);},secondary:true});
       }else{
         const safe=confirmed(t);
         box=!safe?panel('Checking the payment…',of('Don’t hand anything over yet.','Don’t start yet.'),'esc-now')
           :t.disputed?panel(helping(t),(told?'The':'Say what happened in the shared chat. The')+' money stays locked until you both agree or '+helper+' decides.','esc-now')
+          :t.off?panel('This order was cancelled',buyer+'’s payment arrived after that. Don’t '+of('hand anything over','start')+': give the money back.','esc-now')
           :t.returnAsked?panel(buyer+' asks for the money back','Agree, talk it through, or ask '+helper+' to decide.','esc-now')
           :d.fiat?panel('The bitcoin is locked','Send '+fiatPayment(d.fiat)+' now. '+buyer+' releases the bitcoin when it arrives.','esc-now')
           :t.sent && t.sent!=='accepted'?panel('Paid and locked',buyer+of(' releases the money after checking the order.',' releases the money when the job is done.'),'esc-now')
@@ -375,9 +382,9 @@
       const soon=d.refund_at && !t.disputed && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
       if(me===d.beneficiary && !confirmed(t))return box;
       if(soon)box.append(caption('Still not released. If '+of('you handed the order over','the job is done')+', ask for help before '+day(d.refund_at)+', or '+buyer+' can take the money back.'),button('Ask '+helper+' for help',async()=>{await say('dispute');open.talk=true;}));
-      else if(d.refund_at)box.append(caption(me===d.funder?'If nobody settles this by '+day(d.refund_at)+', you can take the money back.':t.disputed?'If nobody settles this by '+day(d.refund_at)+', '+buyer+' can take the money back.'
+      else if(d.refund_at && !(t.off && me===d.beneficiary))box.append(caption(me===d.funder?'If nobody settles this by '+day(d.refund_at)+', you can take the money back.':t.disputed?'If nobody settles this by '+day(d.refund_at)+', '+buyer+' can take the money back.'
         :'If '+buyer+' doesn’t release the money, ask '+helper+' for help before '+day(d.refund_at)+'. After that '+buyer+' can take it back.'));
-      else box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
+      else if(!d.refund_at)box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
       if(cancellable(t)){
         if(me===d.funder)ask(box,'cancel',{label:'Cancel',question:'Ask '+seller+' to cancel? If they agree, you get '+total+' back. If they don’t, '+helper+' can decide.',confirm:'Ask to cancel',secondary:'quiet',action:async()=>{
           const why={message_id:E.uid(),text:'I’d like to cancel this.'};await say('return',why);await say('comment',why);}});
@@ -531,6 +538,7 @@
         // How far the goods are decides whose turn it is.
         const linked=t.d.order_id && context.owner!==t.d.provider?await call('order',{id:t.d.order_id}).catch(()=>null):null;
         t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;
+        t.off=!!t.token && linked?.status==='cancelled';
         t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by,declined:linked.declined===true}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;
         // A seller must see what the money is worth against their own price, before and after it is locked.

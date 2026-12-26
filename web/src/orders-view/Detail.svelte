@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {deliveryOrganizer} from '../orders.ts'
+  import {deliveryOrganizer, peopleLabel} from '../orders.ts'
   import {orderContext} from '../message-context.ts'
   import {translateListingTitle} from '../translation-content.ts'
   import {orderReviewParticipants} from '../courier-ui.ts'
@@ -124,13 +124,16 @@
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
     const collecting = order.fulfillment === 'pickup' && role === 'buyer' && !pays && order.pickupReceiptRole === 'collector' && !order.pickupReceipt && !order.escrowTradeId
-    if (!held && !collecting && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
+    // Confirming the handover finishes an order that is collected.
+    const confirmsHandover = order.fulfillment === 'pickup' && order.pickupReceiptRole === 'merchant' && order.pickupReceipt?.state === 'awaiting-confirmation'
+    const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
+    if (!held && !collecting && !confirmsHandover && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
       const pickup = order.fulfillment === 'pickup', finish = () => s.update(order, {status: 'delivered'}, pickup ? 'Order collected' : driving ? 'Trip finished' : 'Order delivered')
       // A driver finishes a trip; only a parcel is delivered.
       const label = pickup ? 'Mark picked up' : role === 'buyer' ? (order.deliveryRequest ? 'Confirm arrival' : 'Mark received') : driving && !order.deliveryRequest.collection ? 'Finish the trip' : 'Mark delivered'
       // Before anything has moved this is only a way out, such as when the other person never updates the order.
       // Whoever collects pays first.
-      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays)) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
+      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
       else also(label, finish)
     }
     // A courier for an order is booked again on that order.
@@ -139,8 +142,7 @@
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) })
     if (['buyer', 'seller'].includes(role)) (['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'job-wait-price'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more')
     // Whoever said they have the goods sorts out the rest with the seller.
-    const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
-    if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order) && !(order.deliveryRequest && order.status === 'in-transit')) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : 'Cancel order', () => { cancelling = order.id })
+    if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order)) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : order.status === 'in-transit' && role === 'seller' && order.deliveryRequest ? order.deliveryRequest.collection ? 'I can’t deliver this' : 'I can’t finish this trip' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
     if (listed && !done && closing !== order.id) also('Take the listing down', () => { closing = order.id })
     const archivable = done && (!!order.archived || !moneyWaits(next?.key))
@@ -248,6 +250,7 @@
       <h3>{item.title}</h3>
       <span class="order-item-price">{s.shownPrice(order, item)}{item.quantity > 1 ? ' each' : ''}</span>
       {#if item.quantity > 1}<p class="small muted">Quantity {item.quantity}</p>{/if}
+      {#if order.deliveryRequest?.passengers}<p class="order-item-people">{peopleLabel(order.deliveryRequest.passengers)}</p>{/if}
       <span hidden use:translation={item}></span>
     </div>
   {/each}

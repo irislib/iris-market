@@ -272,6 +272,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (order.headline.isNotEmpty()) Text(order.headline, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         val detail = if (single.quantity > 1) "${single.quantity} × ${order.formattedPrice} each" else single.displayPrice.takeIf { order.displayPrice != null }
         detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+        order.deliveryRequest?.people?.let { Text(it, Modifier.testTag("ridePeople"), fontWeight = FontWeight.Medium) }
     } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         order.items.forEach { item -> Row(Modifier.fillMaxWidth()) { Text("${item.quantity} × ${item.title}", Modifier.weight(1f), fontWeight = FontWeight.Medium); Text(item.lineDisplayPrice, style = MaterialTheme.typography.bodyMedium) } }
         order.deliveryCost?.let { Row(Modifier.fillMaxWidth().testTag("orderDeliveryCost")) { Text("Delivery", Modifier.weight(1f), fontWeight = FontWeight.Medium); Text(if (it.free) "Free" else it.item.displayPrice, style = MaterialTheme.typography.bodyMedium) } }

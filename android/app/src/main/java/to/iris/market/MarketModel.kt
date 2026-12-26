@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -215,7 +216,7 @@ import to.iris.market.core.secretKeyBackup
 @Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
     /** One line for a list of chats. */
     val line:String get() {
-        if(text.isNotEmpty()||files.isEmpty())return text
+        if(text.isNotEmpty()||files.isEmpty())return if(text=="Cashu payment")"Payment" else text
         val photos=files.all {it.image}
         return if(files.size==1) (if(photos)"Photo" else "File") else "${files.size} ${if(photos)"photos" else "files"}"
     }
@@ -306,7 +307,7 @@ data class MarketSnapshot(
     val listingVariations: ListingVariations? = null,
     val localCuration: LocalCurationBatch? = null,
     val searchDiscovery: SearchDiscoveryStatus? = null,
-    val networkOnly: Boolean = true,
+    val networkOnly: Boolean = true, val feedOrder: Long = 0,
     val showAllResults: Boolean = false, val relatedSearchTerms: List<String> = emptyList(),
     val searchGeneration: Long = 0, val searchPlanPending: Boolean = false, val searchPlanTags: List<String> = emptyList(),
     val satsDisplayPrice: PriceDisplay? = null,
@@ -407,7 +408,7 @@ data class MarketSnapshot(
                 profileListings = o.optJSONObject("profile_listings")?.let(ProfileListings::parse),
                 listingVariations = o.optJSONObject("listing_variations")?.let(ListingVariations::parse),
                 searchDiscovery = o.optJSONObject("search_discovery")?.let { SearchDiscoveryStatus(it.optBoolean("loading"),it.optBoolean("has_more")) },
-                networkOnly = o.optBoolean("network_only", true),
+                networkOnly = o.optBoolean("network_only", true), feedOrder = o.optLong("feed_order"),
                 showAllResults = o.optBoolean("show_all_results"),
                 relatedSearchTerms = o.optJSONArray("related_search_terms")?.let { a -> (0 until minOf(a.length(),8)).map { a.getString(it) } }.orEmpty(),
                 searchGeneration = o.optLong("search_generation"), searchPlanPending = o.optBoolean("search_plan_pending"),
@@ -909,12 +910,17 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     fun closeDeviceLink() {linkJob?.cancel();linkJob=null;linking.value=null}
+    private var leftAt = SystemClock.elapsedRealtime()
     fun setActive(value: Boolean) {
         val returning = value && !activeFlow.value
+        val away = if (returning) SystemClock.elapsedRealtime() - leftAt else 0
+        if (!value && activeFlow.value) leftAt = SystemClock.elapsedRealtime()
         activeFlow.value = value
         if (!value) { setActivePushContext(null,null);cancelLocalAI() } else { homeStartedContext=null;syncPush(); updates.checkIfDue() }
         // Orders may have moved on while the app was away: show that now, not at the next turn of the loop.
         if (returning) viewModelScope.launch(Dispatchers.IO) { runCatching { pollSnapshot() } }
+        // After a longer break Home starts with what is new, not with what was there before.
+        if (away > 30 * 60_000 && state.value.query.isBlank()) action("refresh")
     }
     fun onStop() {
         stopLocalModels()

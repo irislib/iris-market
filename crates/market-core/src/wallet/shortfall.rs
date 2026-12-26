@@ -3,18 +3,25 @@ use super::Wallet;
 use anyhow::{Result, anyhow};
 use cashu::CurrencyUnit;
 
+/// What has to be handed over so that `amount` is left once the recipient has paid the fee for spending it.
+/// `fee` is what the coins of a given total cost.
+pub(super) fn gross(amount: u64, fee: impl Fn(u64) -> u64) -> u64 {
+    let mut total = amount;
+    for _ in 0..64 {
+        let next = amount.saturating_add(fee(total));
+        if next <= total {
+            break;
+        }
+        total = next;
+    }
+    total
+}
+
 /// The balance that surely pays `amount` from `coins` saved coins plus newly added money.
 fn missing_sats(amount: u64, balance: u64, coins: u64, fee_ppk: u64) -> u64 {
     let fee = |count: u64| count.saturating_mul(fee_ppk).div_ceil(1000);
     // The coins the recipient gets carry the fee for spending them.
-    let mut send = amount;
-    for _ in 0..64 {
-        let next = amount.saturating_add(fee(u64::from(send.count_ones())));
-        if next <= send {
-            break;
-        }
-        send = next;
-    }
+    let send = gross(amount, |total| fee(u64::from(total.count_ones())));
     // Added money arrives as a few coins of each size, and any of them may be needed.
     let mut missing = send.saturating_sub(balance).max(1);
     for _ in 0..64 {
@@ -76,7 +83,24 @@ impl Wallet {
 
 #[cfg(test)]
 mod tests {
-    use super::missing_sats;
+    use super::{gross, missing_sats};
+
+    #[test]
+    fn what_arrives_is_never_less_than_agreed() {
+        for ppk in [0, 100, 150, 400, 1000] {
+            let fee = |total: u64| (u64::from(total.count_ones()) * ppk).div_ceil(1000);
+            for amount in 1..5000 {
+                let total = gross(amount, fee);
+                assert!(total - fee(total) >= amount, "{amount} at {ppk}");
+            }
+            assert!(ppk > 0 || gross(70, fee) == 70);
+        }
+        assert_eq!(
+            gross(70, |total| (u64::from(total.count_ones()) * 400)
+                .div_ceil(1000)),
+            72
+        );
+    }
 
     #[test]
     fn the_missing_amount_covers_the_fees_of_many_small_coins() {

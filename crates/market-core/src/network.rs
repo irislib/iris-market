@@ -98,6 +98,9 @@ pub fn validate_relays(relays: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// How far live and refreshed listings reach back, in seconds.
+const FEED_OVERLAP: u64 = 600;
+
 pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: Arc<AtomicBool>) {
     tokio::spawn(run_public_outbox(
         state.clone(),
@@ -133,11 +136,12 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         };
         let consumer = state.clone();
         let filter = Filter::new().limit(300);
-        // Inclusive overlap joins bounded history with new live events.
         let live_since = Timestamp::now();
+        // The overlap joins bounded history with new live events, and lets in
+        // sellers whose clock is behind or whose post waited for a connection.
         let subscription = bus
             .subscribe(
-                listing::filters(filter.clone().since(live_since)),
+                listing::filters(filter.clone().since(live_since - FEED_OVERLAP)),
                 Arc::new(move |received| {
                     if let Ok(prepared) = crate::store::PreparedListing::parse(
                         received.event.as_event(),
@@ -185,6 +189,9 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         let mut metadata_queried = std::collections::HashSet::new();
         let mut metadata_listings_gen: Option<u64> = None;
         let mut buying_request = 0;
+        // Whatever was asked for before this connection is covered by the history above.
+        let mut feed_request = state.lock().unwrap().feed_request;
+        let mut feed_since = live_since;
         let mut queried_cells = Vec::new();
         loop {
             let notified = notify.notified();
@@ -200,6 +207,13 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             if request != buying_request {
                 buying_request = request;
                 backfill_buying(&bus, &state, &relays, request, &stopped).await;
+            }
+            let request = state.lock().unwrap().feed_request;
+            if request != feed_request {
+                feed_request = request;
+                if refresh_feed(&bus, &state, &relays, feed_since - FEED_OVERLAP).await {
+                    feed_since = Timestamp::now();
+                }
             }
             let cells = state.lock().unwrap().map_cells.clone();
             if queried_cells != cells {
@@ -322,7 +336,9 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             });
             let changed = {
                 let s = state.lock().unwrap();
-                s.buying_request != buying_request || s.map_cells != queried_cells
+                s.buying_request != buying_request
+                    || s.feed_request != feed_request
+                    || s.map_cells != queried_cells
             };
             if changed {
                 continue;
@@ -332,6 +348,36 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         drop(subscription);
         bus.client().shutdown().await;
     }
+}
+
+/// Asks again for what was posted since the last answer, so that "Refresh"
+/// also finds what the live subscription missed. Returns whether anybody answered.
+async fn refresh_feed(
+    bus: &RelayEventBus,
+    state: &Arc<Mutex<State>>,
+    relays: &[String],
+    since: Timestamp,
+) -> bool {
+    let filter = Filter::new().since(since).limit(300);
+    let Ok(report) = bus
+        .query(listing::filters(filter), QueryOptions { limit: Some(300) })
+        .await
+    else {
+        return false;
+    };
+    let now = listing::now();
+    let prepared: Vec<_> = report
+        .events
+        .into_iter()
+        .take(300)
+        .filter_map(|event| crate::store::PreparedListing::parse(event.event.as_event(), now).ok())
+        .collect();
+    let mut s = state.lock().unwrap();
+    if s.settings.relays == relays && s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
+        s.feed_order += 1;
+        s.note_listings_changed();
+    }
+    true
 }
 
 /// An explicit Buying refresh retrieves indexed requests, then a finite lookback

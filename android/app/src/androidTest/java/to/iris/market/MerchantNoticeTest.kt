@@ -81,7 +81,7 @@ class MerchantNoticeTest {
             check(model.state.value.conversations.none {c->c.messages.any {it.id.startsWith("notice-")}})
             button.performClick()
             compose.waitUntil(30_000) {
-                compose.onAllNodesWithText("Notice accepted by the seller’s inbox relay.").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText("Notice sent.").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitUntil(30_000) { model.state.value.conversations.flatMap {it.messages}.count {it.id.startsWith("notice-")} == 1 }
             compose.runOnUiThread {settingsOpen.value=true}

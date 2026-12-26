@@ -280,7 +280,8 @@ test('shared wallet pays orders via bridge and retries identical token on delive
   assert.equal(calls.sendToken[0].amountBits, 210);
   assert.equal(done, 0);
   assert.match(field('wallet-error').textContent, /Relay disconnected/);
-  assert.equal(field('wallet-order-pay').textContent, 'Retry sending payment');
+  assert.equal(field('wallet-order-pay').textContent, 'Finish paying');
+  assert.match(field('wallet-order-unfinished').textContent, /isn’t finished yet/);
 
   // Retry delivers the exact saved token without calling sendToken a second time.
   await click(field('wallet-order-pay'));

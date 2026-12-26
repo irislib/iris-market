@@ -200,7 +200,8 @@ function threePeople({refund_at}={}){
     await settle();
   };
   const pay=async()=>{signed.paid='locked';await E.say(api(buyer),buyer,await view(buyer),'funded',{token:'locked'});await settle();};
-  return {api,view,settle,cosign,agree,pay,order,log,spent,calls,clock,deal,ended};
+  const paid=token=>{signed.paid=token;};
+  return {api,view,settle,cosign,agree,pay,paid,order,log,spent,calls,clock,deal,ended};
 }
 const soon=()=>Math.floor(Date.now()/1000)+30*86400;
 
@@ -311,6 +312,49 @@ test('cancelling an unpaid order also withdraws from the trade',async()=>{
   const p=threePeople({refund_at:soon()});
   await p.agree();p.order.status='cancelled';await p.settle();
   assert.equal((await p.view(provider)).declined,buyer);assert.deepEqual(p.spent,[]);
+});
+
+test('a payment that was cut off is found before anybody calls the trade off, whoever cancelled',async()=>{
+  for(const by of ['buyer','seller']){
+    const p=threePeople({refund_at:soon()});await p.agree();
+    // The mint locked the money, and the buyer’s app closed before it could tell anyone.
+    p.paid('locked');p.order.status='cancelled';
+    if(by==='seller')await E.advance(p.api(seller),seller,await p.view(seller));
+    else assert.equal(await E.advance(p.api(buyer),buyer,await p.view(buyer)),'funded');
+    await p.settle();
+    for(const who of [buyer,seller,provider]){const t=await p.view(who);assert.equal(t.token,'locked',by);assert.equal(t.declined,undefined,by);}
+    // Nobody goes on with a cancelled order, so the buyer’s app asks for the money back once. Giving it back stays the seller’s choice.
+    assert.equal(p.log.filter(r=>r.step.action==='return'&&r.to===seller).length,1,by);
+    const t=await p.view(seller);assert.equal(t.returnAsked,true);assert.ok(t.payouts.refund);assert.deepEqual(p.spent,[]);
+    await p.cosign(seller,'refund');await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);
+  }
+  // Nothing was paid here: the wallet is told that it is over, and asked again while a payment may be on its way.
+  const p=threePeople({refund_at:soon()});await p.agree();const asked=[];let waiting=true;
+  const api=async(method,args)=>{if(args.op!=='recover_funding')return p.api(buyer)(method,args);asked.push(args.over);return {token:null,...(waiting?{waiting}:{})};};
+  const seen={};assert.equal(await E.advance(api,buyer,await p.view(buyer),seen),undefined);
+  waiting=false;assert.equal(await E.advance(api,buyer,await p.view(buyer),seen),undefined);assert.equal(await E.advance(api,buyer,await p.view(buyer),seen),undefined);
+  p.order.status='cancelled';waiting=true;assert.equal(await E.advance(api,buyer,await p.view(buyer),seen),'decline');
+  await E.advance(api,buyer,await p.view(buyer),seen);waiting=false;
+  for(let i=0;i<3;i++)await E.advance(api,buyer,await p.view(buyer),seen);
+  assert.deepEqual(asked,[undefined,undefined,true,true,true]);
+});
+
+test('money that arrives after an order was cancelled only goes back',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
+  const p=threePeople({refund_at:soon()});await p.agree();p.paid('locked');p.order.status='cancelled';
+  await E.advance(p.api(buyer),buyer,await p.view(buyer));await p.settle();
+  for(const [owner,title] of [[buyer,/You asked for your money back/],[seller,/This order was cancelled.*Don’t hand anything over: give the money back/]]){
+    const host=document.createElement('div'),api=p.api(owner);
+    const page=E.mount(host,async(method,args={})=>method==='context'?{owner,names:{[provider]:'Iris',[buyer]:'Bea',[seller]:'Sam'},contacts:[],enabled:true,mints:[mint],allowFunding:true}
+      :method==='records'?p.log.filter(r=>r.from===owner||r.to===owner).map(r=>({mine:r.from===owner,peer:r.from===owner?r.to:r.from,created_at:r.created_at,step:r.step}))
+      :api(method,args),{trade_id:id,listing_id:listing.id},{inline:true});
+    try{
+      for(let i=0;i<20 && !title.test(host.textContent);i++)await settle();
+      assert.match(host.textContent,title);
+      const labels=[...host.querySelectorAll('button')].map(b=>b.textContent);
+      assert.ok(!labels.some(label=>/release/i.test(label)),labels.join());assert.equal(labels.includes('Give the money back'),owner===seller);
+    }finally{page.close();}
+  }
 });
 
 test('nobody can be hurried into a trade where the payer could take the money back early',async()=>{

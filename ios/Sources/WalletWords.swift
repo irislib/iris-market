@@ -19,6 +19,7 @@ enum WalletWords {
         case ("token_send", "pending"), ("token_send", "complete"): return Entry(title: "Sent", note: pending ? "Payment code not used yet" : nil, direction: -1)
         case ("token_receive", "pending"), ("token_receive", "complete"): return pending ? Entry(title: "Receiving", note: "Not finished yet") : Entry(title: "Received", direction: 1)
         case ("lightning_payment", "pending"), ("lightning_payment", "complete"): return Entry(title: pending ? "Sending" : "Sent", note: pending ? "On its way" : nil, direction: -1)
+        case ("escrow_funded", "pending"): return Entry(title: "Locking for an order", note: "Not finished yet", direction: -1)
         case ("escrow_funded", "complete"): return Entry(title: "Locked for an order", direction: -1)
         case ("escrow_received", "complete"): return Entry(title: "Order money received", direction: 1)
         case ("escrow_refunded", "complete"): return Entry(title: "Order money came back", direction: 1)
@@ -84,9 +85,10 @@ enum WalletWords {
     static let emptyBackup = "There is no money left in this backup."
     static let unreachedBackup = "The money in this backup could not be reached. Check your connection and try again."
     /// What opening a browser's backup brought here. Amounts are already in words, or nil for nothing.
-    static func collected(_ amount: String?, left: String?, unfinished: Bool) -> String {
-        var parts = [amount.map { $0 + " moved here from your browser wallet." } ?? (left == nil ? emptyBackup : unreachedBackup)]
+    static func collected(_ amount: String?, left: String?, locked: String? = nil, unfinished: Bool) -> String {
+        var parts = [amount.map { $0 + " moved here from your browser wallet." } ?? (left != nil ? unreachedBackup : locked != nil ? "There is nothing to move from this backup." : emptyBackup)]
         if amount != nil, let left { parts.append(left + " could not be reached yet. Open the same backup again later.") }
+        if let locked { parts.append(locked + " stays locked in a protected order until that order is settled.") }
         if unfinished { parts.append("The browser had not finished a payment. Open this backup in a browser to see it.") }
         return parts.joined(separator: " ")
     }

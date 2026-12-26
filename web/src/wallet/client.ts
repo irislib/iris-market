@@ -15,7 +15,7 @@ type EscrowActivity='funding'|'payout'|'refund';
 interface StoredQuote {quote:string;request:string;amount:string;unit:string;state:string;expiry:number;fee_reserve?:string;pubkey?:string}
 interface StoredPreview {quote:StoredQuote;inputs?:SerializedProof[];outputData:SerializedOutputData[]}
 interface EscrowRecord {trade:string; terms:string; token?:string; direction?:'release'|'refund'; signed?:WireSwap}
-interface WalletOperation {escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
+interface WalletOperation {escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean}
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
@@ -39,6 +39,8 @@ const hex = bytes => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).
 const fromHex = (text:string) => Uint8Array.from(text.match(/../g), part => parseInt(part, 16));
 const id = () => crypto.randomUUID();
 const now = () => Math.floor(Date.now() / 1000);
+/** Seconds a payment may still be on its way to the mint after this device gave up on it. */
+const ON_ITS_WAY = 60;
 const ordinaryProof = proof => {if(proof.witness)return false;try{const secret=JSON.parse(proof.secret);return !secret||typeof secret!=='object';}catch{return true;}};
 export function normalizeMint(value, developerMint?:string) {
   let url;
@@ -297,6 +299,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         }
         // A status check may recover an issued payment but cannot create one after trade expiry.
         if (!result && !allowSwap) return {id:entry.id, state:'pending', fee:entry.fee};
+        if (!result && entry.escrow && entry.type === 'send') await commit(next => { next.ops.find(item => item.id === entry.id).sentAt = now(); });
         result ||= await wallet.completeSwap(preview);
         const completed = await finishSwap(entry, result);
         if (entry.type !== 'lightning') return completed;
@@ -323,7 +326,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     } catch (cause) {
       // Somebody else was first, maybe only just now: ask once more what became of it, without another try.
       if (allowSwap && (!recovering && receiving(entry) || payout(entry)) && isMoneyGone(cause)) return attemptInner(entry, true, false);
-      await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The mint response was interrupted. Check this operation to recover it.'; });
+      await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The connection was lost before this finished. Check it again when you’re online.'; });
       throw cause;
     }
   };
@@ -408,7 +411,15 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       requireEscrow(known.every(item=>item.escrow.terms===fingerprint) && (!vote || vote.terms===fingerprint), 'This trade already has different wallet terms.');
       if(op==='recover_funding'){
         const saved=known.find(row=>row.type==='send');
-        return {token:saved ? (await attempt(saved,true,false)).token ?? null : null};
+        const token=saved ? (await attempt(saved,true,false)).token ?? null : null;
+        if(!saved || token || !request.over)return {token};
+        // The mint never got it. Once it can't be on its way any more either, the money can be used again.
+        if(now()<(saved.sentAt ?? saved.createdAt)+ON_ITS_WAY)return {token:null,waiting:true};
+        await commit(next=>{
+          next.ops=next.ops.filter(row=>row.id!==saved.id);
+          for(const item of next.mints.find(mint=>mint.url===saved.mint).proofs)if(item.operationId===saved.id && item.state==='reserved'){item.state='ready';delete item.operationId;}
+        });
+        return {token:null};
       }
       // Accepting the trade was accepting its mint, so a new wallet takes it on. Unsupported mints still fail here.
       const wallet=await sdk(await add(terms.mint));
@@ -416,7 +427,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         requireEscrow(pubkey!==terms.provider.key, 'Only a trader can fund this escrow.');
         const previous=known.find(row=>row.type==='send');
         if(previous){
-          if(op==='preview_fund')return {amount:terms.sats,fee:Number(previous.fee),max_total:terms.sats+Number(previous.fee)};
+          if(op==='preview_fund')return {amount:terms.sats,fee:Number(previous.fee),max_total:terms.sats+Number(previous.fee),started:true};
           if(previous.state!=='complete')requireEscrow(Number.isSafeInteger(request.max_fee) && Number(previous.fee)<=request.max_fee, 'Review the funding fee before trying again.');
           return {token:(await attempt(previous,true)).token};
         }

@@ -359,17 +359,8 @@ struct BrowseView: View {
         store.filter(query: store.snapshot.query, side: store.snapshot.side, aiSearch: store.snapshot.aiSearch, networkOnly: enabled, remembered: true)
     }
     private var networkOnly: Bool { store.snapshot.networkOnly ?? true }
-    /// Cards already shown keep their places when more load; new ones join at the end, and what this person just posted at the start (as on the web).
-    @State private var shownOrder: [String] = []
-    @State private var shownKey = ""
-    private var orderKey: String { [store.snapshot.query, store.snapshot.side, store.snapshot.sort, String(describing: store.snapshot.showAllResults), String(networkOnly), String(describing: photoFilter), String(showMap)].joined(separator: "|") }
-    private func stableOrder(_ listings: [MarketListing]) -> [MarketListing] {
-        guard shownKey == orderKey, !shownOrder.isEmpty else { return listings }
-        let byID = Dictionary(listings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let kept = shownOrder.compactMap { byID[$0] }, keptIDs = Set(kept.map(\.id))
-        let new = listings.filter { !keptIDs.contains($0.id) }
-        return new.filter(\.justPosted) + kept + new.filter { !$0.justPosted }
-    }
+    @State private var order = FeedOrder()
+    private var orderKey: String { [store.snapshot.query, store.snapshot.side, store.snapshot.sort, String(describing: store.snapshot.showAllResults), String(networkOnly), String(describing: photoFilter), String(showMap), String(store.snapshot.feedOrder ?? 0)].joined(separator: "|") }
     private var photoChoice: Bool? {
         NativePhotoFilter.resolved(choice: photoFilter, loading: searching || store.snapshot.status == "Connecting", anyPhotos: store.snapshot.listings.contains { !($0.imageUrl ?? "").isEmpty })
     }
@@ -494,12 +485,11 @@ struct BrowseView: View {
                 } else if visibleListings.isEmpty {
                     MarketEmptyState(symbol: browsing ? "square.grid.2x2" : "magnifyingglass", title: curationActive ? (store.searchPaused ? "Review paused" : searching || unfinishedSearch ? "No matches yet" : "No matches") : browsing ? "No listings yet" : "No results", description: curationActive ? "New matches appear as they are reviewed. Choose Show all to search by text." : browsing ? "Sell something or post what you want to buy." : "Try another search or post what you want to buy.")
                 } else {
-                    let ordered = stableOrder(visibleListings)
+                    let ordered = order.arrange(visibleListings, key: orderKey) { browsing && $0.justPosted }
                     LazyVGrid(columns: listLayout ? [GridItem(.flexible())] : marketListingColumns, alignment: .leading, spacing: listLayout ? 12 : 21) {
-                        ForEach(ordered) { listing in ListingCard(listing: listing, compact: listLayout, open: { selected = listing }, save: { store.save(listing) }) }
+                        ForEach(ordered) { listing in ListingCard(listing: listing, compact: listLayout, open: { selected = listing }, save: { store.save(listing) })
+                            .onAppear { order.appeared(listing.id) }.onDisappear { order.disappeared(listing.id) } }
                     }
-                    .onAppear { shownKey = orderKey; shownOrder = ordered.map(\.id) }
-                    .onChange(of: ordered.map(\.id)) { ids in shownKey = orderKey; shownOrder = ids }
                 }
                 if !showMap && !visibleListings.isEmpty && visibleListings.count < 8 && (!curationActive || homeFallback) && !searching && !store.demo && networkOnly {
                     // A list this short says what it leaves out.

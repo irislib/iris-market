@@ -390,14 +390,14 @@ private struct MerchantNoticeButton: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if status == "available" || status == "no-inbox" {
+            if status == "available" {
                 Button("Notify seller anonymously") { requested = true }
-                    .disabled(requested || status == "no-inbox").accessibilityIdentifier("merchantNotice")
-                Text(status == "no-inbox" ? "This seller hasn’t published an inbox for anonymous notices." : "Sends “Someone wants to buy from you on market.iris.to. Open Iris Market to set up private messaging.”")
+                    .disabled(requested).accessibilityIdentifier("merchantNotice")
+                Text("Sends “Someone wants to buy from you on market.iris.to. Open Iris Market to set up private messaging.”")
             } else if status == "queued" {
-                Text("Anonymous notice queued.")
+                Text("Sending the notice…")
             } else if status == "sent" {
-                Text("Notice accepted by the seller’s inbox relay.")
+                Text("Notice sent.")
             }
             if problem { Text("Could not save the notice. Try again.") }
         }

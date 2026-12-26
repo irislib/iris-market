@@ -273,7 +273,8 @@ extension MarketStore {
         return snapshot.escrowCards.filter { card in
             guard card.joined else { return false }
             switch card.status {
-            case "Declined": return false
+            // A payment that was cut off before may have gone through.
+            case "Declined": return snapshot.orders.contains { $0.id == card.deal.orderId && $0.buyer == snapshot.publicKey && Date().timeIntervalSince1970 - Double($0.updatedAt) < 2 * 86_400 }
             // The money has settled it, and the order still has to say so.
             case "Payment refunded": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal }
             case "Payment released": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal && $0.isDecided }

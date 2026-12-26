@@ -186,6 +186,9 @@ pub struct DeliveryRequest {
     pub destination: DeliveryPlace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<Collection>,
+    /// How many people ride. None for a parcel, and when an older app made the booking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passengers: Option<u16>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -587,7 +590,24 @@ fn delivery_request(value: &DeliveryRequest) -> Result<()> {
             "Invalid collection reference",
         )?;
     }
-    Ok(())
+    require(
+        value
+            .passengers
+            .is_none_or(|count| (1..=99).contains(&count) && value.collection.is_none()),
+        "Choose between 1 and 99 people",
+    )
+}
+/// Older apps leave out how many people ride when they send the booking back.
+fn same_trip(a: Option<&DeliveryRequest>, b: Option<&DeliveryRequest>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.pickup == b.pickup
+                && a.destination == b.destination
+                && a.collection == b.collection
+                && (b.passengers.is_none() || a.passengers == b.passengers)
+        }
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 fn pickup_authorization(value: &PickupAuthorization) -> Result<()> {
     require(
@@ -881,7 +901,7 @@ fn immutable(a: &Order, b: &Order) -> bool {
         && a.escrow == b.escrow
         && a.note == b.note
         && a.created_at == b.created_at
-        && a.delivery_request == b.delivery_request
+        && same_trip(a.delivery_request.as_ref(), b.delivery_request.as_ref())
         && (b.recipient_handoff.is_none() || a.recipient_handoff == b.recipient_handoff)
         // An older client can omit this field from its echo of the initial request.
         && (b.fulfillment.is_none() || a.fulfillment == b.fulfillment)
@@ -1326,9 +1346,18 @@ fn message_text(event: &Envelope, order: &Order) -> String {
     let title = &order.items[0].title;
     match event.action.as_str() {
         "request" => format!(
-            "Order requested: {} × {}{}",
+            "Order requested: {} × {}{}{}",
             order.items[0].quantity,
             title,
+            match order
+                .delivery_request
+                .as_ref()
+                .and_then(|trip| trip.passengers)
+            {
+                Some(1) => ", 1 person".into(),
+                Some(count) => format!(", {count} people"),
+                None => String::new(),
+            },
             if order.note.is_empty() {
                 String::new()
             } else {
@@ -1392,6 +1421,8 @@ pub struct Used {
 pub struct Trip {
     pub pickup: DeliveryPlace,
     pub destination: DeliveryPlace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passengers: Option<u16>,
 }
 pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
     let mut recent: Vec<&OrderView> = orders.iter().collect();
@@ -1413,6 +1444,7 @@ pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
                 used.trip = Some(Trip {
                     pickup: job.pickup.clone(),
                     destination: job.destination.clone(),
+                    passengers: job.passengers,
                 });
             }
             // Only the last trip with somebody counts.
@@ -1864,6 +1896,7 @@ impl OrderBook {
                 merchant: source.order.seller.clone(),
                 reference: reference.clone(),
             }),
+            passengers: None,
         };
         delivery_request(&delivery)?;
         let mut next = self.clone();
@@ -3675,7 +3708,7 @@ mod tests {
         let left = |by: &str, at: u64| {
             let mut gone = json!({"cancelledBy":by});
             gone["deliveryRequest"] =
-                json!({"pickup":place("Station"),"destination":place("Hotel")});
+                json!({"pickup":place("Station"),"destination":place("Hotel"),"passengers":3});
             view(&me, "finn", at, "cancelled", gone)
         };
         let after = |more: OrderView, now: u64| {
@@ -3685,7 +3718,11 @@ mod tests {
         };
         let found = after(left("finn", 6), 10);
         assert_eq!(found.dropped, ["finn"]);
-        assert_eq!(found.trip.unwrap().destination.address, "Hotel");
+        let trip = found.trip.unwrap();
+        assert_eq!(
+            (trip.destination.address.as_str(), trip.passengers),
+            ("Hotel", Some(3))
+        );
         assert_eq!(after(left(&me, 6), 10).dropped, Vec::<String>::new());
         assert_eq!(after(left("finn", 6), 90_000).trip, None);
         // Somebody else has been booked since, so the trip is taken care of.
@@ -3911,6 +3948,83 @@ mod tests {
         assert_eq!(restored.records[&delivery].source_order_id, Some(product));
     }
     #[test]
+    fn a_ride_says_how_many_people_are_going() {
+        let buyer = "a".repeat(64);
+        let driver = "b".repeat(64);
+        let place = |address: &str| DeliveryPlace {
+            label: "x".into(),
+            address: address.into(),
+            coordinates: None,
+        };
+        let trip = |passengers| DeliveryRequest {
+            pickup: place("Station"),
+            destination: place("Hotel"),
+            collection: None,
+            passengers,
+        };
+        let mut rider = OrderBook::default();
+        let mut car = OrderBook::default();
+        let mut book = |passengers| {
+            rider.request_with_delivery(
+                &listing(&driver),
+                1,
+                "",
+                Some(trip(passengers)),
+                &buyer,
+                &buyer,
+                1000,
+            )
+        };
+        assert!(book(Some(0)).is_err() && book(Some(100)).is_err());
+        let id = book(Some(3)).unwrap();
+        let asked = take(&rider, "request", &driver);
+        let event = decode(&asked).unwrap();
+        assert!(message_text(&event, &rider.records[&id].order).contains(", 3 people"));
+        receive(&mut car, &asked, &buyer, &driver);
+        let seen = &car.records[&id].order;
+        assert_eq!(seen.delivery_request.as_ref().unwrap().passengers, Some(3));
+        // One price for the whole trip.
+        assert_eq!(seen.items[0].quantity, 1);
+        // An older app answers without the number, and it is not lost here.
+        car.update(&id, json!({"status":"accepted"}), &driver, &driver, 1000)
+            .unwrap();
+        let mut answer = decode(&take(&car, "status", &buyer)).unwrap();
+        let count = |event: &mut Envelope, passengers| {
+            event
+                .snapshot
+                .as_mut()
+                .unwrap()
+                .delivery_request
+                .as_mut()
+                .unwrap()
+                .passengers = passengers;
+        };
+        count(&mut answer, Some(5));
+        assert!(
+            apply(
+                rider.records.get(&id),
+                &answer,
+                &driver,
+                &driver,
+                &buyer,
+                1000
+            )
+            .is_err()
+        );
+        count(&mut answer, None);
+        let (record, _) = apply(
+            rider.records.get(&id),
+            &answer,
+            &driver,
+            &driver,
+            &buyer,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(record.order.status, OrderStatus::Accepted);
+        assert_eq!(record.order.delivery_request.unwrap().passengers, Some(3));
+    }
+    #[test]
     fn payment_ownership_irreversibility_immutable_delivery_and_explicit_local_policy() {
         let buyer = "a".repeat(64);
         let seller = "b".repeat(64);
@@ -3928,6 +4042,7 @@ mod tests {
                 coordinates: None,
             },
             collection: None,
+            passengers: None,
         };
         let id = b
             .request_with_delivery(

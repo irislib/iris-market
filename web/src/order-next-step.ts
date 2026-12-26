@@ -92,12 +92,9 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (received || order.money === 'taken') return buyer ? 'cancelled-owed' : 'cancelled-return';
     if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
   }
-  // Money that goes back closes a protected order too, and nobody cancelled that.
-  if (order.trouble && status === 'cancelled' && (buyer || role === 'seller')) {
-    if (order.trouble === 'refunded') return buyer ? 'refunded-buyer' : 'refunded-seller';
-    if (order.trouble === 'returning') return buyer ? 'returning-buyer' : 'returning-seller';
-  }
-  if (status === 'cancelled') return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
+  // Money that goes back closes a protected order too, and nobody cancelled that. Money that is
+  // still locked when somebody cancels is what has to be settled.
+  if (status === 'cancelled' && !(order.trouble && (buyer || role === 'seller'))) return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
   if (order.trouble === 'refunded' || order.trouble === 'returning' || order.trouble === 'decided') return `${order.trouble}-${buyer ? 'buyer' : 'seller'}`;
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
@@ -130,7 +127,11 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     // Whoever sets off without a price could ask for anything afterwards.
     if (open && status === 'accepted' && (buyer || stops)) return buyer ? 'job-wait-price' : 'job-ask-price';
     if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
-    return status === 'in-transit' ? 'job-deliver' : !stops ? 'job-route' : order.deliveryRequest.collection ? 'job-collect' : 'job-pickup';
+    if (status === 'in-transit') return 'job-deliver';
+    if (!stops) return 'job-route';
+    // Asked for already, so whoever sets off knows that it hasn't come.
+    const unpaid = payment?.status === 'requested';
+    return order.deliveryRequest.collection ? unpaid ? 'job-collect-unpaid' : 'job-collect' : unpaid ? 'job-pickup-unpaid' : 'job-pickup';
   }
   if (status === 'requested') return buyer ? 'wait-accept' : free ? 'decide-free' : fulfillment === 'pickup' || fulfillment === 'buyer-courier' ? escrow ? 'decide-pickup-protected' : 'decide-pickup' : escrow ? 'decide-protected' : 'decide';
   if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
@@ -173,7 +174,7 @@ export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|und
     if (order.payment.status === 'received' || order.money === 'taken') return `cancel-paid-${who}`;
     if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
   }
-  if (role === 'seller' && order.status !== 'requested' && order.deliveryRequest?.collection) return 'cancel-job';
+  if (order.status !== 'requested' && order.deliveryRequest?.collection) return role === 'seller' ? 'cancel-job' : order.status === 'in-transit' ? 'cancel-job-moving' : undefined;
 }
 export function cancelQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
   const key = cancelQuestionKey(order, role);

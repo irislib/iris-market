@@ -273,6 +273,10 @@ pub struct Terms {
     pub refund_key: Option<PublicKey>,
 }
 impl Terms {
+    #[cfg(feature = "cashu-wallet")]
+    pub(crate) fn has(&self, key: &PublicKey) -> bool {
+        [&self.buyer_key, &self.seller_key, &self.provider.key].contains(&key)
+    }
     /// True once `key` may take the money back without a second signature.
     #[cfg(feature = "cashu-wallet")]
     pub(crate) fn refund_open(&self, key: PublicKey, now: u64) -> bool {

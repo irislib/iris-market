@@ -72,7 +72,7 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       const identity=randomBytes(32);
       const profile=Buffer.from(getPubKeyFromPrivKey(identity)).toString('hex').slice(2);
       const signature=schnorrSignDigest(sha256(Buffer.concat([Buffer.from(context),Buffer.from(trade_id,'hex'),Buffer.from(providerKey,'hex')])),identity);
-      const refund_at=Math.floor(Date.now()/1000)+(path==='timeout'?12:3600);
+      const refund_at=Math.floor(Date.now()/1000)+(path==='timeout'?20:3600);
       const terms={mint:mint.url,sats:31,buyer_key,seller_key,provider:{key:providerKey,profile,signature},...(path==='agreed'?{}:{refund_at,refund_key:buyer_key})};
       const act=async(wallet,op,more={})=>{try{return await wallet.escrow({op,trade_id,terms,direction,...more});}catch(error){error.message=op+' '+error.message;throw error;}};
       assert.deepEqual(await act(buyer,'recover_funding'),{token:null});
@@ -84,6 +84,16 @@ test('Iris wallets fund, co-sign, recover and spend a Cashu escrow payout or ref
       assert.equal((await buyer.recover('escrow-fund-'+trade_id)).state,'pending');
       assert.deepEqual(await act(buyer,'recover_funding'),{token:null});
       assert.equal(swaps,priorSwaps);
+      if(path==='agreed'){
+        // Called off before the money ever left: it can be used again, but not while it may still be on its way.
+        assert.ok(Number(buyer.state().balance)<before,'set aside');
+        assert.deepEqual(await act(buyer,'recover_funding',{over:true}),{token:null,waiting:true});
+        const clock=Date.now;Date.now=()=>clock()+61_000;
+        try{assert.deepEqual(await act(buyer,'recover_funding',{over:true}),{token:null});}finally{Date.now=clock;}
+        assert.equal(Number(buyer.state().balance),before);assert.equal(swaps,priorSwaps);
+        assert.ok(!buyer.state().history.some(row=>row.id==='escrow-fund-'+trade_id));
+        assert.equal((await act(buyer,'preview_fund')).max_total,quote.max_total);
+      }
       loseResponse=true;
       await assert.rejects(act(buyer,'fund',{max_fee:quote.fee}));
       await buyer.destroy(); buyer=openWallet(mint.url,buyerStore);await buyer.restore();

@@ -50,7 +50,8 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
 /** Trades whose automatic steps may still be ahead. */
 internal val MarketSnapshot.unattendedTrades: List<String> get() = if (demo || !messagingReady) emptyList() else escrowCards.filter { card ->
     card.joined && when (card.outcome) {
-        "declined" -> false
+        // A payment that was cut off before may have gone through.
+        "declined" -> orders.any { it.id == card.orderId && it.buyer == publicKey && System.currentTimeMillis() / 1000 - it.updatedAt < 2 * 86_400 }
         // The money has settled it, and the order still has to say so.
         "refund" -> orders.any { it.id == card.orderId && !it.terminal }
         "release" -> orders.any { it.id == card.orderId && !it.terminal && it.isDecided }

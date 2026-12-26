@@ -159,7 +159,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// A courier's job in one line: how far, from where and to where.
     var trip: String? {
         guard deliveryRequest != nil, openStep != nil, let from = shipment.stops.first?.address ?? deliveryRequest?.pickup.address, let to = shipment.stops.last?.address ?? deliveryRequest?.destination.address, !from.isEmpty, !to.isEmpty else { return nil }
-        return [status == "requested" ? live?.title : nil, "\(from) → \(to)"].compactMap { $0 }.joined(separator: " · ")
+        return [status == "requested" ? live?.title : nil, deliveryRequest?.people, "\(from) → \(to)"].compactMap { $0 }.joined(separator: " · ")
     }
     /// The person on the other side of this order.
     func other(_ owner: String) -> String { seller == owner ? buyer : seller }
@@ -197,8 +197,7 @@ struct MarketUsed: Decodable {
     /// Whoever turned down or cancelled the last trip they were booked for, within a day.
     var dropped: [String]?
     /// That trip, while nobody else has been booked for it.
-    var trip: Trip?
-    struct Trip: Decodable { let pickup, destination: MarketDeliveryPlace }
+    var trip: MarketDeliveryRequest?
 }
 struct MarketNextStep: Decodable, Hashable {
     let key: String; let yours: Bool; let title: String; let detail: String
@@ -337,8 +336,12 @@ struct MarketDeliveryRequest: Codable, Hashable {
     let pickup: MarketDeliveryPlace
     let destination: MarketDeliveryPlace
     let collection: MarketDeliveryCollection?
-    init(pickup: MarketDeliveryPlace, destination: MarketDeliveryPlace, collection: MarketDeliveryCollection? = nil) { self.pickup = pickup; self.destination = destination; self.collection = collection }
-    func projection() throws -> [String: Any] { var value: [String: Any] = ["pickup": try pickup.projection(), "destination": try destination.projection()]; if let collection { value["collection"] = ["merchant": collection.merchant, "reference": collection.reference] }; return value }
+    /// How many people ride: missing for a parcel, and when an older app made the booking.
+    let passengers: Int?
+    var people: String? { passengers.map(Self.people) }
+    static func people(_ count: Int) -> String { count == 1 ? "1 person" : "\(count) people" }
+    init(pickup: MarketDeliveryPlace, destination: MarketDeliveryPlace, collection: MarketDeliveryCollection? = nil, passengers: Int? = nil) { self.pickup = pickup; self.destination = destination; self.collection = collection; self.passengers = passengers }
+    func projection() throws -> [String: Any] { var value: [String: Any] = ["pickup": try pickup.projection(), "destination": try destination.projection()]; if let collection { value["collection"] = ["merchant": collection.merchant, "reference": collection.reference] }; if let passengers { value["passengers"] = passengers }; return value }
 }
 struct MarketOrderPayment: Codable, Hashable { let mint: String; let amount: String; let unit: String; let status: String }
 struct MarketPickupAuthorization: Codable, Hashable { let courierPubkey: String; let reference: String }

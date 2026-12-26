@@ -96,7 +96,7 @@ enum NativeOrderPaymentIdentity {
         (returning ? "order-return:" : "order-payment:") + SHA256.hash(data: Data((orderID + "\n" + mint + "\n" + amount + (round > 0 ? "\n\(round)" : "")).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
-struct NativeWalletCollected: Decodable { let amount: UInt64; let testOnly: Bool; let left: UInt64; let unfinished: Bool }
+struct NativeWalletCollected: Decodable { let amount: UInt64; let testOnly: Bool; let left: UInt64; let locked: UInt64; let unfinished: Bool }
 enum NativeWalletUnits {
     static func isTest(_ mint: String) -> Bool { ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host) || mint == local }
     /// A developer's own test service, only in development builds.
@@ -282,7 +282,7 @@ private actor NativeWalletSession {
                 guard current == self.epoch else { return }
                 self.snapshot = snapshot
                 func sats(_ value: UInt64) -> String? { value == 0 ? nil : value.formatted() + (found.testOnly ? " test sats" : " sats") }
-                let text = WalletWords.collected(sats(found.amount), left: sats(found.left), unfinished: found.unfinished)
+                let text = WalletWords.collected(sats(found.amount), left: sats(found.left), locked: sats(found.locked), unfinished: found.unfinished)
                 if found.amount == 0, found.left > 0 { throw NativeWalletProblem(message: text) }
                 self.notice = text
             } catch let problem as NativeWalletProblem { throw problem } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }

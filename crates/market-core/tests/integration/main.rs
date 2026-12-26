@@ -4,6 +4,7 @@ mod support;
 mod contact_local;
 mod currency_initialization;
 mod escrow;
+mod feed;
 mod friend_posts;
 mod guest_network;
 mod home_linear;

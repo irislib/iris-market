@@ -150,6 +150,13 @@ import Foundation
         check(decoded.pickupAuthorization?.courierPubkey == "courier" && decoded.sourceOrderId == "source-local-only" && decoded.deliveryOrderId == "delivery-local-only", "Authorization and local links decode")
         check(decoded.formattedTotal == NativeMoney.amount(24, "EUR") && decoded.formattedTotal != decoded.formattedPrice, "Two €12 units show €24 due rather than a converted unit price")
         check(decoded.displayPrice?.currency == "USD", "Selected display currency is a local order projection")
+        // How many people ride goes both ways, and an order from an older app has no number.
+        let ride = MarketDeliveryRequest(pickup: MarketDeliveryPlace(label: "Pickup", address: "Station"), destination: MarketDeliveryPlace(label: "Destination", address: "Hotel"), passengers: 3)
+        let booking = try ride.projection()
+        check(booking["passengers"] as? Int == 3 && ride.people == "3 people" && MarketDeliveryRequest.people(1) == "1 person", "The driver hears how many people are going")
+        let riding = try product(.pickup, extra: ["deliveryRequest": booking, "nextStep": ["key": "job-decide", "yours": true, "title": "", "detail": ""]])
+        check(riding.deliveryRequest == ride && riding.trip == "3 people · Station → Hotel", "The trip line names the people")
+        check(decoded.deliveryRequest?.people == nil, "A parcel, or an older booking, has no people")
         let request = try decoded.deliveryRequest!.projection()
         let privateJSON = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
         check(!privateJSON.contains("sourceOrderId") && !privateJSON.contains("deliveryOrderId") && !privateJSON.contains("source-local-only"), "Local links never enter delivery request payload")

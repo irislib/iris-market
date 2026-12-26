@@ -18,7 +18,7 @@ fn tools() -> Value {
      {"name":"market_contact","description":"Start a private ratcheted conversation with the verified listing author. Requires user authorisation to contact that person.","inputSchema":{"type":"object","properties":{"author":{"type":"string"},"listing_id":{"type":"string"}},"required":["author","listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_send_message","description":"Send a private message in an existing conversation. Obtain user authorisation before contacting someone.","inputSchema":{"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id","text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_orders","description":"Read this profile's private orders, including archived orders and delivery details. `nextStep` and `actions` say what this person does or waits for now. While `held` is true the protected payment is not confirmed: hand nothing over. Does not return the private inbox or wallet.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-     {"name":"market_request_order","description":"Save a private order request and queue encrypted delivery to the listing seller. Use when the user has chosen the listing and authorised the request. This does not pay for it.","inputSchema":{"type":"object","properties":{"listing_id":{"type":"string"},"quantity":{"type":"integer","minimum":1,"maximum":999,"default":1},"note":{"type":"string","maxLength":2000},"fulfillment":{"type":"string","enum":["merchant-delivery","pickup","buyer-courier"],"description":"How the buyer gets physical goods."},"deliver_to":{"type":"string","minLength":1,"maxLength":500,"description":"Delivery address for merchant-delivery. Only the seller sees it."}},"required":["listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
+     {"name":"market_request_order","description":"Save a private order request and queue encrypted delivery to the listing seller. Use when the user has chosen the listing and authorised the request. This does not pay for it.","inputSchema":{"type":"object","properties":{"listing_id":{"type":"string"},"quantity":{"type":"integer","minimum":1,"maximum":999,"default":1},"note":{"type":"string","maxLength":2000},"fulfillment":{"type":"string","enum":["merchant-delivery","pickup","buyer-courier"],"description":"How the buyer gets physical goods."},"deliver_to":{"type":"string","minLength":1,"maxLength":500,"description":"Delivery address for merchant-delivery. Only the seller sees it."},"pickup":{"type":"string","minLength":1,"maxLength":500,"description":"Where a ride or delivery starts. Only the driver or courier sees it."},"destination":{"type":"string","minLength":1,"maxLength":500,"description":"Where a ride or delivery goes. Needed with pickup."},"passengers":{"type":"integer","minimum":1,"maximum":99,"description":"How many people ride. Leave out for a parcel."}},"required":["listing_id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_update_order","description":"Save an authorised private order update: status, seller shipment route, assigned courier stop progress, or location:null to stop sharing. Updates queue encrypted delivery; native live location sending is unavailable.","inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"patch":{"type":"object","description":"Shared camelCase order patch: {status}, {shipment:{stops,trackingUrl?,eta?}}, {stopId,status}, or {location:null}."}},"required":["order_id","patch"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":true}},
      {"name":"market_archive_order","description":"Archive or restore an order locally. Does not cancel it or notify anyone.","inputSchema":{"type":"object","properties":{"order_id":{"type":"string"},"archived":{"type":"boolean"}},"required":["order_id","archived"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"openWorldHint":false}}
     ])
@@ -149,6 +149,9 @@ fn validate_mcp_call(
                     "note",
                     "fulfillment",
                     "deliver_to",
+                    "pickup",
+                    "destination",
+                    "passengers",
                 ],
             )?;
             let listing_id = req_str(args, "listing_id")?;
@@ -372,9 +375,20 @@ fn action(mode: &Mode, stdin: &mut impl Read) -> Result<Option<Value>> {
                 .as_object()
                 .context("Order request must be a JSON object")?;
             if object.keys().any(|key| {
-                !["quantity", "note", "fulfillment", "deliver_to"].contains(&key.as_str())
+                ![
+                    "quantity",
+                    "note",
+                    "fulfillment",
+                    "deliver_to",
+                    "pickup",
+                    "destination",
+                    "passengers",
+                ]
+                .contains(&key.as_str())
             }) {
-                bail!("Order request accepts quantity, note, fulfillment and deliver_to");
+                bail!(
+                    "Order request accepts quantity, note, fulfillment and deliver_to, or pickup, destination and passengers for a ride or delivery"
+                );
             }
             let quantity = match object.get("quantity") {
                 None => 1,
@@ -488,6 +502,50 @@ fn delivery_choice(
         command["deliver_to"] = json!({"label": "Delivery", "address": address});
     } else if let Some(how) = how {
         command["fulfillment"] = how.into();
+    }
+    trip(args, command)
+}
+/// Where a ride or delivery goes, and how many people ride.
+fn trip(
+    args: &serde_json::Map<String, Value>,
+    command: &mut Value,
+) -> std::result::Result<(), &'static str> {
+    let place = |name: &str, label: &str| {
+        args.get(name)
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && v.chars().count() <= 500)
+                    .map(|address| json!({"label": label, "address": address}))
+                    .ok_or("Enter a pickup and a destination of up to 500 characters")
+            })
+            .transpose()
+    };
+    match (
+        place("pickup", "Pickup")?,
+        place("destination", "Destination")?,
+    ) {
+        (Some(pickup), Some(destination)) => {
+            if !command["fulfillment"].is_null() {
+                return Err(
+                    "A ride or delivery has a pickup and a destination, not a way to get goods",
+                );
+            }
+            command["delivery_request"] = json!({"pickup": pickup, "destination": destination});
+        }
+        (None, None) => {}
+        _ => return Err("A ride or delivery needs both a pickup and a destination"),
+    }
+    if let Some(value) = args.get("passengers") {
+        let count = value
+            .as_u64()
+            .filter(|n| (1..=99).contains(n))
+            .ok_or("Choose between 1 and 99 people")?;
+        if command["delivery_request"].is_null() {
+            return Err("People ride from a pickup to a destination");
+        }
+        command["delivery_request"]["passengers"] = count.into();
     }
     Ok(())
 }
@@ -1002,10 +1060,28 @@ mod tests {
         .unwrap();
         assert_eq!(request["fulfillment"], "merchant-delivery");
         assert_eq!(request["deliver_to"]["address"], "Home street 1");
+        let request = action(
+            &Mode::OrderRequest {
+                id: "listing".into(),
+                source: Some("-".into()),
+            },
+            &mut &br#"{"pickup":"Station","destination":"Hotel","passengers":3}"#[..],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(request["quantity"], 1);
+        assert_eq!(
+            request["delivery_request"],
+            json!({"pickup":{"label":"Pickup","address":"Station"},"destination":{"label":"Destination","address":"Hotel"},"passengers":3})
+        );
         for input in [
             r#"{"fulfillment":"drone"}"#,
             r#"{"fulfillment":"pickup","deliver_to":"Home street 1"}"#,
             r#"{"deliver_to":" "}"#,
+            r#"{"pickup":"Station"}"#,
+            r#"{"passengers":2}"#,
+            r#"{"pickup":"Station","destination":"Hotel","passengers":0}"#,
+            r#"{"pickup":"Station","destination":"Hotel","fulfillment":"pickup"}"#,
             r#"{"quantity":0}"#,
             r#"{"quantity":1000}"#,
             r#"{"quantity":1.5}"#,

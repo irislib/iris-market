@@ -333,7 +333,7 @@ private struct CargoChoice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Who or what is going?").font(.headline)
-            ForEach(["A person", "A parcel"], id: \.self) { kind in
+            ForEach(["People", "A parcel"], id: \.self) { kind in
                 Button { cargo = kind } label: {
                     Label(kind, systemImage: cargo == kind ? "largecircle.fill.circle" : "circle").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(cargo == kind ? .isSelected : [])
@@ -393,6 +393,7 @@ struct OrderReviewView: View {
     @State private var quantity = 1
     @State private var note = ""
     @State private var cargo: String?
+    @State private var people = 1
     @State private var pickup = MarketDeliveryPlace(label: "Pickup")
     @State private var destination = MarketDeliveryPlace(label: "Destination")
     @State private var requestError: String?
@@ -411,6 +412,7 @@ struct OrderReviewView: View {
     private var protected: Bool { canUseEscrow && payment.protected }
     /// Somebody who takes both has to know what to come with.
     private var either: Bool { listing.transportType == .both }
+    private var riding: Bool { either ? cargo == "People" : listing.transportType == .passenger }
     private var submitLabel: String {
         if protected && payment.choosesProvider { return payment.nextTitle }
         return listing.transportType?.requestLabel ?? "Send order request"
@@ -428,6 +430,10 @@ struct OrderReviewView: View {
                     UserRow(person: store.snapshot.people[listing.author] ?? .unnamed(listing.author))
                     if !listing.isTransportService { Stepper("Quantity: \(quantity)", value: $quantity, in: 1...999).accessibilityIdentifier("orderQuantity") }
                     if either { CargoChoice(cargo: $cargo) }
+                    if riding {
+                        Stepper(value: $people, in: 1...99) { HStack { Text("How many people are going?"); Spacer(); Text("\(people)").monospacedDigit() } }
+                            .accessibilityValue(MarketDeliveryRequest.people(people)).accessibilityIdentifier("ridePeople")
+                    }
                     TextField(listing.isTransportService ? "When, and anything they should know · optional" : "Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
                         .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                     if listing.isTransportService {
@@ -436,6 +442,7 @@ struct OrderReviewView: View {
                             guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.snapshot.used?.trip else { return }
                             pickup.address = trip.pickup.address; pickup.coordinates = trip.pickup.coordinates
                             destination.address = trip.destination.address; destination.coordinates = trip.destination.coordinates
+                            people = trip.passengers ?? 1; if either { cargo = trip.passengers == nil ? "A parcel" : "People" }
                         }
                         PrivateDeliveryPlaceField(place: $destination)
                     }
@@ -448,8 +455,8 @@ struct OrderReviewView: View {
                     MarketInlineError()
                     Button {
                         do {
-                            if either && cargo == nil { requestError = "Choose whether a person or a parcel is going."; return }
-                            let delivery = listing.isTransportService ? MarketDeliveryRequest(pickup: pickup, destination: destination) : nil
+                            if either && cargo == nil { requestError = "Choose whether people or a parcel are going."; return }
+                            let delivery = listing.isTransportService ? MarketDeliveryRequest(pickup: pickup, destination: destination, passengers: riding ? people : nil) : nil
                             let choice = listing.hasGoodsFulfillment ? fulfillment : nil
                             let address = choice == .merchantDelivery ? deliverTo.named("Delivery") : nil
                             if let delivery { _ = try delivery.projection() }
@@ -457,7 +464,7 @@ struct OrderReviewView: View {
                             if addressMissing { tries += 1 }
                             guard !addressMissing, !canUseEscrow || payment.ready() else { return }
                             requestError = nil
-                            let orderNote = [either ? cargo : nil, note.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
+                            let orderNote = [cargo == "A parcel" ? cargo : nil, note.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
                             if protected {
                                 let review = EscrowCheckout(quantity: quantity, note: orderNote, delivery: delivery, fulfillment: choice, deliverTo: address, choosesProvider: payment.otherProvider)
                                 store.whenNamed { store.startEscrowCheckout { if payment.choosesProvider { checkout = review } else { payment.send(listing.id, review) } } }

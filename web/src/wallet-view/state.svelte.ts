@@ -325,6 +325,7 @@ export class WalletView {
     // Money sent back may be a little less than was paid, and the person sees that first.
     const settled = !payment ? '' : (existingLocal && existingLocal.amount) || existingShared?.amount || this.paymentQuote?.amount
       || (shared && this.returning && sharedMintAvail !== null ? String(Math.min(sharedMintAvail, Number(payment.amount))) : payment.amount)
+    const finish = this.returning ? 'Finish sending it back' : 'Finish paying'
     const amountOf = (item: {amount: string; mint?: string}) => this.preferred(item.amount, item.mint || state.selectedMint)
     const takenBack = (item: {type: string; state: string}) => item.type === 'send' && item.state === 'cancelled'
     return {
@@ -344,7 +345,7 @@ export class WalletView {
         mint: mintName(payment.mint) + (isTestMint(payment.mint) ? ' · Test money' : ''),
         fee: shared
           ? (existingShared
-            ? (existingShared.fee && existingShared.fee !== '0' ? 'Fee ' + this.reviewedAmount(existingShared.fee, payment.mint) : 'Ready to retry delivery')
+            ? (existingShared.fee && existingShared.fee !== '0' ? 'Fee ' + this.reviewedAmount(existingShared.fee, payment.mint) : '')
             : sharedMintAvail !== null
               ? 'Available at ' + mintName(payment.mint) + ': ' + this.reviewedAmount(String(sharedMintAvail), payment.mint)
               : '')
@@ -352,9 +353,10 @@ export class WalletView {
             ? 'Fee ' + this.reviewedAmount(existingLocal.fee, payment.mint)
             : this.paymentQuote ? 'Fee up to ' + this.reviewedAmount(this.paymentQuote.fee, payment.mint) : ''),
         action: shared
-          ? (existingShared ? 'Retry sending payment' : (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint))
-          : (existingLocal ? 'Retry sending payment' : this.paymentQuote ? (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint) : 'Review payment'),
+          ? (existingShared ? finish : (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint))
+          : (existingLocal ? finish : this.paymentQuote ? (this.returning ? 'Send back ' : 'Pay ') + this.preferred(settled, payment.mint) : 'Review payment'),
         returning: this.returning,
+        unfinished: existingLocal || existingShared ? (this.returning ? 'This isn’t finished yet. Finish it here: it is sent only once.' : 'Your payment isn’t finished yet. Finish it here: you only pay once.') : '',
         warning: this.paymentWarning?.(order) ?? '',
         changed: this.paymentChanged,
       } : undefined,
@@ -1298,6 +1300,12 @@ export class WalletView {
         const completed = await this.client.escrow(request)
         await this.sweepLocalEscrowToShared(mintUrl)
         return completed
+      }
+      // Money that was only set aside goes back where it came from.
+      if (request.op === 'recover_funding' && request.over) {
+        const found = await this.client.escrow(request)
+        if (!found.token && !found.waiting) void this.sweepLocalEscrowToShared(mintUrl)
+        return found
       }
     }
 

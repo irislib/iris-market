@@ -64,6 +64,13 @@ class OrderProjectionTest {
         val empty = MarketSnapshot.parse("{}")
         assertNull(empty.escrowDefault); assertNull(empty.published); assertEquals(UsedPlaces(), empty.used)
     }
+    @Test fun theNumberOfPeopleGoesBothWays() {
+        val ride = OrderDeliveryRequest(OrderDeliveryPlace("Pickup", "Station"), OrderDeliveryPlace("Destination", "Hotel"), passengers = 3)
+        assertEquals(ride, OrderDeliveryRequest.parse(ride.json()))
+        assertEquals(3, MarketSnapshot.parse(JSONObject().put("used", JSONObject().put("trip", ride.json())).toString()).used.trip?.passengers)
+        val parcel = ride.copy(passengers = null)
+        assertFalse(parcel.json().has("passengers")); assertNull(OrderDeliveryRequest.parse(parcel.json()).passengers)
+    }
     @Test fun readsOnlySupportedHandoffActions() {
         val rows = org.json.JSONArray("""[{"kind":"pickup","action":"checked"},{"kind":"dropoff","action":"show"},{"kind":"return","action":"scan"},{"kind":"pickup","action":"future"}]""")
         assertEquals(listOf(OrderHandoff("pickup","checked"), OrderHandoff("dropoff","show")), MarketOrder.parse(order().put("handoffs", rows)).handoffs)

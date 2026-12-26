@@ -220,6 +220,7 @@ struct OrderDetailView: View {
                 if !total.isEmpty { Text(total).marketFont(size: 22, weight: .semibold) }
                 if item.quantity > 1 { Text("\(item.quantity) × \(order.formattedPrice) each").font(.caption).foregroundStyle(MarketTheme.muted) }
                 else if order.displayPrice != nil { Text(item.formattedPrice).font(.caption).foregroundStyle(MarketTheme.muted) }
+                if let people = order.deliveryRequest?.people { Text(people).marketFont(size: 16, weight: .medium).accessibilityIdentifier("ridePeople") }
             }
         } else {
             ForEach(order.items) { item in

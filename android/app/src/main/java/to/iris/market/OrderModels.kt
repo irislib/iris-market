@@ -77,9 +77,12 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     companion object {fun parse(value:JSONObject)=OrderDeliveryPlace(value.optString("label"),value.optString("address"),value.optJSONArray("coordinates")?.let {if(it.length()==2)listOf(it.optDouble(0),it.optDouble(1))else null},value.optBoolean("approximate"))}
 }
 @Immutable data class OrderDeliveryCollection(val merchant:String,val reference:String)
-@Immutable data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null) {
-    fun json()=JSONObject().put("pickup",pickup.json()).put("destination",destination.json()).apply {collection?.let {put("collection",JSONObject().put("merchant",it.merchant).put("reference",it.reference))}}
-    companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))})}
+@Immutable data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null,
+    /** How many people ride: missing for a parcel, and when an older app made the booking. */
+    val passengers:Int?=null) {
+    val people:String? get()=passengers?.let {if(it==1)"1 person" else "$it people"}
+    fun json()=JSONObject().put("pickup",pickup.json()).put("destination",destination.json()).apply {collection?.let {put("collection",JSONObject().put("merchant",it.merchant).put("reference",it.reference))};passengers?.let {put("passengers",it)}}
+    companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))},value.optInt("passengers").takeIf {it>0})}
 }
 @Immutable data class ProtectedPay(val mint: String, val sats: Long)
 @Immutable data class OrderPayment(val mint:String,val amount:String,val unit:String,val status:String)
@@ -103,14 +106,14 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     val delivery: OrderDeliveryPlace? = null, val pickup: OrderDeliveryPlace? = null, val couriers: List<String> = emptyList(),
     /** Whoever turned down or cancelled the last trip they were booked for, within a day. */
     val dropped: List<String> = emptyList(),
-    /** That trip, from and to, while nobody else has been booked for it. */
-    val trip: Pair<OrderDeliveryPlace, OrderDeliveryPlace>? = null
+    /** That trip, while nobody else has been booked for it. */
+    val trip: OrderDeliveryRequest? = null
 ) {
     companion object {
         private fun people(value: JSONObject, name: String) = value.optJSONArray(name)?.let { rows -> List(rows.length()) { rows.optString(it) } }.orEmpty()
         fun parse(value: JSONObject) = UsedPlaces(value.optJSONObject("delivery")?.let(OrderDeliveryPlace::parse), value.optJSONObject("pickup")?.let(OrderDeliveryPlace::parse),
             people(value, "couriers"), people(value, "dropped"),
-            value.optJSONObject("trip")?.let { OrderDeliveryPlace.parse(it.getJSONObject("pickup")) to OrderDeliveryPlace.parse(it.getJSONObject("destination")) })
+            value.optJSONObject("trip")?.let(OrderDeliveryRequest::parse))
     }
 }
 @Immutable data class PickupAuthorization(val courierPubkey:String,val reference:String)
@@ -303,7 +306,7 @@ internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? =
         val request = deliveryRequest ?: return null
         if (openStep == null) return null
         val from = shipment.stops.firstOrNull()?.address ?: request.pickup.address; val to = shipment.stops.lastOrNull()?.address ?: request.destination.address
-        return if (from.isBlank() || to.isBlank()) null else listOfNotNull(live?.title?.takeIf { status == "requested" }, "$from → $to").joinToString(" · ")
+        return if (from.isBlank() || to.isBlank()) null else listOfNotNull(live?.title?.takeIf { status == "requested" }, request.people, "$from → $to").joinToString(" · ")
     }
     /** The person on the other side of this order. */
     fun other(owner: String) = if (seller == owner) buyer else seller

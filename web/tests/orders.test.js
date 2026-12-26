@@ -309,6 +309,18 @@ test('standalone delivery requests are bounded and immutable on wire',async()=>{
  const draft=await a.book.request(listing);await assert.rejects(a.book.requestDelivery(draft.id,transport,destination),/accepted/);
 });
 
+test('a ride says how many people are going, also when an older app answers without it',async()=>{
+ const trip={pickup:{label:'Pickup',address:'Station'},destination:{label:'Destination',address:'Hotel'}},a=await book(buyer),b=await book(seller);
+ for(const passengers of [0,100,1.5])assert.throws(()=>a.book.request(listing,{deliveryRequest:{...trip,passengers}}),/between 1 and 99 people/);
+ const {id}=await a.book.request(listing,{deliveryRequest:{...trip,passengers:3}});
+ const asked=rumorFor(a.book,'request');assert.match(asked.content,/, 3 people/);
+ await b.book.receive(asked,buyer);
+ assert.equal(b.book.state()[0].deliveryRequest.passengers,3);assert.equal(b.book.state()[0].items[0].quantity,1,'one price for the whole trip');
+ await b.book.update(id,{status:'accepted'});
+ const raw=rumorFor(b.book,'status'),answer=structuredClone(eventFor(b.book,'status'));delete answer.snapshot.deliveryRequest.passengers;
+ await a.book.receive({...raw,tags:[[ORDER_TAG,'1',JSON.stringify(answer)]]},seller);
+ assert.equal(a.book.state()[0].status,'accepted');assert.equal(a.book.state()[0].deliveryRequest.passengers,3);
+});
 test('payment terms belong to seller, validate mint and amount, and freeze after received',async()=>{
  const a=await book(buyer),b=await book(seller);const order=await a.book.request(listing);await b.book.receive(rumorFor(a.book,'request'),buyer);
  const term={mint:'https://mint.example/',amount:'00125',unit:'sat',status:'requested'};

@@ -32,6 +32,8 @@ export interface EscrowAction {
   direction?: 'release'|'refund';
   swap?: WireSwap;
   recipient_key?: string;
+  /** The trade was called off, so nobody is going to pay any more. */
+  over?: boolean;
 }
 const domain = utf8ToBytes('iris-market/escrow/wallet-key/v1');
 const certificate = utf8ToBytes('iris-market/escrow-provider/cashu-2of3-v2\0');

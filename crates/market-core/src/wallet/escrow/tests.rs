@@ -3,10 +3,82 @@ use crate::escrow::Provider;
 use serde_json::Value;
 
 async fn call(w: &Wallet, op: &str, fields: Value) -> Result<Value> {
+    call_for(w, &"ab".repeat(32), op, fields).await
+}
+async fn call_for(w: &Wallet, trade: &str, op: &str, fields: Value) -> Result<Value> {
     let mut v = fields;
     v["op"] = op.into();
-    v["trade_id"] = "ab".repeat(32).into();
+    v["trade_id"] = trade.into();
     Ok(serde_json::from_str(&w.escrow(&v.to_string()).await?)?)
+}
+/// The way to the mint, which can be cut while a payment is on it.
+struct Line {
+    cut: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+/// The mint gets the payment and its answer is lost.
+const ANSWER: u8 = 1;
+/// The payment never gets to the mint.
+const PAYMENT: u8 = 2;
+impl Line {
+    async fn new(url: &str, mint: &str) -> Result<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let at = |url: &str| -> Result<String> {
+            let port = url::Url::parse(url)?.port().context("mint port")?;
+            Ok(format!("127.0.0.1:{port}"))
+        };
+        let there = at(mint)?;
+        let here = tokio::net::TcpListener::bind(at(url)?).await?;
+        let cut = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let state = cut.clone();
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = here.accept().await {
+                let (state, there) = (state.clone(), there.clone());
+                tokio::spawn(async move {
+                    let mut asked = Vec::new();
+                    let body = loop {
+                        let mut some = [0; 8192];
+                        let read = from.read(&mut some).await.ok().filter(|n| *n > 0)?;
+                        asked.extend(&some[..read]);
+                        if let Some(at) = asked.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&asked[..body]).into_owned();
+                    let long = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, long)| long.trim().parse().ok())
+                        .unwrap_or(0);
+                    while asked.len() < body + long {
+                        let mut some = [0; 8192];
+                        let read = from.read(&mut some).await.ok().filter(|n| *n > 0)?;
+                        asked.extend(&some[..read]);
+                    }
+                    let paying = head.contains(" /v1/swap ");
+                    if paying && state.load(Relaxed) == PAYMENT {
+                        return None;
+                    }
+                    let mut to = tokio::net::TcpStream::connect(there).await.ok()?;
+                    let first = head.find("\r\n")? + 2;
+                    to.write_all(&asked[..first]).await.ok()?;
+                    to.write_all(b"connection: close\r\n").await.ok()?;
+                    to.write_all(&asked[first..]).await.ok()?;
+                    let mut answer = Vec::new();
+                    to.read_to_end(&mut answer).await.ok()?;
+                    if !(paying && state.load(Relaxed) == ANSWER) {
+                        from.write_all(&answer).await.ok()?;
+                    }
+                    Some(())
+                });
+            }
+        });
+        Ok(Self { cut })
+    }
+    fn cut(&self, what: u8) {
+        self.cut.store(what, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 async fn public(w: &Wallet) -> Result<PublicKey> {
     Ok(serde_json::from_value(
@@ -406,5 +478,107 @@ async fn native_wallet_escrow_fund_reopen_release_and_replay() -> Result<()> {
             && seller.snapshot(false).await?.test_sats == before,
         "Settlement replay changed the balance"
     );
+    Ok(())
+}
+
+/// A phone that goes offline, or an app that is closed, while the money is being locked.
+#[tokio::test]
+#[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]
+async fn local_mint_locked_payment_survives_a_lost_answer() -> Result<()> {
+    let mint = crate::escrow::local_test_mint().context("Choose a free loopback port")?;
+    let line = Line::new(&mint, &std::env::var("MARKET_TEST_MINT_URL")?).await?;
+    let dir = tempfile::tempdir()?;
+    let seed = super::super::generate_seed();
+    let buyer = Wallet::open(dir.path(), &seed).await?;
+    buyer.top_up(&mint, 256).await?;
+    for _ in 0..120 {
+        if buyer.snapshot(true).await?.test_sats == 256 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    ensure!(buyer.snapshot(false).await?.test_sats == 256);
+    let agreed = async |wallet: &Wallet, trade: &str| -> Result<Value> {
+        let key = call_for(wallet, trade, "key", json!({})).await?;
+        Ok(json!(Terms {
+            mint: mint.clone(),
+            // With this mint's fee 23 would do for two coins, but it takes four: 24 have to be locked.
+            sats: 22,
+            buyer_key: serde_json::from_value(key["key"].clone())?,
+            seller_key: SecretKey::generate().public_key(),
+            provider: Provider::authorize(
+                &nostr::Keys::generate(),
+                crate::escrow::parse_trade_id(trade)?,
+                SecretKey::generate().public_key(),
+            ),
+            refund_at: None,
+            refund_key: None,
+        }))
+    };
+    // The mint locked the money, and nobody heard of it before the app was closed.
+    let trade = "ab".repeat(32);
+    let terms = agreed(&buyer, &trade).await?;
+    let review = call(&buyer, "preview_fund", json!({"terms":terms})).await?;
+    ensure!(review["started"].is_null());
+    line.cut(ANSWER);
+    let pay = call(
+        &buyer,
+        "fund",
+        json!({"terms":terms,"max_fee":review["fee"]}),
+    );
+    let lost = tokio::time::timeout(Duration::from_secs(20), pay).await;
+    ensure!(!matches!(lost, Ok(Ok(_))), "The answer was not lost");
+    drop(buyer);
+    line.cut(0);
+    let buyer = Wallet::open(dir.path(), &seed).await?;
+    buyer.snapshot(true).await?;
+    let started = call(&buyer, "preview_fund", json!({"terms":terms})).await?;
+    ensure!(started["started"] == true && started["max_total"] == review["max_total"]);
+    let found = call(&buyer, "recover_funding", json!({"terms":terms})).await?;
+    let token: Token = found["token"]
+        .as_str()
+        .context("The locked payment is lost")?
+        .parse()?;
+    ensure!(token.value()?.to_u64() == 24);
+    let left = 256 - review["max_total"].as_u64().context("total")?;
+    ensure!(buyer.snapshot(true).await?.test_sats == left);
+    ensure!(call(&buyer, "recover_funding", json!({"terms":terms})).await? == found);
+    let args = json!({"terms":terms,"max_fee":review["fee"]});
+    ensure!(call(&buyer, "fund", args).await? == found, "Paid twice");
+
+    // This one never got there. Pressing again pays it once; calling it off frees the money.
+    let trade = "cd".repeat(32);
+    let terms = agreed(&buyer, &trade).await?;
+    let review = call_for(&buyer, &trade, "preview_fund", json!({"terms":terms})).await?;
+    let args = json!({"terms":terms,"max_fee":review["fee"]});
+    line.cut(PAYMENT);
+    let pay = call_for(&buyer, &trade, "fund", args.clone());
+    let lost = tokio::time::timeout(Duration::from_secs(20), pay).await;
+    ensure!(!matches!(lost, Ok(Ok(_))), "The payment went out");
+    drop(buyer);
+    line.cut(0);
+    let buyer = Wallet::open(dir.path(), &seed).await?;
+    let open_trade = json!({"terms":terms});
+    let none = call_for(&buyer, &trade, "recover_funding", open_trade).await?;
+    ensure!(none == json!({"token":null}));
+    ensure!(
+        buyer.snapshot(true).await?.test_sats < left,
+        "Still set aside"
+    );
+    let over = json!({"terms":terms,"over":true});
+    let soon = call_for(&buyer, &trade, "recover_funding", over.clone()).await?;
+    ensure!(soon == json!({"token":null,"waiting":true}), "{soon}");
+    let mut row = buyer.escrow_load(&trade).await?;
+    let request = row.funding.as_mut().and_then(|f| f.request.as_mut());
+    request.context("No saved payment")?.sent_at -= 120;
+    buyer.escrow_save(&trade, &row).await?;
+    let freed = call_for(&buyer, &trade, "recover_funding", over).await?;
+    ensure!(freed == json!({"token":null}));
+    ensure!(buyer.snapshot(true).await?.test_sats == left, "Money kept");
+    // The same trade can be paid after all, with new coins.
+    let again = call_for(&buyer, &trade, "fund", args).await?;
+    ensure!(again["token"].is_string());
+    let rest = left - review["max_total"].as_u64().context("total")?;
+    ensure!(buyer.snapshot(true).await?.test_sats == rest);
     Ok(())
 }

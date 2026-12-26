@@ -33,6 +33,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod locking;
+
 static ESCROW_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .https_only(true)
@@ -45,6 +47,8 @@ static ESCROW_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 static ESCROW_DEV_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .https_only(false)
+        // Each test has a runtime of its own, and a kept connection ends with the runtime that opened it.
+        .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
@@ -62,6 +66,8 @@ struct Action {
     swap: Option<SwapRequest>,
     recipient_key: Option<PublicKey>,
     direction: Option<String>,
+    /// The trade was called off, so nobody is going to pay any more.
+    over: Option<bool>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
@@ -78,15 +84,19 @@ struct Funding {
     operation: uuid::Uuid,
     #[serde(default)]
     created_at: u64,
+    // Only earlier versions of this app wrote these two.
+    #[serde(default)]
     swap_inputs: Vec<Proof>,
+    #[serde(default)]
     send_inputs: Vec<Proof>,
     swap_fee: Amount,
     send_fee: Amount,
-    active_keyset: cashu::Id,
-    fee_rates: HashMap<cashu::Id, u64>,
     token: Option<String>,
     #[serde(default)]
     checked: bool,
+    /// What locks the money, until its outcome is known.
+    #[serde(default)]
+    request: Option<locking::Request>,
 }
 impl Funding {
     fn fee(&self) -> Result<u64> {
@@ -155,11 +165,12 @@ impl Wallet {
             let (Some(terms), Some(funding)) = (row.terms, row.funding) else {
                 continue;
             };
-            if funding.token.is_some() {
+            if funding.token.is_some() || funding.request.is_some() {
+                let done = funding.token.is_some();
                 activity.push(super::Activity {
                     id: format!("escrow-{}", funding.operation),
                     kind: "escrow_funded".into(),
-                    status: "complete".into(),
+                    status: if done { "complete" } else { "pending" }.into(),
                     test_only: super::test_mint(&terms.mint),
                     mint: terms.mint,
                     amount: terms.sats,
@@ -342,7 +353,9 @@ impl Wallet {
         let secret = self.trade_key(id, a.terms.as_ref()).await?;
         let key = secret.public_key();
         let db = self.escrow_db().await?;
-        if db.kv_read("iris_market", "keys", id).await?.is_none() {
+        // Looking at an order from another device asks too, and that one's key is not here.
+        let holds = a.terms.as_ref().is_none_or(|terms| terms.has(&key));
+        if holds && db.kv_read("iris_market", "keys", id).await?.is_none() {
             db.kv_write("iris_market", "keys", id, b"1").await?;
         }
         if a.op == "key" {
@@ -352,7 +365,7 @@ impl Wallet {
         let lock = terms.conditions(trade_id)?;
         normalize_mint(&terms.mint, self.developer_mint.as_deref())?;
         ensure!(
-            [terms.buyer_key, terms.seller_key, terms.provider.key].contains(&key),
+            terms.has(&key),
             "This wallet does not hold a key for this trade"
         );
         let _guard = self.operation.lock().await;
@@ -379,46 +392,18 @@ impl Wallet {
             None,
         )?;
         if a.op == "recover_funding" {
-            let Some(f) = row.funding.as_mut() else {
-                return Ok(json!({"token":null}).to_string());
-            };
-            if f.token.is_none() {
-                let saga = wallet
-                    .localstore
-                    .get_saga(&f.operation)
-                    .await?
-                    .context("Original funding operation needs recovery")?;
-                match (saga.state, saga.data) {
-                    (
-                        WalletSagaState::Send(SendSagaState::TokenCreated),
-                        OperationData::Send(data),
-                    ) => f.token = data.token,
-                    (WalletSagaState::Send(SendSagaState::ProofsReserved), _) => {
-                        return Ok(json!({"token":null}).to_string());
-                    }
-                    _ => bail!("Mint confirmation is pending. Refresh the wallet and retry"),
-                }
-            }
-            let raw = f.token.clone().context("Mint confirmation is pending")?;
-            if !f.checked {
-                terms.check_at(trade_id, &raw, client, &terms.mint).await?;
-                f.checked = true;
-                self.escrow_save(id, &row).await?;
-            }
-            return Ok(json!({"token":raw}).to_string());
+            let found = self
+                .recover_funding(&a, terms, client, &wallet, &mut row)
+                .await?;
+            return Ok(found.to_string());
         }
         if a.op == "fund" || a.op == "preview_fund" {
             ensure!(
                 key != terms.provider.key,
                 "A provider cannot fund on behalf of a trader"
             );
-            let opts = SendOptions {
-                conditions: Some(lock),
-                include_fee: true,
-                ..Default::default()
-            };
             let result = self
-                .fund_escrow(&a, terms, client, &wallet, opts, &mut row)
+                .fund_escrow(&a, terms, client, &wallet, lock, &mut row)
                 .await?;
             return Ok(result.to_string());
         }
@@ -581,143 +566,6 @@ impl Wallet {
         self.escrow_save(id, &row).await?;
         Ok(result.to_string())
     }
-    async fn fund_escrow(
-        &self,
-        a: &Action,
-        t: &Terms,
-        client: &reqwest::Client,
-        wallet: &CdkWallet,
-        opts: SendOptions,
-        row: &mut Journal,
-    ) -> Result<Value> {
-        let trade_id = crate::escrow::parse_trade_id(&a.trade_id)?;
-        let preview = a.op == "preview_fund";
-        if let Some(f) = row.funding.as_ref() {
-            let fee = f.fee()?;
-            if preview {
-                return Ok(
-                    json!({"amount":t.sats,"fee":fee,"max_total":t.sats.checked_add(fee).context("Total overflow")?}),
-                );
-            }
-            ensure!(
-                fee <= a.max_fee.context("Review the funding fee first")?,
-                "Saved payment exceeds your fee limit"
-            );
-            if let Some(raw) = f.token.clone() {
-                if !f.checked {
-                    t.check_at(trade_id, &raw, client, &t.mint).await?;
-                    row.funding.as_mut().unwrap().checked = true;
-                    self.escrow_save(&a.trade_id, row).await?;
-                }
-                return Ok(json!({"token":raw}));
-            }
-        }
-        let info: MintInfo = fetch(client.get(format!("{}/v1/info", t.mint))).await?;
-        ensure!(
-            info.nuts.nut07.supported
-                && info.nuts.nut09.supported
-                && info.nuts.nut10.supported
-                && info.nuts.nut11.supported
-                && info.nuts.nut12.supported,
-            "This mint cannot verify, lock and recover escrow payments"
-        );
-        let keysets = wallet.keysets(KeysetLoadPolicy::Refresh).await?;
-        let active = wallet
-            .active_keyset_with_policy(KeysetLoadPolicy::CacheOnly)
-            .await?
-            .id;
-        let rates: HashMap<_, _> = keysets.iter().map(|k| (k.id, k.input_fee_ppk)).collect();
-        if row.funding.is_none() {
-            let plan = match wallet.prepare_send(t.sats.into(), opts.clone()).await {
-                Err(error) => {
-                    return Err(self.explain_shortfall(&t.mint, t.sats, error.into()).await);
-                }
-                Ok(plan) => plan,
-            };
-            let fee = plan.fee().to_u64();
-            if preview || !a.max_fee.is_some_and(|max| max >= fee) {
-                plan.cancel().await?;
-                ensure!(preview, "The funding fee changed. Review the payment again");
-                return Ok(
-                    json!({"amount":t.sats,"fee":fee,"max_total":t.sats.checked_add(fee).context("Total overflow")?}),
-                );
-            }
-            let used: HashSet<_> = plan
-                .proofs()
-                .iter()
-                .map(|p| p.keyset_id)
-                .chain([active])
-                .collect();
-            row.funding = Some(Funding {
-                operation: plan.operation_id(),
-                created_at: crate::listing::now(),
-                swap_inputs: plan.proofs_to_swap().clone(),
-                send_inputs: plan.proofs_to_send().clone(),
-                swap_fee: plan.swap_fee(),
-                send_fee: plan.send_fee(),
-                active_keyset: active,
-                fee_rates: rates
-                    .iter()
-                    .filter(|(k, _)| used.contains(k))
-                    .map(|(k, v)| (*k, *v))
-                    .collect(),
-                token: None,
-                checked: false,
-            });
-            if let Err(e) = self.escrow_save(&a.trade_id, row).await {
-                plan.cancel().await?;
-                return Err(e);
-            }
-        }
-        let f = row.funding.as_mut().context("No saved funding plan")?;
-        let saga = wallet
-            .localstore
-            .get_saga(&f.operation)
-            .await?
-            .context("The original funding operation needs recovery")?;
-        ensure!(
-            saga.mint_url.to_string() == t.mint
-                && saga.unit == CurrencyUnit::Sat
-                && saga.amount.to_u64() == t.sats,
-            "Original funding operation changed"
-        );
-        let raw = match saga.state {
-            WalletSagaState::Send(SendSagaState::ProofsReserved) => {
-                ensure!(
-                    f.active_keyset == active
-                        && f.fee_rates.iter().all(|(k, v)| rates.get(k) == Some(v)),
-                    "Mint fees or keys changed since review"
-                );
-                wallet
-                    .confirm_send(
-                        f.operation,
-                        t.sats.into(),
-                        opts,
-                        f.swap_inputs.clone(),
-                        f.send_inputs.clone(),
-                        f.swap_fee,
-                        f.send_fee,
-                        None,
-                    )
-                    .await?
-                    .to_string()
-            }
-            WalletSagaState::Send(SendSagaState::TokenCreated) => match saga.data {
-                OperationData::Send(saved) => {
-                    saved.token.context("Funding token requires recovery")?
-                }
-                _ => bail!("Invalid funding operation"),
-            },
-            _ => bail!("The original escrow payment needs recovery. Refresh the wallet and retry"),
-        };
-        // Preserve the exact token before a live check that can fail independently.
-        f.token = Some(raw.clone());
-        self.escrow_save(&a.trade_id, row).await?;
-        t.check_at(trade_id, &raw, client, &t.mint).await?;
-        row.funding.as_mut().unwrap().checked = true;
-        self.escrow_save(&a.trade_id, row).await?;
-        Ok(json!({"token":raw}))
-    }
     async fn complete_escrow(
         &self,
         t: &Terms,
@@ -728,91 +576,27 @@ impl Wallet {
     ) -> Result<u64> {
         let outputs = signed.outputs();
         // NUT-09 recovers the exact original private outputs if a response was lost.
-        let restored: RestoreResponse = fetch(client.post(format!("{}/v1/restore", t.mint)).json(
-            &RestoreRequest {
-                outputs: outputs.clone(),
-            },
-        ))
-        .await?;
-        let signatures: Vec<BlindSignature> =
-            if restored.outputs.is_empty() && restored.signatures.is_empty() {
-                let result: SwapResponse =
-                    fetch(client.post(format!("{}/v1/swap", t.mint)).json(signed)).await?;
-                result.signatures
-            } else {
-                ensure!(
-                    restored.outputs.len() == outputs.len()
-                        && restored.signatures.len() == outputs.len(),
-                    "Mint restored only part of the payout"
-                );
-                let mut pairs: HashMap<_, _> = restored
-                    .outputs
-                    .into_iter()
-                    .zip(restored.signatures)
-                    .map(|(o, s)| (o.blinded_secret, s))
-                    .collect();
-                outputs
-                    .iter()
-                    .map(|o| {
-                        pairs
-                            .remove(&o.blinded_secret)
-                            .context("Incorrect restored output")
-                    })
-                    .collect::<Result<_>>()?
-            };
-        ensure!(
-            !outputs.is_empty()
-                && signatures.len() == outputs.len()
-                && outputs
-                    .iter()
-                    .zip(&signatures)
-                    .all(|(o, s)| s.keyset_id == o.keyset_id
-                        && s.amount == o.amount
-                        && s.dleq.is_some()),
-            "Mint returned different payout amounts or keys"
-        );
-        let first = outputs[0].keyset_id;
-        let keys = wallet.keyset(first).await?;
-        keys.verify_id()?;
-        let data = chosen
+        let signatures = match locking::restored(&t.mint, client, outputs).await? {
+            Some(signatures) => signatures,
+            None => locking::swapped(&t.mint, client, signed).await?,
+        };
+        let secrets = chosen
             .output_secrets
             .as_ref()
             .context("Missing local recipient wallet outputs")?;
-        let secrets = data.iter().map(|(s, _)| s.clone()).collect();
-        let rs = data
-            .iter()
-            .map(|(_, r)| r.parse())
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let proofs = cashu::dhke::construct_proofs(signatures, rs, secrets, &keys.keys)?;
-        for p in &proofs {
-            ensure!(p.keyset_id == first, "Different payout keyset");
-            p.verify_dleq(
-                keys.keys
-                    .amount_key(p.amount)
-                    .context("Unknown denomination")?,
-            )?;
-        }
-        let mut ys: HashSet<_> = proofs
+        let proofs = locking::unblinded(wallet, outputs, signatures, secrets).await?;
+        let ys = proofs
             .iter()
             .map(Proof::y)
-            .collect::<std::result::Result<_, _>>()?;
-        let states: CheckStateResponse = fetch(
-            client
-                .post(format!("{}/v1/checkstate", t.mint))
-                .json(&CheckStateRequest {
-                    ys: ys.iter().copied().collect(),
-                }),
-        )
-        .await?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         // Never claim a new wallet credit for already-spent or uncertain outputs.
         // A lost local import acknowledgement can safely retry while these outputs
         // are unspent: the service leaves existing proof rows unchanged.
         ensure!(
-            states
-                .states
-                .into_iter()
-                .all(|s| s.state == State::Unspent && ys.remove(&s.y))
-                && ys.is_empty(),
+            locking::states(&t.mint, client, &ys)
+                .await?
+                .values()
+                .all(|state| *state == State::Unspent),
             "The mint could not confirm the payout outputs. Check wallet activity before retrying"
         );
         self.service

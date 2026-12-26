@@ -6,7 +6,7 @@
   import {place} from '../svelte/place.ts'
   import {courierListingType, isTransportService, transportRequestLabel} from '../transport-type.ts'
   import Person from './Person.svelte'
-  import {goodsCheckout, offersOrderEscrow, type Fulfillment} from '../orders.ts'
+  import {goodsCheckout, offersOrderEscrow, peopleLabel, type Fulfillment} from '../orders.ts'
   import {deliveryCostOf} from '../delivery-cost.ts'
   import {linePrice, orderPrice} from './summary.ts'
   import {profileURL} from '../routes.ts'
@@ -27,7 +27,11 @@
   const physical = listing && goodsCheckout(listing) && extra.every(item => goodsCheckout(item.listing))
   /** Somebody who takes both has to know what to come with. */
   const either = service && courierListingType(listing) === 'both'
-  let cargo = $state<string>()
+  /** Somebody looking for another driver has said this before. */
+  const before = service ? s.dropped().trip : undefined
+  let cargo = $state<string | undefined>(either && before ? before.passengers ? 'People' : 'A parcel' : undefined)
+  let people = $state(before?.passengers ?? 1)
+  const riding = $derived(service && (either ? cargo === 'People' : courierListingType(listing) === 'passenger'))
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
   let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
@@ -70,7 +74,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
-    const count = Number(quantity), message = [either && cargo, note.value.trim()].filter(Boolean).join('. ')
+    const count = Number(quantity), message = [cargo === 'A parcel' && cargo, note.value.trim()].filter(Boolean).join('. ')
     if (!Number.isInteger(count) || count < 1 || count > 999) { (event.currentTarget as HTMLFormElement).reportValidity(); return }
     // The browser cannot check this itself: the field is hidden, not gone, for the other choices.
     const delivered = physical && fulfillment === 'merchant-delivery', address = delivered ? places[0]?.readOptional() : undefined
@@ -81,7 +85,7 @@
     if (addressMissing) { places[0]?.element.querySelector('input')?.focus(); return }
     if (moved()) return
     void s.perform(async () => {
-      const draft = {quantity: count, note: message, ...(physical && fulfillment ? {fulfillment} : {}), ...(address ? {deliverTo: address} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read()}} : {})}
+      const draft = {quantity: count, note: message, ...(physical && fulfillment ? {fulfillment} : {}), ...(address ? {deliverTo: address} : {}), ...(extra.length ? {basket: extra.map(item => ({listing: item.listing, quantity: item.quantity}))} : {}), ...(places.length === 2 ? {deliveryRequest: {pickup: places[0].read(), destination: places[1].read(), ...(riding ? {passengers: people} : {})}} : {})}
       const saved = order => {
         if (selection) {
           s.basket?.consume([{id: listing.id, quantity: count}, ...extra.map(item => ({id: item.listing.id, quantity: item.quantity}))], selection.owner)
@@ -140,8 +144,18 @@
     {#if either}
       <fieldset class="order-protection">
         <legend>Who or what is going?</legend>
-        {#each ['A person', 'A parcel'] as kind (kind)}<label class="order-choice"><input type="radio" name="cargo" value={kind} required bind:group={cargo}><span>{kind}</span></label>{/each}
+        {#each ['People', 'A parcel'] as kind (kind)}<label class="order-choice"><input type="radio" name="cargo" value={kind} required bind:group={cargo}><span>{kind}</span></label>{/each}
       </fieldset>
+    {/if}
+    {#if riding}
+      <div class="order-basket-row order-people">
+        <span>How many people are going?</span>
+        <span class="order-basket-quantity" role="group" aria-label="How many people are going?">
+          <button type="button" class="icon-button" aria-label="One person fewer" disabled={people <= 1} onclick={() => { people-- }}>−</button>
+          <span aria-live="polite" aria-label={peopleLabel(people)}>{people}</span>
+          <button type="button" class="icon-button" aria-label="One person more" disabled={people >= 99} onclick={() => { people++ }}>+</button>
+        </span>
+      </div>
     {/if}
     <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}

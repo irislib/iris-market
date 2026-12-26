@@ -47,6 +47,14 @@ struct Kept {
 #[derive(Deserialize)]
 struct Operation {
     state: String,
+    #[serde(default)]
+    phase: String,
+}
+impl Operation {
+    /// A payout that waits for the other person is part of its order, and nothing to finish.
+    fn unfinished(&self) -> bool {
+        self.state == "pending" && self.phase != "escrow-proposed"
+    }
 }
 /// What opening a browser's backup brought here. Test money counts only where there is nothing else.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -55,6 +63,8 @@ pub struct Collected {
     pub test_only: bool,
     /// Could not be reached now. It is still in the backup.
     pub left: u64,
+    /// Locked for protected orders. It moves only when both sides of the order agree.
+    pub locked: u64,
     /// The browser had not finished something, which only a browser can finish.
     pub unfinished: bool,
 }
@@ -108,6 +118,15 @@ fn proof(mut value: Value) -> Result<Proof> {
     }
     Ok(serde_json::from_value(value)?)
 }
+pub(super) fn is_locked(proof: &Proof) -> bool {
+    cashu::nuts::nut10::Secret::try_from(&proof.secret).is_ok()
+}
+#[derive(Default, PartialEq)]
+struct Sums {
+    amount: u64,
+    left: u64,
+    locked: u64,
+}
 fn worth(proofs: &[Proof]) -> u64 {
     proofs.iter().map(|proof| proof.amount.to_u64()).sum()
 }
@@ -122,8 +141,8 @@ impl Wallet {
         // Protected orders that this browser agreed to go on here.
         self.adopt_escrow_keys(&Zeroizing::new(contents.seed), contents.escrow_root)
             .await?;
-        let unfinished = contents.ops.iter().any(|entry| entry.state == "pending");
-        let (mut real, mut test) = ((0, 0), (0, 0));
+        let unfinished = contents.ops.iter().any(Operation::unfinished);
+        let (mut real, mut test) = (Sums::default(), Sums::default());
         for mint in contents.mints {
             let url = normalize_mint(&mint.url, self.developer_mint.as_deref())?;
             let sum = if test_mint(&url) {
@@ -131,55 +150,78 @@ impl Wallet {
             } else {
                 &mut real
             };
-            let proofs = mint
-                .proofs
-                .into_iter()
-                // Money sent to somebody stays theirs to collect.
-                .filter(|kept| matches!(kept.state.as_str(), "ready" | "reserved"))
-                .map(|kept| proof(kept.proof))
-                .collect::<Result<Vec<_>>>()?;
-            for some in proofs.chunks(AT_ONCE) {
+            // Money sent to somebody stays theirs to collect. What is locked for an order needs its other side too.
+            let (mut ready, mut reserved, mut locked) = (Vec::new(), Vec::new(), Vec::new());
+            for kept in mint.proofs {
+                let proof = proof(kept.proof)?;
+                match kept.state.as_str() {
+                    "reserved" | "sent" if is_locked(&proof) => locked.push(proof),
+                    "ready" => ready.push(proof),
+                    "reserved" => reserved.push(proof),
+                    _ => {}
+                }
+            }
+            // An unfinished payment must not hold back the rest.
+            for some in ready.chunks(AT_ONCE).chain(reserved.chunks(AT_ONCE)) {
                 match self.collect_proofs(&url, some).await {
-                    Ok(amount) => sum.0 += amount,
-                    Err(_) => sum.1 += worth(some),
+                    Ok(amount) => sum.amount += amount,
+                    Err(_) => sum.left += worth(some),
+                }
+            }
+            for some in locked.chunks(AT_ONCE) {
+                if let Ok(still) = self.unspent(&self.mint_wallet(&url).await?, some).await {
+                    sum.locked += worth(&still);
                 }
             }
         }
-        let test_only = real == (0, 0) && test != (0, 0);
-        let (amount, left) = if test_only { test } else { real };
+        let test_only = real == Sums::default() && test != Sums::default();
+        let Sums {
+            amount,
+            left,
+            locked,
+        } = if test_only { test } else { real };
         Ok(Collected {
             amount,
             test_only,
             left,
+            locked,
             unfinished,
         })
+    }
+    async fn mint_wallet(&self, mint: &str) -> Result<CdkWallet> {
+        Ok(CdkWallet::new(
+            mint,
+            CurrencyUnit::Sat,
+            self.escrow_db().await?.clone(),
+            *self.seed,
+            None,
+        )?)
+    }
+    /// What nobody has used yet, says the mint.
+    async fn unspent(&self, wallet: &CdkWallet, proofs: &[Proof]) -> Result<Proofs> {
+        let states = wallet.check_proofs_spent(proofs.to_vec()).await?;
+        ensure!(
+            states.len() == proofs.len(),
+            "The mint did not say what is left"
+        );
+        let mut unspent = Vec::new();
+        for proof in proofs {
+            let y = proof.y()?;
+            if states
+                .iter()
+                .any(|found| found.y == y && found.state == State::Unspent)
+            {
+                unspent.push(proof.clone());
+            }
+        }
+        Ok(unspent)
     }
     /// Swaps the money that is still there, so nobody else who has the same backup can use it.
     async fn collect_proofs(&self, mint: &str, proofs: &[Proof]) -> Result<u64> {
         let unspent = {
             let _guard = self.operation.lock().await;
-            let wallet = CdkWallet::new(
-                mint,
-                CurrencyUnit::Sat,
-                self.escrow_db().await?.clone(),
-                *self.seed,
-                None,
-            )?;
-            let states = wallet.check_proofs_spent(proofs.to_vec()).await?;
-            ensure!(
-                states.len() == proofs.len(),
-                "The mint did not say what is left"
-            );
-            let mut unspent = Vec::new();
-            for proof in proofs {
-                let y = proof.y()?;
-                if states
-                    .iter()
-                    .any(|found| found.y == y && found.state == State::Unspent)
-                {
-                    unspent.push(proof.clone());
-                }
-            }
+            let wallet = self.mint_wallet(mint).await?;
+            let unspent = self.unspent(&wallet, proofs).await?;
             // Less than the mint's own fee is worth nothing to anybody.
             if unspent.is_empty()
                 || worth(&unspent) <= wallet.get_proofs_fee(&unspent).await?.total.to_u64()
@@ -289,6 +331,10 @@ mod tests {
         };
         let own = wallet.escrow(&ask(true)).await.unwrap();
         assert!(!own.contains(&shared.trade_key));
+        assert!(
+            !wallet.holds_escrow_keys(&[]).await.unwrap(),
+            "looking at an order of another device leaves no key here"
+        );
         for _ in 0..2 {
             wallet.adopt_escrow_keys(&shared.seed, None).await.unwrap();
         }
@@ -355,25 +401,64 @@ mod tests {
             assert!(attempt < 119, "local issuance did not complete");
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        let proofs: Vec<Value> = browser.money().await.unwrap()[0]
-            .proofs
-            .iter()
-            .map(|proof| {
-                let mut proof = serde_json::to_value(proof).unwrap();
-                proof["amount"] = proof["amount"].to_string().into();
-                serde_json::json!({"state":"ready","proof":proof})
-            })
-            .collect();
+        // A protected order holds some of it: neither this wallet nor the browser's can spend that alone.
+        let keys = |key: &str| key.parse::<cashu::PublicKey>().unwrap();
+        let held = browser
+            .mint_wallet(&mint)
+            .await
+            .unwrap()
+            .swap(
+                Some(20.into()),
+                cashu::amount::SplitTarget::default(),
+                browser.money().await.unwrap().remove(0).proofs,
+                Some(cashu::SpendingConditions::new_p2pk(
+                    keys("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"),
+                    None,
+                )),
+                false,
+                false,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(held.iter().all(is_locked));
+        let kept = |state: &str, proofs: &[Proof]| -> Vec<Value> {
+            proofs
+                .iter()
+                .map(|proof| {
+                    let mut proof = serde_json::to_value(proof).unwrap();
+                    proof["amount"] = proof["amount"].to_string().into();
+                    serde_json::json!({"state":state,"proof":proof})
+                })
+                .collect()
+        };
+        let mut proofs = kept("ready", &browser.money().await.unwrap()[0].proofs);
+        assert!(
+            proofs
+                .iter()
+                .all(|kept| !is_locked(&proof(kept["proof"].clone()).unwrap()))
+        );
+        proofs.extend(kept("reserved", &held));
         let password = "a private testing password";
         let away = serde_json::json!({"url":"https://mint.invalid","proofs":proofs[..1]});
-        let data = |mints: Value| serde_json::json!({"schema":1,"seed":"2a".repeat(64),"mints":mints,"ops":[]});
+        let data = |mints: Value| {
+            serde_json::json!({"schema":1,"seed":"2a".repeat(64),"mints":mints,
+            "ops":[{"state":"pending","phase":"escrow-proposed"}]})
+        };
         let here = serde_json::json!({"url":mint,"proofs":proofs});
         let first = browser_backup(&data(serde_json::json!([here])), password);
         let found = phone
             .collect_browser_backup(&first, password)
             .await
             .unwrap();
-        assert!((90..=100).contains(&found.amount) && found.test_only && found.left == 0);
+        assert!(
+            (60..=80).contains(&found.amount) && found.test_only && found.left == 0,
+            "{found:?}"
+        );
+        assert!(
+            found.locked == 20 && !found.unfinished,
+            "the order goes on, and holds nothing else back"
+        );
         assert_eq!(phone.snapshot(false).await.unwrap().test_sats, found.amount);
         // Real money that cannot be reached is what people hear about, not the test money beside it.
         let both = browser_backup(&data(serde_json::json!([away, here])), password);
@@ -385,7 +470,7 @@ mod tests {
             .collect_browser_backup(&again, password)
             .await
             .unwrap();
-        assert_eq!(again, Collected::default());
+        assert_eq!((again.amount, again.left, again.locked), (0, 0, 20));
         assert_eq!(phone.snapshot(false).await.unwrap().test_sats, found.amount);
     }
     #[test]

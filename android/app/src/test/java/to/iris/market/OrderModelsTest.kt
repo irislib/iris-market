@@ -25,6 +25,12 @@ class OrderModelsTest {
         assertFalse(addressContinues("Helsinginkatu 1, Kerava", "Helsinginkatu 1")); assertTrue(addressContinues("Helsinginkatu 1, Kerava, door code 12", "Helsinginkatu 1, Kerava"))
     }
 
+    @Test fun aRideSaysHowManyPeopleAreGoing() {
+        val asked = order("requested").copy(deliveryRequest = route.copy(passengers = 3), nextStep = step())
+        assertEquals("3 people · Shop → Home", asked.trip)
+        assertEquals("1 person", route.copy(passengers = 1).people)
+        assertNull(route.people); assertEquals("Shop → Home", asked.copy(deliveryRequest = route).trip)
+    }
     @Test fun oneFormatForEveryPriceHoweverSmall() {
         assertEquals("4,000 sats", MarketMoney.amount(4000.0, "SATS"))
         assertEquals("12 test sats", MarketMoney.amount(12.0, "TESTSATS"))

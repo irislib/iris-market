@@ -510,6 +510,9 @@ impl State {
                     add_person(courier);
                 }
             }
+            if let Some(pickup) = &view.order.pickup_authorization {
+                add_person(&pickup.courier_pubkey);
+            }
         }
         if let Some(session) = &self.variations {
             add_person(&session.author);
@@ -668,16 +671,17 @@ impl State {
         let owing = orders
             .iter()
             .filter(|job| job.role.as_deref() == Some("buyer"))
-            .filter(|job| {
+            .filter_map(|job| {
                 let thread = raw_conversations
                     .iter()
                     .find(|thread| thread.id == job.order.seller);
                 let money = thread.and_then(|thread| {
                     order_next_step::direct_money(&job.order, true, &thread.messages)
                 });
-                order_next_step::owed(&job.order, money.map(|direct| direct.money))
+                let owes =
+                    order_next_step::courier_money(&job.order, money.map(|direct| direct.money))?;
+                Some((job.source_order_id.clone()?, (job.order.id.clone(), owes)))
             })
-            .filter_map(|job| Some((job.source_order_id.clone()?, job.order.id.clone())))
             .collect();
         let known = Known {
             statuses: couriers,
@@ -908,7 +912,7 @@ struct Known {
     /// Sales that ended without the goods being sold.
     over: BTreeSet<String>,
     /// Orders, each with the cancelled delivery whose courier still has the money.
-    owing: BTreeMap<String, String>,
+    owing: BTreeMap<String, (String, order_next_step::CourierMoney)>,
 }
 
 impl State {
@@ -980,7 +984,8 @@ impl State {
             })
             .and_then(|due| due.amount.parse().ok())
             .and_then(|asked| rates::asked_less(view.order.lines(), asked, &self.rates, now));
-        view.courier_owes = known.owing.get(&view.order.id).cloned();
+        let owes = known.owing.get(&view.order.id);
+        view.courier_owes = owes.map(|(job, _)| job.clone());
         let facts = order_next_step::Facts {
             trouble,
             given_back,
@@ -1003,7 +1008,7 @@ impl State {
                 .and_then(|id| known.statuses.get(id).cloned()),
             courier_declined: known.declined.contains(&order.id),
             sale_over: (view.source_order_id.as_ref()).is_some_and(|id| known.over.contains(id)),
-            courier_owes: view.courier_owes.is_some(),
+            courier_money: owes.map(|(_, money)| *money),
             stranded: view.stranded,
             cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
             acknowledged: receipt.is_some_and(|r| confirmed || r.collected_at + 120 > now),
@@ -1629,7 +1634,12 @@ impl Market {
         }
         match command {
             Command::ApproveChatDevice => return self.approve_chat_device(),
-            Command::CheckMoney { order_id } => return self.check_money(&order_id),
+            Command::CheckMoney { order_id } => {
+                return self.check_money(|chat| chat.uncollected(&order_id).into_iter().collect());
+            }
+            Command::CheckSent { peer } => {
+                return self.check_money(|chat| chat.sent_codes(&peer));
+            }
             Command::Curate { api_key } => return self.curate(&api_key, false, None, None, None),
             Command::CheckAi {
                 api_key,
@@ -2586,6 +2596,7 @@ impl Market {
             }
             Command::ApproveChatDevice
             | Command::CheckMoney { .. }
+            | Command::CheckSent { .. }
             | Command::Contact { .. }
             | Command::AcceptInvite { .. }
             | Command::DiscoverEscrowProviders
@@ -2606,31 +2617,30 @@ impl Market {
         Ok(())
     }
     /// Says nothing when it can't be found out: collecting it still tells.
-    fn check_money(&self, order_id: &str) -> Result<()> {
+    fn check_money(&self, codes: impl Fn(&messaging::Messaging) -> Vec<String>) -> Result<()> {
         let runtime = self.runtime.lock().unwrap();
         let runtime = runtime.as_ref().context("App has closed")?;
         let s = self.state.lock().unwrap();
-        let Some(token) = s.messaging.as_ref().and_then(|m| m.uncollected(order_id)) else {
-            return Ok(());
-        };
-        let state = self.state.clone();
-        let stopped = self.stopped.clone();
-        runtime.spawn(async move {
-            if !matches!(escrow::code_used(&token).await, Ok(true)) {
-                return;
-            }
-            let mut s = state.lock().unwrap();
-            if stopped.load(Ordering::Acquire) {
-                return;
-            }
-            // Another profile opened meanwhile has no such message, so nothing changes there.
-            let found = messaging::MoneyFound::Gone;
-            if let Some(chat) = s.messaging.as_mut()
-                && chat.found_money(&token, found, None, None).is_ok()
-            {
-                s.revision += 1;
-            }
-        });
+        for token in s.messaging.as_ref().map(codes).unwrap_or_default() {
+            let state = self.state.clone();
+            let stopped = self.stopped.clone();
+            runtime.spawn(async move {
+                if !matches!(escrow::code_used(&token).await, Ok(true)) {
+                    return;
+                }
+                let mut s = state.lock().unwrap();
+                if stopped.load(Ordering::Acquire) {
+                    return;
+                }
+                // Another profile opened meanwhile has no such message, so nothing changes there.
+                let found = messaging::MoneyFound::Gone;
+                if let Some(chat) = s.messaging.as_mut()
+                    && chat.found_money(&token, found, None, None).is_ok()
+                {
+                    s.revision += 1;
+                }
+            });
+        }
         Ok(())
     }
     fn approve_chat_device(&self) -> Result<()> {

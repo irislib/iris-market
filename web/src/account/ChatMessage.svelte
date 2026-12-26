@@ -44,7 +44,7 @@
       if (state.translated) { node.replaceChildren(c.prose(message, () => translatedParagraph(state.wordsText))); return }
       if (!state.cashu) return
       const placeholder = document.createElement('p'); placeholder.className = 'muted'; placeholder.textContent = 'Payment code'; node.replaceChildren(placeholder)
-      void Promise.resolve(state.money ?? c.collected(message)).then(found => renderCashuContent(state.text, {mine: message.mine, found: found as any, refund, again: c.again(message), isActive: () => current === ticket && active(), onToken: token => { if (current !== ticket || !active()) return; c.inbox.hide(); return c.options.onToken(token) }}))
+      void Promise.resolve(state.money ?? c.collected(message)).then(found => { if (!found && !c.again(message)) c.lookForSent(message); return renderCashuContent(state.text, {mine: message.mine, found: found as any, refund, again: c.again(message), isActive: () => current === ticket && active(), onToken: token => { if (current !== ticket || !active()) return; c.inbox.hide(); return c.options.onToken(token) }}) })
         .then(content => { if (current === ticket && active()) { node.replaceChildren(content); if (nearBottom) c.area.scrollTop = c.area.scrollHeight } })
         .catch(() => { if (current === ticket && active()) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Token unavailable. Reopen this conversation to retry.'; node.replaceChildren(p) } })
     }

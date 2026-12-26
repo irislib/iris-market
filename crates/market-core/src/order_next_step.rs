@@ -134,8 +134,8 @@ pub struct Facts {
     pub courier_booked: bool,
     /// The sale that this delivery was booked for is cancelled, or its money went back.
     pub sale_over: bool,
-    /// A courier who cancelled still has this person's money.
-    pub courier_owes: bool,
+    /// Where the money is that this person paid a courier who cancelled.
+    pub courier_money: Option<CourierMoney>,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
     /// The last courier asked could not take it, and nobody else has been asked since.
@@ -281,13 +281,50 @@ fn sale_over(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
 }
 
 /// Whoever paid a courier who then cancelled reads it on the order too, not only on that delivery.
-const OWES: &str = "courier-owes";
-pub fn owed(job: &Order, money: Option<Money>) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CourierMoney {
+    /// The courier has it.
+    Owed,
+    /// The courier never collected it.
+    TakeBack,
+    /// The courier sent it back, and it waits to be collected.
+    SentBack,
+}
+pub fn courier_money(job: &Order, money: Option<Money>) -> Option<CourierMoney> {
     let facts = Facts {
         money,
         ..Facts::default()
     };
-    job.status == OrderStatus::Cancelled && usual_key(job, "buyer", facts) == Some("cancelled-owed")
+    if job.status != OrderStatus::Cancelled {
+        return None;
+    }
+    match usual_key(job, "buyer", facts)? {
+        "cancelled-owed" => Some(CourierMoney::Owed),
+        "cancelled-take-back" => Some(CourierMoney::TakeBack),
+        "cancelled-collect" => Some(CourierMoney::SentBack),
+        _ => None,
+    }
+}
+/// What the order says about a courier who cancelled, unless its step says it already.
+fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
+    if let Some(money) = facts.courier_money {
+        return Some(match money {
+            CourierMoney::Owed => "courier-owes",
+            CourierMoney::TakeBack => "courier-take-back",
+            CourierMoney::SentBack => "courier-sent-back",
+        });
+    }
+    let books = match order.fulfillment {
+        Some(Fulfillment::MerchantDelivery) => "seller",
+        Some(Fulfillment::BuyerCourier) => "buyer",
+        _ => return None,
+    };
+    let told = matches!(
+        step,
+        "rebook-courier" | "courier-left" | "courier-left-buyer"
+    );
+    let gone = facts.courier_declined && !facts.courier_booked && !told;
+    (gone && role == books && order.status == OrderStatus::Accepted).then_some("courier-gone")
 }
 
 fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
@@ -554,6 +591,7 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     }
     let about = |message: &&Message| {
         !message.update
+            && !message.other_order
             && message
                 .context
                 .as_ref()
@@ -766,8 +804,9 @@ pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<
 pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option<NextStep> {
     let note = goods_out(order, role, &facts);
     let over = sale_over(order, role, &facts).and_then(|key| words(key, other));
-    let owes = facts.courier_owes.then(|| words(OWES, other)).flatten();
-    let mut step = words(key(order, role, facts)?, other)?;
+    let key = key(order, role, facts.clone())?;
+    let courier = courier_gone(order, role, key, &facts).and_then(|key| words(key, other));
+    let mut step = words(key, other)?;
     if let Some(over) = over {
         step.detail = format!("{} {}", over.detail, step.detail);
     }
@@ -779,8 +818,8 @@ pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option
         };
         (step.protected, step.apart) = (false, true);
     }
-    if let Some(owes) = owes {
-        step.detail = format!("{} {}", step.detail, owes.detail);
+    if let Some(courier) = courier {
+        step.detail = format!("{} {}", step.detail, courier.detail);
     }
     Some(step)
 }
@@ -888,8 +927,13 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     if view.delivery_order_id.is_some() {
         add("open-delivery", "View delivery", false, true);
     }
-    if facts.courier_owes {
-        add("open-owed", "Get your money from the courier", false, false);
+    if let Some(money) = facts.courier_money {
+        let label = match money {
+            CourierMoney::Owed => "Get your money from the courier",
+            CourierMoney::TakeBack => "Take back what you paid the courier",
+            CourierMoney::SentBack => "Collect the courier’s refund",
+        };
+        add("open-owed", label, false, false);
     }
     if view.source_order_id.is_some() {
         add("open-source", "View product order", false, true);
@@ -1235,7 +1279,14 @@ mod tests {
                 ride: given["ride"] == true,
                 courier_booked: given.get("deliveryOrderId").is_some(),
                 sale_over: given["saleOver"] == true,
-                courier_owes: given["courierOwes"] == true,
+                courier_money: given.get("courierMoney").map(|money| {
+                    match money.as_str().unwrap() {
+                        "owed" => CourierMoney::Owed,
+                        "take-back" => CourierMoney::TakeBack,
+                        "sent-back" => CourierMoney::SentBack,
+                        other => panic!("{other}"),
+                    }
+                }),
                 courier: given
                     .get("courierStatus")
                     .map(|status| serde_json::from_value(status.clone()).unwrap()),
@@ -1248,7 +1299,7 @@ mod tests {
             seen.extend(found);
             let note = goods_out(&order, role, &facts)
                 .or(sale_over(&order, role, &facts))
-                .or(facts.courier_owes.then_some(OWES));
+                .or(found.and_then(|key| courier_gone(&order, role, key, &facts)));
             assert_eq!(note, case["note"].as_str(), "{}", case["name"]);
             seen.extend(note);
             if let Some(question) = case["cancel"].as_str() {

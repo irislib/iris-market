@@ -755,6 +755,7 @@ mod tests {
             money: None,
             came: None,
             refund: false,
+            other_order: false,
             reactions: Vec::new(),
             update: false,
             read: false,

@@ -372,7 +372,8 @@ export class WalletView {
         item, label: (item.escrow ? escrowLabels[item.escrow] + ' · ' : '') + amountOf(item) + ' · Pending',
         reclaim: !item.escrow && item.canReclaim,
       })),
-      history: (state.history || []).slice(0, 40).map(item => ({
+      // Money of an order that went to the other side was never on its way here.
+      history: (state.history || []).filter(item => !(item.escrow && item.type === 'receive' && item.state === 'cancelled')).slice(0, 40).map(item => ({
         item,
         label: escrowLabels[item.escrow] || (item.moved ? 'Used on another device or in another app' : takenBack(item) ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
         detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (takenBack(item) ? Number(item.back) < Number(item.amount) ? 'You sent ' + amountOf(item) + '. Fees took the rest.' : '' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
@@ -944,7 +945,7 @@ export class WalletView {
       const token = await this.client.getToken(quote.id)
       const result = await this.moving(token, () => this.client.reclaimToken(quote.id, {maxFee: quote.fee}) as Promise<{amount: string}>)
       if (!this.dialog.open || revision !== this.walletRevision || this.reclaimQuote !== quote) return
-      this.reclaimQuote = undefined; this.reclaimShown = false; this.statusNote = this.preferred(result.amount, quote.mint) + ' is back in your wallet'
+      this.reclaimQuote = undefined; this.reclaimShown = false; this.statusNote = this.preferred(result.amount, quote.mint) + ' came back to your wallet'
     })
   }
 
@@ -971,8 +972,8 @@ export class WalletView {
     })
   }
 
-  toggleReceive() { this.receiveShown = !this.receiveShown; this.sendShown = false }
-  toggleSend() { this.sendShown = !this.sendShown; this.receiveShown = false }
+  toggleReceive() { this.receiveShown = !this.receiveShown; this.sendShown = false; this.statusNote = '' }
+  toggleSend() { this.sendShown = !this.sendShown; this.receiveShown = false; this.statusNote = '' }
 
   setReceiveMode(mode: string) {
     const lightning = mode === 'lightning'

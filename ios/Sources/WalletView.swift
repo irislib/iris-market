@@ -343,7 +343,10 @@ private struct WalletPage: View {
                 Button("Send") { go(.send) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("walletSend")
             }
             quiet("Got a payment code? Paste or scan it", symbol: "qrcode.viewfinder") { go(.receive) }.accessibilityIdentifier("walletReceive")
-            if untouched || wallet.opened && wallet.snapshot.unused { quiet("Have a wallet backup? Restore it first", symbol: "arrow.counterclockwise") { withAnimation { details = true; restoring = true } } }
+            if untouched || wallet.opened && wallet.snapshot.unused {
+                quiet("Have a wallet backup? Restore it first", symbol: "arrow.counterclockwise") { withAnimation { details = true; restoring = true } }
+                small(WalletWords.elsewhere)
+            }
         }
         if snapshot.warningCount > 0 {
             VStack(alignment: .leading, spacing: 4) {

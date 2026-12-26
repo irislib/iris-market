@@ -394,7 +394,7 @@ struct ConversationView: View {
                 }
                 #endif
                 .marketPage(isPresented: Binding(get: { orderID != nil }, set: { if !$0 { orderID = nil } })) { if let orderID { OrderDetailView(orderID: orderID).marketSheetScope() } }
-                .onAppear { displayedAccount = store.snapshot.publicKey; loadDraft(); appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
+                .onAppear { displayedAccount = store.snapshot.publicKey; if visibleMessages.contains(where: { $0.mine && $0.cashu != nil }) { store.checkSent(conversation.id) }; loadDraft(); appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
                 .onDisappear { persistDraft(); appeared = false; foreground = false; clearActiveContext() }
                 .onChange(of: draftText) { value in
                     guard let key = loadedDraftKey, key == draftKey, displayedAccount == store.snapshot.publicKey else { return }

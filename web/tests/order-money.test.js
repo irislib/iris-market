@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {askedLess,askedMore,directMoney,leastRefund} from '../src/order-money.ts';
+import {askedLess,askedMore,directMoney,leastRefund,paysOther} from '../src/order-money.ts';
 
 test('a refund may be smaller by a payment fee, with the same limits as on the phones',()=>{
   for(const [amount,least] of [[1,1],[10,1],[13,1],[24,12],[1000,980],[1000000,999800]])assert.equal(leastRefund(amount),least,String(amount));
@@ -40,4 +40,13 @@ test('money that came back counts as what reached the wallet, and only for the p
   assert.deepEqual(at('cancelled',true,about(true,'kept','19'),'requested'),{money:'back',came:'19'});
   assert.deepEqual(at('accepted',true,about(true,'kept','19'),'requested'),{money:'back'},'the order can be paid again, in full');
   assert.equal(at('cancelled',false,about(true,'kept','9')).came,undefined);
+});
+test('a code that was sent for two orders pays one of them, and the other still has to be paid',()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money)=>({id:'for-'+id,text:code,mine:true,money,context:{order_id:id}});
+  const order=(id,payment='requested',status='accepted')=>({id,status,payment:{status:payment}}),both=[sent('a'),sent('b')],other=(orders,messages=both)=>[...paysOther(messages,orders)];
+  assert.deepEqual(other([order('a'),order('b')]),['for-b'],'the first one, until the seller says which');
+  assert.deepEqual(other([order('a'),order('b','received')],[sent('a','gone'),sent('b','gone')]),['for-a']);
+  assert.deepEqual(other([order('a','requested','cancelled'),order('b')]),['for-a'],'a cancelled order needs no money');
+  assert.deepEqual(other([order('a'),order('b')],[sent('a','kept'),sent('b','kept')]),[],'taken back from both');
+  assert.deepEqual(other([order('a')],[sent('a')]),[]);
 });

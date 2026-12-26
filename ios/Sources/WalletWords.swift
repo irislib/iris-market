@@ -95,6 +95,7 @@ enum WalletWords {
         ["Your wallet is checked and ready.", gone.map { "\($0) from the backup had already been used." }, found.map { "\($0) that came in after the backup is here too." }].compactMap { $0 }.joined(separator: " ")
     }
     static let emptyBackup = "There is no money left in this backup."
+    static let elsewhere = "Money in a wallet on another phone or in a browser stays there until you move it here with a backup."
     static let unreachedBackup = "The money in this backup could not be reached. Check your connection and try again."
     /// What opening a browser's backup brought here. Amounts are already in words, or nil for nothing.
     static func collected(_ amount: String?, left: String?, locked: String? = nil, unfinished: Bool) -> String {

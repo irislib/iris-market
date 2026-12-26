@@ -117,7 +117,8 @@ test('a payment code comes with a picture the other person can scan, unless it i
 test('unsupported order and token mints cannot be enabled or redeemed',async t=>{
  const {ui,calls,field}=fixture(t,{overrides:{previewReceive:async()=>({mint:'https://untrusted.example',unknownMint:true,amount:'128'})}});
  await ui.payOrder(order('bad','https://untrusted.example'),async()=>{},()=>{});await click(field('wallet-order-pay'));assert.equal(calls.add.length,0);assert.equal(calls.send.length,0);
- await ui.openToken(token('https://untrusted.example'));await settle();assert.match(field('wallet-error').textContent,/untrusted\.example keeps this money, and this wallet can’t use it/);assert.equal(field('wallet-receive-confirm'),null);assert.equal(calls.add.length,0);assert.equal(calls.receive.length,0);
+ let shown=0;field('wallet-error').scrollIntoView=()=>{shown++};
+ await ui.openToken(token('https://untrusted.example'));await settle();assert.match(field('wallet-error').textContent,/untrusted\.example keeps this money, and this wallet can’t use it/);assert.equal(shown,1,'the message stands above the camera, so it comes into view');assert.equal(field('wallet-receive-confirm'),null);assert.equal(calls.add.length,0);assert.equal(calls.receive.length,0);
 });
 test('money from a message goes into a new wallet by itself and then back to the order',async t=>{
  const {ui,field,calls}=fixture(t,{status:'disabled'});let returned=0;const value=token(TEST_MINT);

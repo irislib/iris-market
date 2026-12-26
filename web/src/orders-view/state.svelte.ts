@@ -15,8 +15,8 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
-import { cancelQuestion, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type OrderFacts } from '../order-next-step.ts';
-import { askedLess, askedMore, directMoney, leastRefund, orderSats, takenBack } from '../order-money.ts';
+import { cancelQuestion, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
+import { askedLess, askedMore, directMoney, leastRefund, orderSats, paysOther, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
@@ -182,7 +182,14 @@ export class OrdersState {
   /** Where a direct payment is now, and the message whose money this person can still move. */
   money(order:OrderView) {
     const role = this.role(order), due = order.payment;
-    return due && role !== 'courier' ? directMoney(order, role === 'buyer', this.messages(order), (text, refund) => this.pays(text, due, refund)) : {};
+    return due && role !== 'courier' ? directMoney(order, role === 'buyer', this.payments(order), (text, refund) => this.pays(text, due, refund)) : {};
+  }
+  /** A code that pays another of this buyer's orders says nothing about this one. */
+  private payments(order:OrderView) {
+    const messages = this.messages(order);
+    if (this.role(order) !== 'buyer') return messages;
+    const other = paysOther(messages, this.orders());
+    return other.size ? messages.filter(message => !other.has(message.id)) : messages;
   }
   /** Messages in which the buyer sent money for this order, whatever it is worth. */
   moneyMessages(order:OrderView) {
@@ -261,14 +268,18 @@ export class OrdersState {
     const sale = job.sourceOrderId ? this.orders().find(order => order.id === job.sourceOrderId) : undefined;
     return !!sale && (sale.status === 'cancelled' || !!sale.escrowTradeId && ['returning', 'refunded'].includes(this.escrow?.trouble?.(sale) ?? ''));
   }
-  /** The cancelled delivery of this order whose courier still has this person's money. */
-  courierOwes(order:OrderView) {
-    return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled' && this.role(job) === 'buyer').find(job => nextStepKey({...job, money: this.money(job).money}, 'buyer') === 'cancelled-owed');
+  /** The cancelled delivery of this order that this person's money is still tied up in, and where that money is. */
+  courierMoney(order:OrderView):{job:OrderView; money:CourierMoney}|undefined {
+    for (const job of this.orders()) {
+      if (job.sourceOrderId !== order.id || job.status !== 'cancelled' || this.role(job) !== 'buyer') continue;
+      const money = courierMoney({...job, money: this.money(job).money});
+      if (money) return {job, money};
+    }
   }
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierOwes: this.courierOwes(order)?.id, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
   }
   announce(text:string) { this.announcement = text; }
 

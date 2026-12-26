@@ -397,7 +397,20 @@ impl<'a> TradeStepIndex<'a> {
                 .find(|&p| deal[p] == deal[who] && !mine(p))
         };
         if !did("funder", "funded", None) {
-            let mut missing = PEOPLE.into_iter().filter(|who| !did(who, "approve", None));
+            // Whoever has not accepted yet comes first. After that everybody's app agrees by itself.
+            let joined = |who: &str| {
+                ["invite", "join", "approve"]
+                    .iter()
+                    .any(|step| did(who, step, None))
+            };
+            let all = PEOPLE.into_iter().all(joined);
+            let mut missing = PEOPLE.into_iter().filter(|who| {
+                if all {
+                    !did(who, "approve", None)
+                } else {
+                    !joined(who)
+                }
+            });
             return match missing.clone().next() {
                 Some(_) => missing.find(|who| !mine(who)),
                 None => named("funder"),

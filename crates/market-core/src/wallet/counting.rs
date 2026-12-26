@@ -109,7 +109,7 @@ impl Wallet {
             }
         }
     }
-    async fn repair(&self, mint: &str) -> Result<()> {
+    pub(super) async fn repair(&self, mint: &str) -> Result<()> {
         let stuck = self.stuck_requests(mint).await?;
         if stuck.is_empty() && !self.is_behind(mint).await? {
             return Ok(());
@@ -362,6 +362,35 @@ mod tests {
         // And all of it can be spent.
         let sent = restored.send(&mint, left + 317).await.unwrap();
         assert!(friend.receive(&sent.token, &mint).await.unwrap().amount > 300);
+    }
+    #[tokio::test]
+    #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
+    async fn a_code_is_collected_at_the_first_try_after_another_copy_was_used() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let seed = generate_seed();
+        let one = open(first.path(), &seed, &mint).await;
+        add(&one, &mint, 64).await;
+        let backup = one.export_backup(OWNER, PASSWORD).await.unwrap();
+        restore_native_backup(second.path(), OWNER, &backup, PASSWORD, &seed).unwrap();
+        let copy = open(second.path(), &seed, &mint).await;
+        copy.snapshot(true).await.unwrap();
+        // The first one looks at its count once, and does not see what the copy does later.
+        one.snapshot(true).await.unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let friend = open(other.path(), &generate_seed(), &mint).await;
+        add(&friend, &mint, 900).await;
+        for _ in 0..3 {
+            let code = friend.send(&mint, 60).await.unwrap();
+            copy.receive(&code.token, &mint).await.unwrap();
+        }
+        let code = friend.send(&mint, 100).await.unwrap();
+        let got = one.receive(&code.token, &mint).await.unwrap().amount;
+        assert!(got > 50 && got <= 100);
+        // Nothing the copy has is counted twice, and all of it can be spent.
+        let holds = holds(&one).await;
+        let sent = one.send(&mint, holds - 30).await.unwrap();
+        assert!(friend.receive(&sent.token, &mint).await.unwrap().amount > 0);
     }
     /// Earlier versions checked only the coins they knew, and left the count where the backup had it.
     #[tokio::test]

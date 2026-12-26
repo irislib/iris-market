@@ -81,8 +81,8 @@
     const also = (label: string, run: () => void, _primary?: boolean) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier' || ['rebook-courier', 'courier-left'].includes(next?.key ?? ''))
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
-    const owes = s.courierOwes(order)
-    if (owes) add('Get your money from the courier', () => s.showDetail(owes))
+    const owes = s.courierMoney(order)
+    if (owes) add({owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund'}[owes.money], () => s.showDetail(owes.job))
     if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }

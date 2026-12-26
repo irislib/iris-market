@@ -1593,6 +1593,16 @@ impl OrderBook {
             .flat_map(|record| recipients(&record.order))
             .collect()
     }
+    /// Everybody whose name an order shows, also a courier who has only been named for the pickup.
+    pub(crate) fn people(&self) -> BTreeSet<String> {
+        let mut people = self.participants();
+        let named = self
+            .records
+            .values()
+            .filter_map(|r| r.order.pickup_authorization.as_ref());
+        people.extend(named.map(|pickup| pickup.courier_pubkey.clone()));
+        people
+    }
     pub fn views(&self, owner: &str, device: &str, now: u64) -> Vec<OrderView> {
         let (mine, here) = (format!("{owner}:"), format!("{owner}:{device}"));
         let mut result: Vec<_> =
@@ -3682,6 +3692,10 @@ mod tests {
         assert_eq!(seen(&books, buyer, &id), (InTransit, false));
         let now = |who: usize| books[who].records[&id].order.pickup_authorization.clone();
         assert_eq!(now(buyer), now(seller));
+        // The buyer sees who comes, although somebody else booked them.
+        let hired = now(buyer).unwrap().courier_pubkey;
+        assert!(!books[buyer].participants().contains(&hired));
+        assert!(books[buyer].people().contains(&hired));
     }
     #[test]
     fn every_offered_mint_can_be_asked_for_a_payment() {

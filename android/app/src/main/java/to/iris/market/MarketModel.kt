@@ -1095,6 +1095,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     internal fun foundMoney(token:String,kept:Boolean,came:Long=0,orderID:String?=null) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone").apply {if(kept&&came>0)put("came",came);if(orderID!=null)put("order_id",orderID)},null,{})
     /** Finds out whether money that waits for this seller is still there. */
     internal fun checkMoney(orderID:String) = submit(JSONObject().put("type","check_money").put("order_id",orderID),null,{})
+    /** The same for codes this person sent in a chat. */
+    internal fun checkSent(peer:String) = submit(JSONObject().put("type","check_sent").put("peer",peer),null,{})
     internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {
         val app=core ?: error("Open your profile first")
         check(!preview && state.value.publicKey==owner)
@@ -1162,7 +1164,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money") &&
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent") &&
             request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }

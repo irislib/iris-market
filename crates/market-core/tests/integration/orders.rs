@@ -772,18 +772,38 @@ fn one_payment_code_never_pays_two_orders() {
         exchange(&mut b, &mut m);
         id
     });
+    let money = |who: &Messaging, id: &str| {
+        let orders = who.orders();
+        let view = orders.iter().find(|o| o.order.id == id).unwrap();
+        let (order, buyer) = (&view.order, view.role.as_deref() == Some("buyer"));
+        let peer = if buyer { &order.seller } else { &order.buyer };
+        let threads = who.conversations();
+        let thread = threads.iter().find(|t| &t.id == peer).unwrap();
+        direct_money(order, buyer, &thread.messages).map(|direct| direct.money)
+    };
+    // It can pay only one of them, so the other still has to be paid.
+    assert_eq!(money(&b, &ids[0]), Some(Money::Sent));
+    assert_eq!(money(&b, &ids[1]), None);
     m.found_money(&token, MoneyFound::Kept, Some(1019), Some(&ids[1]))
         .unwrap();
-    let threads = m.conversations();
-    let thread = threads
-        .iter()
-        .find(|t| t.id == bk.public_key().to_hex())
-        .unwrap();
-    let money = |id: &str| {
-        let orders = m.orders();
-        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
-        direct_money(order, false, &thread.messages).map(|direct| direct.money)
-    };
-    assert_eq!(money(&ids[1]), Some(Money::Taken));
-    assert_eq!(money(&ids[0]), Some(Money::Gone));
+    assert_eq!(money(&m, &ids[1]), Some(Money::Taken));
+    assert_eq!(money(&m, &ids[0]), Some(Money::Gone));
+    // The buyer hears which one the seller took it for.
+    m.update_order(
+        &ids[1],
+        json!({"payment":{"mint":mint,"amount":"1024","unit":"sat","status":"received"}}),
+    )
+    .unwrap();
+    exchange(&mut b, &mut m);
+    b.found_money(&token, MoneyFound::Gone, None, None).unwrap();
+    assert_eq!(money(&b, &ids[1]), Some(Money::Taken));
+    assert_eq!(money(&b, &ids[0]), None);
+    let another = named_token(1024, mint, "the second payment");
+    b.send_order_payment_token(&ids[0], &another).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(money(&b, &ids[0]), Some(Money::Sent));
+    assert_eq!(money(&m, &ids[0]), Some(Money::Sent));
+    // An open chat asks only about codes that nobody is known to have collected.
+    assert_eq!(b.sent_codes(&mk.public_key().to_hex()), [another]);
+    assert!(m.sent_codes(&bk.public_key().to_hex()).is_empty());
 }

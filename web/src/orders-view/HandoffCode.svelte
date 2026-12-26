@@ -98,10 +98,10 @@
     let bitmap:ImageBitmap
     try{
       if(file.size>10*1024*1024)throw Error('Choose an image smaller than 10 MB.')
-      const {readHandoffImage}=await import('./handoff-image.ts')
+      const {readHandoffPicture}=await import('./handoff-image.ts')
       bitmap=await createImageBitmap(file)
       if(attempt!==generation)return
-      const value=readHandoffImage(bitmap,document.createElement('canvas'))
+      const value=readHandoffPicture(bitmap,document.createElement('canvas'))
       if(!value)throw Error('No QR code found. Choose a clear image of the whole code.')
       await check(value,attempt)
     }catch(cause){if(attempt===generation)error=cause.message||'Could not read this image.'}

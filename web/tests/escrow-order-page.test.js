@@ -83,14 +83,18 @@ test('the order page and list see the money go back or be decided on, and carry 
 
 const {cases}=JSON.parse(readFileSync(new URL('../../shared/escrow/needs.json',import.meta.url),'utf8'));
 test('a trade says what it waits for this person to do',()=>{
-  const people=[buyer,seller,provider],made={...deal};delete made.order_id;delete made.quantity;
+  const people=[buyer,seller,provider],made={...deal,maker:buyer,taker:seller};delete made.order_id;delete made.quantity;
   for(const {steps,needs,awaits} of cases)people.forEach((owner,place)=>{
     const row=(actor,s,elsewhere)=>({mine:actor===owner,peer:actor===owner?id(8):actor,step:s,...(elsewhere?{elsewhere:true}:{})});
-    const rows=elsewhere=>[row(buyer,step('invite',{deal:made}),elsewhere&&owner===buyer),row(owner,step('join'),elsewhere),
+    const rows=elsewhere=>[row(seller,step('invite',{deal:made}),elsewhere&&owner===seller),
+      // Later steps leave out that everybody accepted.
+      ...(steps.some(([,action])=>action!=='join')?[row(owner,step('join'),elsewhere)]:[]),
       ...steps.map(([who,action,direction])=>row(deal[who],step(action,direction?{direction}:{}),elsewhere&&deal[who]===owner))];
     const listed=elsewhere=>globalThis.IrisEscrow.list(rows(elsewhere),owner)[0].needs??null;
-    assert.equal(globalThis.IrisEscrow.list(rows(false),owner)[0].awaits??null,awaits[place],JSON.stringify([steps,place]));
-    assert.equal(listed(false),needs[place],JSON.stringify([steps,place]));assert.equal(listed(true),null,'another device does its own');
+    const trade=globalThis.IrisEscrow.list(rows(false),owner)[0];
+    // Somebody who has not answered yet reads that instead.
+    if(trade.joined)assert.equal(trade.awaits??null,awaits[place],JSON.stringify([steps,place]));
+    assert.equal(listed(false),needs[place],JSON.stringify([steps,place]));if(rows(false).some(r=>r.mine))assert.equal(listed(true),null,'another device does its own');
   });
 });
 

@@ -111,6 +111,8 @@ const MAX_OUTBOX: usize = 256;
 const MAX_THREADS: usize = 256;
 const MAX_THREAD_MESSAGES: usize = 10_000;
 const MAX_SEEN: usize = 8192;
+/// Codes in one chat whose money is asked about at once.
+const LOOK_FOR: usize = 4;
 const INVITE_PREFIX: &str = "double-ratchet/invites/";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -149,6 +151,9 @@ pub struct Message {
     /// The seller of a cancelled order sends its money back with this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refund: bool,
+    /// The code in it was sent for more than one order, and pays another one of them.
+    #[serde(skip)]
+    pub other_order: bool,
 }
 
 impl Message {
@@ -1059,7 +1064,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, reactions:Vec::new(), update:false, read:false });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, other_order:false, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -1078,7 +1083,7 @@ impl Messaging {
                     escrow,
                     cashu: None,
                     money: None,
-                    came: None, refund: false,
+                    came: None, refund: false, other_order: false,
                 reactions: Vec::new(),
                 update: false,
                 read: false,
@@ -1423,6 +1428,7 @@ impl Messaging {
                     money: None,
                     came: None,
                     refund: false,
+                    other_order: false,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -1507,6 +1513,7 @@ impl Messaging {
                     payment.status = "again".into();
                 }
             }
+            self.settle_once(&mut conversation.messages, &mine);
         }
         items.sort_by(|a, b| {
             b.messages
@@ -1832,6 +1839,56 @@ impl Messaging {
         Some(message.cashu.as_ref()?.token.clone())
     }
 
+    /// The newest codes this person sent in a chat that nobody is known to have collected.
+    pub fn sent_codes(&self, peer: &str) -> Vec<String> {
+        let threads = self.conversations();
+        let messages = threads.iter().find(|thread| thread.id == peer);
+        messages
+            .into_iter()
+            .flat_map(|thread| thread.messages.iter().rev())
+            .filter(|message| message.mine && message.money.is_none())
+            .filter_map(|message| message.cashu.as_ref())
+            .filter(|sent| sent.status == "unverified")
+            .take(LOOK_FOR)
+            .map(|sent| sent.token.clone())
+            .collect()
+    }
+
+    /// A code that this buyer sent for several orders pays one of them: the one whose seller says that the
+    /// money came, else the first that is still open. The others still have to be paid.
+    fn settle_once(&self, messages: &mut [Message], mine: &str) {
+        let mut pays: BTreeMap<String, (u8, String)> = BTreeMap::new();
+        let code = |message: &Message| {
+            let ours = message.mine && message.money != Some(MoneyFound::Kept);
+            let order = self.state.orders.get(message.order_id.as_ref()?)?;
+            let sent = message
+                .cashu
+                .as_ref()
+                .filter(|_| ours && order.buyer == mine)?;
+            let received = order
+                .payment
+                .as_ref()
+                .is_some_and(|due| due.status == crate::orders::PaymentStatus::Received);
+            let over = order.status == crate::orders::OrderStatus::Cancelled;
+            Some((
+                sent.token.clone(),
+                (u8::from(!received) * (1 + u8::from(over))),
+                order.id.clone(),
+            ))
+        };
+        for (token, rank, order) in messages.iter().filter_map(code) {
+            match pays.get(&token) {
+                Some((best, _)) if *best <= rank => {}
+                _ => drop(pays.insert(token, (rank, order))),
+            }
+        }
+        for message in messages {
+            message.other_order = code(message).is_some_and(|(token, _, order)| {
+                pays.get(&token).is_some_and(|(_, id)| *id != order)
+            });
+        }
+    }
+
     /// Remembers what became of a payment code, so that nobody is asked to collect it again. Money comes in once: when
     /// somebody sent the same code twice, only the message it was collected from says so, and the others are used up.
     pub fn found_money(
@@ -1943,6 +2000,7 @@ impl Messaging {
                         money: None,
                         came: None,
                         refund: false,
+                        other_order: false,
                         reactions: Vec::new(),
                         update: true,
                         read: false,
@@ -2119,7 +2177,7 @@ impl Messaging {
         for id in self
             .state
             .orders
-            .participants()
+            .people()
             .into_iter()
             .filter(|id| !existing.contains(id))
             .take(MAX_THREADS)
@@ -2592,6 +2650,7 @@ impl Messaging {
             money: None,
             came: None,
             refund: false,
+            other_order: false,
             reactions: Vec::new(),
             update,
             read: false,
@@ -2974,6 +3033,7 @@ mod chronology_tests {
             money: None,
             came: None,
             refund: false,
+            other_order: false,
             reactions: Vec::new(),
             update: false,
             read: false,

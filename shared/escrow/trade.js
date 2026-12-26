@@ -405,7 +405,9 @@
     const did=(who,action,direction)=>steps.some(r=>actor(r,owner)===who && r.step.action===action && (!direction || r.step.direction===direction));
     const named=who=>who===owner?undefined:who===d.provider?'provider':who===d.buyer?'buyer':'seller';
     if(!did(d.funder,'funded')){
-      const missing=[d.buyer,d.seller,d.provider].filter(who=>!did(who,'approve')), other=missing.find(who=>who!==owner);
+      // Whoever has not accepted yet comes first. After that everybody's app agrees by itself.
+      const all=[d.buyer,d.seller,d.provider], out=all.filter(who=>!['invite','join','approve'].some(step=>did(who,step)));
+      const missing=out.length?out:all.filter(who=>!did(who,'approve')), other=missing.find(who=>who!==owner);
       return missing.length?other&&named(other):named(d.funder);
     }
     if(did(d.funder,'cosign','release') || did(d.beneficiary,'cosign','refund'))return 'settling';

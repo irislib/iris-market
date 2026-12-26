@@ -73,6 +73,7 @@ internal object WalletWords {
         found?.let { "$it that came in after the backup is here too." },
     ).joinToString(" ")
     const val EMPTY_BACKUP = "There is no money left in this backup."
+    const val ELSEWHERE = "Money in a wallet on another phone or in a browser stays there until you move it here with a backup."
     const val UNREACHED_BACKUP = "The money in this backup could not be reached. Check your connection and try again."
     /** What opening a browser's backup brought here. Amounts are already in words, or null for nothing. */
     fun collected(amount: String?, left: String?, unfinished: Boolean, locked: String? = null): String = listOfNotNull(

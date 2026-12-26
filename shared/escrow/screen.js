@@ -587,8 +587,8 @@
           const rail=node('ol',null,'esc-progress');rail.setAttribute('aria-label','Progress');
           [now?'Accepted':'Accepting','Money locked',t.settled.refund||t.cosigners.refund?.length&&!t.cosigners.release?.length?'Returned':'Released'].forEach((label,i)=>{const li=node('li',label);if(i<now)li.className='done';if(i===Math.max(0,now-1))li.setAttribute('aria-current','step');rail.append(li);});
           const card=next(t);
-          const topUp=!t.token&&short(auto.error);
-          problem(card,plain(error,t,true)||(!t.settled.release&&!t.settled.refund&&!topUp?plain(auto.error,t):''));if(auto.error&&!topUp)card.append(retry());
+          const stuck=auto.error&&!t.settled.release&&!t.settled.refund&&!(!t.token&&short(auto.error));
+          problem(card,plain(error,t,true)||(stuck?plain(auto.error,t):''));if(stuck)card.append(retry());
           view.append(card,rail);
           const folds=node('div',null,'esc-folds');for(const part of [trouble(t),talk(t),details(t)])if(part)folds.append(part);
           view.append(folds);

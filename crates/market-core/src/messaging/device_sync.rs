@@ -273,6 +273,7 @@ impl Messaging {
                 money: None,
                 came: None,
                 refund: false,
+                other_order: false,
                 update: m.update,
                 read: !m.mine && m.at < joined,
             });

@@ -16,7 +16,7 @@ import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
-import {cashuParts, containsCashu, copiedPayment, MAX_TEXT, parsePaymentNote, sentBefore} from '../cashu-content.ts'
+import {cashuParts, cashuTokens, containsCashu, copiedPayment, MAX_TEXT, parsePaymentNote, sentBefore} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
@@ -33,6 +33,8 @@ export interface AccountOptions {
   renderEscrowTrades?: (host: HTMLElement, peer?: string, listing?: string) => void | Promise<void>; listingTitle?: (coordinate: string) => string | undefined
   getRelays: () => string[]; getPublicRelays?: () => string[]; isPreview: () => boolean
   onIdentity?: (key: string, status: string, previous: string, pending: any[]) => void; onProfile?: (key: string) => void; onOrder?: (id: string) => void
+  /** Asks where money that this person sent is now. */
+  onLookFor?: (token: string) => Promise<unknown>
   onToken?: (token: string) => unknown; onUnread?: (count: number) => void
   accountPage?: HTMLElement; onAccountPage?: () => void; onAccountClose?: () => void
   messagePage?: HTMLElement; onMessagePage?: (peer?: string) => void; onMessageClose?: () => void
@@ -60,10 +62,11 @@ export type InboxView = {
 /** The newest message in one line. Money in a message is named, never shown as a code. */
 function messagePreview(message?: {text?: string; mine?: boolean}) {
   if (!message) return ''
-  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : filesInWords(copiedPayment(String(message.text ?? ''))).replace(/\s+/g, ' ').trim().slice(0, 160)
+  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Payment' : filesInWords(copiedPayment(String(message.text ?? ''))).replace(/\s+/g, ' ').trim().slice(0, 160)
   return text && message.mine ? 'You: ' + text : text
 }
 const MAX_PHOTO_URLS = 32
+const LOOK_AGAIN_MS = 60_000
 const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: '', escrowKey: '', guest: false, rows: [], trades: false, escrow: false, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
 
 // Matches the markup before the first render point.
@@ -341,6 +344,15 @@ export class AccountController {
     for (const item of sent) {
       if ((await cashuParts(item.text)).some(part => part.type === 'cashu' && part.amount === paid.amount && part.mint === paid.mint.replace(/\/+$/, ''))) return item.id === message.id ? 'gone' : undefined
     }
+  }
+  private lookedFor = new Map<string, number>()
+  /** Nobody tells the sender when a code from a chat is collected, so this asks the service that made it, now and then. */
+  lookForSent(message: {mine: boolean; text: string}) {
+    const [token] = message.mine ? cashuTokens(message.text) : [], now = Date.now()
+    if (!token || now - (this.lookedFor.get(token) ?? 0) < LOOK_AGAIN_MS) return
+    this.lookedFor.delete(token); this.lookedFor.set(token, now)
+    if (this.lookedFor.size > 64) this.lookedFor.delete(this.lookedFor.keys().next().value!)
+    void this.options.onLookFor?.(token)?.catch(() => {})
   }
   again(message: {id: string; mine: boolean; text: string}) {
     const thread = this.state.conversations?.find(thread => thread.messages.some(item => item.id === message.id))

@@ -321,7 +321,11 @@ private val unseen = Modifier.size(1.dp).alpha(.01f).clearAndSetSemantics {}
 /** A whole-screen page above whatever is open. */
 @Composable internal fun FullPage(close: () -> Unit, content: @Composable () -> Unit) = Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     PageBars()
-    Surface(Modifier.fillMaxSize(), color = Cream) { Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { content() } }
+    Surface(Modifier.fillMaxSize(), color = Cream) { Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        // It covers the note of the page below it.
+        OfflineNote()
+        Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+    } }
 }
 
 /** The private chat and the wallet, which a trade opens on request. */

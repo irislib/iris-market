@@ -5,7 +5,9 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-owes'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-gone'>;
+/** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
+export type CourierMoney = 'owed'|'take-back'|'sent-back';
 export type NextStepKey = Exclude<StepKey, QuestionKey | NoteKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
@@ -51,7 +53,7 @@ export interface OrderFacts {
   /** The sale that this delivery was booked for is cancelled, or its money went back. */
   saleOver?:boolean;
   /** The cancelled delivery of this order whose courier still has this person's money. */
-  courierOwes?:string|boolean;
+  courierMoney?:CourierMoney;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
@@ -91,7 +93,17 @@ export function saleOver(order:OrderFacts, role:string):NoteKey|undefined {
   if (order.status === 'in-transit') return 'job-sale-over-out';
 }
 /** Whoever paid a courier who then cancelled reads it on the order too, not only on that delivery. */
-export const courierOwes = (order:OrderFacts):NoteKey|undefined => order.courierOwes ? 'courier-owes' : undefined;
+export function courierMoney(job:OrderFacts):CourierMoney|undefined {
+  const key = job.status === 'cancelled' ? usualKey(job, 'buyer') : undefined;
+  return key === 'cancelled-owed' ? 'owed' : key === 'cancelled-take-back' ? 'take-back' : key === 'cancelled-collect' ? 'sent-back' : undefined;
+}
+/** What the order says about a courier who cancelled, unless its step says it already. */
+export function courierGone(order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined {
+  if (order.courierMoney) return order.courierMoney === 'owed' ? 'courier-owes' : `courier-${order.courierMoney}`;
+  const books = order.fulfillment === 'merchant-delivery' ? 'seller' : order.fulfillment === 'buyer-courier' ? 'buyer' : undefined;
+  const told = step === 'rebook-courier' || step === 'courier-left' || step === 'courier-left-buyer';
+  return role === books && step && !told && order.courierDeclined && !order.deliveryOrderId && order.status === 'accepted' ? 'courier-gone' : undefined;
+}
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = plainKey(order, role);
   // Lists show the title, so it says that something is still out there.
@@ -249,8 +261,8 @@ export function paymentTitle(order:OrderFacts, role:string):string {
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
   if (!key) return;
-  const step = words(key, other), note = goodsOut(order, role), owes = courierOwes(order);
-  if (owes) step.detail = [step.detail, words(owes, other).detail].filter(Boolean).join(' ');
+  const step = words(key, other), note = goodsOut(order, role), courier = courierGone(order, role, key);
+  if (courier) step.detail = [step.detail, words(courier, other).detail].filter(Boolean).join(' ');
   const over = saleOver(order, role);
   if (over) return {key, ...step, detail:[words(over, other).detail, step.detail].filter(Boolean).join(' ')};
   if (!note) return {key, ...step};

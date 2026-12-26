@@ -463,6 +463,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     }
                     QuietButton("Got a payment code? Paste or scan it", Modifier.testTag("walletReceive"), Icons.Filled.QrCodeScanner) { go(WalletStep.RECEIVE) }
                     if (wallet.untouched || wallet.ready && snapshot.isUnused) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
+                    if (wallet.untouched || wallet.ready && snapshot.isUnused) SmallText(WalletWords.ELSEWHERE)
                 }
                 if (snapshot.optInt("warning_count") > 0) Column {
                     SmallText("Some of your money could not be checked just now. It is still saved here.")
@@ -784,19 +785,20 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
                 if (entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }) SmallText("The code you made for adding money stops working then, so don’t pay it.")
             }
         }
-        if (chosen && (fromBrowser || keeps.isEmpty())) {
+        // The button stays in sight above the keyboard, together with the password it needs.
+        if (chosen && (fromBrowser || keeps.isEmpty())) Column(Modifier.fillMaxWidth().staysAboveKeyboard(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
             WalletWords.passwordHint(password)?.let { SmallText(it) }
-        }
-        if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {
-            val data = backup; val secret = password; password = ""; problem = ""
-            session.run { collectBackup(data, secret); backup = ""; fromBrowser = false }
-        } else if (chosen && keeps.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(stopped, onCheckedChange = null, enabled = !wallet.busy); Spacer(Modifier.width(10.dp)); Text("I stopped using the original wallet and want to restore on this device")
-        }
-        if (chosen && !fromBrowser && keeps.isEmpty()) MarketButton("Restore wallet", enabled = !wallet.busy && stopped && password.toByteArray().size >= 12) {
-            val data = backup; val secret = password; password = ""; problem = ""
-            session.run { restoreBackup(data, secret, finished); backup = ""; fromBrowser = false }
+            if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {
+                val data = backup; val secret = password; password = ""; problem = ""
+                session.run { collectBackup(data, secret); backup = ""; fromBrowser = false }
+            } else Row(Modifier.fillMaxWidth().toggleable(stopped, !wallet.busy, Role.Checkbox) { stopped = it }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(stopped, onCheckedChange = null, enabled = !wallet.busy); Spacer(Modifier.width(10.dp)); Text("I stopped using the original wallet and want to restore on this device")
+            }
+            if (!fromBrowser) MarketButton("Restore wallet", enabled = !wallet.busy && stopped && password.toByteArray().size >= 12) {
+                val data = backup; val secret = password; password = ""; problem = ""
+                session.run { restoreBackup(data, secret, finished); backup = ""; fromBrowser = false }
+            }
         }
         if (wallet.busy) SmallText("Working…")
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)

@@ -12,6 +12,9 @@
   const hasShare = !!w.options.onShareMessage
   const page = {dialog: w.dialog, render() {}}
   let embedFrame = $state<HTMLIFrameElement | null>(null)
+  let told = $state<HTMLElement>(), problem = $state<HTMLElement>()
+  // What came of a press stands at the top, where somebody who scrolled down to the camera doesn't see it.
+  $effect(() => { const news = w.errorText ? problem : w.statusNote ? told : undefined; news?.scrollIntoView?.({block: 'nearest'}) })
 
   const submit = (action: (form: HTMLFormElement) => void) => (event: SubmitEvent) => { event.preventDefault(); action(event.currentTarget as HTMLFormElement) }
   // Passwords go straight from the field to the wallet and never into component state.
@@ -88,8 +91,8 @@
     </div>
   {/if}
 </div>
-<p id="wallet-error" class="error" role="alert">{view.order?.short ? '' : w.errorText}</p>
-<p id="wallet-status" class="small muted" role="status">{w.statusNote || view.status}</p>
+<p id="wallet-error" class="error" role="alert" bind:this={problem}>{view.order?.short ? '' : w.errorText}</p>
+<p id="wallet-status" class="small muted" role="status" bind:this={told}>{w.statusNote || view.status}</p>
 
 {#if view.shared && !w.previewNotice}
   <div id="wallet-shared">

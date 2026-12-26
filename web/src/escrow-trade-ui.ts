@@ -221,7 +221,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   function progress(t:ListedTrade){
     if(t.awaits==='locked')return t.deal.funder===account()?.state().ownerPubkey?'Money locked until you release it':'Money locked';
     if(t.awaits==='settling')return 'Money on its way';
-    return t.awaits?'Waiting for '+nameFor(t.deal[t.awaits]):jobStatus[t.status]??t.status;
+    return t.awaits?'Waiting for '+nameFor(t.deal[t.awaits]):over(t);
   }
   /** How many of them wait for this person. */
   const waiting=()=>{const seen=seenTurns();return unordered().filter(t=>!t.joined&&!past(t.status)||t.needs&&!(t.needs==='deliver'&&seen.includes(t.id))).length;};
@@ -241,6 +241,8 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     return listedTrades(s.tradeSteps,s.ownerPubkey).filter(t=>t.deal.provider===s.ownerPubkey&&(enabled()||t.joined));
   }
   const jobStatus:Record<string,string>={'Release receipt':'Seller paid','Refund receipt':'Buyer refunded'};
+  /** Whoever got the money reads it about themselves. */
+  const over=(t:ListedTrade)=>{const mine=account()?.state().ownerPubkey;return t.status==='Refund receipt'&&t.deal.funder===mine?'You got your money back':t.status==='Release receipt'&&t.deal.beneficiary===mine?'You were paid':jobStatus[t.status]??t.status;};
   const offerServices=()=>{if(enabled()&&canProvide())onOffer({title:'Escrow services',side:'offer',category:'services',tags:['escrow-provider']});};
   // Settings offers this too: people without jobs have no Escrow jobs list.
   if(typeof window!=='undefined')window.addEventListener('offer-escrow-services',offerServices);

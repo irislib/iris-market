@@ -473,11 +473,16 @@ impl Wallet {
         if self.service.restored_review_required() {
             self.count_on().await?;
         }
-        let received = self
-            .service
-            .receive_payment_token(normalize_token(encoded))
-            .await
-            .map_err(used)?;
+        let token = normalize_token(encoded);
+        let received = match self.service.receive_payment_token(token).await {
+            // The same wallet was used somewhere else, so the mint has seen the next coins. Nothing has moved yet.
+            Err(error) if signed_before(&error) => {
+                self.repair(&preview.mint).await?;
+                self.service.receive_payment_token(token).await
+            }
+            other => other,
+        }
+        .map_err(used)?;
         Ok(TokenPreview {
             test_only: test_mint(&received.mint_url),
             mint: received.mint_url,
@@ -732,6 +737,13 @@ impl Wallet {
 }
 
 /// Says in one way that somebody has used this money. Only the innermost reason tells that from a mint that is away.
+/// The mint has signed the coins this wallet asked for already.
+fn signed_before(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let cause = cause.to_string().to_lowercase();
+        cause.contains("already signed") || cause.contains("duplicate outputs")
+    })
+}
 fn used(error: anyhow::Error) -> anyhow::Error {
     let gone = error.chain().any(|cause| {
         let cause = cause.to_string().to_lowercase();

@@ -189,7 +189,7 @@ test('Messages puts the newest conversation first, says what it is about and lea
   await api.showMessages();
   const inbox=inboxSurface(),rows=()=>[...inbox.querySelectorAll('#chat-list .chat-row')];
   assert.deepEqual(rows().map(row=>row.dataset.person),[third,peer]);
-  assert.equal(rows()[0].querySelector('.chat-row-preview').textContent,'You: Bitcoin');
+  assert.equal(rows()[0].querySelector('.chat-row-preview').textContent,'You: Payment');
   assert.match(rows()[0].querySelector('.chat-row-time').textContent,/\d\d.\d\d/);
   assert.equal(rows()[1].querySelector('.chat-row-preview').textContent,'Order placed');
   assert.doesNotMatch(rows()[1].querySelector('.chat-row-time').textContent,/:/);
@@ -209,6 +209,17 @@ test('Messages puts the newest conversation first, says what it is about and lea
   assert.equal(inbox.classList.contains('chat-open'),false);
   // Words brought along from another page go after what was typed here already.
   await api.openChat(third);api.composeMessage('Is it heavy?');assert.equal(draft.value,'Half a thought\n\nIs it heavy?');
+});
+
+test('an open chat finds out whether codes sent in it were collected, and asks only now and then',async()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',asked=[];
+  const row=(id,text,mine,money)=>({id,text,mine,money,createdAt:10,delivery:'delivered',reactions:[]});
+  const state=money=>({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations:[{pubkey:peer,messages:[row('mine',code,true,money),row('theirs',code+'B',false)]}]});
+  const {api,emit}=setup(state(),undefined,{onLookFor:async token=>{asked.push(token);}});await api.restored;await settle();
+  await api.openChat(peer);flushSync();await settle();
+  assert.deepEqual(asked,[code],'somebody else’s code can name any server');
+  await api.showMessages();await api.openChat(peer);flushSync();await settle();assert.equal(asked.length,1);
+  emit(state('gone'));flushSync();await settle();assert.equal(asked.length,1);
 });
 
 test('an opened order clears its own updates, never what someone wrote about it',async()=>{

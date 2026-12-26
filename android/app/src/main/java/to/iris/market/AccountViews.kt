@@ -295,6 +295,7 @@ private class InboxContextTitles(
         lifecycle.addObserver(observer)
         onDispose {lifecycle.removeObserver(observer);reads.close()}
     }
+    LaunchedEffect(c.id) { if (c.messages.any { it.mine && it.cashu != null }) model.checkSent(c.id) }
     LaunchedEffect(listState,reads,c.messages.map {it.id}) {
         snapshotFlow {
             val layout=listState.layoutInfo

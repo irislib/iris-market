@@ -821,6 +821,10 @@ pub enum Command {
         order_id: String,
         token: String,
     },
+    /// Whether the codes this person sent in an open chat were collected.
+    CheckSent {
+        peer: String,
+    },
     /// Asks where the money is, in case the buyer took it back or it was collected elsewhere.
     CheckMoney {
         order_id: String,

@@ -506,11 +506,11 @@ final class MarketStore: ObservableObject {
             return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money"].contains(cmdType)
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -723,6 +723,8 @@ final class MarketStore: ObservableObject {
     }
     /// Finds out whether money that waits for this seller is still there.
     func checkMoney(_ orderID: String) { command(["type": "check_money", "order_id": orderID]) }
+    /// The same for codes this person sent in a chat.
+    func checkSent(_ peer: String) { command(["type": "check_sent", "peer": peer]) }
     func archiveOrder(_ order: MarketOrder, completion: ((Bool) -> Void)? = nil) {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)
     }

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle, saleOver, courierOwes} from '../src/order-next-step.ts';
+import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle, saleOver, courierGone} from '../src/order-next-step.ts';
 
 const read=name=>JSON.parse(readFileSync(new URL('../../shared/order-next-step/'+name,import.meta.url),'utf8'));
 const steps=read('steps.json'),vectors=read('vectors.json');
 for(const {name,role,order,key,cancel,note,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
   assert.equal(nextStepKey(order,role)??null,key);
-  assert.equal(goodsOut(order,role)??saleOver(order,role)??courierOwes(order),note);
+  assert.equal(goodsOut(order,role)??saleOver(order,role)??courierGone(order,role,nextStepKey(order,role)),note);
   if(cancel)assert.equal(cancelQuestionKey(order,role),cancel);
   if(title)assert.equal(paymentTitle(order,role),title);
 });

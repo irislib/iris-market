@@ -1,4 +1,4 @@
-import {containsCashu, PAYMENT_COPY} from './cashu-content.ts';
+import {cashuTokens, containsCashu, PAYMENT_COPY} from './cashu-content.ts';
 import type {Money} from './order-next-step.ts';
 import type {MoneyFound} from './wallet/gone.ts';
 import {orderLines, type DeliveryCost} from './delivery-cost.ts';
@@ -35,6 +35,21 @@ export function askedLess(order:{items:readonly Line[];deliveryCost?:DeliveryCos
 }
 
 interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string}|null}
+
+/** Which of a buyer's payment messages pay another order. A code sent for several orders pays one of them: the one whose
+ * seller says that the money came, else the first that is still open. The others still have to be paid. */
+export function paysOther(messages:readonly MoneyMessage[], orders:readonly MoneyOrder[]):Set<string> {
+  const pays = new Map<string, {rank:number; order:string}>(), codes = new Map<string, {code:string; order:string}>();
+  for (const message of messages) {
+    const order = message.mine && message.money !== 'kept' ? orders.find(order => order.id === message.context?.order_id) : undefined;
+    const code = order && cashuTokens(message.text)[0];
+    if (!order || !code) continue;
+    const rank = order.payment?.status === 'received' ? 0 : order.status === 'cancelled' ? 2 : 1, best = pays.get(code);
+    codes.set(message.id, {code, order:order.id});
+    if (!best || rank < best.rank) pays.set(code, {rank, order:order.id});
+  }
+  return new Set([...codes].filter(([, {code, order}]) => pays.get(code)!.order !== order).map(([id]) => id));
+}
 
 /** Where a direct payment is now, the message whose money this person can still move, and the one that sent it back.
  * The phones follow the same rules. `whole` tells whether a payment code covers what was asked for, or what is sent back of it. */

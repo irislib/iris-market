@@ -7,8 +7,7 @@ const MAX_NAME_BYTES: usize = 16 * 1024;
 
 impl Messaging {
     fn knows(&self, person: &str) -> bool {
-        self.state.conversations.contains_key(person)
-            || self.state.orders.participants().contains(person)
+        self.state.conversations.contains_key(person) || self.state.orders.people().contains(person)
     }
 
     /// Keeps the newest signed profile of somebody this person deals with.
@@ -26,7 +25,7 @@ impl Messaging {
         {
             return Ok(());
         }
-        let known = self.state.orders.participants();
+        let known = self.state.orders.people();
         self.transaction(|this| {
             let conversations = &this.state.conversations;
             this.state

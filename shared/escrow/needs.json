@@ -1,7 +1,10 @@
 {
-  "about": "What a protected payment without an order waits for this person to do. Steps are [who, action, direction]; `needs` names it for the buyer, the seller and the provider, and `awaits` says whom each of them waits for, or where the money is. The buyer pays.",
+  "about": "What a protected payment without an order waits for this person to do. Steps are [who, action, direction]; `needs` names it for the buyer, the seller and the provider, and `awaits` says whom each of them waits for, or where the money is. The seller sends the invitation, which counts as joining, and the buyer pays.",
   "cases": [
-    {"steps": [], "needs": [null, null, null], "awaits": ["seller", "buyer", "buyer"]},
+    {"steps": [], "needs": [null, null, null], "awaits": ["provider", "buyer", "buyer"]},
+    {"steps": [["buyer", "join"]], "needs": [null, null, null], "awaits": ["provider", "provider", null]},
+    {"steps": [["provider", "join"]], "needs": [null, null, null], "awaits": [null, "buyer", "buyer"]},
+    {"steps": [["buyer", "join"], ["provider", "join"], ["provider", "approve"]], "needs": [null, null, null], "awaits": ["seller", "buyer", "buyer"]},
     {"steps": [["buyer", "join"], ["seller", "join"], ["provider", "join"], ["buyer", "approve"], ["seller", "approve"]], "needs": [null, null, null], "awaits": ["provider", "provider", null]},
     {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"]], "needs": ["pay", null, null], "awaits": [null, "buyer", "buyer"]},
     {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"], ["buyer", "funded"]], "needs": [null, null, null], "awaits": ["locked", null, "locked"]},

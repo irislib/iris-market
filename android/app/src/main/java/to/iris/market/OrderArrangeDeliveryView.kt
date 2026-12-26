@@ -23,16 +23,22 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
     it.side == "offer" && it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && it.author != order.seller && it.author != order.buyer && NativeTransportType.PARCEL.includes(it.tags)
 }.sortedWith(compareBy({ it.author in state.used.dropped }, { if (it.author in state.used.couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }))
 
-@Composable fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, booked: (String) -> Unit, close: () -> Unit) {
+/** What somebody typed to book a courier. Nobody types it again when they need another one. */
+internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
+    private val merchant = order.seller == state.publicKey
+    private val last = state.orders.courierJob(order)
+    var pickup by mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(last?.deliveryRequest?.pickup.takeIf { merchant }).startingFrom(state.used.pickup.takeIf { merchant }))
+    var destination by mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(last?.deliveryRequest?.destination).startingFrom(order.deliverTo.takeIf { merchant }))
+    var carried by mutableStateOf(last?.note?.takeIf { it.isNotBlank() } ?: order.items.joinToString { (if (it.quantity > 1) "${it.quantity} × " else "") + it.title }.take(300))
+}
+
+@Composable internal fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, draft: CourierDraft, booked: (String) -> Unit, close: () -> Unit) {
     val merchant = order.seller == state.publicKey
     val merchantStop = order.shipment.stops.firstOrNull()
-    // Nobody types it again when they need another courier.
-    val last = remember(order.id) { state.orders.courierJob(order) }
-    val trip = last?.deliveryRequest
-    var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(trip?.pickup.takeIf { merchant }).startingFrom(state.used.pickup.takeIf { merchant })) }
-    var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(trip?.destination).startingFrom(order.deliverTo.takeIf { merchant })) }
+    val pickup = draft.pickup
+    val destination = draft.destination
+    val carried = draft.carried
     var selected by remember(order.id) { mutableStateOf<String?>(null) }
-    var carried by remember(order.id) { mutableStateOf(last?.note?.takeIf { it.isNotBlank() } ?: order.items.joinToString { (if (it.quantity > 1) "${it.quantity} × " else "") + it.title }.take(300)) }
     var confirming by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val services = couriersFor(order, state)
@@ -58,15 +64,15 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         PageHeader("Book a courier", "Cancel", close)
-        if (merchant) PrivateDeliveryPlaceField(pickup) { pickup = it }
+        if (merchant) PrivateDeliveryPlaceField(pickup) { draft.pickup = it }
         else merchantStop?.let { stop ->
             Text("Pickup", style = MaterialTheme.typography.titleMedium)
             Text(stop.address)
             if (stop.coordinates != null) ShipmentMapView(JSONObject().put("stops", JSONArray().put(JSONObject().put("id", "pickup").put("label", "Pickup").put("coordinates", JSONArray(stop.coordinates)))).toString(), Modifier.fillMaxWidth().height(180.dp))
         }
-        PrivateDeliveryPlaceField(destination) { destination = it }
+        PrivateDeliveryPlaceField(destination) { draft.destination = it }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(carried, { carried = it }, Modifier.fillMaxWidth().testTag("courierCarries"), label = { Text("What they carry") }, maxLines = 4, shape = RoundedCornerShape(14.dp))
+            OutlinedTextField(carried, { draft.carried = it }, Modifier.fillMaxWidth().testTag("courierCarries"), label = { Text("What they carry") }, maxLines = 4, shape = RoundedCornerShape(14.dp))
             Text("Only the courier you choose sees this. Add how big or heavy it is.", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         Text("Choose a delivery service", style = MaterialTheme.typography.titleLarge)

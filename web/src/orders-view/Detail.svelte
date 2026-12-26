@@ -51,7 +51,7 @@
     const place = ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && stops.length === 1 && !stops[0].courierPubkey && !order.shipment.trackingUrl ? stops[0] : undefined
     const stop = place ? undefined : s.ownStop(order)
     const actions: Action[] = [], rides = s.rides(order)
-    const next = s.nextStep(order), goodsOut = !!next?.apart && !next.key.endsWith('-place'), pays = ['pay', 'pay-more', 'pay-no-place'].includes(next?.key ?? '')
+    const next = s.nextStep(order), goodsOut = !!next?.apart && !next.key.endsWith('-place'), pays = ['pay', 'pay-again', 'pay-more', 'pay-no-place'].includes(next?.key ?? '')
     // Nothing is handed over before a protected payment is locked, and releasing it says the order arrived.
     // Money sent directly can still be taken back, so it is collected first.
     const held = next?.key === 'collect-payment' && order.status === 'accepted' || !!order.escrowTradeId && (!escrow?.locked?.(order) || !!escrow.checking?.(order) || !!escrow.stopped?.(order))
@@ -82,7 +82,7 @@
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier' || ['rebook-courier', 'courier-left'].includes(next?.key ?? ''))
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
     const owes = s.courierMoney(order)
-    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back' || money === 'again')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
     if (owes) {
@@ -117,8 +117,9 @@
       await account.messaging.updateOrder(order.id, {payment: {...order.payment!, amount, status: 'received'}})
       s.announce('Payment received')
     }) }, true)
-    // Money that did not come is not confirmed by mistake, and whoever is to pay again hears it from the seller.
+    // Money that did not come is not confirmed by mistake. The buyer can pay again once the seller asks for it.
     const lost = next?.key === 'payment-gone' || next?.key === 'payment-other-order'
+    if (lost) add('Ask to pay again', () => { void s.perform(async () => { await s.request(order, order.payment!.amount, order.payment!.mint); s.announce('Payment requested') }) }, true)
     // Confirming never takes the place of collecting: money that still waits can be taken back.
     if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (lost ? also : add)('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
     // A mistyped amount can be put right until the money arrives.
@@ -134,7 +135,7 @@
     if (wantsAddress) { if (['pickup-ready', 'pickup-place', 'pickup-place-ask', 'add-pickup-address'].includes(next?.key ?? '')) add('Add pickup address', addAddress, true); else also('Add pickup address', addAddress) }
     if (!held && order.status === 'accepted' && role === 'seller' && order.fulfillment !== 'pickup') {
       const send = () => s.update(order, {status: 'in-transit'}, 'Delivery started')
-      if (!driving) { if (['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || ['send', 'send-agreed'].includes(next.key)) }
+      if (!driving) { if (lost || ['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || ['send', 'send-agreed'].includes(next.key)) }
       else if (order.pickupReceiptRole !== 'collector') add(rides ? 'Start the trip' : 'I’ve picked it up', () => s.update(order, {status: 'in-transit'}, rides ? 'Trip started' : 'Parcel collected'), next?.key !== 'job-ask-price')
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
@@ -152,12 +153,12 @@
       else also(label, finish)
     }
     // Whoever was left standing need not wait until their money is back.
-    const leftStanding = !!order.cancelledBy && order.cancelledBy !== s.owner() && ['cancelled-owed', 'cancelled-collect', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-back-elsewhere'].includes(next?.key ?? '')
+    const leftStanding = !!order.cancelledBy && order.cancelledBy !== s.owner() && ['cancelled-owed', 'cancelled-collect', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-back-elsewhere', 'cancelled-unclear'].includes(next?.key ?? '')
     // A courier for an order is booked again on that order.
     if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '') || leftStanding)) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut && !leftStanding)
     const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
-    if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || lost || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
+    if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-unclear', 'cancelled-gone', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['wait-confirm', 'pay-again', 'cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
     // Whoever said they have the goods sorts out the rest with the seller.
     if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order)) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : order.status === 'in-transit' && role === 'seller' && order.deliveryRequest ? rides ? 'I can’t finish this trip' : 'I can’t deliver this' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''

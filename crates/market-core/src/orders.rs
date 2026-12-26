@@ -142,7 +142,11 @@ pub struct OrderPayment {
     pub amount: String,
     pub unit: String,
     pub status: PaymentStatus,
+    /// Messages whose payment the seller says never reached them, so the buyer pays again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
+const MAX_MISSING: usize = 20;
 /// Mints keep a small fee from each payment, so somebody who has only the money they were paid
 /// cannot send all of it back. This much is still the whole refund.
 pub fn least_refund(amount: u64) -> u64 {
@@ -592,6 +596,13 @@ fn payment(mut value: OrderPayment, developer_mint: Option<&str>) -> Result<Orde
             && url.fragment().is_none(),
         "Use a secure payment mint",
     )?;
+    require(
+        value.missing.len() <= MAX_MISSING && value.missing.iter().all(|id| hex(id)),
+        "Invalid payment",
+    )?;
+    if value.status == PaymentStatus::Received {
+        value.missing.clear();
+    }
     value.mint = mint;
     value.amount = amount.to_string();
     Ok(value)
@@ -1379,9 +1390,11 @@ fn message_text(event: &Envelope, order: &Order) -> String {
     };
     match event.action.as_str() {
         "request" => format!(
-            "Order requested: {} × {}{}{}",
-            order.items[0].quantity,
-            title,
+            "Order requested: {}{}{}",
+            (order.items.iter())
+                .map(|item| format!("{} × {}", item.quantity, item.title))
+                .collect::<Vec<_>>()
+                .join(", "),
             match people {
                 Some(1) => ", 1 person".into(),
                 Some(count) => format!(", {count} people"),
@@ -1396,6 +1409,8 @@ fn message_text(event: &Envelope, order: &Order) -> String {
         "payment" => {
             if event.payload["status"] == "received" {
                 "Payment confirmed.".into()
+            } else if event.payload["missing"][0].is_string() {
+                "Asked to pay again.".into()
             } else {
                 "Payment requested.".into()
             }
@@ -1501,7 +1516,10 @@ pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
                 {
                     used.pickup = Some(job.pickup.clone());
                 }
-                if order.status == OrderStatus::Delivered && !used.couriers.contains(&order.seller)
+                // Somebody who drove people has not carried a parcel yet.
+                if order.status == OrderStatus::Delivered
+                    && job.passengers.is_none()
+                    && !used.couriers.contains(&order.seller)
                 {
                     used.couriers.push(order.seller.clone());
                 }
@@ -3714,6 +3732,7 @@ mod tests {
             amount: "100".into(),
             unit: "sat".into(),
             status: PaymentStatus::Requested,
+            missing: Vec::new(),
         };
         let paid = |mint: &str, amount: &str, unit: &str| crate::messaging::CashuPayment {
             token: String::new(),
@@ -3804,6 +3823,13 @@ mod tests {
             ),
             view(&me, "cora", 3, "delivered", job(&me)),
             view(&me, "finn", 4, "cancelled", job("someone else")),
+            view(
+                &me,
+                "drew",
+                4,
+                "delivered",
+                json!({"deliveryRequest":{"pickup":place("Home"),"destination":place("Airport"),"passengers":2}}),
+            ),
             view(
                 "someone",
                 &me,

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.webkit.*
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -123,7 +124,10 @@ private class PrivatePlaceBridge {
         Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text(title,style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}
-            if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
+            // The map comes by itself once there is a connection again.
+            val offline=rememberOffline()
+            LaunchedEffect(offline) {if(!offline&&failed){failed=false;bridge.ready=false;bridge.web?.reload()}}
+            if(failed) {Text(if(offline)"You’re offline. The map opens once you’re connected again." else "Map unavailable",Modifier.padding(horizontal=24.dp,vertical=16.dp));if(!offline)OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()},modifier=Modifier.padding(horizontal=24.dp)){Text("Retry")}}
             Box(Modifier.weight(1f).fillMaxWidth()) {key(pages.current) {AndroidView(modifier=Modifier.fillMaxSize(),factory={WebView(it).apply {
                 fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
@@ -135,7 +139,9 @@ private class PrivatePlaceBridge {
                     override fun onReceivedSslError(view:WebView?,handler:SslErrorHandler?,error:android.net.http.SslError?){handler?.cancel();failed=true}
                 }
                 loadUrl("https://market.iris.to/native-map?native=1&mode=place&theme=${if(dark)"dark" else "light"}")
-            }},update={if(bridge.ready)it.evaluateJavascript("window.marketPlace?.setDark($dark);",null)})}
+            }},update={
+                // Until then it would flash in the wrong colors, or show the browser's own error page.
+                it.visibility=if(bridge.ready&&!failed)View.VISIBLE else View.INVISIBLE;if(bridge.ready)it.evaluateJavascript("window.marketPlace?.setDark($dark);",null)})}
                 if(!bridge.ready&&!failed) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Muted)}
         }}
     }

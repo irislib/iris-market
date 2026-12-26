@@ -688,7 +688,12 @@ impl State {
             });
         for (sale, job) in owed {
             // Whoever is to be paid now comes before one who dropped out.
-            if job.1 == order_next_step::CourierMoney::Asked || !owing.contains_key(&sale) {
+            // Money that is settled comes last.
+            let open = owing.get(&sale).is_some_and(|(_, had)| !had.settled());
+            if job.1 == order_next_step::CourierMoney::Asked
+                || !owing.contains_key(&sale)
+                || !open && !job.1.settled()
+            {
                 owing.insert(sale, job);
             }
         }
@@ -995,7 +1000,8 @@ impl State {
             .and_then(|due| due.amount.parse().ok())
             .and_then(|asked| rates::asked_less(view.order.lines(), asked, &self.rates, now));
         let owes = known.owing.get(&view.order.id);
-        view.courier_owes = owes.map(|(job, _)| job.clone());
+        view.courier_owes =
+            (owes.filter(|(_, money)| !money.settled())).map(|(job, _)| job.clone());
         let facts = order_next_step::Facts {
             trouble,
             given_back,
@@ -1036,8 +1042,11 @@ impl State {
         view.taken_back = thread.map_or(0, |thread| {
             let id = Some(&view.order.id);
             let about = |m: &&messaging::Message| m.order_id.as_ref() == id;
-            let back =
-                |m: &&messaging::Message| m.mine && m.money == Some(messaging::MoneyFound::Kept);
+            let missing = view.order.payment.as_ref().map(|due| &due.missing);
+            let back = |m: &&messaging::Message| {
+                let lost = missing.is_some_and(|ids| ids.contains(&m.id));
+                m.mine && (lost || m.money == Some(messaging::MoneyFound::Kept))
+            };
             thread.messages.iter().filter(about).filter(back).count()
         });
         view.payment_title =

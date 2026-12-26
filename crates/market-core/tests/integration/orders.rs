@@ -622,7 +622,7 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
 
     // Taken back: the buyer may pay again, and the seller finds nothing.
     assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
-    assert_eq!(b.uncollected(&id), None, "only the seller looks for it");
+    assert_eq!(b.uncollected(&id).as_ref(), Some(&token));
     b.found_money(&token, MoneyFound::Kept, Some(1019), None)
         .unwrap();
     m.found_money(&token, MoneyFound::Gone, None, None).unwrap();
@@ -846,4 +846,84 @@ fn a_code_that_somebody_else_got_before_pays_no_other_seller() {
     };
     assert_eq!(money(&ids[0]), (Some(Money::Taken), "gone".into()));
     assert_eq!(money(&ids[1]), (None, "again".into()));
+}
+
+/// Somebody else can use a payment code before the seller collects it. The buyer never reads that it is paid, and
+/// pays again once the seller asks.
+#[test]
+fn money_that_never_reached_the_seller_can_be_asked_for_again() {
+    use iris_market_core::{
+        messaging::MoneyFound,
+        order_next_step::{Money, direct_money},
+    };
+    let dirs = [0, 1].map(|_| TempDir::new().unwrap());
+    let keys = [0, 1].map(|_| Keys::generate());
+    let mut b = Messaging::open(dirs[0].path(), keys[0].clone()).unwrap();
+    let mut m = Messaging::open(dirs[1].path(), keys[1].clone()).unwrap();
+    let mint = "https://testnut.cashu.space";
+    let (first, second) = (
+        named_token(1024, mint, "somebody else has it"),
+        named_token(1024, mint, "the seller gets this one"),
+    );
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let id = b.request_order(&listing(&keys[1]), 1, "").unwrap();
+    exchange(&mut b, &mut m);
+    m.update_order(&id, json!({"status":"accepted"})).unwrap();
+    let due = |status: &str| json!({"payment":{"mint":mint,"amount":"1024","unit":"sat","status":status}});
+    m.update_order(&id, due("requested")).unwrap();
+    exchange(&mut b, &mut m);
+    b.send_order_payment_token(&id, &first).unwrap();
+    exchange(&mut b, &mut m);
+    let money = |who: &Messaging, buyer: bool| {
+        let orders = who.orders();
+        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
+        let threads = who.conversations();
+        let other = if buyer { &order.seller } else { &order.buyer };
+        let thread = threads.iter().find(|t| t.id == *other).unwrap();
+        direct_money(order, buyer, &thread.messages).map(|direct| direct.money)
+    };
+    let missing = |who: &Messaging| {
+        let orders = who.orders();
+        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
+        order.payment.clone().unwrap().missing
+    };
+    assert_eq!(b.uncollected(&id), Some(first.clone()));
+    assert_eq!(m.uncollected(&id), Some(first.clone()));
+    m.found_money(&first, MoneyFound::Gone, None, None).unwrap();
+    assert_eq!(money(&m, false), Some(Money::Gone));
+    // The buyer needs not have noticed yet that the code was used.
+    assert_eq!(money(&b, true), Some(Money::Sent));
+    m.update_order(&id, due("requested")).unwrap();
+    exchange(&mut b, &mut m);
+    let sent = b.conversations()[0]
+        .messages
+        .iter()
+        .find(|m| m.cashu.is_some())
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(missing(&b), std::slice::from_ref(&sent));
+    assert_eq!(money(&m, false), None, "now it waits for the buyer");
+    assert_eq!(money(&b, true), Some(Money::Again));
+    b.found_money(&first, MoneyFound::Gone, None, None).unwrap();
+    assert_eq!(money(&b, true), Some(Money::Again));
+    let asked = |text: &str| b.conversations()[0].messages.iter().any(|m| m.text == text);
+    assert!(asked("Payment requested.") && asked("Asked to pay again."));
+    b.send_order_payment_token(&id, &second).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(money(&b, true), Some(Money::Sent));
+    assert_eq!(m.uncollected(&id), Some(second.clone()));
+    // Another amount still names what never came.
+    m.update_order(&id, due("requested")).unwrap();
+    assert_eq!(missing(&m), [sent]);
+    m.found_money(&second, MoneyFound::Kept, Some(1000), Some(&id))
+        .unwrap();
+    m.update_order(&id, due("received")).unwrap();
+    exchange(&mut b, &mut m);
+    assert!(missing(&b).is_empty());
+    // A stranger's list of messages is not taken in.
+    let mut odd = due("requested");
+    odd["payment"]["missing"] = json!(["not a message"]);
+    assert!(m.update_order(&id, odd).is_err());
 }

@@ -1809,7 +1809,14 @@ impl Messaging {
         )
     }
 
-    pub fn update_order(&mut self, id: &str, patch: serde_json::Value) -> MessagingResult<()> {
+    pub fn update_order(&mut self, id: &str, mut patch: serde_json::Value) -> MessagingResult<()> {
+        // What never reached this seller is named, so that the buyer can pay again.
+        if patch["payment"]["status"] == "requested" {
+            let missing = self.missing_money(id);
+            if !missing.is_empty() {
+                patch["payment"]["missing"] = missing.into();
+            }
+        }
         self.transaction(|this| {
             this.state.orders.update(
                 id,
@@ -1822,16 +1829,43 @@ impl Messaging {
         })
     }
 
-    /// The payment code that waits for this seller to collect it.
+    /// The buyer's payments for an order that never reached this seller.
+    fn missing_money(&self, order_id: &str) -> Vec<String> {
+        let Some(order) = self.state.orders.get(order_id) else {
+            return Vec::new();
+        };
+        let before = order.payment.iter().flat_map(|due| due.missing.clone());
+        let mut missing: Vec<String> = before.collect();
+        for message in (self.state.conversations.get(&order.buyer).into_iter())
+            .flat_map(|thread| &thread.messages)
+        {
+            let about = message.context.as_ref();
+            let about = about.and_then(|context| context.order_id.as_deref());
+            if !message.mine
+                && about == Some(order_id)
+                && message.money == Some(MoneyFound::Gone)
+                && cashu_content(&message.text).1.is_some()
+                && !missing.contains(&message.id)
+            {
+                missing.push(message.id.clone());
+            }
+        }
+        missing.drain(..missing.len().saturating_sub(20));
+        missing
+    }
+
+    /// The payment code of an order that waits to be collected, for whoever has the order open.
     pub fn uncollected(&self, order_id: &str) -> Option<String> {
         let (owner, device) = (self.owner.to_hex(), self.keys.public_key().to_hex());
         let views = self.state.orders.views(&owner, &device, now());
         let order = &views.iter().find(|view| view.order.id == order_id)?.order;
         let threads = self.conversations();
-        let thread = threads.iter().find(|thread| thread.id == order.buyer)?;
-        let seller = order.seller == owner;
-        let found = crate::order_next_step::direct_money(order, false, &thread.messages)
-            .filter(|found| seller && found.money == crate::order_next_step::Money::Sent)?;
+        let buyer = order.buyer == owner;
+        let other = if buyer { &order.seller } else { &order.buyer };
+        let thread = threads.iter().find(|thread| thread.id == *other)?;
+        let found = crate::order_next_step::direct_money(order, buyer, &thread.messages)
+            .filter(|found| found.money == crate::order_next_step::Money::Sent)
+            .filter(|_| buyer || order.seller == owner)?;
         let message = thread
             .messages
             .iter()

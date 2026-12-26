@@ -49,7 +49,7 @@
   function submit(event: SubmitEvent) {
     event.preventDefault()
     void s.perform(async () => {
-      await s.account.messaging.updateOrder(order.id, {payment: {amount: String(typed), mint, unit: 'sat', status: 'requested'}})
+      await s.request(order, String(typed), mint)
       s.view = 'detail'
     })
   }

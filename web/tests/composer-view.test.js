@@ -121,14 +121,14 @@ test('one tap publishes from the form, Enter does not, and an unreadable price s
 
 test('publishing from the form without a signer comes back to the form, with everything still there',()=>{
   const f=fixture({canSign:false});f.composer.open();f.type('title','Lamp');f.publish();
-  assert.deepEqual(f.shown,[{posting:true}]);f.composer.hide({preservePending:true});f.ready();
+  assert.deepEqual(f.shown,[{posting:true,reason:'Your listing comes next. Buyers see this name and can write to you here.'}]);f.composer.hide({preservePending:true});f.ready();
   assert.equal(f.$('#post-form').hidden,false);assert.equal(f.field('title').value,'Lamp');assert.equal(f.signed.length,0);
 });
 
 test('publishing without a signer asks for an account and resumes the composer when ready',()=>{
   const f=fixture({canSign:false});f.composer.open();
   f.type('title','Lamp');f.review();f.$('#post-publish').click();
-  assert.deepEqual(f.shown,[{posting:true}]);assert.equal(f.signed.length,0);
+  assert.deepEqual(f.shown,[{posting:true,reason:'Your listing comes next. Buyers see this name and can write to you here.'}]);assert.equal(f.signed.length,0);
   f.composer.hide({preservePending:true});assert.equal(f.root.hidden,true);
   f.ready();assert.equal(f.root.hidden,false);assert.equal(f.$('#post-preview').hidden,false,'the reviewed draft is still waiting for Publish');
 });

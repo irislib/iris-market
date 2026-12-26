@@ -71,7 +71,7 @@ struct OrderDetailView: View {
     }
     private var waiting: Bool { order.flatMap(money) != nil }
     /// The message with money that this seller has not collected yet.
-    private var uncollectedPayment: String? { order.flatMap { $0.nextStep?.key == "collect-payment" ? $0.moneyMessage : nil } }
+    private var uncollectedPayment: String? { order.flatMap { ["collect-payment", "wait-collect"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
     /// The order's state, what is asked for it and the newest payment code sent about it.
     private var stage: [String?] {
         let news = store.snapshot.conversations.first { $0.id == order?.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }
@@ -135,6 +135,8 @@ struct OrderDetailView: View {
         case "book-courier": arrangingDelivery = true
         case "pickup-address": addingPickup = true
         case "request-payment", "change-payment": requestingPayment = true
+        // The same again; the core names the payment that never came.
+        case "ask-again": wallet.error = nil; if let due = order.payment, let sats = UInt64(due.amount) { store.updateOrder(order.id, patch: OrderPaymentRequestView.patch(due.mint, sats)) }
         case "close-listing": takingDown = true
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
         case "confirm-payment", "confirm-collected": confirmingPayment = true
@@ -159,7 +161,7 @@ struct OrderDetailView: View {
     /// The delivery whose courier dropped out and still has this person's money.
     private func owedJob(_ order: MarketOrder) -> MarketOrder? { store.snapshot.orders.first { $0.id == order.courierOwes } }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
@@ -212,7 +214,7 @@ struct OrderDetailView: View {
             MarketInlineError()
             if tookBack && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
             // The next step says it already when the money is gone.
-            if let error = wallet.error, !["payment-gone", "payment-other-order"].contains(order.nextStep?.key) { Text(error).marketFont(size: 13).foregroundStyle(.red) }
+            if let error = wallet.error, !["payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear"].contains(order.nextStep?.key) { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {

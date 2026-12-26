@@ -379,7 +379,7 @@ export class ComposerState {
     }
     if (!this.reviewing && !this.read()) return
     const {account, isPreview, onPublished} = this.options
-    if (!account.state().canSign) { if (!this.reviewing) this.reviewedValues = undefined; this.pendingOpen = true; account.showAccount({posting: true}); return }
+    if (!account.state().canSign) { if (!this.reviewing) this.reviewedValues = undefined; this.pendingOpen = true; account.showAccount({posting: true, reason: 'Your listing comes next. Buyers see this name and can write to you here.'}); return }
     this.error = ''; this.progress = ''
     const owner = account.state().ownerPubkey
     try {

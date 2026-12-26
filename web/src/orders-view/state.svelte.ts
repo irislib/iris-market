@@ -16,7 +16,7 @@ import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
 import { cancelQuestion, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
-import { askedLess, askedMore, directMoney, leastRefund, orderSats, paysOther, takenBack } from '../order-money.ts';
+import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paysOther, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { messageMilliseconds } from '../message-timestamp.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
@@ -173,7 +173,7 @@ export class OrdersState {
   /** The job of the courier who dropped out last. */
   formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
   /** The courier who still has the goods of an order that is over. */
-  carrying(order:OrderView) { return goodsOut(this.facts(order), this.role(order)) === 'goods-out-seller-courier' ? this.courierJob(order) : undefined; }
+  carrying(order:OrderView) { const out = goodsOut(this.facts(order), this.role(order)); return out === 'goods-out-seller-courier' ? this.courierJob(order) : out === 'goods-out-seller-dropped' ? this.formerCourier(order) : undefined; }
   courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
   /** Whether each payment code read so far covers what was asked for. */
   private whole = new Map<string, boolean>();
@@ -228,9 +228,14 @@ export class OrdersState {
       const mint = await found;
       // The seller chooses when the usual service takes no new money.
       if (!mint) { if (this.view === page && this.selected === order.id) this.changeView('payment'); return; }
-      await this.account.messaging.updateOrder(order.id, {payment:{amount:String(amount), mint, unit:'sat', status:'requested'}});
+      await this.request(order, String(amount), mint);
       this.announce(order.status === 'requested' ? 'Order accepted and payment requested' : 'Payment requested');
     });
+  }
+  /** Asks the buyer for money. What never reached this seller is named, so that the buyer can pay again. */
+  async request(order:OrderView, amount:string, mint:string) {
+    const missing = missingMoney(order, this.messages(order));
+    await this.account.messaging.updateOrder(order.id, {payment:{amount, mint, unit:'sat', status:'requested', ...(missing.length ? {missing} : {})}});
   }
   askedTooMuch = (order:OrderView) => {
     const agreed = this.agreedSats(order);
@@ -274,14 +279,15 @@ export class OrdersState {
   }
   /** The delivery of this order whose courier waits for money, else a cancelled one that this person's money is still tied up in. */
   courierMoney(order:OrderView):{job:OrderView; money:CourierMoney}|undefined {
-    let found:{job:OrderView; money:CourierMoney}|undefined;
+    let found:{job:OrderView; money:CourierMoney}|undefined, paid = found;
     for (const job of this.orders()) {
       if (job.sourceOrderId !== order.id || this.role(job) !== 'buyer') continue;
       const money = courierMoney({...job, money: this.money(job).money});
       if (money === 'asked') return {job, money};
-      if (money) found ??= {job, money};
+      if (money === 'sent' || money === 'paid') paid ??= {job, money};
+      else if (money) found ??= {job, money};
     }
-    return found;
+    return found ?? paid;
   }
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
@@ -347,9 +353,11 @@ export class OrdersState {
     const tabs = ['purchases', 'sales', 'deliveries', ...(this.escrow?.showJobs() ? ['escrow'] : [])];
     this.tab = tabs.find(tab => this.tabUnread(tab)) ?? tabs.find(tab => tab !== 'escrow' && this.filteredOrders(tab).length) ?? this.tab;
   }
+  /** Buying goes on by itself once the seller has a name to answer to. */
+  private askWho(intent) { this.account.showAccount(intent?.type === 'buy' ? {reason:'Your order comes next. The seller sees this name and answers you here.'} : undefined); }
   requestReady(intent) {
     if (this.isPreview()) { this.pending = undefined; this.error = 'Switch to the live market to place an order.'; this.view = 'history'; this.render(); if (!this.dialog.open) this.dialog.showModal(); return false; }
-    if (this.data.status !== 'ready') { this.pending = intent; if (!this.restoring) this.account.showAccount(); return false; }
+    if (this.data.status !== 'ready') { this.pending = intent; if (!this.restoring) this.askWho(intent); return false; }
     return true;
   }
   open(id?:string, section?:string) {
@@ -395,7 +403,7 @@ export class OrdersState {
     return places.find(place => place?.coordinates)?.coordinates ?? listed ?? (area && serviceAreaCenter(area));
   }
   /** This courier already finished a delivery for this person. */
-  usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && order.status === 'delivered'); }
+  usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && !order.deliveryRequest.passengers && order.status === 'delivered'); }
   /** What was last arranged for this order, so nobody types it again for the next courier. */
   lastDelivery(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.deliveryRequest && this.role(job) === 'buyer').sort((a, b) => b.createdAt - a.createdAt)[0]; }
   dropped() { return droppedTrips(this.orders(), this.owner()); }
@@ -519,7 +527,7 @@ export class OrdersState {
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
     const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
-    if (!order || !due || !look || this.nextStep(order)?.key !== 'collect-payment') return;
+    if (!order || !due || !look || !['collect-payment', 'wait-collect'].includes(this.nextStep(order)?.key ?? '')) return;
     const text = this.money(order).message?.text ?? '';
     const now = Date.now();
     if (!text || (now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) return;
@@ -532,7 +540,7 @@ export class OrdersState {
     const news = order && this.messages(order).filter(message => message.context?.order_id === order.id && containsCashu(message.text)).at(-1)?.id;
     const stage = order && JSON.stringify([order.id, order.status, order.payment?.status, order.payment?.amount, news]);
     // The next step says it already.
-    const told = this.error === MONEY_GONE && order && ['payment-gone', 'payment-other-order'].includes(this.nextStep(order)?.key ?? '');
+    const told = this.error === MONEY_GONE && order && ['payment-gone', 'payment-other-order', 'wait-confirm', 'pay-again', 'cancelled-unclear'].includes(this.nextStep(order)?.key ?? '');
     if (told || stage && this.errorStage && stage !== this.errorStage) { this.error = ''; this.errorStage = undefined; }
     else this.errorStage = stage;
   }

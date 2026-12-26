@@ -36,7 +36,7 @@ import org.json.JSONObject
 /** The pages an order opens on top of itself. */
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
-private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
+private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment",
     "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
@@ -71,7 +71,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
     // The buyer may have taken the money back since.
-    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key == "collect-payment" }
+    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key in setOf("collect-payment", "wait-collect") }
     LaunchedEffect(order.id, uncollectedPayment) { if (uncollectedPayment != null && !state.demo) model.checkMoney(order.id) }
     // What went wrong was about the order as it was then.
     val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id
@@ -106,6 +106,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "book-courier" -> page = OrderPage.Courier
             "pickup-address" -> page = OrderPage.PickupPlace
             "request-payment", "change-payment" -> page = OrderPage.Request
+            // The same again; the core names the payment that never came.
+            "ask-again" -> order.payment?.let { due -> session.forgetError(); due.amount.toLongOrNull()?.let { update(paymentRequest(due.mint, it)) } }
             "close-listing" -> takingDown = true
             "already-paid" -> archive()
             "confirm-payment", "confirm-collected" -> confirmingPayment = true
@@ -137,6 +139,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         }
     }
     val back = { page = null }
+    // Going back to look something up keeps what they typed about the courier.
+    val courierDraft = remember(order.id) { arrayOfNulls<CourierDraft>(1) }
     BackHandler(page != null, back)
     when (page) {
         OrderPage.Chat -> { val about = state.orders.firstOrNull { it.id == chatAbout } ?: order; val person = about.other(owner)
@@ -145,7 +149,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 context = MessageContext.order(about.id), accountID = owner, threadKey = "order:" + about.id, back = back); return }
         OrderPage.Request -> { OrderPaymentRequestView(order, state, model, busy, back); return }
         // A whole page, so that a stray swipe never throws away what they typed.
-        OrderPage.Courier -> { FullPage(back) { OrderArrangeDeliveryView(order, state, model, busy, booked = { back(); openOrder(it) }, close = back) }; return }
+        OrderPage.Courier -> { val draft = courierDraft[0] ?: CourierDraft(order, state).also { courierDraft[0] = it }
+            FullPage(back) { OrderArrangeDeliveryView(order, state, model, busy, draft, booked = { courierDraft[0] = null; back(); openOrder(it) }, close = back) }; return }
         OrderPage.Pay -> { OrderPaymentView(state.orders.firstOrNull { it.id == paysFor } ?: order, state, model, back); return }
         OrderPage.Route -> { RouteEditor(order, state, model, busy, back); return }
         OrderPage.PickupPlace -> { OrderPickupPlaceView(order, state, model, busy, back); return }
@@ -249,7 +254,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         if (tookBack && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
-        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in setOf("payment-gone", "payment-other-order") })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in setOf("payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear") })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
             paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." },
             differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }

@@ -429,7 +429,7 @@ struct BrowseView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Text(browsing ? "Listings" : "Search results").marketFont(size: 20, weight: .semibold).foregroundStyle(MarketTheme.ink).lineLimit(1)
+                    Text(browsing ? "Listings" : "Search results").marketFont(size: 20, weight: .semibold).foregroundStyle(MarketTheme.ink).lineLimit(1).minimumScaleFactor(0.5)
                     Spacer()
                     Menu {
                         Button("Relevance") { searchFocused = false; store.command(["type": "set_sort", "sort": "suggested"]) }

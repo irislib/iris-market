@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {askedLess,askedMore,directMoney,leastRefund,paysOther} from '../src/order-money.ts';
+import {askedLess,askedMore,directMoney,leastRefund,missingMoney,paysOther,takenBack} from '../src/order-money.ts';
 
 test('a refund may be smaller by a payment fee, with the same limits as on the phones',()=>{
   for(const [amount,least] of [[1,1],[10,1],[13,1],[24,12],[1000,980],[1000000,999800]])assert.equal(leastRefund(amount),least,String(amount));
@@ -48,6 +48,20 @@ test('a seller hears that the money for this order was collected for another one
   assert.equal(at([sent('a','gone'),sent('b','gone')]),'gone','collected somewhere else, or taken back');
   assert.equal(at([sent('a','gone'),{...sent('b','kept'),text:code+'x'}]),'gone','that was other money');
   assert.equal(at([sent('a','gone'),{...sent('a','kept'),id:'again'}]),'taken','it was for this order after all');
+});
+test('money that never reached the seller is asked for again, and then the buyer can pay',()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money,mine=true,text=code)=>({id,text,mine,money,context:{order_id:'o'}});
+  const order=(missing,status='accepted')=>({id:'o',status,payment:{status:'requested',...(missing?{missing}:{})}}),at=(messages,missing,status)=>directMoney(order(missing,status),true,messages,()=>true).money;
+  assert.deepEqual(missingMoney(order(['a']),[sent('a','gone',false),sent('b','gone',false),sent('c',undefined,false),sent('d','gone')]),['a','b']);
+  assert.equal(at([sent('a','gone')]),'taken');
+  assert.equal(at([sent('a','gone')],['a']),'again');
+  assert.equal(at([sent('a')],['a']),'again','also before the buyer has noticed');
+  assert.equal(at([sent('a',undefined,true,'Cashu payment')],['a']),'again','and on their other device');
+  assert.equal(at([sent('a','gone'),sent('b')],['a']),'sent','paid again');
+  assert.equal(at([sent('a','kept')],['a']),'back','they took it back themselves');
+  for(const known of [undefined,'gone'])assert.equal(at([sent('a',known)],['a'],'cancelled'),'taken','nothing is left to take back');
+  assert.equal(directMoney(order(['a']),false,[sent('a','gone',false)],()=>true).money,undefined,'the seller waits for the new payment');
+  assert.equal(takenBack(order(['a']),[sent('a','gone'),sent('b','kept'),sent('c')]),2,'each time paying is a new payment');
 });
 test('a code that was sent for two orders pays one of them, and the other still has to be paid',()=>{
   const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money)=>({id:'for-'+id,text:code,mine:true,money,context:{order_id:id}});

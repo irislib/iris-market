@@ -11,12 +11,12 @@ const {MOVED}=await import('../src/wallet/gone.ts');
 const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const tab=document.createElement('button');tab.id='wallet-tab';document.body.append(tab);
 const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
-function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={},orders}={}){
+function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={},orders,options={}}={}){
  const page=document.createElement('main');document.body.append(page);
  let state={status,selectedMint:mint,balance,mints:status==='ready'?[{url:mint,supported:true,balance}]:[],history:[],invoices:[],pending:[]},onChange;
  const calls={send:[],add:[],receive:[],enable:[],estimates:[],preview:[]},tokens=new Map();
  const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},checkSent:async()=>state,getToken:async()=>'cashuBsaved',destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
- const ui=setupWallet({page,order:id=>orders?.get(id),isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
+ const ui=setupWallet({...options,page,order:id=>orders?.get(id),isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
  t.after(()=>{window.dispatchEvent(new window.Event('pagehide'));page.remove();});return{ui,calls,client,field:id=>page.querySelector('#'+id),state};
 }
 const order=(id='one',mint=TEST_MINT)=>({id,items:[{title:'Coffee'}],payment:{status:'requested',mint,amount:'16'}});
@@ -197,6 +197,17 @@ test('a code without a fee is made at once; a fee is shown first',async t=>{
  assert.equal(calls.send.length,1);assert.equal(field('wallet-token').hidden,false);assert.equal(field('wallet-token-text'),null,'copied, not read');
  fee='2';type(field('wallet-send-form').elements.amount,'17');await submit(field('wallet-send-form'));
  assert.equal(calls.send.length,1);assert.match(field('wallet-send-summary').textContent,/Fee up to 2 test sats/);await click(field('wallet-send-confirm'));assert.equal(calls.send.length,2);
+});
+test('the fee shows while typing, so a code takes one press, and the page tells when somebody collected it',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});const turn=async()=>{for(let i=0;i<6;i++)await new Promise(setImmediate);};
+ let used=false,looks=0,checks=0;const {ui,field,calls}=fixture(t,{options:{isCodeUsed:async()=>{looks++;return used;}},overrides:{previewSend:async amount=>({amount,fee:'2'}),checkSent:async()=>{checks++;}}});
+ void ui.open();await turn();field('wallet-send-tab').click();await turn();
+ type(field('wallet-send-form').elements.amount,'16');await turn();t.mock.timers.tick(400);await turn();
+ assert.match(field('wallet-send-summary').textContent,/Fee up to 2 test sats/);assert.equal(field('wallet-send-confirm').textContent,'Create code');assert.equal(calls.send.length,0);
+ field('wallet-send-confirm').click();await turn();assert.equal(calls.send.length,1);assert.equal(field('wallet-token').hidden,false);
+ checks=0;t.mock.timers.tick(10_000);await turn();assert.equal(looks,1);assert.equal(field('wallet-token').hidden,false);
+ used=true;t.mock.timers.tick(10_000);await turn();assert.match(field('wallet-token-collected').textContent,/They have the money now/);assert.equal(field('wallet-token').hidden,true);assert.equal(checks,1);
+ t.mock.timers.tick(60_000);await turn();assert.equal(looks,2,'nothing is left to look for');
 });
 test('reopening an order with zero remaining balance resends the durable token without another quote or spend',async t=>{
  let walletState,spends=0,previews=0,tokenReads=0;const exactToken='cashuBpersistedfixture',id='order-payment:one:'+TEST_MINT+':16';

@@ -31,7 +31,7 @@ export function setupAccount(options:AccountOptions) {
   const uncovered=(event:Event)=>{if(c.inbox.open&&event.target!==c.inbox)queueMicrotask(c.uncovered);};
   window.addEventListener('resize',c.scheduleSeen);
   document.addEventListener('visibilitychange',c.refreshUnread);document.addEventListener('close',uncovered,true);window.addEventListener('focus',c.refreshUnread);
-  const showAccount=(settings?:{posting?:boolean})=>c.showAccount(settings);
+  const showAccount=(settings?:{posting?:boolean;reason?:string})=>c.showAccount(settings);
   const showInbox=()=>c.showInbox();
   document.getElementById('account-button')!.onclick=()=>showAccount();document.getElementById('inbox-tab')!.onclick=showInbox;
   const messaging=c.messaging;

@@ -89,6 +89,8 @@ export class AccountController {
   inboxView = $state.raw<InboxView>(emptyInbox())
   accountError = $state('')
   accountStatus = $state('')
+  /** Why the page asks for a profile now. */
+  accountReason = $state('')
   /** The key was just copied: its button says so where the person is looking. */
   backupCopied = $state(false)
   sharedAccounts = $state.raw<SharedLoginAccount[]>([])
@@ -382,7 +384,8 @@ export class AccountController {
       // Bridge blocked, offline, or slow; keep current list.
     }
   }
-  showAccount({posting = false} = {}) {
+  showAccount({posting = false, reason = ''} = {}) {
+    this.accountReason = reason
     if (this.preview) this.accountError = 'Switch to the live market to sign in.'
     this.signingOnly = false; this.backupCopied = false
     if (!this.busy) this.loginView = 'new'

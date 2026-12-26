@@ -201,7 +201,7 @@
   <section id="wallet-send" class="wallet-flow" hidden={!w.sendShown}>
     <h3>Send</h3>
     <div class="segments">{#each [['cashu', 'As a payment code'], ['lightning', 'Pay an invoice']] as [mode, label]}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
-    <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.clearQuote()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label>{#if !w.sendPreviewShown}<button class="button primary" disabled={view.disabled}>Create code</button>{/if}</form>
+    <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.amountEdited()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label>{#if !w.sendPreviewShown}<button class="button primary" disabled={view.disabled}>Create code</button>{/if}</form>
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.invoiceEdited()} onsubmit={submit(() => w.invoiceEdited())}>
       {#if !w.payingInvoice}
         <label>Lightning invoice<textarea name="invoice" rows="2" autocomplete="off" spellcheck="false" placeholder="Paste it here" bind:value={w.payInvoice}></textarea></label>
@@ -213,7 +213,8 @@
     </form>
     {#if w.sendShown && w.sendMode === 'lightning' && !w.payingInvoice}<HandoffCode orders={page} label="Scan an invoice" readCode={code => w.scannedInvoice(code)} />{/if}
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>
-    <div id="wallet-token" hidden={!w.tokenShown}>
+    {#if w.tokenShown && w.tokenCollected}<p id="wallet-token-collected" role="status"><strong>They have the money now.</strong></p>{/if}
+    <div id="wallet-token" hidden={!w.tokenShown || w.tokenCollected}>
       {#if tokenImage}<img id="wallet-token-qr" class="wallet-invoice-qr wallet-token-qr" alt="Payment code" src={tokenImage}><p class="small muted">The other person can scan this, or you can send it to them.</p>{/if}
       {#if w.copyByHand}<label>Payment code<textarea id="wallet-token-text" readonly rows="3" value={w.tokenText}></textarea></label>{/if}<p class="small muted">Anyone who has this code can take the money.</p>
       <div class="wallet-actions"><button id="wallet-copy-token" class="button primary" onclick={() => void w.copy(w.tokenText)}>Copy payment code</button><button id="wallet-share-token" class="button secondary" hidden={!hasShare} onclick={() => w.shareToken()}>Add to message</button></div>

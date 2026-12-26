@@ -625,9 +625,9 @@ test('after a courier drops out on the way, the shop reaches them and books anot
     assert.deepEqual([...f.page.querySelectorAll('.order-next .button.primary')].map(node=>node.textContent.trim()),['Book a courier']);assert(find(f.page,'Mark on the way'));
     find(f.page,'Message courier').click();await settle();assert.equal(opened.at(-1)[0],courier);assert.match(JSON.stringify(opened.at(-1)[1]),/second/);
     // A courier who was paid before dropping out still has that money, and the order says so.
-    assert.doesNotMatch(f.page.textContent,/still has your money/);
+    assert.doesNotMatch(f.page.textContent,/the money isn’t back yet/);
     orders[1].payment={mint:'https://testnut.cashu.space',amount:'3',unit:'sat',status:'received'};f.setState({});f.ui.open('job');await settle();
-    assert.match(f.page.textContent,/The courier who cancelled still has your money\./);
+    assert.match(f.page.textContent,/You paid the courier who cancelled, and the money isn’t back yet\./);
     find(f.page,'Get your money from the courier').click();await settle();assert.match(f.page.textContent,/has your money/);
     // One who waits for money is paid right from here.
     Object.assign(orders[1],{status:'accepted',cancelledBy:undefined,payment:{mint:'https://testnut.cashu.space',amount:'3',unit:'sat',status:'requested'}});f.setState({});f.ui.open('job');await settle();
@@ -952,19 +952,31 @@ test('a listing that closes while it is in the basket is named there, not ordere
     find(box(),'Remove').click();await settle();find(box(),'Remove').click();await settle();assert.equal(box(),null);assert.equal(basket.count(),0);
   }finally{f.cleanup();}
 });
-test('a seller hears that the buyer took the money back as soon as the order is opened, once for each payment',async()=>{
+test('both hear that a payment was used as soon as the order is opened, once for each payment, and the buyer can pay again when asked',async()=>{
   const looked=[],text=token(10);let f;
   const thread=money=>[{pubkey:buyer,messages:[{id:'m1',mine:false,text,context:{order_id:'job'},...(money?{money}:{})}]}];
   f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{},onLookFor:async code=>{looked.push(code);}});
   try{
     f.setState({conversations:[{pubkey:seller,messages:[{id:'m1',mine:true,text,context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
-    assert.deepEqual(looked,[],'the buyer can see it in their own wallet');
+    assert.deepEqual(looked.splice(0),[text]);
+    // Somebody has it, which need not be the seller.
+    const mine={id:'m1',mine:true,text,money:'gone',context:{order_id:'job'}},title=()=>f.page.querySelector('.order-next h3').textContent;
+    f.setState({conversations:[{pubkey:seller,messages:[mine]}]});await settle();
+    assert.equal(title(),'The money was collected');assert.equal(f.page.querySelector('.order-payment h3').textContent,'Collected, not confirmed');
+    assert(!find(f.page,'Pay 10 test sats'));assert(find(f.page,'Message seller'));
+    f.job.payment={...f.job.payment,missing:['m1']};f.setState({});await settle();
+    assert.match(title(),/ asks you to pay again$/);
+    find(f.page,'Pay 10 test sats').click();await settle();
+    assert.deepEqual(f.payments.at(-1),{id:'job',round:1},'a new payment, not another try at the lost one');
+    f.job.payment={amount:'10',mint:'https://testnut.cashu.space',status:'requested'};
     f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'m0',mine:false,text:token(10,'https://nosy.example'),context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
     assert.deepEqual(looked,[],'a server the seller did not choose learns nothing');
     f.setState({conversations:thread()});await settle();f.setState({});await settle();assert.deepEqual(looked,[text]);
     f.setState({conversations:thread('gone')});await settle();
-    assert.equal(f.page.querySelector('.order-next h3').textContent,'The payment is gone');assert.match(f.page.querySelector('.order-next').textContent,/took it back, or you collected it in another wallet/);
+    assert.equal(f.page.querySelector('.order-next h3').textContent,'The payment is gone');assert.match(f.page.querySelector('.order-next').textContent,/took it back, or it was collected in another wallet/);
     assert(!find(f.page,'Collect 10 test sats'));assert(find(f.page,'Confirm payment received'));
-    assert.deepEqual([...f.page.querySelectorAll('.order-next .button')].map(node=>node.textContent.trim()).slice(0,1),['Message buyer'],'they ask for it again');
+    assert.deepEqual([...f.page.querySelectorAll('.order-next .button')].map(node=>node.textContent.trim()).slice(0,2),['Ask to pay again','Message buyer']);
+    find(f.page,'Ask to pay again').click();await settle();
+    assert.deepEqual(f.updates.at(-1).patch,{payment:{amount:'10',mint:'https://testnut.cashu.space',unit:'sat',status:'requested',missing:['m1']}});
   }finally{f.cleanup();}
 });

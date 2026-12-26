@@ -651,6 +651,8 @@ private struct EscrowWeb {
                 } else {
                     held = [:]
                 }
+                // Dates and numbers look like in the app around the page, which ignores a region that is set apart from the language.
+                let locale = Locale.current, pageLocale = [locale.language.languageCode?.identifier, locale.region?.identifier].compactMap { $0 }.joined(separator: "-")
                 var names = store.snapshot.people.mapValues(\.displayName)
                 // Someone whose profile is not here yet keeps the name the rest of the app gives them.
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
@@ -662,7 +664,7 @@ private struct EscrowWeb {
                     contacts[chat.id] = ["id": chat.id, "name": names[chat.id] ?? chat.name, "contact": true]
                 }
                 let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
-                return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":Locale.current.identifier(.bcp47),
+                return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":pageLocale,
                     "contacts":Array(contacts.values), "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed, "held":held] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }

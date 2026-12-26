@@ -35,7 +35,7 @@ export function askedLess(order:{items:readonly Line[];deliveryCost?:DeliveryCos
   return agreed && asked > 0 && asked < agreed - room(order, agreed) ? agreed : undefined;
 }
 
-interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string}|null}
+interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string; missing?:readonly string[]}|null}
 
 /** Which of a buyer's payment messages pay something else. A code sent for several orders pays one of them: the one whose
  * seller says that the money came, else the first that is still open. The others still have to be paid. Whoever got the
@@ -63,6 +63,8 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   const sent = (mine:boolean) => about.filter(message => message.mine === mine && containsCashu(message.text) && whole(message.text, false));
   // Another device of this person got or sent the message without the code in it.
   const copied = (message:T) => message.text === PAYMENT_COPY;
+  // The seller has said that this never reached them, so it pays nothing. The buyer may know better: they took it back.
+  const lost = (message:T) => message.money !== 'kept' && !!order.payment?.missing?.includes(message.id), open = order.status !== 'cancelled';
   if (order.status === 'cancelled') {
     let elsewhere = false;
     for (const message of about.filter(message => message.mine !== buyer)) {
@@ -77,8 +79,10 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   }
   // Whatever the buyer sent waits to be collected, also when the seller asks for another amount now.
   // Once the seller has said that it arrived, another code is not this order's payment.
-  const payments = sent(buyer), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
+  const payments = sent(buyer).filter(message => !open || !lost(message)), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money && !lost(message));
   if (waiting) return {money:'sent', message:waiting};
+  const newest = buyer && open ? about.find(message => message.mine && (containsCashu(message.text) || copied(message))) : undefined;
+  if (newest && lost(newest)) return {money:'again'};
   let gone:T|undefined;
   for (const message of payments) {
     const {money, came} = message;
@@ -93,8 +97,14 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
     const other = messages.some(message => !message.mine && message.money === 'kept' && at(message) && at(message) !== order.id && cashuTokens(message.text)[0] === code);
     return {money: other ? 'other-order' : 'gone'};
   }
-  return buyer && about.some(message => message.mine && copied(message)) ? {money:'elsewhere'} : {};
+  const copy = buyer ? about.find(message => message.mine && copied(message)) : undefined;
+  return copy ? {money: lost(copy) ? 'taken' : 'elsewhere'} : {};
 }
 
-/** How often this person took back money they sent for this order. Paying again is then a new payment. */
-export const takenBack = (order:MoneyOrder, messages:readonly MoneyMessage[]) => messages.filter(message => message.mine && message.money === 'kept' && message.context?.order_id === order.id).length;
+/** How often money that this person sent for this order came back or got lost. Paying again is then a new payment. */
+export const takenBack = (order:MoneyOrder, messages:readonly MoneyMessage[]) => messages.filter(message => message.mine && message.context?.order_id === order.id && (message.money === 'kept' || order.payment?.missing?.includes(message.id))).length;
+/** The buyer's payments that never reached this seller. Asking for the money again names them, so that the buyer's app lets them pay. */
+export function missingMoney(order:MoneyOrder, messages:readonly MoneyMessage[]):string[] {
+  const gone = messages.filter(message => !message.mine && !message.system && message.money === 'gone' && message.context?.order_id === order.id && containsCashu(message.text)).map(message => message.id);
+  return [...new Set([...(order.payment?.missing ?? []), ...gone])].slice(-20);
+}

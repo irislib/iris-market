@@ -37,6 +37,8 @@ export interface WalletOptions {
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
   /** What became of a payment code: in this wallet now, or already used by somebody. */
+  /** Whether the money of a payment code is gone. The wallet asks the code's own payment service unless told how. */
+  isCodeUsed?: (token: string) => Promise<boolean>
   onMoney?: (token: string, found: MoneyFound, came?: string, orderId?: string) => unknown
   /** An order as it is now. */
   order?: (id: string) => OrderView | undefined
@@ -52,6 +54,8 @@ const escrowLabels = {funding: 'Locked for an order', payout: 'Order money recei
 const typeLabels = {send: 'Sent', receive: 'Received', mint: 'Received', melt: 'Lightning payment', lightning: 'Lightning payment'}
 const invoiceLabels: Record<string, string> = {UNPAID: 'Waiting for payment', PENDING: 'Waiting for payment', PAID: 'Arriving', ISSUED: 'Received', EXPIRED: 'Expired'}
 const invoiceLabel = (state: string) => invoiceLabels[state.toUpperCase()] ?? state
+/** A code on screen is looked after for five minutes. */
+const CODE_LOOK = 10_000, CODE_LOOKS = 30
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
 const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
 const MAX_PENDING_ORDER_TOKENS = 32
@@ -176,6 +180,10 @@ export class WalletView {
   sendConfirmLabel = $state('Create code')
   tokenText = $state('')
   tokenShown = $state(false)
+  /** Somebody has collected the money of the code on screen. */
+  tokenCollected = $state(false)
+  private codeTimer: ReturnType<typeof setInterval> | undefined
+  private quoteTimer: ReturnType<typeof setTimeout> | undefined
   reclaimShown = $state(false)
   reclaimSummary = $state('')
 
@@ -524,7 +532,23 @@ export class WalletView {
     if (!this.dialog.open || this.wallet.status !== 'ready' || revision !== this.walletRevision) return
     const token = typeof result === 'string' ? result : result?.token
     if (!token) throw new Error('This token is not available.')
-    this.tokenText = token; this.tokenShown = true; this.copyByHand = false
+    this.tokenText = token; this.tokenShown = true; this.tokenCollected = false; this.copyByHand = false
+    this.watchCode(token)
+  }
+  /** Whoever shows a code to somebody next to them sees that it worked. */
+  private watchCode(token: string) {
+    clearInterval(this.codeTimer)
+    let left = CODE_LOOKS
+    const stop = () => clearInterval(this.codeTimer)
+    this.codeTimer = setInterval(async () => {
+      if (!this.dialog.open || !this.tokenShown || this.tokenText !== token || !left--) return stop()
+      if (document.visibilityState === 'hidden') { left++; return }
+      const used = this.options.isCodeUsed ?? (await import('../wallet/sdk.ts')).codeUsed
+      if (!await used(token).catch(() => false) || this.tokenText !== token) return
+      stop(); this.tokenCollected = true
+      // Its row no longer offers to take the money back.
+      void this.client.checkSent().catch(() => {})
+    }, CODE_LOOK)
   }
 
   async shareMessage(text: string) {
@@ -959,6 +983,7 @@ export class WalletView {
     this.reclaimQuote = undefined; this.reclaimShown = false; this.walletRevision++
     this.paymentQuote = undefined; this.paymentOrder = undefined; this.paymentSend = undefined; this.paymentDone = undefined; this.receivedDone = undefined
     this.pendingToken = ''; this.receiveText = ''; this.receiveProblem = ''; this.payInvoice = ''; this.payingInvoice = ''; this.payProblem = ''; this.tokenText = ''; this.tokenShown = false; this.copyByHand = false
+    clearInterval(this.codeTimer); clearTimeout(this.quoteTimer)
     this.receiveToken = ''; this.sendQuote = null; this.sharedReceivePreview = null
     this.receiveShown = false; this.receivePreviewShown = false; this.adding = undefined; this.topUp = undefined; this.topUpShown = false
     this.syncPollTimer()
@@ -1065,7 +1090,16 @@ export class WalletView {
     return this.receiveToken ? this.takeCode(this.receiveToken) : undefined
   }
 
-  clearQuote() { this.sendQuote = null; this.sendPreviewShown = false }
+  clearQuote() { this.sendQuote = null; this.sendPreviewShown = false; clearTimeout(this.quoteTimer) }
+  /** The fee shows while they type, so making the code takes one press. */
+  amountEdited() {
+    this.clearQuote()
+    if (!/^[1-9]\d*$/.test(this.sendAmount)) return
+    this.quoteTimer = setTimeout(async () => {
+      const revision = this.walletRevision, amount = this.sendAmount, quote = await this.client.previewSend(amount).catch(() => undefined)
+      if (Number(quote?.fee) && !this.busy && !this.sendPreviewShown && this.dialog.open && this.sendShown && this.sendMode === 'cashu' && revision === this.walletRevision && this.sendAmount === amount) this.showQuote(quote)
+    }, 400)
+  }
 
   /** A whole invoice is looked up at once, so what is left is to pay it. */
   invoiceEdited() {
@@ -1085,10 +1119,13 @@ export class WalletView {
   }
 
   reviewSend() {
+    clearTimeout(this.quoteTimer)
+    if (this.sendPreviewShown && this.sendQuote?.amount === this.sendAmount) return this.confirmSend()
     return this.run(async () => {
       const revision = this.walletRevision, amount = this.sendAmount, quote = await this.client.previewSend(amount)
       if (!this.dialog.open || revision !== this.walletRevision || this.sendAmount !== amount) return
       this.showQuote(quote)
+      if (this.sendMode === 'cashu') this.sendConfirmLabel = 'Create it with this fee'
       // Without a fee there is nothing more to agree to, and an unused code can be taken back.
       if (!Number(quote.fee)) await this.createCode()
     })
@@ -1188,6 +1225,7 @@ export class WalletView {
     }
   }
   destroy() {
+    clearInterval(this.codeTimer); clearTimeout(this.quoteTimer)
     clearInterval(this.pollTimer)
     this.pollTimer = undefined
     this.client?.destroy()

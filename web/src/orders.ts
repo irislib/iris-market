@@ -30,7 +30,10 @@ export type Fulfillment='merchant-delivery'|'pickup'|'buyer-courier';
 export interface DeliveryRequest {pickup:DeliveryPlace;destination:DeliveryPlace;collection?:{merchant:string;reference:string};passengers?:number}
 export const peopleLabel=(count:number)=>count===1?'1 person':`${count} people`;
 export interface PickupAuthorization {courierPubkey:string;reference:string}
-export interface OrderPayment {mint:string;amount:string;unit:'sat';status:'requested'|'received'}
+export interface OrderPayment {mint:string;amount:string;unit:'sat';status:'requested'|'received'
+  /** Messages whose payment the seller says never reached them, so the buyer pays again. */
+  missing?:string[]}
+const MAX_MISSING = 20;
 export interface OrderEscrow {escrowTradeId?:string;escrowProvider?:string}
 export interface OrderRequestOptions extends OrderEscrow {quantity?:number;note?:string;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;deliverTo?:DeliveryPlace;
   /** Further listings from the same seller, ordered together. */
@@ -99,7 +102,8 @@ function validatePayment(raw:unknown,{developerMint}:OrderValidationOptions={}):
   const url=new URL(text(value.mint,2048,'mint'));const normalized=url.href.replace(/\/$/,'');
   const permittedLocal=developerMint!==undefined&&localTestMint(developerMint)===normalized;
   if((url.protocol!=='https:'&&!permittedLocal)||url.username||url.password||url.search||url.hash)fail('Use a secure mint URL.');
-  return {mint:url.href.replace(/\/$/,''),amount:BigInt(value.amount).toString(),unit:'sat',status:value.status};
+  const missing=value.missing??[];if(!Array.isArray(missing)||missing.length>MAX_MISSING||missing.some(id=>typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)))fail('Invalid payment.');
+  return {mint:url.href.replace(/\/$/,''),amount:BigInt(value.amount).toString(),unit:'sat',status:value.status,...(missing.length&&value.status==='requested'?{missing}:{})};
 }
 function deliveryPlace(raw:unknown):DeliveryPlace {
   const value=raw as DeliveryPlace;if(!value||typeof value!=='object')fail('Invalid delivery place.');
@@ -175,7 +179,7 @@ export const isOrderMessage = (rumor:Pick<OrderRumor,'tags'>) => rumor?.tags?.so
 export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   const title=order.items.length>1?`${order.items[0].title} and ${order.items.length-1} more`:order.items[0].title;
   if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.deliveryRequest?.passengers?`, ${peopleLabel(order.deliveryRequest.passengers)}`:''}${order.note?`\n${order.note}`:''}`;
-  if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':'Payment requested.';
+  if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':event.payload.missing?.length?'Asked to pay again.':'Payment requested.';
   if(event.action==='pickup')return event.payload?`A courier will pick up: ${title}.`:`No courier is booked now: ${title}.`;
   if(event.action==='route')return `${order.deliveryRequest?.passengers?'Trip':'Delivery'} details updated for ${title}.`;
   const ride=!!order.deliveryRequest?.passengers,who=ride?'driver':'courier';

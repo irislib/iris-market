@@ -60,8 +60,10 @@ pub enum Money {
     Sent,
     /// The same, but the code to take it back is on another of the buyer's devices.
     Elsewhere,
-    /// The seller has it, though the order does not say so yet.
+    /// Collected, though the order does not say so yet. The seller knows that they have it, the buyer only that somebody does.
     Taken,
+    /// The same for the buyer, and the seller says it never came: they ask for it again.
+    Again,
     /// The buyer took it back before the seller collected it.
     Back,
     /// The seller found nothing left in the buyer's payment code.
@@ -246,6 +248,16 @@ fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
         Some(OrderStatus::Accepted | OrderStatus::InTransit) => Some("goods-out-seller-courier"),
         _ => None,
     };
+    // They dropped out on the way, and nobody set off with it since.
+    if back
+        && facts.stranded
+        && order.status == OrderStatus::Accepted
+        && role == "seller"
+        && !job
+        && order.fulfillment == Some(Fulfillment::MerchantDelivery)
+    {
+        return Some("goods-out-seller-dropped");
+    }
     let over = match order.status {
         OrderStatus::Cancelled => facts.left,
         OrderStatus::InTransit => back,
@@ -299,24 +311,41 @@ pub enum CourierMoney {
     TakeBack,
     /// The courier sent it back, and it waits to be collected.
     SentBack,
+    /// On its way to the courier.
+    Sent,
+    /// The courier said that they have it, and brings the order.
+    Paid,
+}
+impl CourierMoney {
+    /// Nothing is left to do about it.
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Sent | Self::Paid)
+    }
 }
 pub fn courier_money(job: &Order, money: Option<Money>) -> Option<CourierMoney> {
     let facts = Facts {
         money,
         ..Facts::default()
     };
+    let paid = (job.payment.as_ref()).is_some_and(|due| due.status == PaymentStatus::Received);
     match usual_key(job, "buyer", facts)? {
-        "pay" => Some(CourierMoney::Asked),
-        "cancelled-owed" => Some(CourierMoney::Owed),
+        "pay" | "pay-again" => Some(CourierMoney::Asked),
+        "cancelled-owed" | "cancelled-unclear" => Some(CourierMoney::Owed),
         "cancelled-take-back" => Some(CourierMoney::TakeBack),
         "cancelled-collect" => Some(CourierMoney::SentBack),
+        "wait-collect" | "wait-confirm" => Some(CourierMoney::Sent),
+        _ if paid && job.status != OrderStatus::Cancelled => Some(CourierMoney::Paid),
         _ => None,
     }
 }
 /// What the order says about a courier's money, or one who cancelled, unless its step says it already.
 fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
-    if let Some(money) = facts.courier_money {
+    let back = matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded));
+    let goes_on = !back && matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit);
+    if let Some(money) = facts.courier_money.filter(|m| !m.settled() || goes_on) {
         return Some(match money {
+            CourierMoney::Sent => "courier-sent",
+            CourierMoney::Paid => "courier-paid",
             CourierMoney::Asked => "courier-asks",
             CourierMoney::Owed => "courier-owes",
             CourierMoney::TakeBack => "courier-take-back",
@@ -332,7 +361,7 @@ fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<
         step,
         "rebook-courier" | "courier-left" | "courier-left-buyer"
     );
-    let gone = facts.courier_declined && !facts.courier_booked && !told;
+    let gone = facts.courier_declined && !facts.courier_booked && !told && !back;
     (gone && role == books && order.status == OrderStatus::Accepted).then_some("courier-gone")
 }
 
@@ -358,7 +387,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     if *status == Cancelled {
         if !escrow
             && (buyer || role == "seller")
-            && let Some(key) = cancelled_money(order, buyer, facts.money)
+            && let Some(key) = cancelled_money(order, buyer, facts.money, courier)
         {
             return Some(key);
         }
@@ -415,6 +444,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let collect = match facts.money.filter(|_| requested && !escrow) {
         Some(Money::Sent | Money::Elsewhere) => Some(pick("wait-collect", "collect-payment")),
         Some(Money::Taken) => Some(pick("wait-confirm", "confirm-money")),
+        Some(Money::Again) if buyer => Some("pay-again"),
         Some(Money::Gone) if !buyer => Some("payment-gone"),
         Some(Money::OtherOrder) if !buyer => Some("payment-other-order"),
         _ => None,
@@ -674,9 +704,17 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             return Some(Money::ReturnedElsewhere.into());
         }
     }
+    // The seller has said that this never reached them, so it pays nothing. The buyer may know better: they took it back.
+    let open = order.status != OrderStatus::Cancelled;
+    let lost = |message: &Message| {
+        message.money != Some(MoneyFound::Kept) && due.missing.contains(&message.id)
+    };
     // Whatever the buyer sent waits to be collected, also when the seller asks for another amount now.
     let waiting = |message: &&Message| {
-        message.money.is_none() && message.cashu.is_some() && (buyer || whole(message))
+        message.money.is_none()
+            && !lost(message)
+            && message.cashu.is_some()
+            && (buyer || whole(message))
     };
     // Once the seller has said that it arrived, another code is not this order's payment.
     let received = due.status == crate::orders::PaymentStatus::Received;
@@ -688,8 +726,20 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             ..Money::Sent.into()
         });
     }
+    let newest = (sent(true).filter(|_| buyer && open))
+        .find(|message| message.cashu.is_some() || message.is_payment_copy());
+    if newest.is_some_and(lost) {
+        return Some(Money::Again.into());
+    }
     let mut gone = None;
     for message in sent(buyer).filter(whole) {
+        if lost(message) {
+            match (open, buyer) {
+                (false, true) => return Some(Money::Taken.into()),
+                (true, _) => continue,
+                _ => {}
+            }
+        }
         match (message.money, buyer) {
             (Some(MoneyFound::Kept), true) => {
                 // An open order can still be paid, so there the price stays the amount.
@@ -728,11 +778,24 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
         );
     }
     // Another device of this person got the message without the code in it.
-    (buyer && sent(true).any(Message::is_payment_copy)).then(|| Money::Elsewhere.into())
+    let copy = sent(true).find(|message| buyer && message.is_payment_copy())?;
+    Some(
+        if lost(copy) {
+            Money::Taken
+        } else {
+            Money::Elsewhere
+        }
+        .into(),
+    )
 }
 
 /// Cancelling does not move money, so whoever has it is told what to do with it.
-fn cancelled_money(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'static str> {
+fn cancelled_money(
+    order: &Order,
+    buyer: bool,
+    money: Option<Money>,
+    courier: bool,
+) -> Option<&'static str> {
     let received =
         matches!(&order.payment, Some(payment) if payment.status == PaymentStatus::Received);
     let pick = |own: &'static str, other: &'static str| Some(if buyer { own } else { other });
@@ -742,7 +805,10 @@ fn cancelled_money(order: &Order, buyer: bool, money: Option<Money>) -> Option<&
         Some(Money::Returned) => pick("refunded-buyer", "refunded-seller"),
         Some(Money::Back) if buyer => Some("refunded-buyer"),
         _ if received => pick("cancelled-owed", "cancelled-return"),
-        Some(Money::Taken) => pick("cancelled-owed", "cancelled-return"),
+        Some(Money::Taken) => pick("cancelled-unclear", "cancelled-return"),
+        Some(Money::Gone) if !buyer && order.delivery_request.is_none() && !courier => {
+            Some("cancelled-gone")
+        }
         Some(Money::Elsewhere) => pick("cancelled-elsewhere", "cancelled-uncollected"),
         Some(Money::Sent) => pick("cancelled-take-back", "cancelled-uncollected"),
         _ => None,
@@ -760,7 +826,7 @@ fn cancel_key(order: &Order, buyer: bool, facts: &Facts) -> Option<&'static str>
     let accepted = order.status == OrderStatus::Accepted;
     let paid = !escrow
         && order.payment.as_ref().is_some_and(|payment| {
-            payment.status == PaymentStatus::Received || money == Some(Money::Taken)
+            payment.status == PaymentStatus::Received || money == Some(Money::Taken) && !buyer
         });
     // What somebody carries comes first: money can be sent back from anywhere.
     if moving && parcel(order, facts) {
@@ -779,6 +845,7 @@ fn cancel_key(order: &Order, buyer: bool, facts: &Facts) -> Option<&'static str>
         match (buyer, money) {
             (true, _) if paid => return Some("cancel-paid-buyer"),
             (false, _) if paid => return Some("cancel-paid-seller"),
+            (true, Some(Money::Taken | Money::Again)) => return Some("cancel-unclear-buyer"),
             (true, Some(Money::Sent | Money::Elsewhere)) => {
                 return Some("cancel-uncollected-buyer");
             }
@@ -816,12 +883,10 @@ pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<
         Some(Money::Returning) if cancelled => "Sent back",
         // How much came back is known only where it was collected.
         Some(Money::ReturnedElsewhere) if cancelled => "Paid",
+        _ if payment.status == PaymentStatus::Received && buyer => "Paid",
+        Some(Money::Taken) if buyer => "Collected, not confirmed",
         _ if payment.status == PaymentStatus::Received || money == Some(Money::Taken) => {
-            if buyer {
-                "Paid"
-            } else {
-                "Payment received"
-            }
+            "Payment received"
         }
         Some(Money::Sent | Money::Elsewhere) if buyer => "Sent, not collected yet",
         Some(Money::Sent | Money::Elsewhere) => "Not collected yet",
@@ -881,9 +946,15 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         return list;
     }
     let step = view.next_step.as_ref().map_or("", |step| &step.key);
-    let pays = matches!(step, "pay" | "pay-more" | "pay-no-place");
+    let pays = matches!(step, "pay" | "pay-again" | "pay-more" | "pay-no-place");
     let out = goods_out(order, role, facts);
-    let (is_out, carried) = (out.is_some(), out == Some("goods-out-seller-courier"));
+    let (is_out, carried) = (
+        out.is_some(),
+        matches!(
+            out,
+            Some("goods-out-seller-courier" | "goods-out-seller-dropped")
+        ),
+    );
     let escrow = order.escrow.escrow_trade_id.is_some();
     let stops = &order.shipment.stops;
     let done = order.status.terminal();
@@ -956,13 +1027,13 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     if view.delivery_order_id.is_some() {
         add("open-delivery", "View delivery", false, true);
     }
-    if let Some(money) = facts.courier_money {
+    if let Some(money) = facts.courier_money.filter(|money| !money.settled()) {
         // Money that is there to be had takes one press; the rest is on that delivery's own page.
         let (id, label) = match money {
             CourierMoney::Asked => ("open-owed", "Pay the courier"),
             CourierMoney::Owed => ("open-owed", "Get your money from the courier"),
             CourierMoney::TakeBack => ("take-back-owed", "Take back what you paid the courier"),
-            CourierMoney::SentBack => ("collect-owed", "Collect the courier’s refund"),
+            _ => ("collect-owed", "Collect the courier’s refund"),
         };
         add(id, label, money == CourierMoney::Asked, false);
     }
@@ -993,6 +1064,9 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 let now = step == "confirm-money";
                 // Money that did not come is not confirmed by mistake.
                 let twice = matches!(facts.money, Some(Money::OtherOrder | Money::Gone));
+                if twice {
+                    add("ask-again", "Ask to pay again", true, false);
+                }
                 add("confirm-payment", "Confirm payment received", now, twice);
                 // A mistyped amount can be put right until the money arrives.
                 if !now {
@@ -1004,7 +1078,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     if !escrow
         && buyer
         && payment == Some(&PaymentStatus::Requested)
-        && matches!(facts.money, None | Some(Money::Back))
+        && matches!(facts.money, None | Some(Money::Back | Money::Again))
         && order.status != OrderStatus::Cancelled
     {
         add("pay", "Pay", !facts.asks_more, false);
@@ -1021,7 +1095,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             add("send-back", "Send the money back", true, false)
         }
         "cancelled-owed"
+        | "cancelled-unclear"
         | "cancelled-back-elsewhere"
+        | "wait-confirm"
+        | "pay-again"
         | "declined"
         | "done-check"
         | "done-check-unpaid"
@@ -1036,11 +1113,12 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         {
             add("message", "Message", false, false);
         }
-        // Whoever is to pay again hears it from the seller.
-        "pay-more" | "payment-gone" | "payment-other-order" => {
-            add("message", "Message", true, false)
-        }
-        "cancelled-job" | "cancelled-other-job" => add("message", "Message", false, false),
+        "pay-more" => add("message", "Message", true, false),
+        "cancelled-job"
+        | "cancelled-other-job"
+        | "cancelled-gone"
+        | "payment-gone"
+        | "payment-other-order" => add("message", "Message", false, false),
         _ => {}
     }
     if is_out {
@@ -1067,6 +1145,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         }
         // Whoever was left standing need not wait until their money is back.
         "cancelled-owed"
+        | "cancelled-unclear"
         | "cancelled-collect"
         | "cancelled-take-back"
         | "cancelled-elsewhere"
@@ -1102,6 +1181,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                     | "wait-courier-booking"
                     | "wait-courier-accept"
                     | "confirm-handover"
+                    | "payment-gone"
+                    | "payment-other-order"
             );
             add(
                 "send",
@@ -1338,6 +1419,8 @@ mod tests {
                         "owed" => CourierMoney::Owed,
                         "take-back" => CourierMoney::TakeBack,
                         "sent-back" => CourierMoney::SentBack,
+                        "sent" => CourierMoney::Sent,
+                        "paid" => CourierMoney::Paid,
                         other => panic!("{other}"),
                     }
                 }),

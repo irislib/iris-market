@@ -89,6 +89,8 @@
       const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund'}[owes.money]
       if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => onTakeBack(back, owes.job), 'The money is back in your wallet'))
       else if (back && onCollect && owes.money === 'sent-back') add(label, move(() => onCollect(back, owes.job), 'The money is in your wallet'))
+      // Nothing but the payment is left to do on that delivery's own page.
+      else if (onPay && s.nextStep(owes.job)?.key === 'pay') add(label, () => { void onPay(owes.job, {round: s.takenBack(owes.job), warning: s.askedTooMuch}) }, true)
       else add(label, () => s.showDetail(owes.job), owes.money === 'asked')
     }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
@@ -115,8 +117,10 @@
       await account.messaging.updateOrder(order.id, {payment: {...order.payment!, amount, status: 'received'}})
       s.announce('Payment received')
     }) }, true)
+    // Money that did not come is not confirmed by mistake, and whoever is to pay again hears it from the seller.
+    const lost = next?.key === 'payment-gone' || next?.key === 'payment-other-order'
     // Confirming never takes the place of collecting: money that still waits can be taken back.
-    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (money === 'other-order' ? also : add)('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
+    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (lost ? also : add)('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
     // A mistyped amount can be put right until the money arrives.
     if (paying && role === 'seller' && !collects && order.status !== 'cancelled' && next?.key !== 'confirm-money') also('Change the amount', () => { s.changeView('payment'); s.render() })
     if (paying && collects && uncollected === order.id && !s.busy) also('I already have this money', () => { confirming = order.id })
@@ -144,7 +148,7 @@
       const label = pickup ? 'Mark picked up' : role === 'buyer' ? (order.deliveryRequest ? 'Confirm arrival' : 'Mark received') : driving && rides ? 'Finish the trip' : 'Mark delivered'
       // Before anything has moved this is only a way out, such as when the other person never updates the order.
       // Whoever collects pays first.
-      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
+      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt && !lost) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
       else also(label, finish)
     }
     // Whoever was left standing need not wait until their money is back.
@@ -153,7 +157,7 @@
     if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '') || leftStanding)) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut && !leftStanding)
     const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
-    if (['buyer', 'seller'].includes(role)) (goodsOut || ['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
+    if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || lost || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
     // Whoever said they have the goods sorts out the rest with the seller.
     if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order)) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : order.status === 'in-transit' && role === 'seller' && order.deliveryRequest ? rides ? 'I can’t finish this trip' : 'I can’t deliver this' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
@@ -169,7 +173,7 @@
       // Without a price the courier asks for one first.
       unpriced: next?.key === 'job-ask-price',
       // The scan finishes the handover, so an unpaid order says so first.
-      unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask'].includes(next?.key ?? ''),
+      unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask', 'payment-gone', 'payment-other-order'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code, once somebody is coming for it.
       code: order.status === 'accepted' && role === 'seller' && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -332,7 +336,7 @@
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}
-  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, again: s.again(order, message), version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
+  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, again: s.again(message), version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
   {#if d.arrival && !live?.title}
     <section class="order-arrival" aria-label="Estimated arrival">
       <span class="small muted">Estimated arrival</span>

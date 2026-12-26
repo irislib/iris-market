@@ -1,7 +1,7 @@
 //! The wallet library makes ordinary payment codes, and forgets what it asked the mint for when the answer gets
 //! lost: the coins it used are gone, nobody looks for the new ones, and the same order can't be paid again. New
 //! coins are numbered, so the count from before a payment is enough to find them, however it was cut off.
-use super::{Wallet, counting::Count, escrow::locking, signed_before};
+use super::{Activity, Wallet, counting::Count, escrow::locking, signed_before};
 use anyhow::{Context, Result, ensure};
 use cashu::{Proof, State, nuts::nut00::ProofsMethods};
 use cashu_service::CashuSentPayment;
@@ -21,6 +21,10 @@ const KEEP: usize = 200;
 const APP: &str = "iris_market";
 const COUNTS: &str = "sending";
 const COPIES: (&str, &str) = ("copies", "saved");
+const USED: (&str, &str) = ("copies", "used");
+const REMEMBERED: usize = 50;
+/// So long a payment that lacks money says that some of it was used elsewhere.
+const LATELY: u64 = 24 * 60 * 60;
 const AT_ONCE: usize = 100;
 pub(super) const MOVED: &str =
     "This wallet’s money was used on another device, so this payment didn’t go out.";
@@ -38,6 +42,13 @@ struct Note {
     #[serde(default)]
     looked: u64,
     counts: BTreeMap<String, u32>,
+}
+/// Money that another copy of this wallet had used when this one looked.
+#[derive(Serialize, Deserialize)]
+struct Used {
+    mint: String,
+    amount: u64,
+    at: u64,
 }
 /// A named payment that has no code yet.
 struct Open {
@@ -222,8 +233,56 @@ impl Wallet {
     pub(super) async fn look_first(&self, mint: &str) {
         let _ = self.settle(mint, false).await;
         if self.has_copies().await.unwrap_or_default() {
-            let _ = self.drop_spent(mint).await;
+            let _ = self.drop_used(mint).await;
         }
+    }
+    /// The list of activity says where the money went.
+    async fn drop_used(&self, mint: &str) -> Result<()> {
+        let wallet = self.mint_wallet(mint).await?;
+        let before = wallet.total_balance().await?.to_u64();
+        self.drop_spent(mint).await?;
+        let gone = before.saturating_sub(wallet.total_balance().await?.to_u64());
+        if gone == 0 {
+            return Ok(());
+        }
+        let mut used = self.used_elsewhere().await?;
+        used.push(Used {
+            mint: mint.into(),
+            amount: gone,
+            at: crate::listing::now(),
+        });
+        used.drain(..used.len().saturating_sub(REMEMBERED));
+        let (db, bytes) = (self.escrow_db().await?, serde_json::to_vec(&used)?);
+        Ok(db.kv_write(APP, USED.0, USED.1, &bytes).await?)
+    }
+    async fn used_elsewhere(&self) -> Result<Vec<Used>> {
+        let db = self.escrow_db().await?;
+        let used = db.kv_read(APP, USED.0, USED.1).await?;
+        Ok(used
+            .map(|bytes| serde_json::from_slice(&bytes))
+            .transpose()?
+            .unwrap_or_default())
+    }
+    pub(super) async fn used_lately(&self, mint: &str) -> bool {
+        let since = crate::listing::now().saturating_sub(LATELY);
+        let used = self.used_elsewhere().await.unwrap_or_default();
+        used.iter().any(|one| one.mint == mint && one.at >= since)
+    }
+    pub(super) async fn used_activity(&self) -> Result<Vec<Activity>> {
+        let row = |(index, one): (usize, Used)| Activity {
+            id: format!("used-elsewhere-{}-{index}", one.at),
+            kind: "used_elsewhere".into(),
+            status: "complete".into(),
+            test_only: super::test_mint(&one.mint),
+            mint: one.mint,
+            amount: one.amount,
+            fee: None,
+            created_at: one.at,
+            operation_id: None,
+            back: None,
+        };
+        let used = self.used_elsewhere().await?;
+        Ok(used.into_iter().enumerate().map(row).collect())
     }
     pub(super) async fn drop_spent(&self, mint: &str) -> Result<()> {
         let wallet = self.mint_wallet(mint).await?;

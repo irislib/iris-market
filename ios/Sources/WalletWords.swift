@@ -5,6 +5,11 @@ enum WalletWords {
     /// How often an open wallet looks again for money on its way, and for how long.
     static let looks = 15
     static let lookAgain: UInt64 = 20_000_000_000
+    /// The same while a code is on the screen for somebody to scan.
+    static let codeLooks = 30
+    static let codeLookAgain: UInt64 = 10_000_000_000
+    /// Why money is missing that was there a moment ago.
+    static let elsewhereUsed = "Some of this wallet’s money was used on another device."
     struct Entry: Equatable {
         let title: String
         /// What is still open or did not happen. Nil once the money has simply moved.
@@ -26,6 +31,7 @@ enum WalletWords {
         case ("escrow_funded", "complete"): return Entry(title: "Locked for an order", direction: -1)
         case ("escrow_received", "complete"): return Entry(title: "Order money received", direction: 1)
         case ("escrow_refunded", "complete"): return Entry(title: "Order money came back", direction: 1)
+        case ("used_elsewhere", _): return Entry(title: "Used on another device", direction: -1)
         default: return Entry(title: "Payment", note: ["pending": "Not finished yet", "expired": "Not completed", "reclaimed": "Taken back"][status])
         }
     }

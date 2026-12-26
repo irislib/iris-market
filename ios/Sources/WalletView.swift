@@ -129,6 +129,8 @@ private struct WalletPage: View {
     }
     /// Money is on its way here, or in a code that somebody may collect.
     private var moving: Bool { step == .home && snapshot.activity.contains { ["top_up", "token_send"].contains($0.kind) && $0.status == "pending" } }
+    private var shownCode: String? { step == .code ? wallet.token?.operationId : nil }
+    private var codeCollected: Bool { shownCode != nil && snapshot.activity.contains { $0.operationId == shownCode && $0.kind == "token_send" && $0.status == "complete" } }
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
@@ -137,6 +139,11 @@ private struct WalletPage: View {
             .task(id: moving) {
                 guard moving else { return }
                 for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; await wallet.look() }
+            }
+            // Somebody scans the code from this screen, so it notices soon.
+            .task(id: shownCode) {
+                guard shownCode != nil else { return }
+                for _ in 0..<WalletWords.codeLooks where !codeCollected { do { try await Task.sleep(nanoseconds: WalletWords.codeLookAgain) } catch { return }; await wallet.look() }
             }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; if adding == nil { kept = nil }; wallet.clear() }
@@ -303,6 +310,7 @@ private struct WalletPage: View {
         if let error = wallet.error {
             if let missing = wallet.missing {
                 small("You need \(NativeWalletUnits.amount(missing, mint: payer)) more, payment fee included.")
+                if wallet.usedElsewhere { small(WalletWords.elsewhereUsed) }
                 Button("Add money") { add(MoneyNeeded(mint: payer, sats: missing)) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy)
             } else { Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         } else if wallet.busy && step != .home { small("Working…") }
@@ -491,6 +499,12 @@ private struct WalletPage: View {
                 Text(value).marketFont(size: 34, weight: .semibold)
                 small((value != sats ? sats + " · " : "") + "Fee " + exact(token.fee, token.mint, test: token.testOnly))
             }
+            if codeCollected { Label("They have the money now.", systemImage: "checkmark.circle.fill").marketFont(size: 17, weight: .semibold).foregroundStyle(MarketTheme.green).accessibilityIdentifier("walletCodeCollected") }
+            else { codeToShare(token) }
+        }
+    }
+    private func codeToShare(_ token: NativeWalletToken) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
             Text("Anyone with this code can take the money. You can take it back until someone uses it.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             if paymentCodeSource == token.token, let picture = paymentCodePicture, picture.utf8.count <= MarketQRCode.scannable {
                 VStack(spacing: 8) {

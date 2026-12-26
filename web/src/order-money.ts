@@ -9,6 +9,7 @@ export interface MoneyMessage {
   money?:MoneyFound;
   /** How much of it reached this person's wallet, after fees. */
   came?:string;
+  delivery?:string;
 }
 /** Mints keep a small fee from each payment, so somebody who has only the money they were paid
  * cannot send all of it back. This much is still the whole refund. */
@@ -36,17 +37,19 @@ export function askedLess(order:{items:readonly Line[];deliveryCost?:DeliveryCos
 
 interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:{status:string}|null}
 
-/** Which of a buyer's payment messages pay another order. A code sent for several orders pays one of them: the one whose
- * seller says that the money came, else the first that is still open. The others still have to be paid. */
-export function paysOther(messages:readonly MoneyMessage[], orders:readonly MoneyOrder[]):Set<string> {
+/** Which of a buyer's payment messages pay something else. A code sent for several orders pays one of them: the one whose
+ * seller says that the money came, else the first that is still open. The others still have to be paid. Whoever got the
+ * code in another chat before (`given`) has that money, too. The messages come oldest first. */
+export function paysOther(messages:readonly (MoneyMessage & {given?:boolean})[], orders:readonly MoneyOrder[]):Set<string> {
   const pays = new Map<string, {rank:number; order:string}>(), codes = new Map<string, {code:string; order:string}>();
   for (const message of messages) {
-    const order = message.mine && message.money !== 'kept' ? orders.find(order => order.id === message.context?.order_id) : undefined;
-    const code = order && cashuTokens(message.text)[0];
-    if (!order || !code) continue;
-    const rank = order.payment?.status === 'received' ? 0 : order.status === 'cancelled' ? 2 : 1, best = pays.get(code);
-    codes.set(message.id, {code, order:order.id});
-    if (!best || rank < best.rank) pays.set(code, {rank, order:order.id});
+    if (!message.mine || message.money === 'kept' || message.delivery === 'failed') continue;
+    const order = orders.find(order => order.id === message.context?.order_id);
+    const code = order || message.given ? cashuTokens(message.text)[0] : undefined;
+    if (!code) continue;
+    const rank = order?.payment?.status === 'received' ? 0 : order?.status === 'cancelled' ? 2 : 1, best = pays.get(code), to = order?.id ?? '';
+    codes.set(message.id, {code, order:to});
+    if (!best || rank < best.rank) pays.set(code, {rank, order:to});
   }
   return new Set([...codes].filter(([, {code, order}]) => pays.get(code)!.order !== order).map(([id]) => id));
 }

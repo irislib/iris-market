@@ -47,6 +47,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     var page by remember(order.id) { mutableStateOf<OrderPage?>(null) }
     /** The order that a chat is open about: this one, or its courier's job. */
     var chatAbout by remember(order.id) { mutableStateOf(order.id) }
+    /** The order somebody pays for: this one, or its courier's job. */
+    var paysFor by remember(order.id) { mutableStateOf(order.id) }
     var cancelling by remember(order.id) { mutableStateOf(false) }
     var takingDown by remember(order.id) { mutableStateOf(false) }
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
@@ -114,15 +116,16 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 else { uncollected = true; session.run { collect(money.token, money.mint, order.id); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
-            "send-back" -> page = OrderPage.Pay
+            "send-back" -> { paysFor = order.id; page = OrderPage.Pay }
             "message" -> chat()
             "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
             "message-courier" -> state.orders.courierJob(order)?.let(::chat)
-            "pay" -> page = OrderPage.Pay
+            "pay" -> { paysFor = order.id; page = OrderPage.Pay }
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
             "open-delivery" -> order.deliveryOrderId?.let(openOrder)
-            "open-owed" -> order.courierOwes?.let(openOrder)
+            // Nothing but the payment is left to do on that delivery's own page.
+            "open-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job -> if (job.nextStep?.key == "pay") { paysFor = job.id; page = OrderPage.Pay } else openOrder(job.id) }
             // The delivery whose courier dropped out and still has this person's money.
             "take-back-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.money(state.conversations)?.let {
                 error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } }
@@ -141,8 +144,9 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             ConversationView(c.copy(messages = c.messages.filter { it.threadKey == "order:" + about.id }), state.person(person), model, busy, openOrder,
                 context = MessageContext.order(about.id), accountID = owner, threadKey = "order:" + about.id, back = back); return }
         OrderPage.Request -> { OrderPaymentRequestView(order, state, model, busy, back); return }
-        OrderPage.Courier -> { OrderArrangeDeliveryView(order, state, model, busy, booked = { back(); openOrder(it) }, close = back); return }
-        OrderPage.Pay -> { OrderPaymentView(order, state, model, back); return }
+        // A whole page, so that a stray swipe never throws away what they typed.
+        OrderPage.Courier -> { FullPage(back) { OrderArrangeDeliveryView(order, state, model, busy, booked = { back(); openOrder(it) }, close = back) }; return }
+        OrderPage.Pay -> { OrderPaymentView(state.orders.firstOrNull { it.id == paysFor } ?: order, state, model, back); return }
         OrderPage.Route -> { RouteEditor(order, state, model, busy, back); return }
         OrderPage.PickupPlace -> { OrderPickupPlaceView(order, state, model, busy, back); return }
         null -> Unit

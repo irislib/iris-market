@@ -47,7 +47,7 @@ Actions use a `type` discriminator:
 - `{"type":"contact","author":"hex","listing_id":"..."}` discovers the verified author's public NDR invitation in an isolated anonymous scope and starts a private conversation.
 - `{"type":"create_invite"}` creates a private messaging invitation and returns it in snapshot.invite.
 - `{"type":"accept_invite","invite":"..."}` connects a private conversation.
-- `{"type":"send_message","peer_id":"...","text":"..."}` sends ratcheted text.
+- `{"type":"send_message","peer_id":"...","text":"..."}` sends ratcheted text. A payment code in it that was already used is refused with an error, after asking the mint that issued it for at most 5 seconds; without an answer the message goes out.
 
 AI provider: `compatible` (OpenAI-compatible /chat/completions), `ollama` (native /api/chat), `anthropic` (/v1/messages). Model and endpoint explicit, no default model guessed. Secure key stored separately by native app. Show a brief consent explanation before enabling: selected listing text and interests go to this provider. Never send private conversations.
 

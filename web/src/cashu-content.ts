@@ -1,5 +1,6 @@
 import {isTestMint,mintUnitLabel,configuredLocalTestMint} from './wallet/mints.ts';
 import type {MoneyFound} from './wallet/gone.ts';
+import {messageMilliseconds} from './message-timestamp.ts';
 import { byId, element as domElement, formFields } from './dom.ts';
 /** The longest message every app shows. */
 export const MAX_TEXT = 16_000;
@@ -14,10 +15,17 @@ export const cashuTokens = (text:string) => typeof text === 'string' && text.len
 export const PAYMENT_COPY = 'Cashu payment';
 export const copiedPayment = (text:string) => text === PAYMENT_COPY ? 'Payment' : text.replaceAll(PAYMENT_COPY, 'payment code');
 
-/** Whether an earlier message from the same person already had this payment code. Sending it again sends no money. */
-export function sentBefore(message:{id:string;mine:boolean;text:string}, messages:readonly {id:string;mine:boolean;text:string;delivery?:string}[]) {
-  const [token] = cashuTokens(message.text), before = token ? messages.slice(0, Math.max(0, messages.findIndex(item => item.id === message.id))) : [];
-  return before.some(item => item.mine === message.mine && item.delivery !== 'failed' && item.text.includes(token));
+type Sent = {id:string;mine:boolean;text:string;delivery?:string;createdAt?:number;createdAtMs?:number};
+/** Whether an earlier message from the same person already had this payment code, also one that they sent to somebody else.
+ * Sending it again sends no money. */
+export function sentBefore(message:Sent, threads:readonly {messages:readonly Sent[]}[]) {
+  const [token] = cashuTokens(message.text), time = (item:Sent) => messageMilliseconds({createdAt:0, ...item});
+  if (!token) return false;
+  const same = (item:Sent) => item.mine === message.mine && item.delivery !== 'failed' && item.text.includes(token);
+  return threads.some(({messages}) => {
+    const here = messages.findIndex(item => item.id === message.id);
+    return here >= 0 ? messages.slice(0, here).some(same) : message.mine && messages.some(item => same(item) && time(item) < time(message));
+  });
 }
 
 /** The whole payment code in what somebody pasted, also from inside a message. One that was cut off does not count. */

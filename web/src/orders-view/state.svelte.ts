@@ -18,6 +18,7 @@ import { droppedTrips } from '../dropped-trips.ts';
 import { cancelQuestion, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, orderSats, paysOther, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
+import { messageMilliseconds } from '../message-timestamp.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
 import { openMint } from '../wallet/usual-mint.ts';
@@ -188,7 +189,10 @@ export class OrdersState {
   private payments(order:OrderView) {
     const messages = this.messages(order);
     if (this.role(order) !== 'buyer') return messages;
-    const other = paysOther(messages, this.orders());
+    const mine = (item:{mine:boolean; text:string}) => item.mine && containsCashu(item.text);
+    if (!messages.some(item => mine(item) && item.context?.order_id === order.id)) return messages;
+    const sent = (this.data.conversations ?? []).flatMap(thread => thread.messages.filter(mine).map(item => ({...item, given: thread.pubkey !== order.seller})));
+    const other = paysOther(sent.sort((a, b) => messageMilliseconds(a) - messageMilliseconds(b)), this.orders());
     return other.size ? messages.filter(message => !other.has(message.id)) : messages;
   }
   /** Messages in which the buyer sent money for this order, whatever it is worth. */
@@ -196,7 +200,7 @@ export class OrdersState {
     const buyer = this.role(order) === 'buyer';
     return order.escrowTradeId || !order.payment ? [] : this.messages(order).filter(message => message.mine === buyer && message.context?.order_id === order.id && containsCashu(message.text));
   }
-  again(order:OrderView, message:{id:string;mine:boolean;text:string}) { return sentBefore(message, this.messages(order)); }
+  again(message:{id:string;mine:boolean;text:string}) { return sentBefore(message, this.data.conversations ?? []); }
   /** The sum this order is about now: what was asked for, what of it was sent back after fees, or what the buyer sent before another amount was asked for. */
   amount(order:OrderView) {
     const {message, refund, came} = this.money(order), text = (refund ?? message)?.text ?? '';

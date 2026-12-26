@@ -808,3 +808,42 @@ fn one_payment_code_never_pays_two_orders() {
     assert_eq!(b.sent_codes(&mk.public_key().to_hex()), [another]);
     assert!(m.sent_codes(&bk.public_key().to_hex()).is_empty());
 }
+
+#[test]
+fn a_code_that_somebody_else_got_before_pays_no_other_seller() {
+    use iris_market_core::{
+        messaging::MoneyFound,
+        order_next_step::{Money, direct_money},
+    };
+    let dirs = [0, 1, 2].map(|_| TempDir::new().unwrap());
+    let keys = [0, 1, 2].map(|_| Keys::generate());
+    let mut b = Messaging::open(dirs[0].path(), keys[0].clone()).unwrap();
+    let mint = "https://testnut.cashu.space";
+    let token = named_token(1024, mint, "somebody has it already");
+    let mut ids = Vec::new();
+    for (dir, seller) in dirs.iter().zip(&keys).skip(1) {
+        let mut m = Messaging::open(dir.path(), seller.clone()).unwrap();
+        b.accept_invite(&m.invite().unwrap()).unwrap();
+        exchange(&mut b, &mut m);
+        let id = b.request_order(&listing(seller), 1, "").unwrap();
+        exchange(&mut b, &mut m);
+        m.update_order(&id, json!({"status":"accepted"})).unwrap();
+        let due = json!({"mint":mint,"amount":"1024","unit":"sat","status":"requested"});
+        m.update_order(&id, json!({"payment":due})).unwrap();
+        exchange(&mut b, &mut m);
+        b.send_order_payment_token(&id, &token).unwrap();
+        b.found_money(&token, MoneyFound::Gone, None, None).unwrap();
+        ids.push(id);
+    }
+    let money = |id: &String| {
+        let orders = b.orders();
+        let order = &orders.iter().find(|o| o.order.id == *id).unwrap().order;
+        let threads = b.conversations();
+        let thread = threads.iter().find(|t| t.id == order.seller).unwrap();
+        let sent = thread.messages.iter().rev().find_map(|m| m.cashu.as_ref());
+        let found = direct_money(order, true, &thread.messages).map(|direct| direct.money);
+        (found, sent.unwrap().status.clone())
+    };
+    assert_eq!(money(&ids[0]), (Some(Money::Taken), "gone".into()));
+    assert_eq!(money(&ids[1]), (None, "again".into()));
+}

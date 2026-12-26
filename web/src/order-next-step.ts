@@ -179,8 +179,8 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (!escrow && payment?.status === 'requested') return collect ?? (buyer ? 'pay' : 'wait-late-payment');
     // Nobody asked the buyer yet, and nothing holds the money any more.
     const check = buyer && order.reported && !escrow && !order.pickupReceipt;
-    if (!escrow && !payment && !free) return check ? 'done-check-unpaid' : buyer ? 'wait-late-request' : 'ask-late-payment';
-    if (check) return 'done-check';
+    if (!escrow && !payment && !free) return check ? fulfillment === 'pickup' ? 'done-check-pickup-unpaid' : 'done-check-unpaid' : buyer ? 'wait-late-request' : 'ask-late-payment';
+    if (check) return fulfillment === 'pickup' ? 'done-check-pickup' : 'done-check';
     return buyer ? 'done-buyer' : job && !free && (!escrow || order.released) ? 'job-paid' : 'done-seller';
   }
   if (order.deliveryRequest) {
@@ -221,7 +221,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
 }
 
 /** Nothing is left to do or wait for. */
-export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-check-unpaid', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
+export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
 export const moneyWaits = (key?:string) => ['check-arrival', 'check-collected', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');

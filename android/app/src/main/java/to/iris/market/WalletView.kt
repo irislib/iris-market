@@ -94,6 +94,8 @@ private fun entries(value:JSONObject,key:String):List<JSONObject> = value.optJSO
 internal data class NativeWalletState(val ready:Boolean=false,val busy:Boolean=false,val error:String="",val message:String="",val snapshot:JSONObject=JSONObject(),val preview:JSONObject?=null,val invoice:JSONObject?=null,val token:JSONObject?=null,val qr:JSONObject?=null,val sendReview:JSONObject?=null,val lightningReview:JSONObject?=null,val backup:String="",
     /** What the wallet still needs for the payment that was asked for. */
     val missing:Long?=null,
+    /** Some of it was used by another copy of this wallet. */
+    val usedElsewhere:Boolean=false,
     /** This profile has no wallet on this device yet. */
     val untouched:Boolean=false)
 /** Whether this profile already has a wallet on this device. */
@@ -175,7 +177,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             catch(e:CancellationException){throw e}
             catch(e:Exception){
                 val missing=missingSats(marketErrorMessage(e))
-                state.value=state.value.copy(missing=missing,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
+                state.value=state.value.copy(missing=missing,usedElsewhere=missing!=null&&marketErrorMessage(e)?.contains("used on another device")==true,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
             }
             finally {state.value=state.value.copy(busy=false)}
         }
@@ -347,8 +349,15 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             if (!receiving && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
         }
     }
-    val coming = step == WalletStep.HOME && wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") in setOf("top_up", "token_send") && it.optString("status") == "pending" }
+    fun open(kinds: Set<String>, only: String? = null) = wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") in kinds && it.optString("status") == "pending" && (only == null || it.optString("operation_id") == only) }
+    val coming = step == WalletStep.HOME && open(setOf("top_up", "token_send"))
     LaunchedEffect(session, coming) { if (coming) repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); session.look() } }
+    // Somebody scans the code from this screen, so it notices soon.
+    val shownCode = wallet.token?.optString("operation_id").takeIf { step == WalletStep.CODE }
+    val collected = shownCode != null && wallet.ready && entries(wallet.snapshot, "activity").any { it.optString("operation_id") == shownCode && it.optString("kind") == "token_send" && it.optString("status") == "complete" }
+    LaunchedEffect(session, shownCode, collected) {
+        if (shownCode != null && !collected) repeat(WalletWords.CODE_LOOKS) { delay(WalletWords.CODE_LOOK_AGAIN); session.look() }
+    }
     // Nothing is left in a code that was already used.
     LaunchedEffect(wallet.error) { if (wallet.error == WalletWords.GONE) incoming = "" }
     LaunchedEffect(session) { delay(700); slow = true }
@@ -429,6 +438,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 val missing = wallet.missing
                 if (missing == null) Text(wallet.error, color = MaterialTheme.colorScheme.error) else {
                     Text("You need ${MarketMoney.whole(missing, isTestMint(payer))} more, payment fee included.")
+                    if (wallet.usedElsewhere) Text(WalletWords.ELSEWHERE_USED, color = Muted)
                     MarketButton("Add money", primary = false, enabled = !wallet.busy) { add(MoneyNeeded(payer, missing)) }
                 }
             } else if (wallet.busy && step != WalletStep.HOME) SmallText("Working…")
@@ -486,9 +496,10 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                     Text(shown, style = MaterialTheme.typography.headlineLarge)
                     SmallText((if (shown != exact) "$exact · " else "") + "Fee " + money.exact(token.optLong("fee"), mint, test))
                 }
-                Text("Anyone with this code can take the money. You can take it back until someone uses it.", color = Muted)
-                PaymentCodeQr(token.getString("token"))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (collected) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Icon(Icons.Filled.CheckCircle, null, tint = Forest); Text("They have the money now.", Modifier.testTag("walletCodeCollected"), style = MaterialTheme.typography.titleMedium) }
+                else Text("Anyone with this code can take the money. You can take it back until someone uses it.", color = Muted)
+                if (!collected) PaymentCodeQr(token.getString("token"))
+                if (!collected) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MarketButton("Share code", Modifier.testTag("walletShareCode"), enabled = !checkFirst) { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, token.getString("token")), "Share payment code")) }
                     MarketButton(if (copied) "Copied" else "Copy code", Modifier.testTag("walletCopyCode"), primary = false, enabled = !checkFirst) { copySensitive(context, token.getString("token")); copied = true }
                     QuietButton("Take back", enabled = ready) { takingBack = mint to token.getString("operation_id") }

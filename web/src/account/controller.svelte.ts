@@ -35,6 +35,8 @@ export interface AccountOptions {
   onIdentity?: (key: string, status: string, previous: string, pending: any[]) => void; onProfile?: (key: string) => void; onOrder?: (id: string) => void
   /** Asks where money that this person sent is now. */
   onLookFor?: (token: string) => Promise<unknown>
+  /** Whether somebody has used this payment code. */
+  isCodeUsed?: (token: string) => Promise<boolean>
   onToken?: (token: string) => unknown; onUnread?: (count: number) => void
   accountPage?: HTMLElement; onAccountPage?: () => void; onAccountClose?: () => void
   messagePage?: HTMLElement; onMessagePage?: (peer?: string) => void; onMessageClose?: () => void
@@ -67,6 +69,8 @@ function messagePreview(message?: {text?: string; mine?: boolean}) {
 }
 const MAX_PHOTO_URLS = 32
 const LOOK_AGAIN_MS = 60_000
+/** So long a message with a payment code waits for the word whether the code was used. */
+const CODE_CHECK_MS = 5_000
 const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: '', escrowKey: '', guest: false, rows: [], trades: false, escrow: false, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
 
 // Matches the markup before the first render point.
@@ -355,8 +359,9 @@ export class AccountController {
     void this.options.onLookFor?.(token)?.catch(() => {})
   }
   again(message: {id: string; mine: boolean; text: string}) {
-    const thread = this.state.conversations?.find(thread => thread.messages.some(item => item.id === message.id))
-    return !!thread && sentBefore(message, thread.messages)
+    const threads = this.state.conversations ?? []
+    const sent = threads.flatMap(thread => thread.messages).find(item => item.id === message.id)
+    return !!sent && sentBefore(sent, threads)
   }
   active(revision: number) { return this.inbox.open && revision === this.inboxRevision && this.state.status === 'ready' }
 
@@ -640,6 +645,8 @@ export class AccountController {
     void (async () => {
       const links: string[] = []
       for (const photo of chosen) links.push(photo.link ??= await this.photos.send(photo.file, {number: links.length + 1}))
+      const [code] = cashuTokens(text)
+      if (code && await this.wasUsed(code)) throw new Error('This payment code was already used, so it holds no money. It was not sent.')
       if (this.state.ownerPubkey !== owner) return
       await this.messaging.send(peer, [text, ...links].filter(Boolean).join('\n'), context)
       this.drafts.clear(key); this.words.write(this.wordsName(key), ''); if (this.selectionKey() !== key) return
@@ -647,6 +654,12 @@ export class AccountController {
       this.clearPhotos(chosen)
     })().catch(error => { this.chatError = this.selectionKey() === key || !chosen.length ? error.message : 'Your photo was not sent. Open that conversation and send it again.' })
       .finally(() => { this.sendingPhotos = false; this.sendDisabled = !this.state.canSend })
+  }
+  /** A code that was used before would look like a payment to whoever sends it. Without an answer the message goes out as it is. */
+  private async wasUsed(code: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<false>(done => { timer = setTimeout(() => done(false), CODE_CHECK_MS) })
+    return Promise.race([this.options.isCodeUsed?.(code).catch(() => false), late]).finally(() => clearTimeout(timer))
   }
   addPhotos(files: Iterable<File>) {
     const chosen = [...files], photos = chosen.filter(file => /^image\/(jpeg|png|webp)$/i.test(file.type)), room = MAX_CHAT_PHOTOS - this.chatPhotos.length

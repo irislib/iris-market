@@ -195,7 +195,7 @@ extension MarketOrder {
     /// What is asked for now, when the money was sent before the seller changed that.
     var changedAsk: UInt64? { status != "cancelled" && payment?.status == "requested" && refunded != nil && moneyMessage != nil ? payment.flatMap { UInt64($0.amount) } : nil }
     /// A finished order's status already says so.
-    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-check-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"].contains(nextStep?.key) ? nil : nextStep }
+    var openStep: MarketNextStep? { ["done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"].contains(nextStep?.key) ? nil : nextStep }
 }
 extension [MarketOrder] {
     /// The job of the courier who dropped out last.

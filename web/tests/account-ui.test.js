@@ -222,6 +222,24 @@ test('an open chat finds out whether codes sent in it were collected, and asks o
   emit(state('gone'));flushSync();await settle();assert.equal(asked.length,1);
 });
 
+test('a payment code that was used before is not sent, and an unanswered question holds nothing up',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const turn=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',asked=[];let answer=async()=>true;
+  const {api,calls}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations:[{pubkey:peer,messages:[]}]},undefined,{isCodeUsed:async token=>{asked.push(token);return answer();}});
+  await api.restored;await turn();await api.openChat(peer);flushSync();
+  const inbox=inboxSurface(),text=inbox.querySelector('#chat-text'),sent=()=>calls.filter(([name])=>name==='send').length;
+  const send=async words=>{text.value=words;text.dispatchEvent(new Event('input',{bubbles:true}));inbox.querySelector('#chat-send').requestSubmit();await turn();flushSync();};
+  await send(`For the lamp ${code}`);
+  assert.deepEqual([asked,sent()],[[code],0]);
+  assert.match(inbox.querySelector('#chat-error').textContent,/already used, so it holds no money\. It was not sent/);
+  assert.equal(text.value,`For the lamp ${code}`);
+  answer=async()=>{throw Error('Service away');};await send(code);assert.equal(sent(),1);
+  answer=()=>new Promise(()=>{});await send(code);assert.equal(sent(),1);
+  t.mock.timers.tick(5000);await turn();assert.equal(sent(),2);
+  await send('Hello');assert.deepEqual([asked.length,sent()],[3,3]);
+});
+
 test('an opened order clears its own updates, never what someone wrote about it',async()=>{
   const now=Math.floor(Date.now()/1000),order='order-1',context={thread_id:'t',order_id:order};
   const line=(id,extra={})=>({id,text:id,mine:false,createdAt:now,delivery:'received',reactions:[],orderId:order,context,...extra});

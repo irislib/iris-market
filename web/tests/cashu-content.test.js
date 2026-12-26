@@ -51,7 +51,9 @@ test('money from a cancelled order says whose it is and why it is there',async()
 });
 test('the same code sent again is not shown as more money',async()=>{
   const row=(id,mine,text,delivery)=>({id,mine,text,delivery}),code=token(),chat=[row('a',false,'Here: '+code),row('b',false,'Again '+code),row('c',true,code,'failed'),row('d',true,code),row('e',false,'Thanks')];
-  assert.deepEqual(chat.map(message=>sentBefore(message,chat)),[false,true,false,false,false]);
+  assert.deepEqual(chat.map(message=>sentBefore(message,[{messages:chat}])),[false,true,false,false,false]);
+  const at=(row,createdAt)=>({...row,createdAt}),first=at(row('x',true,code),5),later=at(row('y',true,code),9),theirs=at(row('z',false,code),9),threads=[{messages:[later,theirs]},{messages:[first]}];
+  assert.deepEqual([first,later,theirs].map(message=>sentBefore(message,threads)),[false,true,false],'also when somebody else got it first');
   for(const options of [{},{found:'gone'},{mine:true}]){
     const fragment=await renderCashuContent(code,{document,again:true,onToken:()=>{},...options});
     assert.match(visibleText(fragment),options.mine?/You sent this code before, so it holds no new money/:/The same code as before, so it holds no new money/);assert(!descendants(fragment).some(node=>node.tag==='button'));

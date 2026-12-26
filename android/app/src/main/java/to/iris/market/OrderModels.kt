@@ -230,7 +230,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
     val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */

@@ -50,7 +50,14 @@ impl Wallet {
             return error;
         }
         match self.missing_for(mint, amount).await {
-            Ok(sats) => anyhow!("Not enough money in this wallet. Add {sats} sats"),
+            Ok(sats) => {
+                let used = if self.used_lately(mint).await {
+                    ". Some of its money was used on another device."
+                } else {
+                    ""
+                };
+                anyhow!("Not enough money in this wallet. Add {sats} sats{used}")
+            }
             Err(_) => error,
         }
     }

@@ -57,4 +57,8 @@ test('a code that was sent for two orders pays one of them, and the other still 
   assert.deepEqual(other([order('a','requested','cancelled'),order('b')]),['for-a'],'a cancelled order needs no money');
   assert.deepEqual(other([order('a'),order('b')],[sent('a','kept'),sent('b','kept')]),[],'taken back from both');
   assert.deepEqual(other([order('a')],[sent('a')]),[]);
+  const chat={id:'chat',text:code,mine:true,money:'gone',given:true};
+  assert.deepEqual(other([order('a')],[chat,sent('a','gone')]),['for-a'],'somebody else had it before');
+  assert.deepEqual(other([order('a','received')],[chat,sent('a','gone')]),['chat'],'the seller says it came');
+  assert.deepEqual(other([order('a')],[{...chat,given:false},sent('a')]),[],'the same seller, before the order');
 });

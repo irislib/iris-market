@@ -416,6 +416,7 @@ impl Wallet {
             .collect();
         self.name_returned(&mut activity).await?;
         activity.extend(self.escrow_funding_activity().await?);
+        activity.extend(self.used_activity().await?);
         activity.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)

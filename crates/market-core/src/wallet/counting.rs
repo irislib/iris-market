@@ -364,6 +364,47 @@ mod tests {
             holds(wallet).await
         );
     }
+    /// The person who sends one would believe that they paid.
+    #[tokio::test]
+    #[ignore = "requires MARKET_TEST_MINT_URL and MARKET_ESCROW_TEST_MINT, one owned fresh loopback CDK test mint"]
+    async fn a_code_that_was_used_is_not_sent_in_a_message() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
+        let (mine, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let wallet = open(mine.path(), &generate_seed(), &mint).await;
+        let friend = open(other.path(), &generate_seed(), &mint).await;
+        add(&wallet, &mint, 100).await;
+        let used = wallet.send(&mint, 8).await.unwrap().token;
+        friend.receive(&used, &mint).await.unwrap();
+        let fresh = wallet.send(&mint, 8).await.unwrap().token;
+        tokio::task::spawn_blocking(move || {
+            let dir = tempfile::tempdir().unwrap();
+            crate::store::Store::open(&dir.path().join("market.sqlite"))
+                .unwrap()
+                .save_settings(&crate::model::Settings {
+                    relays: vec![],
+                    ..Default::default()
+                })
+                .unwrap();
+            let secret = nostr::Keys::generate().secret_key().to_secret_hex();
+            let app = crate::Market::open(dir.path(), &secret, false).unwrap();
+            let peer = nostr::Keys::generate().public_key().to_hex();
+            let contact = serde_json::json!({"type":"contact","author":peer});
+            app.command(&contact.to_string()).unwrap();
+            let send = |text: &str| {
+                app.command(
+                    &serde_json::json!({"type":"send_message","peer_id":peer,"text":text})
+                        .to_string(),
+                )
+            };
+            let refused = send(&format!("For the lamp {used}")).unwrap_err();
+            assert!(refused.to_string().contains("already used"), "{refused:#}");
+            assert!(!app.snapshot().unwrap().contains("For the lamp"));
+            assert!(send(&fresh).unwrap().contains(&fresh));
+            app.shutdown();
+        })
+        .await
+        .unwrap();
+    }
     #[tokio::test]
     #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
     async fn money_added_after_restoring_an_older_backup_arrives() {
@@ -421,8 +462,16 @@ mod tests {
         friend.receive(&sent.token, &mint).await.unwrap();
         // It knows before anybody presses Pay what is really left, and says how much to add.
         let short = one.preview_send(&mint, 24, "order").await.unwrap_err();
-        assert!(format!("{short:#}").contains("Add "), "{short:#}");
+        let text = format!("{short:#}");
+        assert!(
+            text.contains("Add ") && text.contains("used on another device"),
+            "{text}"
+        );
         assert!(holds(&one).await <= 12);
+        let rows = one.snapshot(false).await.unwrap().activity;
+        let used: Vec<_> = rows.iter().filter(|r| r.kind == "used_elsewhere").collect();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].amount, all - holds(&one).await);
         let short = one.send_reviewed(&mint, 24, 3, "order").await;
         let short = short.err().unwrap();
         assert!(format!("{short:#}").contains("Add "), "{short:#}");

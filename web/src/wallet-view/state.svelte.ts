@@ -341,6 +341,8 @@ export class WalletView {
       order: payment ? {
         title: order.items.map(item => item.title).join(', '),
         short, missing: short ? this.reviewedAmount(String(short), payment.mint) : '',
+        // Why money is missing that was there a moment ago.
+        moved: !!short && !shared && !!state.history?.some(item => item.moved && item.mint === payment.mint && item.createdAt > Date.now() / 1000 - 86400),
         mintUrl: payment.mint,
         amount: this.preferred(settled, payment.mint),
         less: Number(settled) < Number(payment.amount) ? 'They paid ' + this.preferred(payment.amount, payment.mint) + '. Payment fees take the rest.' : '',

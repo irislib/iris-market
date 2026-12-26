@@ -53,6 +53,9 @@ use std::{
 };
 use tokio::{runtime::Runtime, sync::Notify};
 
+/// So long a message with a payment code waits for the word whether the code was used.
+const CODE_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
 struct CachedSnapshot {
     revision: u64,
     public_cache_revision: u64,
@@ -1640,6 +1643,9 @@ impl Market {
         if self.stopped.load(Ordering::Acquire) {
             bail!("Profile is closed");
         }
+        if let Command::SendMessage { text, .. } = &command {
+            self.refuse_used_code(text)?;
+        }
         match command {
             Command::ApproveChatDevice => return self.approve_chat_device(),
             Command::CheckMoney { order_id } => {
@@ -2649,6 +2655,24 @@ impl Market {
                 }
             });
         }
+        Ok(())
+    }
+    /// A payment code that was used before would look like a payment to whoever sends it. Without an answer the
+    /// message goes out as it is.
+    fn refuse_used_code(&self, text: &str) -> Result<()> {
+        let Some(code) = messaging::cashu_content(text).1 else {
+            return Ok(());
+        };
+        let runtime = self.runtime.lock().unwrap();
+        let handle = runtime.as_ref().context("App has closed")?.handle().clone();
+        drop(runtime);
+        let used = handle.block_on(async {
+            tokio::time::timeout(CODE_CHECK, escrow::code_used(&code.token)).await
+        });
+        ensure!(
+            !matches!(used, Ok(Ok(true))),
+            "This payment code was already used, so it holds no money. It was not sent."
+        );
         Ok(())
     }
     fn approve_chat_device(&self) -> Result<()> {

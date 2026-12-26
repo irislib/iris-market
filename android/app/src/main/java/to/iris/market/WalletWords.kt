@@ -5,6 +5,9 @@ internal object WalletWords {
     /** How often an open wallet looks again for money on its way, and for how long. */
     const val LOOKS = 15
     const val LOOK_AGAIN = 20_000L
+    /** The same while a code is on the screen for somebody to scan. */
+    const val CODE_LOOKS = 30
+    const val CODE_LOOK_AGAIN = 10_000L
 
     /**
      * [note] is what is still open or did not happen, null once the money has simply moved.
@@ -26,9 +29,13 @@ internal object WalletWords {
             kind == "escrow_funded" && known -> if (pending) Entry("Locking for an order", "Not finished yet", -1) else Entry("Locked for an order", direction = -1)
             kind == "escrow_received" && status == "complete" -> Entry("Order money received", direction = 1)
             kind == "escrow_refunded" && status == "complete" -> Entry("Order money came back", direction = 1)
+            kind == "used_elsewhere" -> Entry("Used on another device", direction = -1)
             else -> Entry("Payment", when (status) { "pending" -> "Not finished yet"; "expired" -> "Not completed"; "reclaimed" -> "Taken back"; else -> null })
         }
     }
+
+    /** Why money is missing that was there a moment ago. */
+    const val ELSEWHERE_USED = "Some of this wallet’s money was used on another device."
 
     /** A payment code of this person that somebody else used before they took it back. */
     const val USED = "Somebody has already used this code, so the money is theirs now. It can’t come back."

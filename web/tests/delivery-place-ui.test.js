@@ -57,6 +57,13 @@ test('a home address at checkout is looked up only when asked',async t=>{
  button.click();await tick(t);assert.equal(searches,1);assert.equal(ui.read().coordinates,undefined,'the same street is in other towns too');
  find(ui,'Helsinginkatu 12 · Helsinki').click();assert.deepEqual(ui.read().coordinates,[24.95,60.18]);assert.equal(ui.read().address,'Helsinginkatu 12 A 5, Helsinki');assert.equal(button.hidden,true);ui.destroy();
 });
+test('a search that failed is tried again by itself',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let searches=0,away=true;const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>{searches++;if(away)throw Error('Offline');return [house('Helsinginkatu 12')];}});
+ const input=find(ui,'Delivery address or meeting point');input.value='Helsinginkatu 12';fire(input,'input');
+ find(ui,'Find on the map, to follow the delivery').click();await tick(t);const failed='Place search unavailable. You can enter the address yourself.';assert(find(ui,failed));
+ away=false;t.mock.timers.tick(3000);await tick(t);assert.equal(searches,2);assert(find(ui,'Helsinginkatu 12 · Helsinki'));assert(!find(ui,failed));ui.destroy();
+});
 test('a home address says when the map knows the street but not the door',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  let found=[{...house('Fleminginkatu'),type:'street',displayName:'Street',approximate:true}];

@@ -73,6 +73,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
         }
     } else if (missing != null) {
         Text("You need ${money(missing)} more, payment fee included.", Modifier.testTag("payMissing"))
+        if (wallet.usedElsewhere) Text(WalletWords.ELSEWHERE_USED, color = Muted)
         MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
     }
     else if (wallet.error.isNotBlank()) MarketButton("Try again", primary = false, enabled = !wallet.busy, onClick = ::review)

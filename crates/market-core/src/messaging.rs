@@ -1513,8 +1513,8 @@ impl Messaging {
                     payment.status = "again".into();
                 }
             }
-            self.settle_once(&mut conversation.messages, &mine);
         }
+        self.settle_once(&mut items, &mine);
         items.sort_by(|a, b| {
             b.messages
                 .last()
@@ -1855,37 +1855,63 @@ impl Messaging {
     }
 
     /// A code that this buyer sent for several orders pays one of them: the one whose seller says that the
-    /// money came, else the first that is still open. The others still have to be paid.
-    fn settle_once(&self, messages: &mut [Message], mine: &str) {
-        let mut pays: BTreeMap<String, (u8, String)> = BTreeMap::new();
-        let code = |message: &Message| {
-            let ours = message.mine && message.money != Some(MoneyFound::Kept);
-            let order = self.state.orders.get(message.order_id.as_ref()?)?;
-            let sent = message
-                .cashu
-                .as_ref()
-                .filter(|_| ours && order.buyer == mine)?;
-            let received = order
-                .payment
-                .as_ref()
-                .is_some_and(|due| due.status == crate::orders::PaymentStatus::Received);
-            let over = order.status == crate::orders::OrderStatus::Cancelled;
-            Some((
-                sent.token.clone(),
-                (u8::from(!received) * (1 + u8::from(over))),
-                order.id.clone(),
-            ))
+    /// money came, else the first that is still open. The others still have to be paid. Whoever got the code in
+    /// another chat before has that money, too.
+    fn settle_once(&self, items: &mut [Conversation], mine: &str) {
+        let code = |peer: &str, message: &Message| {
+            let ours = message.mine
+                && message.money != Some(MoneyFound::Kept)
+                && message.delivery != "failed";
+            let sent = message.cashu.as_ref().filter(|_| ours)?;
+            let order = (message.order_id.as_ref())
+                .and_then(|id| self.state.orders.get(id))
+                .filter(|order| order.buyer == mine);
+            let (rank, to) = match order {
+                Some(order) => {
+                    let received = order
+                        .payment
+                        .as_ref()
+                        .is_some_and(|due| due.status == crate::orders::PaymentStatus::Received);
+                    let over = order.status == crate::orders::OrderStatus::Cancelled;
+                    (u8::from(!received) * (1 + u8::from(over)), order.id.clone())
+                }
+                None => (1, peer.to_owned()),
+            };
+            Some((sent.token.clone(), rank, to))
         };
-        for (token, rank, order) in messages.iter().filter_map(code) {
-            match pays.get(&token) {
-                Some((best, _)) if *best <= rank => {}
-                _ => drop(pays.insert(token, (rank, order))),
+        let mut sent = Vec::new();
+        for chat in items.iter() {
+            for message in &chat.messages {
+                if let Some(code) = code(&chat.id, message) {
+                    sent.push((message_sort_millis(message), message.id.clone(), code));
+                }
             }
         }
-        for message in messages {
-            message.other_order = code(message).is_some_and(|(token, _, order)| {
-                pays.get(&token).is_some_and(|(_, id)| *id != order)
-            });
+        sent.sort_by_key(|(at, ..)| *at);
+        let mut first: BTreeMap<String, String> = BTreeMap::new();
+        let mut pays: BTreeMap<String, (u8, String)> = BTreeMap::new();
+        for (_, id, (token, rank, to)) in sent {
+            first.entry(token.clone()).or_insert(id);
+            match pays.get(&token) {
+                Some((best, _)) if *best <= rank => {}
+                _ => drop(pays.insert(token, (rank, to))),
+            }
+        }
+        for chat in items {
+            for message in &mut chat.messages {
+                let Some((token, _, to)) = code(&chat.id, message) else {
+                    continue;
+                };
+                // What this seller got before the order was about that order as well.
+                let paid = pays.get(&token).map(|(_, paid)| paid);
+                message.other_order =
+                    to != chat.id && paid.is_some_and(|paid| *paid != to && *paid != chat.id);
+                if first.get(&token).is_some_and(|id| *id != message.id)
+                    && let Some(payment) = &mut message.cashu
+                {
+                    payment.status = "again".into();
+                }
+            }
         }
     }
 

@@ -435,11 +435,15 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         return Some(if !escrow && requested {
             collect.unwrap_or_else(|| pick("pay", "wait-late-payment"))
         } else if !escrow && payment.is_none() && !free {
-            if check {
+            if check && order.fulfillment == Some(Fulfillment::Pickup) {
+                "done-check-pickup-unpaid"
+            } else if check {
                 "done-check-unpaid"
             } else {
                 pick("wait-late-request", "ask-late-payment")
             }
+        } else if check && order.fulfillment == Some(Fulfillment::Pickup) {
+            "done-check-pickup"
         } else if check {
             "done-check"
         } else if job && !buyer && !free && (!escrow || facts.released) {
@@ -987,8 +991,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 );
             } else {
                 let now = step == "confirm-money";
-                // One payment is not confirmed for two orders by mistake.
-                let twice = facts.money == Some(Money::OtherOrder);
+                // Money that did not come is not confirmed by mistake.
+                let twice = matches!(facts.money, Some(Money::OtherOrder | Money::Gone));
                 add("confirm-payment", "Confirm payment received", now, twice);
                 // A mistyped amount can be put right until the money arrives.
                 if !now {
@@ -1021,6 +1025,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         | "declined"
         | "done-check"
         | "done-check-unpaid"
+        | "done-check-pickup"
+        | "done-check-pickup-unpaid"
         | "job-wait-price"
         | "pay-no-place"
         | "protected-pay-no-place"
@@ -1030,7 +1036,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         {
             add("message", "Message", false, false);
         }
-        "pay-more" => add("message", "Message", true, false),
+        // Whoever is to pay again hears it from the seller.
+        "pay-more" | "payment-gone" | "payment-other-order" => {
+            add("message", "Message", true, false)
+        }
         "cancelled-job" | "cancelled-other-job" => add("message", "Message", false, false),
         _ => {}
     }
@@ -1124,7 +1133,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
         // Whoever collects pays first.
-        let shown = order.status == InTransit || pickup && !(buyer && pays) && !has_it;
+        let unpaid = matches!(step, "payment-gone" | "payment-other-order");
+        let shown = order.status == InTransit || pickup && !(buyer && pays) && !has_it && !unpaid;
         add(
             "finish",
             label,
@@ -1220,7 +1230,12 @@ pub fn unpaid_scan(view: &OrderView) -> Option<&'static str> {
     let scans = view.pickup_receipt_role == Some(PickupReceiptRole::Merchant);
     let unpaid = matches!(
         &*step.key,
-        "wait-payment" | "pickup-place" | "ask-payment" | "pickup-place-ask"
+        "wait-payment"
+            | "pickup-place"
+            | "ask-payment"
+            | "pickup-place-ask"
+            | "payment-gone"
+            | "payment-other-order"
     );
     (scans && unpaid)
         .then_some("Not paid yet. Scan only if you agreed on another way to pay, such as cash.")

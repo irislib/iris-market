@@ -389,12 +389,12 @@ private val panelHeights = mutableMapOf<String, Double>()
                         again = EscrowCheckout(item.quantity, order.note, order.deliveryRequest, null, OrderFulfillment.entries.firstOrNull { it.wire == order.fulfillment }, order.deliverTo, choosesProvider = true, without = order.escrowProvider)
                     }),
                 pages.revision(state), Modifier.fillMaxWidth().height((height ?: panelHeights[order.id] ?: 250.0).dp).bringIntoViewRequester(reveal))
-            // The panel takes a moment to load. Until then this shows the step the app already knows.
-            val step = order.nextStep
-            if (height == null && step != null) Surface(Modifier.fillMaxWidth(), color = Cream, shape = RoundedCornerShape(16.dp), border = BorderStroke(2.dp, Line)) {
+            // The panel takes a moment to load. Until then this shows the step the app already knows, unless the page around it does.
+            val step = order.nextStep.takeIf { order.pageStep == null }
+            if (height == null) Surface(Modifier.fillMaxWidth(), color = Cream, shape = RoundedCornerShape(16.dp), border = BorderStroke(2.dp, Line)) {
                 Row(Modifier.padding(17.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(step.title, fontSize = 19.sp, fontWeight = FontWeight.Bold); Text(step.detail, color = Muted)
+                        Text(step?.title ?: "Protected payment", fontSize = 19.sp, fontWeight = FontWeight.Bold); step?.let { Text(it.detail, color = Muted) }
                     }
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 }

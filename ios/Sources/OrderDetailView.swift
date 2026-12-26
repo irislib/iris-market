@@ -14,7 +14,8 @@ struct OrderDetailView: View {
     @State private var cancelling = false
     @State private var takingDown = false
     @State private var arrangingDelivery = false
-    @State private var paying = false
+    /// The order somebody pays for: this one, or its courier's job.
+    @State private var paying: OrderSelection?
     @State private var requestingPayment = false
     @State private var asking = false
     @State private var confirmingPayment = false
@@ -29,7 +30,7 @@ struct OrderDetailView: View {
     private var order: MarketOrder? { store.snapshot.orders.first { $0.id == orderID } }
     private var owner: String { store.snapshot.publicKey }
     private var busy: Bool { store.busy || store.demo || wallet.busy || asking }
-    private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying || requestingPayment || confirmingPayment || chatAbout != nil || profile != nil || relatedOrder != nil }
+    private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying != nil || requestingPayment || confirmingPayment || chatAbout != nil || profile != nil || relatedOrder != nil }
     var body: some View {
         MarketNavigationContainer {
             ScrollView {
@@ -138,7 +139,7 @@ struct OrderDetailView: View {
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
         case "confirm-payment", "confirm-collected": confirmingPayment = true
         case "collect": collect(order)
-        case "pay", "send-back": paying = true
+        case "pay", "send-back": paying = OrderSelection(id: order.id)
         case "take-back": takeBack(order)
         case "message": message(order)
         case "find-other": store.findOther((order.deliveryRequest?.passengers != nil || store.snapshot.listings.first { $0.id == order.items.first?.id }?.transportType == .passenger ? NativeTransportType.passenger : .parcel).searchWord)
@@ -146,6 +147,8 @@ struct OrderDetailView: View {
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
         case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
+        // Nothing but the payment is left to do on that delivery's own page.
+        case "open-owed" where owedJob(order)?.nextStep?.key == "pay": paying = order.courierOwes.map { OrderSelection(id: $0) }
         case "open-owed": relatedOrder = order.courierOwes.map { OrderSelection(id: $0) }
         case "take-back-owed": owedJob(order).map(takeBack)
         case "collect-owed": owedJob(order).map(collect)
@@ -202,7 +205,7 @@ struct OrderDetailView: View {
             }
             let step = step(order, held: held)
             if let step { stepCard(step, order: order) }
-            if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) { sentAgain = $0 }.id(order.id) }
+            if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order, waiting: self.step(order, held: order.held ?? false) == nil ? order.nextStep : nil) { sentAgain = $0 }.id(order.id) }
             if step == nil { stepBody(order) }
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
@@ -412,7 +415,7 @@ private struct OrderDetailPages: ViewModifier {
     @Binding var editingRoute: Bool
     @Binding var addingPickup: Bool
     @Binding var arrangingDelivery: Bool
-    @Binding var paying: Bool
+    @Binding var paying: OrderSelection?
     @Binding var requestingPayment: Bool
     @Binding var chatAbout: OrderSelection?
     @Binding var relatedOrder: OrderSelection?
@@ -422,7 +425,7 @@ private struct OrderDetailPages: ViewModifier {
             .marketPage(isPresented: $arrangingDelivery) { if let order { OrderArrangeDeliveryView(order: order).marketSheetScope() } }
             .marketPage(item: $chatAbout) { about in if let order = store.snapshot.orders.first(where: { $0.id == about.id }) { let peer = order.seller == store.snapshot.publicKey ? order.buyer : order.seller; ConversationView(conversation: store.snapshot.conversations.first(where: { $0.id == peer }) ?? MarketConversation(id: peer, name: "Conversation", messages: []), context: .order(order.id), threadKey: "order:" + order.id).marketSheetScope() } }
             .marketPage(isPresented: $requestingPayment) { if let order { OrderPaymentRequestView(order: order).marketSheetScope() } }
-            .marketPage(isPresented: $paying) { NativeOrderPaymentView(orderID: orderID).marketSheetScope() }
+            .marketPage(item: $paying) { value in NativeOrderPaymentView(orderID: value.id).marketSheetScope() }
             .marketPage(isPresented: $addingPickup) { if let order { OrderPickupPlaceView(order: order).marketSheetScope() } }
             .marketPage(isPresented: $editingRoute) { if let order { OrderRouteEditor(order: order).marketSheetScope() } }
             .marketPage(item: $relatedOrder) { value in OrderDetailView(orderID: value.id).marketSheetScope() }

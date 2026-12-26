@@ -163,6 +163,8 @@ private struct EscrowDestinations: ViewModifier {
 struct OrderEscrowSection: View {
     @EnvironmentObject private var store: MarketStore
     let order: MarketOrder
+    /// What to show until the panel has loaded, unless the page around it says that already.
+    var waiting: MarketNextStep? = nil
     var openOrder: (String) -> Void = { _ in }
     /// Sending this order again with another provider, and the order that made.
     @State private var again: EscrowCheckout?
@@ -189,10 +191,11 @@ struct OrderEscrowSection: View {
                     .id("\(trade).\(known)").frame(height: height ?? Self.heights[order.id] ?? 250)
                     .overlay(alignment: .top) {
                         // The panel takes a moment to load. Until then this shows the step the app already knows.
-                        if height == nil, let step = order.nextStep {
+                        if height == nil {
                             HStack(alignment: .top, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text(step.title).marketFont(size: 19, weight: .bold); Text(step.detail).marketFont(size: 15).foregroundStyle(MarketTheme.muted)
+                                    Text(waiting?.title ?? "Protected payment").marketFont(size: 19, weight: .bold)
+                                    if let waiting { Text(waiting.detail).marketFont(size: 15).foregroundStyle(MarketTheme.muted) }
                                 }
                                 Spacer(minLength: 0); ProgressView().controlSize(.small)
                             }.padding(17).overlay { RoundedRectangle(cornerRadius: 16).stroke(MarketTheme.line, lineWidth: 2) }.background(MarketTheme.paper)

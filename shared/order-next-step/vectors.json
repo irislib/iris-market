@@ -15,6 +15,8 @@
   {"name": "delivered, says the seller", "role": "seller", "order": {"status": "delivered", "reported": true, "payment": {"status": "received"}}, "key": "done-seller"},
   {"name": "picked up, which the buyer said too", "role": "buyer", "order": {"status": "delivered", "fulfillment": "pickup", "reported": true, "payment": {"status": "received"}, "pickupReceipt": {"state": "confirmed"}}, "key": "done-buyer"},
   {"name": "delivered, and the buyer released the money", "role": "buyer", "order": {"status": "delivered", "escrowTradeId": "t", "locked": true, "released": true, "reported": true}, "key": "done-buyer"},
+  {"name": "picked up, says the seller", "role": "buyer", "order": {"status": "delivered", "fulfillment": "pickup", "reported": true, "payment": {"status": "received"}}, "key": "done-check-pickup"},
+  {"name": "picked up, says the seller, and nobody asked for the money yet", "role": "buyer", "order": {"status": "delivered", "fulfillment": "pickup", "reported": true}, "key": "done-check-pickup-unpaid"},
   {"name": "a paid trip, done says the driver", "role": "buyer", "order": {"status": "delivered", "reported": true, "payment": {"status": "received"}, "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}}, "key": "done-check"},
   {"name": "delivered and paid", "role": "seller", "order": {"status": "delivered", "payment": {"status": "received"}}, "key": "done-seller"},
   {"name": "protected, accepted", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "fulfillment": "merchant-delivery"}, "key": "protected-pay"},

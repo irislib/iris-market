@@ -134,6 +134,15 @@ test('stops show their state and keep their place in the route', () => {
   view.overlay.destroy()
 })
 
+test('a ride picks up a person, not a parcel', () => {
+  const view = setup(), input = shipment(); input.stops[0].status = 'pending'; view.overlay.setShipment(input); view.emit('load')
+  const parcel = view.markers.map(marker => marker.element.innerHTML).join()
+  view.overlay.destroy()
+  const ride = setup(); ride.overlay.setShipment({ ...input, ride: true }); ride.emit('load')
+  assert.notEqual(ride.markers.map(marker => marker.element.innerHTML).join(), parcel)
+  ride.overlay.destroy()
+})
+
 test('the view follows the delivery until the person moves the map', () => {
   const view = setup(), input = shipment()
   view.overlay.setShipment(input); view.emit('load')

@@ -226,7 +226,7 @@ export function createShipmentOverlay(map, {
     setShipment(value: Shipment) {
       if (destroyed) return
       // Copy only display fields so later mutations cannot change the map silently.
-      shipment = { stops: shipmentStops(value).stops, location: value?.location && { coordinates: valid(value.location.coordinates) ? [...value.location.coordinates] : undefined, at: value.location.at } }
+      shipment = { ...(value?.ride ? { ride: true } : {}), stops: shipmentStops(value).stops, location: value?.location && { coordinates: valid(value.location.coordinates) ? [...value.location.coordinates] : undefined, at: value.location.at } }
       const key = JSON.stringify(shipment.stops.map(stop => [stop.id, stop.coordinates]))
       if (key !== routeKey) { routeKey = key; framed = false; follow(true) }
       drawStops(); moveCourier(); drawRoute(); show(); watchAge()

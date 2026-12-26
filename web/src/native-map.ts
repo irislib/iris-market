@@ -5,6 +5,7 @@ import {mountNativePlace} from './native-place.ts';
 import { createMarketMap, type MapListing } from './map/index.ts';
 import { setupShipmentMap, type Shipment } from './map/shipment.ts';
 import { validateServiceArea, type ServiceAreas } from './service-area.ts';
+import { isCurrent } from './live-delivery.ts';
 
 interface NativeMapBridge { ready(): void; select?(id: string): void; discover?(cells: string):void }
 export interface NativeMapController {
@@ -35,7 +36,7 @@ function invalidShipment(): never { throw new Error('Delivery map data is invali
 
 /** Native sends a display projection only. Reject identities, tokens and unrelated order fields. */
 export function cleanShipmentProjection(input: unknown, now = Date.now() / 1000): Shipment {
-  if (!plainObject(input) || !onlyKeys(input, ['stops', 'location']) || !Array.isArray(input.stops) || input.stops.length > 12) invalidShipment();
+  if (!plainObject(input) || !onlyKeys(input, ['ride', 'stops', 'location']) || input.ride !== undefined && typeof input.ride !== 'boolean' || !Array.isArray(input.stops) || input.stops.length > 12) invalidShipment();
   const ids = new Set<string>();
   const stops = input.stops.map(value => {
     if (!plainObject(value) || !onlyKeys(value, ['id', 'label', 'address', 'coordinates', 'status']) || !boundedText(value.id, 80) || !value.id || ids.has(value.id)) invalidShipment();
@@ -46,12 +47,12 @@ export function cleanShipmentProjection(input: unknown, now = Date.now() / 1000)
     return { id: value.id, label: (value.label ?? '') as string, address: (value.address ?? '') as string, status: (value.status ?? 'pending') as string,
       ...(value.coordinates !== undefined ? { coordinates: [...value.coordinates as [number, number]] } : {}) };
   });
-  const result: Shipment = { stops };
+  const result: Shipment = { ...(input.ride ? { ride: true } : {}), stops };
   if (input.location !== undefined && input.location !== null) {
     const point = input.location;
     if (!plainObject(point) || !onlyKeys(point, ['coordinates', 'at']) || !coordinates(point.coordinates) || typeof point.at !== 'number' || !Number.isSafeInteger(point.at) || point.at < 0) invalidShipment();
     // Samples expire even without another native update; the overlay owns that timer.
-    if (Number.isFinite(now) && point.at <= now && now - point.at < 120) result.location = { coordinates: [...point.coordinates], at: point.at };
+    if (Number.isFinite(now) && isCurrent(point.at, now)) result.location = { coordinates: [...point.coordinates], at: point.at };
   }
   return result;
 }
@@ -88,8 +89,8 @@ export function cleanNativeListings(value: unknown): MapListing[] {
 }
 
 /** A mode has one input surface. Private shipments cannot enter public listing layers. */
-export function createNativeMapController({ shipmentMode = false, dark = false, onError = (_error: Error) => {}, onAppearance = (_dark: boolean) => {}, now = () => Date.now() / 1000 } = {}) {
-  let renderer: NativeRenderer | null = null, closed = false, currentDark = dark, pendingFit = false, pendingCacheMiB: number | null = null;
+export function createNativeMapController({ shipmentMode = false, dark = false, onError = (_error: Error) => {}, onRecovered = () => {}, onAppearance = (_dark: boolean) => {}, now = () => Date.now() / 1000 } = {}) {
+  let renderer: NativeRenderer | null = null, closed = false, rejected = false, currentDark = dark, pendingFit = false, pendingCacheMiB: number | null = null;
   let listings: MapListing[] = [], shipment: Shipment = { stops: [] };
   function setDark(value: boolean) {
     if (closed) return;
@@ -106,8 +107,8 @@ export function createNativeMapController({ shipmentMode = false, dark = false, 
   const api: NativeMapController = Object.freeze(shipmentMode ? {
     setShipment(value: unknown) {
       if (closed) return false;
-      try { shipment = cleanShipmentProjection(value, now()); renderer?.setShipment?.(shipment); return true; }
-      catch { shipment = { stops: [] }; renderer?.setShipment?.(shipment); onError(new Error('Delivery map data is invalid.')); return false; }
+      try { shipment = cleanShipmentProjection(value, now()); renderer?.setShipment?.(shipment); if (rejected && renderer) onRecovered(); rejected = false; return true; }
+      catch { rejected = true; shipment = { stops: [] }; renderer?.setShipment?.(shipment); onError(new Error('Delivery map data is invalid.')); return false; }
     }, setDark,
   } : {
     setListings(value: unknown, options?: { fit?: boolean }) {
@@ -152,6 +153,8 @@ export async function mountNativeMap() {
   if(params.get('mode')==='place'){document.documentElement.dataset.appearance=params.get('theme')==='dark'?'dark':'light';return mountNativePlace();}
   const dark = params.get('theme') === 'dark';
   let disposed = false, instance: Awaited<ReturnType<typeof createMarketMap>> | null = null;
+  // A route that arrives after a broken one is shown, so the old message must not stay on it.
+  const showRoute = () => { if (!disposed) $('map-status').hidden = true; };
   const showError = (_error: unknown) => { if (!disposed) { $('map-status').hidden = false; $('map-status').textContent = 'Map unavailable'; } };
   const send = (type: 'ready' | 'select', id?: string) => {
     if (disposed || shipmentMode && type === 'select') return;
@@ -171,7 +174,7 @@ export async function mountNativeMap() {
     else window.MarketMapBridge?.discover?.(JSON.stringify(bounded));
   });
   discovery?.setActive(true);
-  const controller = createNativeMapController({ shipmentMode, dark, onError: showError, onAppearance: value => { document.documentElement.dataset.appearance = value ? 'dark' : 'light'; } });
+  const controller = createNativeMapController({ shipmentMode, dark, onError: showError, onRecovered: showRoute, onAppearance: value => { document.documentElement.dataset.appearance = value ? 'dark' : 'light'; } });
   window.marketMap = controller.api;
   window.marketMap.setDark(dark);
   document.title = shipmentMode ? 'Delivery map' : 'Listing map';

@@ -309,6 +309,30 @@ mod tests {
         assert_eq!(share_to(&route, &seller, false), None, "the shop counter");
     }
 
+    /// The map page refuses a field it doesn't know, and then shows no map at all.
+    #[test]
+    fn the_map_page_knows_everything_it_is_sent() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../../../shared/live-delivery/vectors.json"))
+                .unwrap();
+        let mut known = vectors["map"].clone();
+        known.as_object_mut().unwrap().remove("about");
+        let map = LiveMap {
+            ride: true,
+            stops: vec![LiveStop {
+                id: "pickup".into(),
+                label: "Pickup".into(),
+                status: StopStatus::Completed,
+                coordinates: Some([24.93, 60.16]),
+            }],
+            location: Some(LiveLocation {
+                coordinates: [24.94, 60.17],
+                at: 1000,
+            }),
+        };
+        assert_eq!(json!(map), known);
+    }
+
     #[test]
     fn everyone_sees_the_same_estimate_as_on_the_web() {
         let vectors: Value =

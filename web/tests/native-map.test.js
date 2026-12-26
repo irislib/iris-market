@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { cleanNativeListings, cleanShipmentProjection, createNativeMapController } from '../src/native-map.ts';
 import { serviceAreaCircle } from '../src/service-area.ts';
 
@@ -23,6 +24,13 @@ test('native route accepts only bounded presentation fields and copies coordinat
   assert.deepEqual(cleanShipmentProjection({ stops: [] }, 1000), { stops: [] });
 });
 
+test('everything the apps send reaches the map, rides included', () => {
+  const { map: { about: _about, ...sent } } = JSON.parse(readFileSync(new URL('../../shared/live-delivery/vectors.json', import.meta.url), 'utf8'));
+  const clean = cleanShipmentProjection(sent, 1000);
+  assert.deepEqual(clean, { ride: true, stops: [{ id: 'pickup', label: 'Pickup', address: '', status: 'completed', coordinates: [24.93, 60.16] }], location: sent.location });
+  assert.throws(() => cleanShipmentProjection({ ...sent, ride: 'yes' }, 1000), /invalid/);
+});
+
 test('native route rejects identities, bearer data and unrelated order fields instead of forwarding them', () => {
   for (const key of ['buyer', 'seller', 'token', 'items', 'routeId']) {
     assert.throws(() => cleanShipmentProjection({ ...route(), [key]: 'private' }, 1000), /invalid/);
@@ -41,9 +49,9 @@ test('malformed, excessive or duplicate stops fail the projection as a whole', (
   for (const value of cases) assert.throws(() => cleanShipmentProjection(value, 1000), /invalid/);
 });
 
-test('native positions use Unix seconds and expired/future samples never appear', () => {
+test('native positions use Unix seconds and only current samples appear, also from a clock a little ahead', () => {
   for (const at of [-1, 1000.5, NaN, Infinity, '1000']) assert.throws(() => cleanShipmentProjection({stops:[],location:{coordinates:[0,0],at}},1000), /invalid/);
-  for (const [at, now, shown] of [[1000,1000,true],[1000,1119.9,true],[1000,1120,false],[1001,1000,false]]) {
+  for (const [at, now, shown] of [[1000,1000,true],[1000,1119.9,true],[1000,1120,false],[1090,1000,true],[1121,1000,false]]) {
     const clean=cleanShipmentProjection({stops:[],location:{coordinates:[0,0],at}},now);
     assert.equal(Boolean(clean.location),shown);
   }
@@ -67,6 +75,15 @@ test('invalid bridge input clears private route and reports a generic non-sensit
   assert.equal(control.api.setShipment({...route(),token:'sensitive-bearer'}),false);
   assert.deepEqual(map.calls.at(-1),['shipment',{stops:[]}]);
   assert.deepEqual(errors,['Delivery map data is invalid.']);
+  await control.close();
+});
+
+test('a good route after a broken one takes the old message away', async () => {
+  let recovered = 0; const control = createNativeMapController({ shipmentMode: true, now: () => 1000, onRecovered: () => recovered++ });
+  await control.attach(renderer());
+  control.api.setShipment(route()); assert.equal(recovered, 0);
+  control.api.setShipment({ ...route(), token: 'x' }); control.api.setShipment(route()); control.api.setShipment(route());
+  assert.equal(recovered, 1);
   await control.close();
 });
 

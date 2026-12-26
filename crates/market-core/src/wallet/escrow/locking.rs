@@ -1,6 +1,6 @@
 //! Locking a buyer's money. The exact request and the secrets of everything it makes are saved before it is
 //! sent, so a lost answer or a closed app never costs the money: the mint gives the same answer again (NUT-09).
-use super::super::shortfall::gross;
+use super::super::{sending::MOVED, shortfall::gross};
 use super::*;
 use cashu::{BlindedMessage, nuts::nut00::ProofsMethods, nuts::nut10::SpendingConditions};
 use cdk::wallet::types::ProofInfo;
@@ -231,27 +231,22 @@ impl Wallet {
         if !first {
             signed = restored(&t.mint, client, swap.outputs()).await?;
         }
+        if !first
+            && signed.is_none()
+            && self.let_go_of_spent(&t.mint, client, wallet, &swap).await?
+        {
+            // It may be this very request that used them, a moment after the first question.
+            signed = restored(&t.mint, client, swap.outputs()).await?;
+            if signed.is_none() {
+                self.free(id, wallet, row).await?;
+                ensure!(send.is_none(), MOVED);
+                return Ok(());
+            }
+        }
+        let f = row.funding.as_mut().context("No saved payment")?;
+        let request = f.request.as_mut().context("No saved payment")?;
         let again = signed.is_some();
         if signed.is_none() {
-            if !first {
-                let ys = swap.inputs().ys()?;
-                let states = states(&t.mint, client, &ys).await?;
-                if states.values().any(|state| *state == State::Spent) {
-                    // Other payments used these coins, so this request can never lock them.
-                    let spent = ys.into_iter().filter(|y| states[y] == State::Spent);
-                    wallet
-                        .localstore
-                        .update_proofs(Vec::new(), spent.collect())
-                        .await?;
-                    self.free(id, wallet, row).await?;
-                    ensure!(send.is_none(), TRY_AGAIN);
-                    return Ok(());
-                }
-                ensure!(
-                    states.values().all(|state| *state == State::Unspent),
-                    "The payment service is still working on this payment. Try again in a moment."
-                );
-            }
             if send.is_none() {
                 return Ok(());
             }
@@ -266,8 +261,9 @@ impl Wallet {
                         == Some(reqwest::StatusCode::BAD_REQUEST);
                     // The mint said no, for example because its keys changed. The money can be used again.
                     if refused && restored(&t.mint, client, swap.outputs()).await?.is_none() {
+                        let moved = self.let_go_of_spent(&t.mint, client, wallet, &swap).await?;
                         self.free(id, wallet, row).await?;
-                        bail!(TRY_AGAIN);
+                        bail!(if moved { MOVED } else { TRY_AGAIN });
                     }
                     return Err(error);
                 }
@@ -308,6 +304,28 @@ impl Wallet {
         f.token = Some(token.to_string());
         f.request = None;
         self.escrow_save(id, row).await
+    }
+
+    /// Coins of a request that somebody has used, also this wallet on another device, are no money any more.
+    async fn let_go_of_spent(
+        &self,
+        mint: &str,
+        client: &reqwest::Client,
+        wallet: &CdkWallet,
+        swap: &SwapRequest,
+    ) -> Result<bool> {
+        let ys = swap.inputs().ys()?;
+        let states = states(mint, client, &ys).await?;
+        let spent: Vec<_> = (ys.into_iter())
+            .filter(|y| states[y] == State::Spent)
+            .collect();
+        ensure!(
+            !spent.is_empty() || states.values().all(|state| *state == State::Unspent),
+            "The payment service is still working on this payment. Try again in a moment."
+        );
+        let some = !spent.is_empty();
+        wallet.localstore.update_proofs(Vec::new(), spent).await?;
+        Ok(some)
     }
 
     /// Nothing was locked and nothing will be, so the money set aside for it can be used again.

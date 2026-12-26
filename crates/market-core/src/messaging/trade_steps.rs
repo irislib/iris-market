@@ -160,6 +160,8 @@ pub(crate) struct ProtectedPayment {
     pub trouble: Option<Trouble>,
     /// The seller gave the money back though nobody had asked for it: they cancelled.
     pub given_back: bool,
+    /// The escrow provider decided that the money goes back.
+    pub decided_back: bool,
     pub pay: Option<crate::orders::ProtectedPay>,
 }
 
@@ -251,7 +253,8 @@ impl<'a> TradeStepIndex<'a> {
                 }
             };
         let paid = signed("release", beneficiary_key, funder_key, "funder");
-        let given_back = signed("refund", funder_key, beneficiary_key, "beneficiary").is_some();
+        let back = signed("refund", funder_key, beneficiary_key, "beneficiary");
+        let given_back = back.is_some();
         let released = outcome == Some("release") || payer_did("cosign", Some("release"));
         let when = |action: &'static str, mine: Option<bool>| {
             rows.iter()
@@ -315,6 +318,7 @@ impl<'a> TradeStepIndex<'a> {
             }),
             trouble,
             given_back: given_back && !asked && !payer_did("return", None),
+            decided_back: back == Some("provider"),
             helper,
             locked,
             checking: locked

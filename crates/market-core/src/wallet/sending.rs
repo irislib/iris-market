@@ -1,0 +1,299 @@
+//! The wallet library makes ordinary payment codes, and forgets what it asked the mint for when the answer gets
+//! lost: the coins it used are gone, nobody looks for the new ones, and the same order can't be paid again. New
+//! coins are numbered, so the count from before a payment is enough to find them, however it was cut off.
+use super::{Wallet, counting::Count, escrow::locking, signed_before};
+use anyhow::{Context, Result, ensure};
+use cashu::{Proof, State, nuts::nut00::ProofsMethods};
+use cashu_service::CashuSentPayment;
+use cdk::{
+    cdk_database::WalletDatabase,
+    wallet::types::{KeysetLoadPolicy, SendSagaState, WalletSagaState},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, future::Future};
+
+/// Where the library keeps its named payments. It never clears them out, and stops at 512.
+const PLANS: (&str, &str, &str) = ("iris_wallet", "reviewed_send", "v1");
+const MANY: usize = 400;
+const KEEP: usize = 200;
+const APP: &str = "iris_market";
+const COUNTS: &str = "sending";
+const COPIES: (&str, &str) = ("copies", "saved");
+const AT_ONCE: usize = 100;
+pub(super) const MOVED: &str =
+    "This wallet’s money was used on another device, so this payment didn’t go out.";
+
+/// A request may still be on its way to the mint for so long after this device gave up on it.
+const ON_ITS_WAY: u64 = 60;
+
+/// So often is enough to ask about it until then.
+const ONCE_IN: u64 = 10;
+
+/// How far each keyset had counted before something that was cut off.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    at: u64,
+    #[serde(default)]
+    looked: u64,
+    counts: BTreeMap<String, u32>,
+}
+/// A named payment that has no code yet.
+struct Open {
+    name: String,
+    operation: uuid::Uuid,
+    coins: Vec<Proof>,
+}
+
+fn key(mint: &str) -> String {
+    format!("{:x}", Sha256::digest(mint))
+}
+
+impl Wallet {
+    /// Pays once under a name. When it was cut off before, that is cleared up first.
+    pub(super) async fn pay(
+        &self,
+        mint: &str,
+        amount: u64,
+        max_fee: u64,
+        name: &str,
+    ) -> Result<CashuSentPayment> {
+        self.make_room().await?;
+        let service = &self.service;
+        let pay = || service.send_payment_token_reviewed(mint, amount, max_fee, name);
+        self.pay_with(mint, amount, pay).await
+    }
+    /// A code that carries the fee for collecting it as well, so that the whole amount arrives.
+    pub(super) async fn pay_whole(&self, mint: &str, amount: u64) -> Result<CashuSentPayment> {
+        let pay = || self.service.send_payment_token(mint, amount);
+        self.pay_with(mint, amount, pay).await
+    }
+    async fn pay_with<F>(
+        &self,
+        mint: &str,
+        amount: u64,
+        work: impl Fn() -> F,
+    ) -> Result<CashuSentPayment>
+    where
+        F: Future<Output = Result<CashuSentPayment>>,
+    {
+        self.settle(mint, false).await?;
+        let pay = || self.counted_on(mint, work());
+        let error = match pay().await {
+            Err(error) => error,
+            paid => return paid,
+        };
+        // Without a word from the mint nobody knows yet. Whoever presses again gets here once more.
+        if self.settle(mint, true).await.is_err() {
+            return Err(error);
+        }
+        if signed_before(&error) {
+            self.repair(mint).await?;
+        }
+        match pay().await {
+            Err(error) => Err(self.explain_shortfall(mint, amount, error).await),
+            paid => paid,
+        }
+    }
+
+    /// Runs something that asks the mint for new coins, so that they are found again when its answer gets lost.
+    pub(super) async fn counted_on<T>(
+        &self,
+        mint: &str,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let mine = self.note_counts(mint).await?;
+        let done = work.await;
+        if done.is_ok() && mine {
+            // A note that stays only means one more look.
+            let _ = self.forget_counts(mint).await;
+        }
+        done
+    }
+
+    /// False when an older note covers this as well.
+    async fn note_counts(&self, mint: &str) -> Result<bool> {
+        if self.noted(mint).await?.is_some() {
+            return Ok(false);
+        }
+        let wallet = self.mint_wallet(mint).await?;
+        let mut counts = BTreeMap::new();
+        for keyset in wallet.keysets(KeysetLoadPolicy::default()).await? {
+            let count = wallet
+                .localstore
+                .increment_keyset_counter(&keyset.id, 0)
+                .await?;
+            counts.insert(keyset.id.to_string(), count);
+        }
+        let note = Note {
+            at: crate::listing::now(),
+            looked: 0,
+            counts,
+        };
+        self.save_note(mint, &note).await?;
+        Ok(true)
+    }
+    async fn save_note(&self, mint: &str, note: &Note) -> Result<()> {
+        let (db, bytes) = (self.escrow_db().await?, serde_json::to_vec(note)?);
+        Ok(db.kv_write(APP, COUNTS, &key(mint), &bytes).await?)
+    }
+    async fn noted(&self, mint: &str) -> Result<Option<Note>> {
+        let db = self.escrow_db().await?;
+        let noted = db.kv_read(APP, COUNTS, &key(mint)).await?;
+        Ok(noted
+            .map(|bytes| serde_json::from_slice(&bytes))
+            .transpose()?)
+    }
+    async fn forget_counts(&self, mint: &str) -> Result<()> {
+        let db = self.escrow_db().await?;
+        Ok(db.kv_remove(APP, COUNTS, &key(mint)).await?)
+    }
+
+    /// Finds out what became of payments that were cut off. Coins that were made for them come into the wallet, and
+    /// the payment can start again under the same name. Asks nobody when there is none. `now` right after a failure.
+    pub(super) async fn settle(&self, mint: &str, now: bool) -> Result<()> {
+        let (noted, open) = (self.noted(mint).await?, self.open_plans(mint).await?);
+        if noted.is_none() && open.is_empty() {
+            return Ok(());
+        }
+        let time = crate::listing::now();
+        let looked = noted.as_ref().map_or(0, |note| note.looked);
+        if !now && time < looked.saturating_add(ONCE_IN) {
+            return Ok(());
+        }
+        let wallet = self.mint_wallet(mint).await?;
+        let (mut over, mut used) = (Vec::new(), false);
+        for plan in open {
+            let saga = wallet.localstore.get_saga(&plan.operation).await?;
+            let reserved = WalletSagaState::Send(SendSagaState::ProofsReserved);
+            // Otherwise the library has the code, and hands it out when it is asked again.
+            if saga.as_ref().is_some_and(|saga| saga.state != reserved) {
+                continue;
+            }
+            let ys = plan.coins.ys()?;
+            let states = locking::states(mint, self.escrow_client(mint), &ys).await?;
+            ensure!(
+                states
+                    .values()
+                    .all(|state| matches!(state, State::Unspent | State::Spent)),
+                "The payment service is still working on this payment. Try again in a moment."
+            );
+            let spent: Vec<_> = ys
+                .into_iter()
+                .filter(|y| states[y] == State::Spent)
+                .collect();
+            // It never got there. The library asks again with the same coins, so it can't be paid twice.
+            if spent.is_empty() && saga.is_some() {
+                continue;
+            }
+            used |= !spent.is_empty();
+            over.push((plan, spent));
+        }
+        // Before anything is let go, so that a look that was cut off starts over.
+        if let Some(note) = &noted {
+            self.catch_up(mint, &Count::Noted(&note.counts)).await?;
+            self.drop_spent(mint).await?;
+        } else if used {
+            self.catch_up(mint, &Count::Start).await?;
+        }
+        for (plan, spent) in &over {
+            let store = &wallet.localstore;
+            store.update_proofs(Vec::new(), spent.clone()).await?;
+            store.release_proofs(&plan.operation).await?;
+            store.delete_saga(&plan.operation).await?;
+        }
+        if !over.is_empty() {
+            let mut plans = self.plans().await?;
+            plans.retain(|name, _| over.iter().all(|(plan, _)| plan.name != *name));
+            self.save_plans(&plans).await?;
+        }
+        match noted {
+            Some(mut note) if time < note.at.saturating_add(ON_ITS_WAY) => {
+                note.looked = time;
+                self.save_note(mint, &note).await
+            }
+            _ => self.forget_counts(mint).await,
+        }
+    }
+
+    /// Before a payment: whoever saved a backup may have used this money somewhere else since. Coins that fit are
+    /// handed over without asking the mint, so nobody would notice.
+    pub(super) async fn look_first(&self, mint: &str) {
+        let _ = self.settle(mint, false).await;
+        if self.has_copies().await.unwrap_or_default() {
+            let _ = self.drop_spent(mint).await;
+        }
+    }
+    pub(super) async fn drop_spent(&self, mint: &str) -> Result<()> {
+        let wallet = self.mint_wallet(mint).await?;
+        for some in wallet.get_unspent_proofs().await?.chunks(AT_ONCE) {
+            wallet.check_proofs_spent(some.to_vec()).await?;
+        }
+        Ok(())
+    }
+    /// A backup carries this note too, so both copies are careful from now on.
+    pub(super) async fn note_copy(&self) -> Result<()> {
+        let db = self.escrow_db().await?;
+        Ok(db.kv_write(APP, COPIES.0, COPIES.1, b"1").await?)
+    }
+    async fn has_copies(&self) -> Result<bool> {
+        let db = self.escrow_db().await?;
+        Ok(db.kv_read(APP, COPIES.0, COPIES.1).await?.is_some())
+    }
+
+    async fn plans(&self) -> Result<Map<String, Value>> {
+        let db = self.escrow_db().await?;
+        let plans = db.kv_read(PLANS.0, PLANS.1, PLANS.2).await?;
+        Ok(plans
+            .map(|bytes| serde_json::from_slice(&bytes))
+            .transpose()?
+            .unwrap_or_default())
+    }
+    async fn save_plans(&self, plans: &Map<String, Value>) -> Result<()> {
+        let (db, bytes) = (self.escrow_db().await?, serde_json::to_vec(plans)?);
+        Ok(db.kv_write(PLANS.0, PLANS.1, PLANS.2, &bytes).await?)
+    }
+    async fn open_plans(&self, mint: &str) -> Result<Vec<Open>> {
+        let plans = self.plans().await?;
+        let open = plans.into_iter().filter(|(_, plan)| {
+            plan["mint_url"] == mint && plan["token"].is_null() && plan["reclaiming"] != true
+        });
+        open.map(|(name, plan)| {
+            let mut coins: Vec<Proof> = serde_json::from_value(plan["proofs_to_swap"].clone())?;
+            coins.extend(serde_json::from_value::<Vec<Proof>>(
+                plan["proofs_to_send"].clone(),
+            )?);
+            let operation = serde_json::from_value(plan["operation_id"].clone())?;
+            Ok(Open {
+                name,
+                operation,
+                coins,
+            })
+        })
+        .collect()
+    }
+    /// Forgets the oldest payments that somebody has collected long ago.
+    async fn make_room(&self) -> Result<()> {
+        let mut plans = self.plans().await?;
+        if plans.len() < MANY {
+            return Ok(());
+        }
+        let made: BTreeMap<_, _> = (self.service.load_wallet_activity().await?.into_iter())
+            .filter_map(|entry| Some((entry.operation_id?, entry.created_at_unix)))
+            .collect();
+        let db = self.escrow_db().await?;
+        let mut old = Vec::new();
+        for (name, plan) in &plans {
+            let id = plan["operation_id"].as_str().context("Invalid payment")?;
+            if !plan["token"].is_null() && db.get_saga(&id.parse()?).await?.is_none() {
+                old.push((made.get(id).copied().unwrap_or_default(), name.clone()));
+            }
+        }
+        old.sort();
+        for (_, name) in old.into_iter().take(plans.len() - KEEP) {
+            plans.remove(&name);
+        }
+        self.save_plans(&plans).await
+    }
+}

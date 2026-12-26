@@ -24,6 +24,7 @@
   "collect-payment": {"yours": true, "protected": true, "title": "{other} sent the money", "detail": "Collect it to make it yours. Until you do, {other} can take it back."},
   "confirm-money": {"yours": true, "protected": true, "title": "The money is in your wallet", "detail": "Confirm it here, so {other} knows it arrived."},
   "payment-gone": {"yours": false, "protected": true, "title": "The payment is gone", "detail": "{other} took it back, or you collected it in another wallet. If you don’t have it, ask them to pay again."},
+  "payment-other-order": {"yours": false, "protected": true, "title": "This order isn’t paid yet", "detail": "{other} sent the same payment for another order, and you collected it there. Ask them to pay for this one too."},
   "wait-payment": {"yours": false, "protected": true, "title": "Waiting for {other} to pay", "detail": "Keep the order until the money arrives."},
   "ask-late-payment": {"yours": true, "title": "Done. Now get paid", "detail": "Ask {other} for payment here, unless they already paid you."},
   "wait-late-request": {"yours": false, "title": "Done", "detail": "{other} asks for payment here, unless you already paid."},
@@ -58,7 +59,7 @@
   "deliver-plain": {"yours": true, "title": "On the way to {other}", "detail": "Mark it delivered when it arrives."},
   "deliver": {"yours": true, "title": "On the way to {other}", "detail": "Scan their drop-off code, or mark it delivered, when you arrive."},
   "confirm-arrival": {"yours": true, "title": "The courier says it has arrived", "detail": "Mark it received when you have it."},
-  "check-arrival": {"yours": true, "protected": true, "title": "Your order has arrived", "detail": "Check it, then release the money to {other}."},
+  "check-arrival": {"yours": true, "protected": true, "title": "Your order is marked delivered", "detail": "When you have it, check it, then release the money to {other}."},
   "check-collected": {"yours": true, "protected": true, "title": "You’ve picked up your order", "detail": "Check it, then release the money to {other}."},
   "wait-release": {"yours": false, "protected": true, "title": "Delivered. Waiting for {other} to release the money", "detail": "They check the order first."},
   "wait-delivery": {"yours": false, "title": "On the way to {other}", "detail": "The courier marks it delivered."},
@@ -104,8 +105,10 @@
   "job-sale-over": {"yours": false, "title": "", "detail": "The sale this is for is over, so cancel this delivery too."},
   "job-sale-over-out": {"yours": false, "title": "", "detail": "The sale this is for is over. Tell {other} whether to bring it back."},
   "goods-out-buyer": {"yours": false, "title": "", "detail": "It had already left. If it arrives, agree in messages how it goes back."},
+  "goods-out-decided": {"yours": false, "title": "", "detail": "It had already left. If the decision doesn’t say who keeps it, agree on that in messages."},
   "goods-out-seller": {"yours": false, "title": "", "detail": "It had already left. Agree in messages how it comes back."},
   "goods-out-seller-courier": {"yours": false, "title": "", "detail": "Your courier still has it. Tell them whether to bring it back."},
+  "courier-asks": {"yours": false, "title": "", "detail": "The courier asks for their payment."},
   "courier-owes": {"yours": false, "title": "", "detail": "The courier who cancelled still has your money."},
   "courier-take-back": {"yours": false, "title": "", "detail": "The courier cancelled before collecting your money, so you can take it back."},
   "courier-sent-back": {"yours": false, "title": "", "detail": "The courier who cancelled sent your money back. It waits for you to collect it."},
@@ -150,5 +153,5 @@
   "refunded-other-job": {"yours": false, "protected": true, "title": "{other} cancelled. Your money came back", "detail": "Nobody is coming."},
   "refunded-seller": {"yours": false, "protected": true, "title": "The money went back to {other}", "detail": "This order is over."},
   "refunded-seller-out": {"yours": false, "protected": true, "title": "The money went back after the order had left", "detail": "This order is over."},
-  "refund-sent": {"yours": false, "title": "You sent {other} their money back", "detail": "They collect it here. There is nothing more for you to do."}
+  "refund-sent": {"yours": false, "title": "You sent {other} their money back", "detail": "They collect it here."}
 }

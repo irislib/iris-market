@@ -2493,9 +2493,9 @@ dependencies = [
 
 [[package]]
 name = "nvpn-cashu-service"
-version = "0.4.11"
+version = "0.4.12-market.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a330234c446baaa298d31d8f636c9b6936b74ea7db65b6b6525de4eb4a834ad"
+checksum = "8a43d956a27f3b391489b8c8a0505c7750b9dec84f10219f1b3c0c962654f741"
 dependencies = [
  "anyhow",
  "async-trait",

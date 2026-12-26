@@ -582,3 +582,94 @@ async fn local_mint_locked_payment_survives_a_lost_answer() -> Result<()> {
     ensure!(buyer.snapshot(true).await?.test_sats == rest);
     Ok(())
 }
+
+/// The same for an ordinary payment of an order, which has a name so that pressing again never pays twice.
+#[tokio::test]
+#[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]
+async fn local_mint_direct_payment_survives_a_lost_answer() -> Result<()> {
+    let mint = crate::escrow::local_test_mint().context("Choose a free loopback port")?;
+    let line = Line::new(&mint, &std::env::var("MARKET_TEST_MINT_URL")?).await?;
+    let dir = tempfile::tempdir()?;
+    let seed = super::super::generate_seed();
+    let mut buyer = Wallet::open(dir.path(), &seed).await?;
+    buyer.top_up(&mint, 4096).await?;
+    for _ in 0..120 {
+        if buyer.snapshot(true).await?.test_sats == 4096 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // Earlier versions of the app left all of it to the wallet library.
+    for (turn, (cut, restart, earlier)) in [
+        (ANSWER, true, false),
+        (ANSWER, false, false),
+        (PAYMENT, true, false),
+        (PAYMENT, false, false),
+        (ANSWER, true, true),
+        (PAYMENT, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let order = format!("order-{turn}");
+        let had = buyer.snapshot(true).await?.test_sats;
+        // Coins that fit are handed over as they are. Without small ones, the mint has to change a big one first.
+        let wallet = buyer.mint_wallet(&mint).await?;
+        let coins = wallet.get_unspent_proofs().await?;
+        let (small, big): (Vec<_>, Vec<_>) =
+            (coins.into_iter()).partition(|coin| coin.amount.to_u64() < 32);
+        assert!(!big.is_empty());
+        let small = small.iter().map(|coin| coin.y());
+        let small: Vec<_> = small.collect::<Result<_, _>>()?;
+        let store = &wallet.localstore;
+        if !small.is_empty() {
+            store
+                .update_proofs_state(small.clone(), cashu::State::Reserved)
+                .await?;
+        }
+        let review = buyer.preview_send(&mint, 20, &order).await?;
+        line.cut(cut);
+        if earlier {
+            let service = &buyer.service;
+            let pay = service.send_payment_token_reviewed(&mint, 20, review.fee_sat, &order);
+            pay.await.unwrap_err();
+        } else {
+            let paid = buyer.send_reviewed(&mint, 20, review.fee_sat, &order).await;
+            // The coins that came are enough to pay with, so nobody has to press again.
+            assert_eq!(paid.is_ok(), cut == ANSWER, "turn {turn}");
+        }
+        if restart {
+            drop(buyer);
+            buyer = Wallet::open(dir.path(), &seed).await?;
+        }
+        line.cut(0);
+        // Nothing is lost, and the order can be paid, once.
+        buyer.snapshot(true).await?;
+        let review = buyer.preview_send(&mint, 20, &order).await?;
+        let pay = || buyer.send_reviewed(&mint, 20, review.fee_sat, &order);
+        let (paid, again) = (pay().await?, pay().await?);
+        assert_eq!((paid.amount, &paid.token), (20, &again.token));
+        let aside = wallet.get_proofs_with(Some(vec![cashu::State::Reserved]), None);
+        let aside = aside.await?;
+        let aside = aside.iter().map(|coin| coin.y());
+        let mut aside: Vec<_> = aside.collect::<Result<_, _>>()?;
+        aside.retain(|y| small.contains(y));
+        if !aside.is_empty() {
+            store
+                .update_proofs_state(aside, cashu::State::Unspent)
+                .await?;
+        }
+        let left = buyer.snapshot(true).await?.test_sats;
+        assert!(left < had && left + 24 >= had, "turn {turn}: {had} {left}");
+        let shop = tempfile::tempdir()?;
+        let shop = Wallet::open(shop.path(), &super::super::generate_seed()).await?;
+        assert!(shop.receive(&paid.token, &mint).await?.amount > 15);
+    }
+    // All that is left is real money, less the fees for its many small coins.
+    let all = buyer.snapshot(true).await?.test_sats;
+    let sent = buyer.send(&mint, all - 60).await?;
+    let shop = tempfile::tempdir()?;
+    let shop = Wallet::open(shop.path(), &super::super::generate_seed()).await?;
+    assert!(shop.receive(&sent.token, &mint).await?.amount + 100 > all);
+    Ok(())
+}

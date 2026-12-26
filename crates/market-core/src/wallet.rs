@@ -4,6 +4,7 @@
 mod browser;
 mod counting;
 mod escrow;
+mod sending;
 mod shortfall;
 use anyhow::{Context, Result, bail, ensure};
 pub use browser::{Collected, is_browser_backup};
@@ -17,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -24,6 +26,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_TOKEN_BYTES: usize = 2 * 1024 * 1024;
+/// How many seconds lie at least between two looks for a paid invoice, while a page asks for it.
+const LOOK_AGAIN: u64 = 4;
 pub const TEST_MINT: &str = "https://testnut.cashu.space";
 fn test_mint(mint: &str) -> bool {
     mint.trim_end_matches('/') == TEST_MINT || mint.starts_with("http://127.0.0.1:")
@@ -345,6 +349,12 @@ impl Wallet {
         let service =
             CashuWalletService::open_with_seed_store(directory, Arc::new(FixedSeedStore(seed)))
                 .await?;
+        // Somebody waits while a payment goes on. Mints usually allow 60 requests a minute.
+        let (at_once, per_minute) = (NonZeroU32::new(20), NonZeroU32::new(15));
+        if let (Some(at_once), Some(per_minute)) = (at_once, per_minute) {
+            service.set_request_budget(at_once, per_minute);
+        }
+        service.set_poll_interval(LOOK_AGAIN);
         Ok(Self {
             service,
             developer_mint: crate::escrow::local_test_mint(),
@@ -369,6 +379,10 @@ impl Wallet {
         // A refresh is an explicit Wallet action. CDK retains and recovers its
         // own durable operations; no separate generic Market outbox is used.
         let checked = if refresh {
+            for mint in self.known_mints().await.unwrap_or_default() {
+                // Before the library lets go of what it does not know about. Without a connection it waits.
+                let _ = Box::pin(self.settle(&mint, false)).await;
+            }
             let checked = Box::pin(self.check_restored()).await?;
             Box::pin(self.keep_count()).await;
             checked
@@ -493,13 +507,9 @@ impl Wallet {
     pub async fn send(&self, mint: &str, amount: u64) -> Result<SentToken> {
         let _guard = self.operation.lock().await;
         ensure!(amount > 0, "Enter an amount");
-        let payment = self
-            .service
-            .send_payment_token(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                amount,
-            )
-            .await?;
+        let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        Box::pin(self.look_first(&mint)).await;
+        let payment = Box::pin(self.pay_whole(&mint, amount)).await?;
         Ok(SentToken {
             test_only: test_mint(&payment.mint_url),
             mint: payment.mint_url,
@@ -517,6 +527,7 @@ impl Wallet {
     ) -> Result<cashu_service::CashuSendReview> {
         let _guard = self.operation.lock().await;
         let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        Box::pin(self.look_first(&mint)).await;
         match self
             .service
             .preview_payment_token_reviewed(&mint, amount, request_id)
@@ -569,15 +580,8 @@ impl Wallet {
         request_id: &str,
     ) -> Result<SentToken> {
         let _guard = self.operation.lock().await;
-        let payment = self
-            .service
-            .send_payment_token_reviewed(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                amount,
-                max_fee,
-                request_id,
-            )
-            .await?;
+        let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        let payment = Box::pin(self.pay(&mint, amount, max_fee, request_id)).await?;
         Ok(SentToken {
             test_only: test_mint(&payment.mint_url),
             mint: payment.mint_url,
@@ -597,11 +601,10 @@ impl Wallet {
             !test_mint(mint) || self.developer_mint.as_deref() == Some(mint),
             "Test invoices must not be paid with real Lightning funds"
         );
+        let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        Box::pin(self.look_first(&mint)).await;
         self.service
-            .preview_lightning_payment_reviewed(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                invoice,
-            )
+            .preview_lightning_payment_reviewed(&mint, invoice)
             .await
     }
     pub async fn pay_lightning(
@@ -615,17 +618,16 @@ impl Wallet {
             !test_mint(mint) || self.developer_mint.as_deref() == Some(mint),
             "Test invoices cannot be paid as real Lightning payments"
         );
-        self.service
-            .confirm_lightning_payment_reviewed(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                quote_id,
-                max_fee,
-            )
-            .await
+        let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
+        let pay = self
+            .service
+            .confirm_lightning_payment_reviewed(&mint, quote_id, max_fee);
+        self.counted_on(&mint, pay).await
     }
     pub async fn export_backup(&self, owner: &str, password: &str) -> Result<String> {
         let _guard = self.operation.lock().await;
         let money = self.money().await?;
+        self.note_copy().await?;
         let database_path = self.database_path.clone();
         let owner = owner.to_owned();
         let seed = Zeroizing::new(*self.seed);
@@ -715,11 +717,11 @@ impl Wallet {
                     && entry.kind == cashu_service::CashuWalletActivityKind::TokenSend
             })
             .context("This wallet token cannot be reclaimed")?;
+        let from = normalize_mint(mint, self.developer_mint.as_deref())?;
         let back = self
-            .service
-            .revoke_pending_payment(
-                &normalize_mint(mint, self.developer_mint.as_deref())?,
-                operation_id,
+            .counted_on(
+                &from,
+                self.service.revoke_pending_payment(&from, operation_id),
             )
             .await;
         drop(guard);
@@ -736,7 +738,6 @@ impl Wallet {
     }
 }
 
-/// Says in one way that somebody has used this money. Only the innermost reason tells that from a mint that is away.
 /// The mint has signed the coins this wallet asked for already.
 fn signed_before(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
@@ -744,6 +745,7 @@ fn signed_before(error: &anyhow::Error) -> bool {
         cause.contains("already signed") || cause.contains("duplicate outputs")
     })
 }
+/// Says in one way that somebody has used this money. Only the innermost reason tells that from a mint that is away.
 fn used(error: anyhow::Error) -> anyhow::Error {
     let gone = error.chain().any(|cause| {
         let cause = cause.to_string().to_lowercase();

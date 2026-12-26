@@ -41,6 +41,14 @@ test('money that came back counts as what reached the wallet, and only for the p
   assert.deepEqual(at('accepted',true,about(true,'kept','19'),'requested'),{money:'back'},'the order can be paid again, in full');
   assert.equal(at('cancelled',false,about(true,'kept','9')).came,undefined);
 });
+test('a seller hears that the money for this order was collected for another one',()=>{
+  const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money,mine=false)=>({id:'for-'+id,text:code,mine,money,context:{order_id:id}});
+  const at=(messages,buyer=false)=>directMoney({id:'a',status:'accepted',payment:{status:'requested'}},buyer,messages,()=>true)?.money;
+  assert.equal(at([sent('a','gone'),sent('b','kept')]),'other-order');
+  assert.equal(at([sent('a','gone'),sent('b','gone')]),'gone','collected somewhere else, or taken back');
+  assert.equal(at([sent('a','gone'),{...sent('b','kept'),text:code+'x'}]),'gone','that was other money');
+  assert.equal(at([sent('a','gone'),{...sent('a','kept'),id:'again'}]),'taken','it was for this order after all');
+});
 test('a code that was sent for two orders pays one of them, and the other still has to be paid',()=>{
   const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money)=>({id:'for-'+id,text:code,mine:true,money,context:{order_id:id}});
   const order=(id,payment='requested',status='accepted')=>({id,status,payment:{status:payment}}),both=[sent('a'),sent('b')],other=(orders,messages=both)=>[...paysOther(messages,orders)];

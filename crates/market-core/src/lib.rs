@@ -668,7 +668,8 @@ impl State {
             })
             .map(|sale| sale.order.id.clone())
             .collect();
-        let owing = orders
+        let mut owing: BTreeMap<String, (String, order_next_step::CourierMoney)> = BTreeMap::new();
+        let owed = orders
             .iter()
             .filter(|job| job.role.as_deref() == Some("buyer"))
             .filter_map(|job| {
@@ -681,8 +682,13 @@ impl State {
                 let owes =
                     order_next_step::courier_money(&job.order, money.map(|direct| direct.money))?;
                 Some((job.source_order_id.clone()?, (job.order.id.clone(), owes)))
-            })
-            .collect();
+            });
+        for (sale, job) in owed {
+            // Whoever is to be paid now comes before one who dropped out.
+            if job.1 == order_next_step::CourierMoney::Asked || !owing.contains_key(&sale) {
+                owing.insert(sale, job);
+            }
+        }
         let known = Known {
             statuses: couriers,
             declined,
@@ -956,6 +962,7 @@ impl State {
             released,
             trouble,
             given_back,
+            decided_back,
             pay,
         } = trade_index
             .map(|index| index.protected_payment(order, view.other_device))
@@ -989,6 +996,7 @@ impl State {
         let facts = order_next_step::Facts {
             trouble,
             given_back,
+            decided_back,
             helper,
             locked,
             elsewhere,
@@ -1032,7 +1040,7 @@ impl State {
         view.payment_title =
             order_next_step::payment_title(&view.order, &role, money).map(String::from);
         view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
-        view.pickup_code = order_next_step::pickup_code(view, held);
+        view.pickup_code = order_next_step::pickup_code(view, held, facts.courier.as_ref());
         if let Some(hint) = order_next_step::unpaid_scan(view) {
             view.code_hint = Some(hint.into());
         }

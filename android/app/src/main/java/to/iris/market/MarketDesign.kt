@@ -126,6 +126,14 @@ private val IrisGradient = Brush.sweepGradient(
     }
 }
 
+/** Scrolls to something that appears further down, because of what somebody just did. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable internal fun Modifier.comesIntoView(): Modifier {
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); reveal.bringIntoView() }
+    return bringIntoViewRequester(reveal)
+}
+
 /** Keeps a field together with what belongs to it, such as its button, above the keyboard while somebody types. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable internal fun Modifier.staysAboveKeyboard(): Modifier {

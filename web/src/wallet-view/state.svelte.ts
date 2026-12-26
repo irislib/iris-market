@@ -8,7 +8,7 @@ import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
 import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
-import {MONEY_GONE, MONEY_HERE, isMoneyGone, type MoneyFound} from '../wallet/gone.ts'
+import {MONEY_GONE, MONEY_HERE, MOVED, isMoneyGone, isMoved, type MoneyFound} from '../wallet/gone.ts'
 import {leastRefund} from '../order-money.ts'
 import {
   handleSharedWalletEmbedMessage,
@@ -923,13 +923,16 @@ export class WalletView {
       if (previous) {
         if (previous.type !== 'send' || previous.mint !== payment.mint || !this.settles(previous.amount, payment)) throw new Error('Saved payment does not match this order.')
         if (previous.state === 'cancelled') throw new Error('This payment was cancelled.')
-        result = previous.state === 'complete' ? {token: await client.getToken(operationId)} : await client.recover(operationId)
-        if (!result?.token) throw new Error('This payment is still pending. Check its status before retrying.')
-      } else {
+        // Used up on another device meanwhile, it never went out, so it starts again with the money that is left.
+        result = previous.state === 'complete' ? {token: await client.getToken(operationId)} : await client.recover(operationId).catch(cause => { if (!isMoved(cause)) throw cause; this.statusNote = MOVED })
+        if (result && !result.token) throw new Error('This payment is still pending. Check its status before retrying.')
+        if (!result) this.paymentQuote = undefined
+      }
+      if (!result) {
         if (!this.wallet.mints.some(mint => mint.url === payment.mint)) await client.addMint(payment.mint)
         if (!active()) return; await client.selectMint(payment.mint); if (!active()) return
         if (!this.paymentQuote) { const quote = this.returning ? await client.previewRefund(Number(payment.amount), leastRefund(Number(payment.amount))) : await client.previewSend(payment.amount); if (active()) this.paymentQuote = quote; return }
-        result = await client.send({amount: this.paymentQuote.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId})
+        result = await client.send({amount: this.paymentQuote.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId}).catch(cause => { if (active()) this.paymentQuote = undefined; throw cause })
       }
       if (!active()) return; await send(result.token); if (!active()) return
       this.paymentOrder = undefined; this.paymentQuote = undefined; this.dialog.hide(); done?.()

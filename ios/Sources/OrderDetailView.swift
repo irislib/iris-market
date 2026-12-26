@@ -87,14 +87,14 @@ struct OrderDetailView: View {
         guard let payment = money(order) else { chatAbout = OrderSelection(id: order.id); return }
         uncollected = true
         // Only the seller says that an order is paid. A buyer collects what came back.
-        withWallet { wallet.collect(material: $0, token: payment.token, mint: payment.mint) { uncollected = false; if order.seller == owner { received(order, payment) } } }
+        withWallet(order) { wallet.collect(material: $0, token: payment.token, mint: payment.mint) { uncollected = false; if order.seller == owner { received(order, payment) } } }
     }
     private func takeBack(_ order: MarketOrder) {
         guard let payment = money(order) else { return }
-        withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
+        withWallet(order) { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
     }
-    private func withWallet(_ move: @escaping (WalletCredentials.Material) -> Void) {
-        wallet.found = { store.foundMoney($0, came: $1, orderID: orderID) }
+    private func withWallet(_ order: MarketOrder, _ move: @escaping (WalletCredentials.Material) -> Void) {
+        wallet.found = { store.foundMoney($0, came: $1, orderID: order.id) }
         let expectedOwner = owner
         Task {
             do {
@@ -120,6 +120,9 @@ struct OrderDetailView: View {
             if accept { store.updateOrder(order.id, patch: ["status": "accepted"]) { if $0 { request() } else { asking = false } } } else { request() }
         }
     }
+    private func messageButton(_ order: MarketOrder) -> some View {
+        Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
+    }
     private func message(_ order: MarketOrder) { store.command(["type": "contact", "author": order.other(owner)]) { if $0 { chatAbout = OrderSelection(id: order.id) } } }
     private func run(_ action: MarketOrderAction, _ order: MarketOrder) {
         switch action.id {
@@ -144,12 +147,16 @@ struct OrderDetailView: View {
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
         case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
         case "open-owed": relatedOrder = order.courierOwes.map { OrderSelection(id: $0) }
+        case "take-back-owed": owedJob(order).map(takeBack)
+        case "collect-owed": owedJob(order).map(collect)
         case "open-source": relatedOrder = order.sourceOrderId.map { OrderSelection(id: $0) }
         default: break
         }
     }
+    /// The delivery whose courier dropped out and still has this person's money.
+    private func owedJob(_ order: MarketOrder) -> MarketOrder? { store.snapshot.orders.first { $0.id == order.courierOwes } }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
@@ -202,14 +209,16 @@ struct OrderDetailView: View {
             MarketInlineError()
             if tookBack && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
             // The next step says it already when the money is gone.
-            if let error = wallet.error, order.nextStep?.key != "payment-gone" { Text(error).marketFont(size: 13).foregroundStyle(.red) }
+            if let error = wallet.error, !["payment-gone", "payment-other-order"].contains(order.nextStep?.key) { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {
                 Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest?.who ?? "Seller") }.buttonStyle(.plain)
-                if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
-                if participant, !(order.actions ?? []).contains(where: { $0.id == "message" }) {
-                    Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
+                if participant, !(order.actions ?? []).contains(where: { $0.id == "message" }) { messageButton(order) }
+                if let courier = courier(order) {
+                    Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain)
+                    // Only whoever booked them can write to them.
+                    if let job = store.snapshot.orders.courierJob(of: order), job.seller == courier, !(order.actions ?? []).contains(where: { $0.id == "message-courier" }) { messageButton(job) }
                 }
             }
             if !order.note.isEmpty && !deciding { Text(order.note).marketFont(size: 15).lineSpacing(4) }

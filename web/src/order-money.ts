@@ -76,15 +76,20 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   // Once the seller has said that it arrived, another code is not this order's payment.
   const payments = sent(buyer), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money);
   if (waiting) return {money:'sent', message:waiting};
-  let gone = false;
-  for (const {money, came} of payments) {
+  let gone:T|undefined;
+  for (const message of payments) {
+    const {money, came} = message;
     // An open order can still be paid, so there the price stays the amount.
     if (money === 'kept') return buyer ? {money:'back', ...(came && order.status === 'cancelled' ? {came} : {})} : {money:'taken'};
     if (buyer) return {money:'taken'};
     // There is nothing in it for the seller.
-    gone = true;
+    gone ??= message;
   }
-  if (gone && order.payment.status !== 'received') return {money:'gone'};
+  if (gone && order.payment.status !== 'received') {
+    const code = cashuTokens(gone.text)[0], at = (message:T) => message.context?.order_id;
+    const other = messages.some(message => !message.mine && message.money === 'kept' && at(message) && at(message) !== order.id && cashuTokens(message.text)[0] === code);
+    return {money: other ? 'other-order' : 'gone'};
+  }
   return buyer && about.some(message => message.mine && copied(message)) ? {money:'elsewhere'} : {};
 }
 

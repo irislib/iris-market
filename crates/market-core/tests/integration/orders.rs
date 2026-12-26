@@ -787,7 +787,8 @@ fn one_payment_code_never_pays_two_orders() {
     m.found_money(&token, MoneyFound::Kept, Some(1019), Some(&ids[1]))
         .unwrap();
     assert_eq!(money(&m, &ids[1]), Some(Money::Taken));
-    assert_eq!(money(&m, &ids[0]), Some(Money::Gone));
+    // The seller hears why there is nothing to collect here, and doesn't confirm one payment twice.
+    assert_eq!(money(&m, &ids[0]), Some(Money::OtherOrder));
     // The buyer hears which one the seller took it for.
     m.update_order(
         &ids[1],

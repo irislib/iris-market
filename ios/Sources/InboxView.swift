@@ -289,6 +289,7 @@ struct ConversationView: View {
     /// Alias chats have no account behind them: no profile, timers, escrow or reactions.
     private var isMatch: Bool { isPrivateMatch(conversation.id) }
     private var visibleMessages: [MarketMessage] { threadKey == "*" ? current.messages : current.messages.filter { $0.threadKey == threadKey } }
+    private var sentMoney: Bool { visibleMessages.contains { $0.mine && $0.cashu?.status == "unverified" } }
     private var incomingIDs: [String] { visibleMessages.filter { !$0.mine && $0.unread == true && viewportIncoming.contains($0.id) }.map(\.id) }
     var body: some View {
         MarketNavigationContainer {
@@ -394,8 +395,14 @@ struct ConversationView: View {
                 }
                 #endif
                 .marketPage(isPresented: Binding(get: { orderID != nil }, set: { if !$0 { orderID = nil } })) { if let orderID { OrderDetailView(orderID: orderID).marketSheetScope() } }
-                .onAppear { displayedAccount = store.snapshot.publicKey; if visibleMessages.contains(where: { $0.mine && $0.cashu != nil }) { store.checkSent(conversation.id) }; loadDraft(); appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
+                .onAppear { displayedAccount = store.snapshot.publicKey; loadDraft(); appeared = true; foreground = scenePhase == .active; updateVisibleReadState() }
                 .onDisappear { persistDraft(); appeared = false; foreground = false; clearActiveContext() }
+                // Somebody may collect a code while its chat is open.
+                .task(id: sentMoney) {
+                    guard sentMoney else { return }
+                    store.checkSent(conversation.id)
+                    for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; store.checkSent(conversation.id) }
+                }
                 .onChange(of: draftText) { value in
                     guard let key = loadedDraftKey, key == draftKey, displayedAccount == store.snapshot.publicKey else { return }
                     store.messageDrafts[key] = value

@@ -31,7 +31,7 @@
     }
   })
   // On a small screen the button is often at the bottom edge, and the code would open below it.
-  function reveal() {void tick().then(()=>section?.querySelector<HTMLElement>('img,video')?.scrollIntoView?.({block:'center'}))}
+  function reveal(part='img,video') {void tick().then(()=>(part?section?.querySelector<HTMLElement>(part):section)?.scrollIntoView?.({block:part?'center':'nearest'}))}
   const fresh=()=>{renewals=0;return show()}
   async function show(keep=false) {
     // The code on screen stays until the next one is ready.
@@ -63,7 +63,8 @@
   }
   async function scan() {
     stop();const attempt=generation
-    opened=true;error='';busy=true
+    // Choosing a picture is in reach while the browser still asks for the camera, or when there is none.
+    opened=true;error='';busy=true;reveal('')
     try {
       if(!navigator.mediaDevices?.getUserMedia)throw Error()
       const [camera,reader]=await Promise.all([
@@ -88,7 +89,7 @@
         }catch{stop();error='Could not read from this camera. Choose a QR image instead.'}
       }
       busy=false;read()
-    }catch{if(attempt===generation){stop();error='Camera unavailable. Allow camera access or choose a QR image.'}}
+    }catch{if(attempt===generation){stop();error='Camera unavailable. Allow camera access or choose a QR image.';reveal('')}}
   }
   async function file(event:Event) {
     const input=event.currentTarget as HTMLInputElement

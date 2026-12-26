@@ -347,7 +347,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             if (!receiving && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
         }
     }
-    val coming = step == WalletStep.HOME && wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }
+    val coming = step == WalletStep.HOME && wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") in setOf("top_up", "token_send") && it.optString("status") == "pending" }
     LaunchedEffect(session, coming) { if (coming) repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); session.look() } }
     // Nothing is left in a code that was already used.
     LaunchedEffect(wallet.error) { if (wallet.error == WalletWords.GONE) incoming = "" }
@@ -786,7 +786,7 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
             }
         }
         // The button stays in sight above the keyboard, together with the password it needs.
-        if (chosen && (fromBrowser || keeps.isEmpty())) Column(Modifier.fillMaxWidth().staysAboveKeyboard(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (chosen && (fromBrowser || keeps.isEmpty())) Column(Modifier.fillMaxWidth().comesIntoView().staysAboveKeyboard(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
             WalletWords.passwordHint(password)?.let { SmallText(it) }
             if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {

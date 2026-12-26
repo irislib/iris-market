@@ -489,7 +489,7 @@ test('releasing the money is the main step only once the order has arrived',asyn
   try{
     for(let i=0;i<20 && !release();i++)await settle();
     assert.match(host.textContent,/Now it’s Sam Seller’s turn/);assert.equal(main(),false,'nothing has arrived yet');
-    for(const [status,text] of [['in-transit',/on the way/],['delivered',/Your order has arrived/]]){
+    for(const [status,text] of [['in-transit',/on the way/],['delivered',/Your order is marked delivered/]]){
       p.order.status=status;page.refresh();for(let i=0;i<8;i++)await settle();
       assert.match(host.textContent,text);assert.equal(main(),status==='delivered','the drop-off code comes first on the way');
     }
@@ -792,7 +792,7 @@ test('the seller reads why the buyer wants the money back next to the question',
   v=await screenOf(p,seller);await v.until(/See the crack/);
   assert.match(v.host.querySelector('.esc-now').textContent,/“See the crack\.” · 1 photo in the shared chat/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/nhash1/);v.page.close();
   p.order.status='delivered';
-  v=await screenOf(p,buyer);await v.until(/You asked for your money back/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/Your order has arrived/);v.page.close();
+  v=await screenOf(p,buyer);await v.until(/You asked for your money back/);assert.doesNotMatch(v.host.querySelector('.esc-now').textContent,/marked delivered/);v.page.close();
 });
 
 test('a price that changed while choosing a provider is named before anything is sent',async()=>{

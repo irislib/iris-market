@@ -37,7 +37,7 @@ import org.json.JSONObject
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
-    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "open-source")
+    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
@@ -123,6 +123,13 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "confirm-handover" -> command("confirm_order_pickup")
             "open-delivery" -> order.deliveryOrderId?.let(openOrder)
             "open-owed" -> order.courierOwes?.let(openOrder)
+            // The delivery whose courier dropped out and still has this person's money.
+            "take-back-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.money(state.conversations)?.let {
+                error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } }
+            }
+            "collect-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job ->
+                job.money(state.conversations)?.let { error = null; session.run { collect(it.token, it.mint, job.id) } }
+            }
             "open-source" -> order.sourceOrderId?.let(openOrder)
         }
     }
@@ -238,7 +245,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         if (tookBack && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
-        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key != "payment-gone" })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in setOf("payment-gone", "payment-other-order") })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
             paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." },
             differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }
@@ -250,8 +257,13 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             Row(Modifier.fillMaxWidth().clickable { openProfile(other) }.padding(vertical = 2.dp)) {
                 UserRow(state.person(other), if (other == order.buyer) (if (transport) "Customer" else "Buyer") else order.deliveryRequest?.who ?: "Seller")
             }
-            courier?.let { id -> Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") } }
-            if (participant && order.actions.none { it.id == "message" && !it.other }) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
+            @Composable fun Message(about: MarketOrder) = TextButton(enabled = !blocked, onClick = { chat(about) }) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
+            if (participant && order.actions.none { it.id == "message" && !it.other }) Message(order)
+            courier?.let { id ->
+                Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") }
+                // Only whoever booked them can write to them.
+                state.orders.courierJob(order)?.takeIf { it.seller == id && order.actions.none { action -> action.id == "message-courier" } }?.let { Message(it) }
+            }
         }
         if (order.note.isNotBlank() && !deciding) Text(order.note)
         OrderDelivery(order, state, blocked, booked = courier != null, onOwnLeg = leg != null, openProfile, changePickup = { page = OrderPage.PickupPlace }, editRoute = { page = OrderPage.Route },

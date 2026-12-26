@@ -15,7 +15,7 @@
   let selectedId = $state('')
   let failedAt = $state(-1)
   let loadingMore = $state(false)
-  let carried = $state(order?.items.map(item => (item.quantity > 1 ? item.quantity + ' × ' : '') + item.title).join(', ').slice(0, 300) ?? '')
+  let carried = $state(order && s.lastDelivery(order)?.note || (order?.items.map(item => (item.quantity > 1 ? item.quantity + ' × ' : '') + item.title).join(', ').slice(0, 300) ?? ''))
   const pagination = $derived.by(() => { void s.providers; return courier.pagination?.() })
 
   // Re-read when the public feed changes; the destination editor stays as typed.

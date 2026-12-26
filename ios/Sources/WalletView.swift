@@ -127,13 +127,15 @@ private struct WalletPage: View {
             }
         }
     }
+    /// Money is on its way here, or in a code that somebody may collect.
+    private var moving: Bool { step == .home && snapshot.activity.contains { ["top_up", "token_send"].contains($0.kind) && $0.status == "pending" } }
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
             .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
             .task(id: waiting) { goOn() }
-            .task(id: step == .home && snapshot.activity.contains { $0.kind == "top_up" && $0.status == "pending" }) {
-                guard step == .home, snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) else { return }
+            .task(id: moving) {
+                guard moving else { return }
                 for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; await wallet.look() }
             }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }

@@ -26,10 +26,13 @@ internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = 
 @Composable fun OrderArrangeDeliveryView(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, booked: (String) -> Unit, close: () -> Unit) {
     val merchant = order.seller == state.publicKey
     val merchantStop = order.shipment.stops.firstOrNull()
-    var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.pickup.takeIf { merchant })) }
-    var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(order.deliverTo.takeIf { merchant })) }
+    // Nobody types it again when they need another courier.
+    val last = remember(order.id) { state.orders.courierJob(order) }
+    val trip = last?.deliveryRequest
+    var pickup by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(trip?.pickup.takeIf { merchant }).startingFrom(state.used.pickup.takeIf { merchant })) }
+    var destination by remember(order.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(trip?.destination).startingFrom(order.deliverTo.takeIf { merchant })) }
     var selected by remember(order.id) { mutableStateOf<String?>(null) }
-    var carried by remember(order.id) { mutableStateOf(order.items.joinToString { (if (it.quantity > 1) "${it.quantity} × " else "") + it.title }.take(300)) }
+    var carried by remember(order.id) { mutableStateOf(last?.note?.takeIf { it.isNotBlank() } ?: order.items.joinToString { (if (it.quantity > 1) "${it.quantity} × " else "") + it.title }.take(300)) }
     var confirming by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val services = couriersFor(order, state)

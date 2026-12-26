@@ -318,6 +318,13 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const rows=(s.tradeSteps??[]).filter(r=>r.step?.trade_id===t.id);
     return rows.some(r=>r.step.action==='cosign'&&r.step.direction==='refund'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.beneficiary)&&!rows.some(r=>['return','dispute'].includes(r.step.action));
   }
+  /** The escrow provider signed for the money to go back, once somebody had asked for help. */
+  function decidedBack(order:OrderView){
+    const s=account()?.state(), t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;
+    if(!t)return false;
+    const {funder,beneficiary,provider}=t.deal, did=(who:string,action:string)=>(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step.action===action&&(action==='dispute'||r.step.direction==='refund')&&(r.mine?s.ownerPubkey:r.peer)===who);
+    return did(funder,'payout')&&did(provider,'cosign')&&!did(beneficiary,'cosign')&&(did(funder,'dispute')||did(beneficiary,'dispute'));
+  }
   function matchingTrade(order:OrderView,state){
     listedTrades(state.tradeSteps,state.ownerPubkey);
     const t=order.escrowTradeId?cachedById.get(order.escrowTradeId):undefined;
@@ -423,7 +430,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   if(typeof window!=='undefined')window.addEventListener('pagehide',destroy,{once:true});
   /** Provider jobs waiting on this person: new invitations and requests for help. */
   const attention=()=>providerJobs().filter(t=>t.status==='Help requested'||!t.joined&&!past(t.status)).length;
-  return {schedule,inbox,waiting,jobs,attention,amount,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),destroy,
+  return {schedule,inbox,waiting,jobs,attention,amount,helper,locked,elsewhere,checking,released,stopped,trouble,givenBack,decidedBack,showJobs:()=>providerJobs().length>0||enabled()&&!defaultEscrowProvider(),attach,suggestedProvider,total,request,newId:()=>protocol.uid(),destroy,
     canCheckout:(l:any)=>enabled() && offersOrderEscrow(l) && l.author!==account()?.state().ownerPubkey,
     enableCheckout:(listing:any)=>{
       const state=account()?.state();

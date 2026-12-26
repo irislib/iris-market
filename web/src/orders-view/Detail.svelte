@@ -82,10 +82,15 @@
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier' || ['rebook-courier', 'courier-left'].includes(next?.key ?? ''))
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
     const owes = s.courierMoney(order)
-    if (owes) add({owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund'}[owes.money], () => s.showDetail(owes.job))
     if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
+    if (owes) {
+      const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund'}[owes.money]
+      if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => onTakeBack(back, owes.job), 'The money is back in your wallet'))
+      else if (back && onCollect && owes.money === 'sent-back') add(label, move(() => onCollect(back, owes.job), 'The money is in your wallet'))
+      else add(label, () => s.showDetail(owes.job), owes.money === 'asked')
+    }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
     if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
@@ -111,7 +116,7 @@
       s.announce('Payment received')
     }) }, true)
     // Confirming never takes the place of collecting: money that still waits can be taken back.
-    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') add('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
+    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (money === 'other-order' ? also : add)('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
     // A mistyped amount can be put right until the money arrives.
     if (paying && role === 'seller' && !collects && order.status !== 'cancelled' && next?.key !== 'confirm-money') also('Change the amount', () => { s.changeView('payment'); s.render() })
     if (paying && collects && uncollected === order.id && !s.busy) also('I already have this money', () => { confirming = order.id })
@@ -166,8 +171,8 @@
       // The scan finishes the handover, so an unpaid order says so first.
       unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
-      // Both people at the counter see the same short code.
-      code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
+      // Both people at the counter see the same short code, once somebody is coming for it.
+      code: order.status === 'accepted' && role === 'seller' && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
       courier: job?.seller ?? order.pickupAuthorization?.courierPubkey,
       // Collecting comes before setting off, so it is the one button that stands out.
       actions: actions.filter(item => !item.other).map(item => collects ? {...item, primary: item.label.startsWith('Collect ')} : item).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),

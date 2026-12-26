@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -295,7 +296,9 @@ private class InboxContextTitles(
         lifecycle.addObserver(observer)
         onDispose {lifecycle.removeObserver(observer);reads.close()}
     }
-    LaunchedEffect(c.id) { if (c.messages.any { it.mine && it.cashu != null }) model.checkSent(c.id) }
+    // Somebody may collect a code while its chat is open.
+    val sent = c.messages.any { it.mine && it.cashu?.status == "unverified" }
+    LaunchedEffect(c.id, sent) { if (sent) { model.checkSent(c.id); repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); model.checkSent(c.id) } } }
     LaunchedEffect(listState,reads,c.messages.map {it.id}) {
         snapshotFlow {
             val layout=listState.layoutInfo

@@ -6,6 +6,7 @@ import {window,settle} from './support/dom.mjs';
 globalThis.Event=window.Event;
 const {setupWallet}=await import('../src/wallet-ui.ts');
 const {TEST_MINT}=await import('../src/wallet/mints.ts');
+const {MOVED}=await import('../src/wallet/gone.ts');
 // Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.
 const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const tab=document.createElement('button');tab.id='wallet-tab';document.body.append(tab);
@@ -208,6 +209,14 @@ test('reopening an order with zero remaining balance resends the durable token w
 test('pending saved order payment recovers exact token before delivery without a new quote or spend',async t=>{
  const id='order-payment:one:'+TEST_MINT+':16';let recovered=0;const {ui,field,state,calls}=fixture(t,{balance:'0',overrides:{recover:async key=>{assert.equal(key,id);recovered++;return{token:'cashuBrecovered'};}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});let delivered;
  await ui.payOrder(order(),async token=>delivered=token,()=>{});await click(field('wallet-order-pay'));assert.equal(delivered,'cashuBrecovered');assert.equal(recovered,1);assert.equal(calls.preview.length,0);assert.equal(calls.send.length,0);
+});
+test('a payment whose money was used on another device starts again with what is left, after its fee was seen',async t=>{
+ const id='order-payment:one:'+TEST_MINT+':16';let delivered,moved=0;
+ const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{recover:async()=>{moved++;state.history=[];throw Error(MOVED);}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});
+ await ui.payOrder(order(),async token=>delivered=token,()=>{});await click(field('wallet-order-pay'));
+ assert.equal(moved,1);assert.equal(delivered,undefined);assert.equal(calls.preview.length,1);assert.equal(calls.send.length,0);
+ assert.match(field('wallet-page')?.textContent??document.body.textContent,/used on another device, so this payment didn’t go out/);assert.match(field('wallet-order-fee').textContent,/2 test sats/);
+ await click(field('wallet-order-pay'));assert.equal(calls.send.length,1);assert.equal(calls.send[0].idempotencyKey,id);assert.ok(delivered);
 });
 
 test('wallet opening never requests an invoice until explicit submit',async t=>{

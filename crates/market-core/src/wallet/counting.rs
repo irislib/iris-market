@@ -11,17 +11,28 @@ use cashu::{
 use cdk::{
     cdk_database::WalletDatabase,
     wallet::types::{
-        IssueSagaState, KeysetLoadPolicy, MintQuote, OperationData, ProofInfo, WalletSagaState,
+        IssueSagaState, KeysetLoadPolicy, MintOperationData, MintQuote, OperationData, ProofInfo,
+        WalletSagaState,
     },
 };
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// So many secrets are asked for at once, and a count ends where the mint knows none of so many in a row.
 const AT_ONCE: u32 = 100;
 const UNKNOWN: u32 = 300;
 /// One short look at whether the count is behind.
 const LOOK: u32 = 25;
+
+/// Where to look for coins this mint has signed.
+pub(super) enum Count<'a> {
+    /// From here on: what a restored wallet doesn't know yet.
+    Here,
+    /// Since a payment that was cut off, up to here.
+    Noted(&'a BTreeMap<String, u32>),
+    /// All of them: money that got lost to a wrong count comes back too.
+    Start,
+}
 
 /// What checking a restored wallet changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -39,6 +50,7 @@ impl Wallet {
         if !self.service.restored_review_required() {
             return Ok(None);
         }
+        self.note_copy().await?;
         let before = self.sats().await?;
         self.count_on().await?;
         // Whatever was under way when the backup was made is finished first. The review looks at its coins too.
@@ -69,7 +81,7 @@ impl Wallet {
     /// mint does not answer.
     pub(super) async fn count_on(&self) -> Result<()> {
         for mint in self.known_mints().await? {
-            if let Err(error) = self.catch_up(&mint, false).await {
+            if let Err(error) = self.catch_up(&mint, &Count::Here).await {
                 // Without money there, a mint that is gone for good must not lock the others up.
                 if self.spendable(&mint).await.unwrap_or(1) > 0 {
                     return Err(error);
@@ -95,11 +107,17 @@ impl Wallet {
         let db = self.escrow_db().await?;
         Ok(db.kv_remove("nvpn_wallet", "", "mint_polls").await?)
     }
-    /// One look at each mint per opened wallet. A copy that is still in use elsewhere, or a backup restored by an
-    /// earlier version of this app, left the count behind.
+    /// One look at each mint per opened wallet, and another while paid money does not come. A copy that is still in
+    /// use elsewhere, or a backup restored by an earlier version of this app, left the count behind.
     pub(super) async fn keep_count(&self) {
         for mint in self.known_mints().await.unwrap_or_default() {
-            if self.counted.lock().await.contains(&mint) {
+            let looked = self.counted.lock().await.contains(&mint);
+            if looked
+                && self
+                    .asked_for(&mint)
+                    .await
+                    .is_ok_and(|asked| asked.is_empty())
+            {
                 continue;
             }
             let looked = self.repair(&mint).await;
@@ -114,15 +132,10 @@ impl Wallet {
         if stuck.is_empty() && !self.is_behind(mint).await? {
             return Ok(());
         }
-        self.catch_up(mint, true).await?;
+        self.catch_up(mint, &Count::Start).await?;
         // Old coins that were taken for new money are not worth anything.
+        self.drop_spent(mint).await?;
         let wallet = self.mint_wallet(mint).await?;
-        let coins = wallet
-            .get_proofs_with(Some(vec![State::Unspent]), None)
-            .await?;
-        for some in coins.chunks(AT_ONCE as usize) {
-            wallet.check_proofs_spent(some.to_vec()).await?;
-        }
         for request in stuck {
             wallet.localstore.delete_saga(&request).await?;
             wallet.localstore.release_mint_quote(&request).await?;
@@ -133,18 +146,8 @@ impl Wallet {
     /// the payment is still there to be collected with other coins.
     async fn stuck_requests(&self, mint: &str) -> Result<Vec<uuid::Uuid>> {
         let mut stuck = Vec::new();
-        for saga in self.escrow_db().await?.get_incomplete_sagas().await? {
-            let (WalletSagaState::Issue(IssueSagaState::MintRequested), OperationData::Mint(data)) =
-                (&saga.state, &saga.data)
-            else {
-                continue;
-            };
-            if saga.mint_url.to_string() != mint || saga.unit != CurrencyUnit::Sat {
-                continue;
-            }
-            let Some(outputs) = data.blinded_messages.clone().filter(|o| !o.is_empty()) else {
-                continue;
-            };
+        for (id, data) in self.asked_for(mint).await? {
+            let outputs = data.blinded_messages.clone().unwrap_or_default();
             if self.signed(mint, outputs).await?.signatures.is_empty() {
                 continue;
             }
@@ -156,12 +159,34 @@ impl Wallet {
                 collected |= quote["state"] != "PAID";
             }
             if !collected {
-                stuck.push(saga.id);
+                stuck.push(id);
             }
         }
         Ok(stuck)
     }
-    async fn known_mints(&self) -> Result<Vec<String>> {
+    /// Requests for paid money that this mint has not answered, as far as this device knows.
+    async fn asked_for(&self, mint: &str) -> Result<Vec<(uuid::Uuid, MintOperationData)>> {
+        let open = self.escrow_db().await?.get_incomplete_sagas().await?;
+        let asked = open.into_iter().filter_map(|saga| {
+            let here = saga.mint_url.to_string() == mint && saga.unit == CurrencyUnit::Sat;
+            match (saga.state, saga.data) {
+                (
+                    WalletSagaState::Issue(IssueSagaState::MintRequested),
+                    OperationData::Mint(data),
+                ) if here
+                    && data
+                        .blinded_messages
+                        .as_ref()
+                        .is_some_and(|o| !o.is_empty()) =>
+                {
+                    Some((saga.id, data))
+                }
+                _ => None,
+            }
+        });
+        Ok(asked.collect())
+    }
+    pub(super) async fn known_mints(&self) -> Result<Vec<String>> {
         let mints = self.escrow_db().await?.get_mints().await?;
         let mut mints: Vec<_> = mints.into_keys().map(|mint| mint.to_string()).collect();
         mints.sort();
@@ -201,9 +226,8 @@ impl Wallet {
         );
         Ok(found)
     }
-    /// Moves the count past everything this mint has signed, and adds unused money that turns up. `whole` starts at
-    /// the first coin: money that got lost to a wrong count comes back too.
-    async fn catch_up(&self, mint: &str, whole: bool) -> Result<()> {
+    /// Moves the count past everything this mint has signed, and adds unused money that turns up.
+    pub(super) async fn catch_up(&self, mint: &str, since: &Count<'_>) -> Result<()> {
         let wallet = self.mint_wallet(mint).await?;
         let mut known: HashSet<_> = wallet
             .localstore
@@ -217,16 +241,29 @@ impl Wallet {
             .into_iter()
             .map(|info| info.y)
             .collect();
-        for keyset in wallet.keysets(KeysetLoadPolicy::Refresh).await? {
+        // Coins that a payment asked for come from keysets this wallet knows already.
+        let policy = match since {
+            Count::Noted(_) => KeysetLoadPolicy::default(),
+            _ => KeysetLoadPolicy::Refresh,
+        };
+        for keyset in wallet.keysets(policy).await? {
             let count = wallet
                 .localstore
                 .increment_keyset_counter(&keyset.id, 0)
                 .await?;
-            let (mut from, mut next, mut unknown) = (if whole { 0 } else { count }, count, 0);
-            while unknown < UNKNOWN || from < count {
+            let first = match since {
+                Count::Here => count,
+                Count::Start => 0,
+                Count::Noted(counts) => counts.get(&keyset.id.to_string()).copied().unwrap_or(0),
+            };
+            // A payment that was cut off had counted its coins already, so nothing is beyond.
+            let beyond = !matches!(since, Count::Noted(_));
+            let (mut from, mut next, mut unknown) = (first, count, 0);
+            while beyond && unknown < UNKNOWN || from < count {
                 let to = from
                     .checked_add(AT_ONCE)
                     .context("Invalid wallet counter")?;
+                let to = if beyond { to } else { to.min(count) };
                 let asked = PreMintSecrets::restore_batch(keyset.id, &self.seed, from, to)?;
                 let answer = self.signed(mint, asked.blinded_messages()).await?;
                 from = to;
@@ -316,7 +353,8 @@ mod tests {
         let before = holds(wallet).await;
         wallet.top_up(mint, sats).await.unwrap();
         for _ in 0..120 {
-            if wallet.snapshot(true).await.unwrap().test_sats == before + sats {
+            // Looking for it can turn up what another copy left over as well.
+            if wallet.snapshot(true).await.unwrap().test_sats >= before + sats {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -342,7 +380,7 @@ mod tests {
         let sent = original.send(&mint, 500).await.unwrap();
         friend.receive(&sent.token, &mint).await.unwrap();
         let left = holds(&original).await;
-        assert!(left > 0 && left < 217);
+        assert!(left > 0 && left < 217, "{left}");
         drop(original);
 
         let seed = native_backup_seed(&backup, PASSWORD, OWNER).unwrap();
@@ -362,6 +400,42 @@ mod tests {
         // And all of it can be spent.
         let sent = restored.send(&mint, left + 317).await.unwrap();
         assert!(friend.receive(&sent.token, &mint).await.unwrap().amount > 300);
+    }
+    #[tokio::test]
+    #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
+    async fn a_payment_never_gets_stuck_after_another_copy_used_the_money() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let seed = generate_seed();
+        let one = open(first.path(), &seed, &mint).await;
+        add(&one, &mint, 64).await;
+        let backup = one.export_backup(OWNER, PASSWORD).await.unwrap();
+        restore_native_backup(second.path(), OWNER, &backup, PASSWORD, &seed).unwrap();
+        let copy = open(second.path(), &seed, &mint).await;
+        copy.snapshot(true).await.unwrap();
+        one.snapshot(true).await.unwrap();
+        let all = holds(&copy).await;
+        let other = tempfile::tempdir().unwrap();
+        let friend = open(other.path(), &generate_seed(), &mint).await;
+        let sent = copy.send(&mint, all - 12).await.unwrap();
+        friend.receive(&sent.token, &mint).await.unwrap();
+        // It knows before anybody presses Pay what is really left, and says how much to add.
+        let short = one.preview_send(&mint, 24, "order").await.unwrap_err();
+        assert!(format!("{short:#}").contains("Add "), "{short:#}");
+        assert!(holds(&one).await <= 12);
+        let short = one.send_reviewed(&mint, 24, 3, "order").await;
+        let short = short.err().unwrap();
+        assert!(format!("{short:#}").contains("Add "), "{short:#}");
+        add(&one, &mint, 64).await;
+        let review = one.preview_send(&mint, 24, "order").await.unwrap();
+        let sent = one
+            .send_reviewed(&mint, 24, review.fee_sat, "order")
+            .await
+            .unwrap();
+        // Real money, and what is left can be spent as well.
+        assert!(friend.receive(&sent.token, &mint).await.unwrap().amount > 20);
+        let rest = one.send(&mint, holds(&one).await - 8).await.unwrap();
+        assert!(friend.receive(&rest.token, &mint).await.unwrap().amount > 20);
     }
     #[tokio::test]
     #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]

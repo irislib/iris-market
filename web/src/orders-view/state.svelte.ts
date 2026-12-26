@@ -268,18 +268,21 @@ export class OrdersState {
     const sale = job.sourceOrderId ? this.orders().find(order => order.id === job.sourceOrderId) : undefined;
     return !!sale && (sale.status === 'cancelled' || !!sale.escrowTradeId && ['returning', 'refunded'].includes(this.escrow?.trouble?.(sale) ?? ''));
   }
-  /** The cancelled delivery of this order that this person's money is still tied up in, and where that money is. */
+  /** The delivery of this order whose courier waits for money, else a cancelled one that this person's money is still tied up in. */
   courierMoney(order:OrderView):{job:OrderView; money:CourierMoney}|undefined {
+    let found:{job:OrderView; money:CourierMoney}|undefined;
     for (const job of this.orders()) {
-      if (job.sourceOrderId !== order.id || job.status !== 'cancelled' || this.role(job) !== 'buyer') continue;
+      if (job.sourceOrderId !== order.id || this.role(job) !== 'buyer') continue;
       const money = courierMoney({...job, money: this.money(job).money});
-      if (money) return {job, money};
+      if (money === 'asked') return {job, money};
+      if (money) found ??= {job, money};
     }
+    return found;
   }
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
   }
   announce(text:string) { this.announcement = text; }
 
@@ -389,6 +392,8 @@ export class OrdersState {
   }
   /** This courier already finished a delivery for this person. */
   usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && order.status === 'delivered'); }
+  /** What was last arranged for this order, so nobody types it again for the next courier. */
+  lastDelivery(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.deliveryRequest && this.role(job) === 'buyer').sort((a, b) => b.createdAt - a.createdAt)[0]; }
   dropped() { return droppedTrips(this.orders(), this.owner()); }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
   sections():[string,string][] {
@@ -523,7 +528,7 @@ export class OrdersState {
     const news = order && this.messages(order).filter(message => message.context?.order_id === order.id && containsCashu(message.text)).at(-1)?.id;
     const stage = order && JSON.stringify([order.id, order.status, order.payment?.status, order.payment?.amount, news]);
     // The next step says it already.
-    const told = this.error === MONEY_GONE && order && this.nextStep(order)?.key === 'payment-gone';
+    const told = this.error === MONEY_GONE && order && ['payment-gone', 'payment-other-order'].includes(this.nextStep(order)?.key ?? '');
     if (told || stage && this.errorStage && stage !== this.errorStage) { this.error = ''; this.errorStage = undefined; }
     else this.errorStage = stage;
   }
@@ -542,9 +547,9 @@ export class OrdersState {
     else if (this.view === 'review' && this.listing) this.editors = [this.placeInput('Delivery', this.usedPlace('delivery'), {title:'Delivery address', plain:true, optional:true})];
     if (this.view === 'pickup-place') this.editors = [this.placeInput('Pickup', this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'), {title:'Pickup address', plain:true})];
     if (this.view === 'delivery' && this.current() && this.courier) {
-      const order = this.current(), stops = order.shipment.stops;
+      const order = this.current(), stops = order.shipment.stops, last = this.lastDelivery(order)?.deliveryRequest;
       const place = (label:string, value?:Partial<DeliveryPlace>) => this.placeInput(label, value && {...value, label});
-      this.editors = [...(order.seller === this.owner() ? [place('Pickup', stops[0] ?? this.usedPlace('pickup'))] : []), place('Destination', stops.length > 1 ? stops.at(-1) : order.deliverTo)];
+      this.editors = [...(order.seller === this.owner() ? [place('Pickup', last?.pickup ?? stops[0] ?? this.usedPlace('pickup'))] : []), place('Destination', last?.destination ?? (stops.length > 1 ? stops.at(-1) : order.deliverTo))];
       // The courier needs both ends on the map to see the trip.
       for (const editor of this.editors) if (!editor.point()) editor.searchAddress();
     }

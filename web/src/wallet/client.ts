@@ -4,7 +4,7 @@ import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint, PAYMENT_MINTS, TEST_MINT} from './mints.ts';
 import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
-import { MONEY_GONE, PAYOUT_GONE, isMoneyGone } from './gone.ts';
+import { MONEY_GONE, MOVED, PAYOUT_GONE, isMoneyGone, isMoved } from './gone.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
 import type { Wallet, SerializedProof, SerializedSwapPreview, SerializedOutputData } from '@cashu/cashu-ts';
 import type { Vault } from '../messaging/vault.ts';
@@ -252,6 +252,9 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   /** Taking in somebody's payment code, not returning our own money. */
   const payout = (entry:WalletOperation) => entry.type === 'receive' && !!entry.escrow;
   const receiving = (entry:WalletOperation) => entry.type === 'receive' && !entry.escrow && !entry.parentPaymentId && !entry.parentTokenId;
+  /** Our own money on its way out, or on its way back from a code nobody collected. The mint has issued nothing for it yet. */
+  const paying = (entry:WalletOperation) => entry.type === 'send' && !entry.reclaimId || entry.type === 'lightning' && entry.phase === 'split';
+  const takingBack = (entry:WalletOperation) => entry.type === 'receive' && !!entry.parentTokenId;
   const attemptInner = async (entry, recovering = false, allowSwap = true) => {
     if(entry.type==='send'&&entry.reclaimId){const result=await attempt(operation(entry.reclaimId),true);return {...result,id:entry.id,...(operation(entry.id).state==='cancelled'?{state:'cancelled'}:{})};}
     if(entry.state==='cancelled')return {id:entry.id,amount:entry.amount,fee:entry.fee,state:'cancelled'};
@@ -285,16 +288,23 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if (entry.phase !== 'melt-ready' && entry.phase !== 'melt') {
         const preview = deserializeSwapPreview(entry.swap); let result;
         if (recovering) {
-          const keep = preview.keepOutputs || [], send = preview.sendOutputs || [], restored = await restoreOutputs(wallet, [...keep, ...send]);
-          if (restored.every(Boolean)) result = { keep: restored.slice(0, keep.length), send: restored.slice(keep.length) };
-          else if (restored.some(Boolean)) fail('The mint has only returned part of this transfer. Keep the pending recovery record.');
-          else {
-            const states = await wallet.checkProofsStates(preview.inputs);
+          const keep = preview.keepOutputs || [], send = preview.sendOutputs || [];
+          const issued = async () => {
+            const restored = await restoreOutputs(wallet, [...keep, ...send]);
+            if (restored.every(Boolean)) return { keep: restored.slice(0, keep.length), send: restored.slice(keep.length) };
+            if (restored.some(Boolean)) fail('The mint has only returned part of this transfer. Keep the pending recovery record.');
+          };
+          result = await issued();
+          if (!result) {
+            const states = await wallet.checkProofsStates(preview.inputs), spent = states.some(state => state.state === 'SPENT');
+            // It may be this very transfer that spent them, a moment after the first question.
+            if (spent) result = await issued();
+            if (!result && spent && (paying(entry) || takingBack(entry))) { await letGo(entry); fail(takingBack(entry) ? SPENT : MOVED); }
             // Nothing was issued to us and all of it is spent: somebody else has this money, so there is nothing left to wait for.
-            if ((receiving(entry) || payout(entry)) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
+            if (!result && (receiving(entry) || payout(entry)) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
               await commit(next => { next.ops.find(item => item.id === entry.id).state = 'cancelled'; }); fail(payout(entry) ? PAYOUT_GONE : MONEY_GONE);
             }
-            if (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT')) fail('The mint has not resolved this transfer. Its funds remain reserved.');
+            if (!result && (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT'))) fail('The mint has not resolved this transfer. Its funds remain reserved.');
           }
         }
         // A status check may recover an issued payment but cannot create one after trade expiry.
@@ -325,26 +335,42 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       return finishMelt(entry, await wallet.completeMelt(preview));
     } catch (cause) {
       // Somebody else was first, maybe only just now: ask once more what became of it, without another try.
-      if (allowSwap && (!recovering && receiving(entry) || payout(entry)) && isMoneyGone(cause)) return attemptInner(entry, true, false);
-      await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The connection was lost before this finished. Check it again when you’re online.'; });
+      if (allowSwap && (!recovering && receiving(entry) || payout(entry) || paying(entry) || takingBack(entry)) && isMoneyGone(cause) && data.ops.some(item => item.id === entry.id && item.state === 'pending')) return attemptInner(entry, true, false);
+      if (data.ops.some(item => item.id === entry.id)) await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The connection was lost before this finished. Check it again when you’re online.'; });
       throw cause;
     }
   };
+  /** A payment whose coins somebody has used never happens. What is left of its money can be spent again. */
+  const letGo = async (entry:WalletOperation) => {
+    if (paying(entry)) return reviewMints([mintData(entry.mint)], entry);
+    const wallet = await sdk(entry.mint), held = mintData(entry.mint).proofs.filter(item => item.operationId === entry.id), states = await wallet.checkProofsStates(hydrateProofs(held.map(item => item.proof)));
+    await commit(next => {
+      next.ops = next.ops.filter(item => item.id !== entry.id); delete next.ops.find(item => item.id === entry.parentTokenId).reclaimId;
+      states.forEach((state, index) => { const proof = next.mints.find(item => item.url === entry.mint).proofs.find(item => item.proof.secret === held[index].proof.secret); proof.state = state.state === 'SPENT' ? 'spent' : 'sent'; proof.operationId = entry.parentTokenId; });
+    });
+  };
   /** Coins another copy of this wallet has used are gone from here too, and the list of activity says so. */
   const review = async () => {
-    assertReady();
-    for (const mint of data.mints) {
-      const wallet = await sdk(mint.url), ready = mint.proofs.filter(item => item.state === 'ready');
+    assertReady(); await reviewMints(data.mints);
+    await commit(next => { next.reviewRequired = false; });
+  };
+  /** Before a payment: whoever saved a backup may have used this money somewhere else since. */
+  const lookFirst = async (url:string) => { if (data.backedUp && !data.reviewRequired && mintData(url)) await reviewMints([mintData(url)]).catch(() => {}); };
+  const reviewMints = async (mints:MintRecord[], dropped?:WalletOperation) => {
+    for (const mint of mints) {
+      const wallet = await sdk(mint.url), ready = mint.proofs.filter(item => item.state === 'ready' || dropped && item.state === 'reserved' && item.operationId === dropped.id);
       if (!ready.length) continue;
       const states = await wallet.checkProofsStates(hydrateProofs(ready.map(item => item.proof)));
       if (states.length !== ready.length) fail('The mint did not return every proof state.');
+      if (!dropped && states.every(state => state.state === 'UNSPENT')) continue;
       await commit(next => {
         const stored = next.mints.find(item => item.url === mint.url), gone = [];
-        states.forEach((state, index) => { const proof = stored.proofs.find(item => item.proof.secret === ready[index].proof.secret); if (state.state === 'SPENT') { proof.state = 'spent'; gone.push(proof.proof); } else if (state.state !== 'UNSPENT') fail('Some funds are still pending at the mint. Try refreshing later.'); });
-        if (gone.length && next.ops.length < 1024) next.ops.push({ ...entry('send', mint.url, sum(gone)), state: 'complete', moved: true });
+        if (dropped) next.ops = next.ops.filter(item => item.id !== dropped.id);
+        states.forEach((state, index) => { const proof = stored.proofs.find(item => item.proof.secret === ready[index].proof.secret); if (state.state === 'SPENT') { proof.state = 'spent'; gone.push(proof.proof); } else if (state.state !== 'UNSPENT') fail('Some funds are still pending at the mint. Try refreshing later.'); else if (proof.state === 'reserved') { proof.state = 'ready'; delete proof.operationId; } });
+        // The outputs of a dropped payment stay on record, in case its mint was wrong.
+        if (gone.length && next.ops.length < 1024) next.ops.push({ ...entry('send', mint.url, sum(gone)), state: 'complete', moved: true, ...(dropped ? { swap: dropped.swap } : {}) });
       });
     }
-    await commit(next => { next.reviewRequired = false; });
   };
   const entry = (type:OperationType, mint:string, amount:unknown, fee:unknown = '0'):WalletOperation => ({ id: id(), type, mint, amount: String(amount), fee: String(fee), state: 'pending', createdAt: now() });
   const tokenInfo = token => {
@@ -427,8 +453,9 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       requireEscrow(known.every(item=>item.escrow.terms===fingerprint) && (!vote || vote.terms===fingerprint), 'This trade already has different wallet terms.');
       if(op==='recover_funding'){
         const saved=known.find(row=>row.type==='send');
-        const token=saved ? (await attempt(saved,true,false)).token ?? null : null;
-        if(!saved || token || !request.over)return {token};
+        // Its money went out from another copy of this wallet, so this payment never happened and can start again.
+        const token=saved ? (await attempt(saved,true,false).catch(cause=>{if(isMoved(cause))return {token:null};throw cause;})).token ?? null : null;
+        if(!saved || token || !request.over || !data.ops.some(row=>row.id===saved.id))return {token};
         // The mint never got it. Once it can't be on its way any more either, the money can be used again.
         if(now()<(saved.sentAt ?? saved.createdAt)+ON_ITS_WAY)return {token:null,waiting:true};
         await commit(next=>{
@@ -447,6 +474,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           if(previous.state!=='complete')requireEscrow(Number.isSafeInteger(request.max_fee) && Number(previous.fee)<=request.max_fee, 'Review the funding fee before trying again.');
           return {token:(await attempt(previous,true)).token};
         }
+        if(op==='preview_fund')await lookFirst(terms.mint);
         const held=op==='fund' ? quotedCoins(trade,terms.mint) : spendable(terms.mint);
         requireEscrow(sum(held)>=BigInt(terms.sats), shortfall(wallet,terms.sats,held));
         await requireEscrowMint(wallet);
@@ -561,7 +589,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     }),
     /** What sending money back comes to: all of it, or what this wallet can send after fees, but never less than `least`. */
     previewRefund: (amount:number, least:number) => serial(async () => {
-      const url = selected(), wallet = await sdk(url), coins = spendable(url), whole = integer(amount);
+      const url = selected(), wallet = await sdk(url); await lookFirst(url); const coins = spendable(url), whole = integer(amount);
       const affordable = Math.min(amount, Number(sum(coins)));
       for (let value = affordable; value >= least && value > affordable - 200; value--) {
         let quote;
@@ -571,21 +599,26 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       }
       return fail(shortfall(wallet, Number(whole), coins));
     }),
-    previewSend: amount => serial(async () => { const url = selected(), value = integer(amount), wallet = await sdk(url), { fee, coins } = sendEstimate(wallet, value, spendable(url)); rememberQuote(url + ' ' + value, coins); return { amount: value.toString(), fee: fee.toString(), maxTotal: (value + fee).toString() }; }),
+    previewSend: amount => serial(async () => { const url = selected(), value = integer(amount), wallet = await sdk(url); await lookFirst(url); const { fee, coins } = sendEstimate(wallet, value, spendable(url)); rememberQuote(url + ' ' + value, coins); return { amount: value.toString(), fee: fee.toString(), maxTotal: (value + fee).toString() }; }),
     send: ({ amount, maxFee, operationId, idempotencyKey }: {amount:unknown;maxFee:unknown;operationId?:string;idempotencyKey?:string}) => serial(async () => {
       operationId = idempotencyKey || operationId;
       const url = selected(), value = integer(amount), limit = integer(maxFee, false), wallet = await sdk(url);
       if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'send' || previous.mint !== url || previous.amount !== value.toString()) fail('Operation identifier belongs to a different transfer.');if(previous.reclaimId||previous.state==='cancelled')fail('This token was reclaimed or is being reclaimed. Create a new transfer instead.'); return attempt(previous, true); } }
-      const preview = await wallet.prepareSwapToSend(value, quotedCoins(url + ' ' + value, url));
-      if (BigInt(preview.fees.toString()) > limit) fail('The mint fee changed. Review the transfer again.');
-      const record = { ...entry('send', url, value, preview.fees), ...(operationId ? {id:operationId} : {}), swap: serializeSwapPreview(preview) };
-      await persistOperation(record); return attempt(record);
+      const start = async () => {
+        const preview = await wallet.prepareSwapToSend(value, quotedCoins(url + ' ' + value, url));
+        if (BigInt(preview.fees.toString()) > limit) fail('The mint fee changed. Review the transfer again.');
+        const record = { ...entry('send', url, value, preview.fees), ...(operationId ? {id:operationId} : {}), swap: serializeSwapPreview(preview) };
+        await persistOperation(record); return attempt(record);
+      };
+      // Coins that were used on another device are sorted out by now. Others may still cover it, or this says how much is missing.
+      return start().catch(cause => { if (!isMoved(cause)) throw cause; sendEstimate(wallet, value, spendable(url)); return start(); });
     }),
     getToken: operationId => serial(async () => { assertReady(); const record = operation(operationId); if(record.escrow) fail('Open the trade to manage this escrow payment.'); if (record.type !== 'send' || record.state !== 'complete' || record.reclaimId || !record.token) fail('This token is not ready.'); return record.token; }),
-    /** Asks the mints which of the newest payments have been collected, and what became of order money on its way here. */
+    /** Asks the mints what became of the newest payments: cut-off ones, collected ones, and order money on its way here. Starts nothing. */
     checkSent:(limit=8)=>serial(async()=>{
       assertReady();
       for(const {id} of data.ops.filter(item=>payout(item)&&item.phase==='escrow-signed'&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
+      for(const {id} of data.ops.filter(item=>item.type==='send'&&item.state==='pending').slice(-limit))await attempt(operation(id),true,false).catch(()=>{});
       for(const parent of data.ops.filter(reclaimable).slice(-limit)){const wallet=await sdk(parent.mint);await foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs);}
       // Whoever saved a backup may have opened this wallet somewhere else since.
       if(data.backedUp)await review();
@@ -613,7 +646,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     checkInvoice: invoiceId => serial(async () => { assertReady(); return claimInvoice(invoiceId); }),
     previewLightning: invoice => serial(async () => {
       const url = selected(); if (typeof invoice !== 'string' || invoice.length > 16_384 || !/^lnbc[0-9a-z]+$/i.test(invoice)) fail('Enter a mainnet Lightning invoice.');
-      const wallet = await sdk(url), quote = await wallet.createMeltQuoteBolt11(invoice);
+      const wallet = await sdk(url); await lookFirst(url); const quote = await wallet.createMeltQuoteBolt11(invoice);
       if (quote.unit !== 'sat' || quote.request !== invoice || quote.state !== 'UNPAID' || quote.expiry <= now()) fail('This Lightning invoice is not payable.');
       const value = integer(quote.amount), reserve = integer(quote.fee_reserve, false), { fee, receiverFee, coins } = sendEstimate(wallet, value + reserve, spendable(url), true), totalFee = fee + receiverFee + reserve;
       const record = { id: id(), mint: url, quote: json(quote), fee: totalFee.toString() };

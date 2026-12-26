@@ -376,7 +376,7 @@
           :t.returnAsked?panel('You asked for your money back','Waiting for '+seller+' to answer. If you can’t agree, ask '+helper+' for help.','esc-now')
           :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
           :t.sent==='accepted'?panel('Paid and locked','Now it’s '+seller+'’s turn. '+of('Release the money only when you have your order and it’s right.','Release the money only when the job is done.'),'esc-now')
-          :t.sent==='delivered'?panel(of(t.pickup?'You’ve picked up your order':'Your order has arrived',seller+' says it’s done'),of('Check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
+          :t.sent==='delivered'?panel(of(t.pickup?'You’ve picked up your order':'Your order is marked delivered',seller+' says it’s done'),of(t.pickup?'Check that it’s right, then release the money.':'When you have it, check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
           :panel('Paid and locked',(t.sent?of('Your order is on the way. ','The trip has started. '):'')+of('Release the money when you have your order and it’s right.','Release the money when the job is done.'),'esc-now');
         box.append(row('Locked',total));
         if(!t.off)ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});

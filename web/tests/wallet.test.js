@@ -18,7 +18,7 @@ const token = (amount, mint = DEFAULT_MINT) => getEncodedToken({ mint, unit: 'sa
 function memoryBackend() { let row; return { read: async () => structuredClone(row), write: async (next, expected) => { if ((row?.version || 0) !== expected) throw new Error('Data changed in another tab.'); row = structuredClone(next); } }; }
 function mintService() {
   const signatures = new Map(), states = new Map(), mintQuotes = new Map(), meltQuotes = new Map();
-  let interruptSwap = false, interruptMint = false, interruptMelt = false, failLoad = false, rejectMelt = false, meltWinsRace = false;
+  let interruptSwap = false, failSwap = false, lateRestore = false, interruptMint = false, interruptMelt = false, failLoad = false, rejectMelt = false, meltWinsRace = false;
   const calls = { loads: 0, swaps: 0, mints: 0, melts: 0, reserves: 0, quotes: 0, restores: 0 };
   const factory = (mintUrl, { seed, counterSource }) => {
     const outputs = async amount => {
@@ -41,9 +41,9 @@ function mintService() {
       selectProofsToSend: select,
       async prepareSwapToReceive(input) { const amount = total(input.proofs); return { inputs: input.proofs, amount: Amount.from(amount), fees: Amount.from(0), keysetId: KEYSET, keepOutputs: await outputs(amount) }; },
       async prepareSwapToSend(amount, proofs) { const { send } = select(proofs, amount); if (!send.length) throw new Error('Insufficient'); return { inputs: send, amount: Amount.from(amount), fees: Amount.from(0), keysetId: KEYSET, sendOutputs: await outputs(amount), keepOutputs: await outputs(total(send) - BigInt(amount.toString())) }; },
-      async completeSwap(preview) { calls.swaps++; if (meltWinsRace) { meltWinsRace = false; for(const quote of meltQuotes.values()) if(quote.state === 'UNPAID') quote.state='PAID'; checkInputs(preview.inputs); } checkInputs(preview.inputs); const result = { keep: (preview.keepOutputs || []).map(sign), send: (preview.sendOutputs || []).map(sign) }; if (interruptSwap) { interruptSwap = false; throw new Error('Response interrupted'); } return result; },
+      async completeSwap(preview) { calls.swaps++; if (failSwap) { failSwap = false; throw new Error('Never got there'); } if (meltWinsRace) { meltWinsRace = false; for(const quote of meltQuotes.values()) if(quote.state === 'UNPAID') quote.state='PAID'; checkInputs(preview.inputs); } checkInputs(preview.inputs); const result = { keep: (preview.keepOutputs || []).map(sign), send: (preview.sendOutputs || []).map(sign) }; if (interruptSwap) { interruptSwap = false; throw new Error('Response interrupted'); } return result; },
       async checkProofsStates(proofs) { return proofs.map(input => ({ state: states.get(input.secret) || 'UNSPENT' })); },
-      mint: { async restore({ outputs }) { calls.restores++; const found = outputs.filter(output => signatures.has(output.B_)); return { outputs: found, signatures: found.map(output => signatures.get(output.B_)) }; } },
+      mint: { async restore({ outputs }) { calls.restores++; if (lateRestore) { lateRestore = false; return { outputs: [], signatures: [] }; } const found = outputs.filter(output => signatures.has(output.B_)); return { outputs: found, signatures: found.map(output => signatures.get(output.B_)) }; } },
       async createMintQuoteBolt11(amount) { calls.quotes++; const quote = { quote: crypto.randomUUID(), amount: Amount.from(amount), request: 'lnbc1testinvoice', unit: 'sat', state: 'UNPAID', expiry: Math.floor(Date.now() / 1000) + 3600 }; mintQuotes.set(quote.quote, quote); return quote; },
       async checkMintQuoteBolt11(id) { return mintQuotes.get(id); },
       async prepareMint(method, amount, quote) { return { method, quote, keysetId: KEYSET, outputData: await outputs(amount), payload: { quote: quote.quote } }; },
@@ -55,7 +55,7 @@ function mintService() {
       createMeltChangeProofs: () => [],
     };
   };
-  return { factory, calls, states, mintQuotes, meltQuotes, interruptSwap: () => { interruptSwap = true; }, interruptMint: () => { interruptMint = true; }, interruptMelt: () => { interruptMelt = true; }, failLoad: () => { failLoad = true; }, rejectMelt: () => { rejectMelt = true; }, meltWinsRace: () => { meltWinsRace = true; } };
+  return { factory, calls, states, mintQuotes, meltQuotes, interruptSwap: () => { interruptSwap = true; }, failSwap: () => { failSwap = true; }, lateRestore: () => { lateRestore = true; }, interruptMint: () => { interruptMint = true; }, interruptMelt: () => { interruptMelt = true; }, failLoad: () => { failLoad = true; }, rejectMelt: () => { rejectMelt = true; }, meltWinsRace: () => { meltWinsRace = true; } };
 }
 const make = (service = mintService(), backend = memoryBackend()) => { const vault = createVault({ backend }); return { wallet: createCashuWallet({ vault, sdkFactory: service.factory }), service, backend, vault }; };
 
@@ -159,6 +159,37 @@ test('a wallet that was moved elsewhere notices by itself that its coins are use
   await app.wallet.checkSent(); assert.equal(app.wallet.state().balance, '0');
   const row = app.wallet.state().history.find(item => item.moved); assert.equal(row.amount, '32'); assert.equal(row.canReclaim, false); assert.equal(row.collected, true);
   await app.wallet.checkSent(); assert.equal(app.wallet.state().history.filter(item => item.moved).length, 1);
+});
+
+const movedAway = async (backup = true) => {
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32)); const text = await app.wallet.exportEncryptedBackup('correct backup password');
+  if (!backup) { const saved = await app.vault.get('wallet'); delete saved.backedUp; await app.vault.put('wallet', saved); await app.wallet.reload(); }
+  const phone = make(app.service); await phone.wallet.importEncryptedBackup(text, 'correct backup password'); await phone.wallet.refresh(); await phone.wallet.send({ amount: 32, maxFee: 0 });
+  return app;
+};
+test('a payment with coins that were used on another device never gets stuck', async () => {
+  // Nobody has looked since, and the wallet does not even know that a backup was made.
+  const app = await movedAway(false), pay = () => app.wallet.send({ amount: 24, maxFee: 0, operationId: 'order-payment:one' });
+  assert.equal(app.wallet.state().balance, '32');
+  await assert.rejects(pay(), /Add 24 sats/); assert.deepEqual(app.wallet.state().pending, []); assert.equal(app.wallet.state().balance, '0'); assert.equal(app.wallet.state().mints[0].reserved, '0');
+  assert.deepEqual(app.wallet.state().history.filter(item => item.moved).map(item => item.amount), ['32']);
+  await app.wallet.receive(token(32)); const paid = await pay(); assert.ok(paid.token); assert.equal(app.wallet.state().balance, '8');
+  assert.equal((await pay()).token, paid.token, 'and still only once');
+});
+test('a payment that was already stuck starts again, keeping the coins nobody used', async () => {
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(16)); await app.wallet.receive(token(16)); await app.wallet.receive(token(8));
+  app.service.failSwap(); await assert.rejects(app.wallet.send({ amount: 24, maxFee: 0, operationId: 'order-payment:one' })); assert.equal(app.wallet.state().pending.length, 1);
+  const saved = await app.vault.get('wallet'), [first] = saved.ops.at(-1).swap.inputs; app.service.states.set(first.secret, 'SPENT');
+  await assert.rejects(app.wallet.recover('order-payment:one'), /used on another device/); assert.deepEqual(app.wallet.state().pending, []);
+  assert.equal(app.wallet.state().balance, '24'); assert.ok((await app.wallet.send({ amount: 24, maxFee: 0, operationId: 'order-payment:one' })).token);
+});
+test('a payment that went through just before the question is found, not dropped', async () => {
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32)); app.service.interruptSwap(); app.service.lateRestore();
+  await assert.rejects(app.wallet.send({ amount: 12, maxFee: 0, operationId: 'late' })); assert.ok((await app.wallet.recover('late')).token); assert.equal(app.wallet.state().balance, '20');
+});
+test('a wallet that was moved elsewhere quotes with the money it really has', async () => {
+  const app = await movedAway(), swaps = app.service.calls.swaps; assert.equal(app.wallet.state().balance, '32');
+  await assert.rejects(app.wallet.previewSend(24), /Add 24 sats/); assert.equal(app.wallet.state().balance, '0'); assert.equal(app.service.calls.swaps, swaps);
 });
 
 test('duplicate receive and oversized/non-sat tokens are rejected without extra mint mutations', async () => {
@@ -371,7 +402,9 @@ test('token redeemed before reclaim or winning mint race never becomes spendable
  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});
  for(const input of getDecodedToken(sent.token,[KEYSET]).proofs)app.service.states.set(input.secret,'SPENT');
  const swaps=app.service.calls.swaps;await assert.rejects(app.wallet.previewReclaimToken(sent.id),/already collected/);assert.deepEqual(app.wallet.state().history.map(row=>[row.type,row.canReclaim,row.collected]),[['send',false,true],['receive',false,false]]);await assert.rejects(app.wallet.reclaimToken(sent.id),/already collected/);await assert.rejects(app.wallet.takeBack(sent.token),/already collected/);assert.equal(app.service.calls.swaps,swaps);assert.equal(app.wallet.state().balance,'48');
- const race=await app.wallet.send({amount:8,maxFee:0});app.service.meltWinsRace();await assert.rejects(app.wallet.reclaimToken(race.id));await assert.rejects(app.wallet.recover(race.id));assert.equal(app.wallet.state().balance,'40');assert.equal(app.wallet.state().mints[0].reserved,'8');
+ const race=await app.wallet.send({amount:8,maxFee:0});app.service.meltWinsRace();await assert.rejects(app.wallet.reclaimToken(race.id),/already collected/);assert.equal(app.wallet.state().balance,'40');
+ // Somebody was a moment faster, so nothing stays on its way.
+ assert.equal(app.wallet.state().mints[0].reserved,'0');assert.deepEqual(app.wallet.state().pending,[]);const row=app.wallet.state().history.find(item=>item.id===race.id);assert.deepEqual([row.state,row.collected,row.canReclaim],['complete',true,false]);await assert.rejects(app.wallet.reclaimToken(race.id),/already collected/);
 });
 test('a payment is taken back from its own code, and collected ones are found without trying',async()=>{
  const app=make();await app.wallet.enable();await app.wallet.receive(token(64));const sent=await app.wallet.send({amount:16,maxFee:0});

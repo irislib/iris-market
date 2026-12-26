@@ -132,6 +132,8 @@ pub struct Facts {
     /// takes only people says it too.
     pub ride: bool,
     pub courier_booked: bool,
+    /// The sale that this delivery was booked for is cancelled, or its money went back.
+    pub sale_over: bool,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
     /// The last courier asked could not take it, and nobody else has been asked since.
@@ -260,6 +262,18 @@ fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
         ("buyer", false) => Some("goods-out-buyer"),
         ("seller", true) => Some("parcel-out-seller"),
         ("seller", false) => Some("goods-out-seller"),
+        _ => None,
+    }
+}
+
+/// Whoever booked the courier hears that there is nothing to deliver any more.
+fn sale_over(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
+    if role != "buyer" || !facts.sale_over || order.delivery_request.is_none() {
+        return None;
+    }
+    match order.status {
+        OrderStatus::Requested | OrderStatus::Accepted => Some("job-sale-over"),
+        OrderStatus::InTransit => Some("job-sale-over-out"),
         _ => None,
     }
 }
@@ -739,7 +753,11 @@ pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<
 
 pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option<NextStep> {
     let note = goods_out(order, role, &facts);
+    let over = sale_over(order, role, &facts).and_then(|key| words(key, other));
     let mut step = words(key(order, role, facts)?, other)?;
+    if let Some(over) = over {
+        step.detail = format!("{} {}", over.detail, step.detail);
+    }
     if let Some(note) = note {
         let NextStep { detail, .. } = words(note, other)?;
         step.detail = match step.key.as_str() {
@@ -945,6 +963,19 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             if buyer && order.delivery_request.is_some() && view.source_order_id.is_none() =>
         {
             add("find-other", "Find someone else", !is_out, false);
+        }
+        // Whoever was left standing need not wait until their money is back.
+        "cancelled-owed"
+        | "cancelled-collect"
+        | "cancelled-take-back"
+        | "cancelled-elsewhere"
+        | "cancelled-back-elsewhere"
+            if facts.cancelled_by_other
+                && buyer
+                && order.delivery_request.is_some()
+                && view.source_order_id.is_none() =>
+        {
+            add("find-other", "Find someone else", false, false);
         }
         "courier-left" | "courier-left-buyer" => {
             add("message-courier", "Message courier", false, false);
@@ -1184,6 +1215,7 @@ mod tests {
                 cost: serde_json::from_value(given["cost"].clone()).unwrap(),
                 ride: given["ride"] == true,
                 courier_booked: given.get("deliveryOrderId").is_some(),
+                sale_over: given["saleOver"] == true,
                 courier: given
                     .get("courierStatus")
                     .map(|status| serde_json::from_value(status.clone()).unwrap()),
@@ -1194,7 +1226,7 @@ mod tests {
             let found = key(&order, role, facts.clone());
             assert_eq!(found, case["key"].as_str(), "{}", case["name"]);
             seen.extend(found);
-            let note = goods_out(&order, role, &facts);
+            let note = goods_out(&order, role, &facts).or(sale_over(&order, role, &facts));
             assert_eq!(note, case["note"].as_str(), "{}", case["name"]);
             seen.extend(note);
             if let Some(question) = case["cancel"].as_str() {
@@ -1492,6 +1524,14 @@ mod tests {
         let first = |role, change: &Value| view(role, change.clone(), &told, false).0;
         assert_eq!(first("buyer", &ride), ["find-other"]);
         assert!(first("seller", &ride).is_empty());
+        let mut paid_ride = ride.clone();
+        paid_ride["payment"] = paid("received");
+        let (first_steps, rest, _) = view("buyer", paid_ride.clone(), &told, false);
+        assert!(!first_steps.contains(&"find-other".to_string()));
+        assert!(rest.contains(&"find-other".to_string()));
+        // Whoever cancelled the trip themself is not looking for another one.
+        let (.., rest, _) = view("buyer", paid_ride, &none, false);
+        assert!(!rest.contains(&"find-other".to_string()));
         let mut booked = ride;
         booked["sourceOrderId"] = json!("order");
         assert!(first("buyer", &booked).is_empty());

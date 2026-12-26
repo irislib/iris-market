@@ -552,7 +552,7 @@ fn message_resolution(
         || private_matches::is_match(&inner)
         || message.sender == owner
         || (inner.pubkey != message.sender && Some(inner.pubkey) != message.sender_device)
-        || inner.content.len() > MAX_MESSAGE_BYTES
+        || too_long(&inner.content)
     {
         return None;
     }

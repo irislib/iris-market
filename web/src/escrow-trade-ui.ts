@@ -26,7 +26,7 @@ type Selection={trade_id?:string;listing_id?:string;order?:Checkout};
 type ProviderDraft={title:string;side:'offer';category:'services';tags:string[]};
 type OpenOptions={onAnother?:()=>void;onOrder?:(order:OrderView)=>void;maker?:string;inline?:boolean;linked?:boolean;onClose?:()=>void};
 type Call=(method:string,args:Record<string,any>)=>Promise<unknown>;
-const engine=(globalThis as unknown as {IrisEscrow:{mount:(host:HTMLElement,api:Call,selection:Selection,options?:{inline?:boolean})=>{refresh():void;reload?():void;close():void};list:(records:unknown[],owner:string)=>Array<{id:string;title:string;status:string;joined:boolean;needs?:string;deal:Record<string,string>}>}}).IrisEscrow;
+const engine=(globalThis as unknown as {IrisEscrow:{mount:(host:HTMLElement,api:Call,selection:Selection,options?:{inline?:boolean})=>{refresh():void;reload?():void;close():void};list:(records:unknown[],owner:string)=>Array<{id:string;title:string;status:string;joined:boolean;needs?:string;awaits?:string;deal:Record<string,string>}>}}).IrisEscrow;
 
 const protocol=engine as unknown as {orderCost(listing:Record<string,unknown>,order?:{quantity?:number;fulfillment?:Fulfillment}):{sats:number|null;price:number};uid():string;NO_MINT:string;mintFor(context:{mints:string[];closed?:string[];held?:Record<string,number>},listing:{currency?:string},sats?:number):string|undefined;propose(api:Call,owner:string,input:Record<string,unknown>):Promise<unknown>;tender(api:Call):(owner:string,ids:string[])=>Promise<number>};
 const knownMints=()=>[configuredLocalTestMint(),...DEFAULT_SUPPORTED_MINTS].filter((mint):mint is string=>!!mint);
@@ -183,6 +183,13 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     dialog.addEventListener('close',()=>{stop();dialog.remove();if(screen===dialog)screen=undefined;options.onClose?.();},{once:true});
     dialog.showModal();
   }
+  /** Whoever has already sent an offer comes back to that one instead of a new form. */
+  function arrange(l:any){
+    const sent=()=>unordered(undefined,l.id).find(t=>!past(t.status));
+    const b=entry('',{listing_id:l.id}), sync=()=>{b.textContent=sent()?'See your protected payment':'Arrange protected payment';};
+    b.onclick=()=>{const trade=sent();return open(trade?{trade_id:trade.id}:{listing_id:l.id},{...(trade?{}:{maker:l.author}),onClose:sync});};
+    sync();return b;
+  }
   function entry(label:string,selection:Selection,options:OpenOptions={}){
     const b=document.createElement('button');b.type='button';b.className='button secondary';b.textContent=label;b.onclick=()=>open(selection,options);return b;
   }
@@ -202,7 +209,13 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   const turns:Record<string,string>={pay:'Your turn to pay',deliver:'Money locked, your turn',return:'They want their money back'};
   /** What a protected payment without an order says about itself in Messages. */
-  const standing=(t:ListedTrade)=>!t.joined&&!past(t.status)?'Accept or decline':turns[t.needs??'']??jobStatus[t.status]??t.status;
+  const standing=(t:ListedTrade)=>!t.joined&&!past(t.status)?'Accept or decline':turns[t.needs??'']??progress(t);
+  /** Whom everybody waits for, or where the money is. */
+  function progress(t:ListedTrade){
+    if(t.awaits==='locked')return t.deal.funder===account()?.state().ownerPubkey?'Money locked until you release it':'Money locked';
+    if(t.awaits==='settling')return 'Money on its way';
+    return t.awaits?'Waiting for '+nameFor(t.deal[t.awaits]):jobStatus[t.status]??t.status;
+  }
   /** How many of them wait for this person. */
   const waiting=()=>{const seen=seenTurns();return unordered().filter(t=>!t.joined&&!past(t.status)||t.needs&&!(t.needs==='deliver'&&seen.includes(t.id))).length;};
   function inbox(host:HTMLElement,peer?:string,listing?:string){
@@ -239,7 +252,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       for(const t of items){
         const card=entry('',{trade_id:t.id});card.className='order-card';
         const copy=node('span',undefined,'order-card-copy');const people=node('span',undefined,'small muted');people.append(createUserName(t.deal.buyer),' · ',createUserName(t.deal.seller));warmProfiles([t.deal.buyer,t.deal.seller]);copy.append(node('strong',t.title,'order-card-title'),people);
-        const aside=node('span',undefined,'order-card-aside');aside.append(node('strong',Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),'order-card-price'),node('span',jobStatus[t.status]??t.status,t.status==='Help requested'?'order-status order-status-requested':'order-status'));
+        const aside=node('span',undefined,'order-card-aside');aside.append(node('strong',Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),'order-card-price'),node('span',progress(t),t.status==='Help requested'?'order-status order-status-requested':'order-status'));
         card.append(copy,aside);list.append(card);
       }
       host.append(list);
@@ -407,6 +420,6 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       window.dispatchEvent(new Event('market-tools-change'));
     },
     checkout:(l:any,order:Checkout,onOrder:(order:OrderView)=>void)=>open({listing_id:l.id,order},{maker:l.author,onOrder}),
-    entry:(l:any)=>enabled()&&l.escrow&&(l.side==='request'||l.escrow.trade==='bitcoin_fiat')&&l.author!==account()?.state().ownerPubkey?entry('Arrange protected payment',{listing_id:l.id},{maker:l.author}):null,
+    entry:(l:any)=>enabled()&&l.escrow&&(l.side==='request'||l.escrow.trade==='bitcoin_fiat')&&l.author!==account()?.state().ownerPubkey?arrange(l):null,
     refresh:()=>[...showing.keys()].forEach(view=>view.refresh())};
 }

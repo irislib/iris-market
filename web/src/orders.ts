@@ -208,6 +208,13 @@ function assignCourier(record:OrderRecord,next?:PickupAuthorization) {
 const leftWithFormer=(order:Order,seen:Order)=>order.fulfillment==='buyer-courier'&&!!seen.pickupAuthorization&&seen.pickupAuthorization.reference!==order.pickupAuthorization?.reference;
 
 /** Pure role/ordering gate. Only authenticated NDR owner metadata may be sender. */
+/** Whoever goes on to another stop is still where they just were. */
+function goOnward(order:Order) {
+  const {stops,location:here}=order.shipment;
+  if(!here||here.stopId===DELIVER_TO&&here.courierPubkey===order.seller||stops.some(stop=>stop.id===here.stopId&&stop.status!=='completed'))return;
+  const next=stops.find(stop=>stop.status!=='completed'&&(here.courierPubkey===order.seller||stop.courierPubkey===here.courierPubkey));
+  if(next)here.stopId=next.id;else delete order.shipment.location;
+}
 export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEnvelope, sender:string, owner:string, at = time(), senderDevice = sender, options:OrderValidationOptions={}):{record:OrderRecord;changed:boolean} {
   const policy={developerMint:options.developerMint===undefined?undefined:localTestMint(options.developerMint)};
   const snapshot=(raw:unknown)=>validateSnapshot(raw,policy),payment=(raw:unknown)=>validatePayment(raw,policy);
@@ -243,7 +250,11 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     if(role==='seller'){
       if(current.payment&&order.payment?.status!=='received')order.payment=current.payment;
       if(!terminal(order)){
-        if(current.routeId){order.shipment=current.shipment;order.routeId=current.routeId;}
+        if(current.routeId){
+          // No snapshot carries a position. On the same route, the one already here still counts.
+          const here=order.routeId===current.routeId?order.shipment.location:undefined;
+          order.shipment={...current.shipment,...(here?{location:here}:{})};order.routeId=current.routeId;goOnward(order);
+        }
         further();
       }
     }
@@ -296,7 +307,8 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
       if(event.action==='stop'){
         const next=event.payload.status;
         if(!stopValues.includes(next)||stopValues.indexOf(next)<stopValues.indexOf(stop.status))fail('Invalid delivery stop change.');
-        stop.status=next;if(next==='completed'&&order.shipment.location?.stopId===stop.id)delete order.shipment.location;
+        stop.status=next;
+        goOnward(order);
       }else{
         if(!isCurrent(event.at,at))return {record,changed:false};
         if(stop?.status==='completed')fail('This delivery stop is complete.');

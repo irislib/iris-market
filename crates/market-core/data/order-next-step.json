@@ -101,6 +101,8 @@
   "parcel-out-seller": {"yours": false, "title": "", "detail": "You have the parcel, so agree in messages how it goes back."},
   "cancelled-courier": {"yours": false, "protected": true, "title": "Order cancelled", "detail": "The courier has been told too."},
   "cancelled-other-courier": {"yours": false, "protected": true, "title": "{other} cancelled this", "detail": "The courier has been told too."},
+  "job-sale-over": {"yours": false, "title": "", "detail": "The sale this is for is over, so cancel this delivery too."},
+  "job-sale-over-out": {"yours": false, "title": "", "detail": "The sale this is for is over. Tell {other} whether to bring it back."},
   "goods-out-buyer": {"yours": false, "title": "", "detail": "It had already left. If it arrives, agree in messages how it goes back."},
   "goods-out-seller": {"yours": false, "title": "", "detail": "It had already left. Agree in messages how it comes back."},
   "goods-out-seller-courier": {"yours": false, "title": "", "detail": "Your courier still has it. Tell them whether to bring it back."},

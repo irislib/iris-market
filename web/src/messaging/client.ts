@@ -31,6 +31,7 @@ import type { Vault } from './vault.ts';
 import type {TabTurn} from './tabs.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
+import { containsCashu, MAX_TEXT } from '../cashu-content.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
@@ -1140,7 +1141,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async send(pubkey, text, context?:MessageContext) {
       requireReady();
       if (!canSend()) throw new Error('This device is not authorized to send.');
-      if (!HEX.test(pubkey) || typeof text !== 'string' || !text.trim() || text.length > 16_000) throw new Error('Write a message of up to 16,000 characters.');
+      if (!HEX.test(pubkey) || typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw new Error(typeof text === 'string' && containsCashu(text) ? 'This payment code is too long for a message. Add it to your wallet and send the money from there.' : 'Write a message of up to 16,000 characters.');
       if(context&&(!validMessageContext(context)||context.order_id&&!validOrderContext(context.order_id,pubkey)))throw new Error('This order is not shared with this person.');
       if(!conversations.has(pubkey)){await vault.put(`market/messages/${pubkey}`,[]);conversations.set(pubkey,[]);}
       lastChatMs=Math.max(Date.now(),lastChatMs+1,...(conversations.get(pubkey)??[]).filter(message=>message.mine).map(message=>messageMilliseconds(message)+1));

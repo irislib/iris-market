@@ -58,7 +58,7 @@
 {#if allowed}
   <form class="order-payment-form" onsubmit={submit}>
     {#if agreed}<p class="order-basket-row"><span>Agreed price</span><span>{agreed}</span></p>{/if}
-    <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input type="number" bind:value={typed} required min="1" step="1"></label>
+    <label class="order-field"><span>{testMoney ? 'Amount in test sats' : 'Amount in sats'}</span><input type="number" inputmode="numeric" bind:value={typed} required min="1" step="1"></label>
     {#if converts}<p class="small muted">{suggested ? 'Converted at today’s rate.' : 'Today’s exchange rate isn’t available right now, so enter the amount yourself.'}</p>{/if}
     {#if more}<p class="small" role="status">This is more than the agreed price. {payer} is warned before paying, so tell them why in messages.</p>{/if}
     {#if less}<p class="small" role="status">This is less than the agreed price. {payer} won’t owe you the rest.</p>{/if}

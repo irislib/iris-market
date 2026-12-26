@@ -46,13 +46,13 @@ struct NativeOrderPaymentView: View {
                                 }
                             }.buttonStyle(PrimaryButton()).disabled(wallet.busy || store.snapshot.publicKey != owner || payment.mint != approvedMint || payment.amount != approvedAmount)
                         } else {
-                            if let missing = wallet.missing { Button("Add money") { wallet.clear(); needed = MoneyNeeded(mint: payment.mint, sats: missing) }.buttonStyle(PrimaryButton()).disabled(wallet.busy) }
+                            if let missing = wallet.missing { Text("You need \(display(missing, mint: payment.mint)) more, payment fee included.").accessibilityIdentifier("payMissing"); Button("Add money") { wallet.clear(); needed = MoneyNeeded(mint: payment.mint, sats: missing) }.buttonStyle(PrimaryButton()).disabled(wallet.busy) }
                             else if wallet.error != nil { Button("Try again") { review(payment, paid) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
                             else { HStack { ProgressView().controlSize(.small); Text("Checking your wallet…").foregroundStyle(MarketTheme.muted) } }
                         }
                         Text(returning ? "The money goes straight back to \(payee.displayName). They collect it on their order." : "The money goes straight to \(payee.displayName). Until they collect it, you can take it back.").font(.caption).foregroundStyle(MarketTheme.muted)
                     } else { Text("There is nothing to pay on this order now.") }
-                    if let error = wallet.error { Text(WalletWords.plain(error)).foregroundStyle(.red) }
+                    if let error = wallet.error, wallet.missing == nil { Text(WalletWords.plain(error)).foregroundStyle(.red) }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).navigationTitle(returning ? "Send money back" : "Pay order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { dismiss() } } }

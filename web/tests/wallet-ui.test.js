@@ -57,7 +57,7 @@ test('a first payment opens the wallet by itself and shows the code for what is 
 test('a wallet the first payment cannot open says so and stays closed',async t=>{
  const {ui,field,calls}=fixture(t,{status:'disabled'});
  await ui.payOrder(order('one','https://strange.example'),async()=>{},()=>{});await settle();
- assert.deepEqual(calls.enable,[]);assert.match(field('wallet-error').textContent,/not supported/);assert.equal(calls.send.length,0);
+ assert.deepEqual(calls.enable,[]);assert.match(field('wallet-error').textContent,/can’t (use|pay)/);assert.equal(calls.send.length,0);
 });
 test('money sent from another device can be taken back here, where no wallet was opened yet',async t=>{
  const value=token(TEST_MINT);let own=0;const {ui,calls}=fixture(t,{status:'disabled',overrides:{takeBack:async()=>{own++;return false;}}});

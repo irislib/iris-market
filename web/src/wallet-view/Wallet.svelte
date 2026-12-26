@@ -93,7 +93,7 @@
   <div id="wallet-shared">
     {#if w.adding || w.topUpShown}
       <section id="wallet-top-up" class="wallet-flow">
-        {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more. Once it arrives, you go straight on with your payment.</p>{/if}
+        {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more, payment fees included. Once it arrives, you go straight on with your payment.</p>{/if}
         {#if w.topUp?.expired}
           <p>This code has run out.</p>
           <button class="button primary" disabled={view.disabled} onclick={() => void w.createTopUp()}>Get a new code</button>
@@ -106,6 +106,7 @@
             <button type="button" class="button secondary" onclick={() => w.copyTopUp()}>{w.copied ? 'Copied' : 'Copy payment code'}</button>
           </div>
           <p class="small muted" role="status">Waiting for the money. You’ll see here when it arrives.</p>
+          <p class="small muted">No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>
         {:else if w.adding && view.disabled}
           <p class="small muted" role="status">Getting your payment code…</p>
         {:else}
@@ -155,16 +156,16 @@
 {:else}
   <div id="wallet-disabled" hidden={w.previewNotice || view.ready || view.locked}>
     <p id="wallet-enable-intro" class="muted">{w.enableIntro}</p>
-    <form id="wallet-enable" onsubmit={submit(() => void w.enable())}><label>Mint<input name="mint" type="url" autocomplete="off" required bind:value={w.enableMint} readonly={w.enableReadOnly}></label><p class="small muted">Your balance is held by this mint. Your wallet stays on this device.</p><button class="button primary" disabled={view.disabled}>Enable wallet</button></form>
+    <form id="wallet-enable" onsubmit={submit(() => void w.enable())}><label>Service that holds your balance<input name="mint" type="url" autocomplete="off" required bind:value={w.enableMint} readonly={w.enableReadOnly}></label><p class="small muted">Your wallet stays on this device.</p><button class="button primary" disabled={view.disabled}>Enable wallet</button></form>
     <details class="wallet-settings"><summary>Restore a backup</summary><form id="wallet-import" onsubmit={restore}><label>Backup file<input name="backup" type="file" accept="application/json,.json" required></label><label>Backup password<input name="password" type="password" autocomplete="off" required></label><label class="wallet-check"><input name="stopped" type="checkbox" required> I have stopped using the original wallet.</label><p class="small muted">Use your newest backup. An older copy can miss later payments.</p><button class="button secondary" disabled={view.disabled}>Restore wallet</button></form></details>
   </div>
   <form id="wallet-unlock" hidden={!view.locked} onsubmit={unlock}><label id="wallet-password-label" hidden={view.passwordHidden}>Password<input name="password" type="password" autocomplete="current-password"></label><button class="button primary" disabled={view.disabled}>Unlock wallet</button></form>
   <div id="wallet-ready" hidden={w.previewNotice || !view.ready}>
     {#if view.order && !w.adding}{@render orderPayment(view.order)}{/if}
-    {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more. Once it arrives, you go straight on with your payment. <button class="text-button" onclick={() => w.finishAdding()}>Back</button></p>{/if}
+    {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more, payment fees included. Once it arrives, you go straight on with your payment. <button class="text-button" onclick={() => w.finishAdding()}>Back</button></p>{/if}
     <div hidden={!!view.order && !w.adding}>
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
-    <label class="sr-only" for="wallet-mint">Mint</label><select id="wallet-mint" aria-label="Wallet mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
+    <label class="sr-only" for="wallet-mint">Service that holds your balance</label><select id="wallet-mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
     {#each view.notices as notice}<p class="wallet-notice">{notice}</p>{/each}
     <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Add money</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
@@ -178,6 +179,7 @@
       {#if w.copyByHand}<label>Payment code<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>{/if}
       <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open wallet app</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy payment code</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
       <p id="wallet-invoice-state" class="small muted" role="status">{view.invoiceLabel}</p>
+      {#if !view.testMoney}<p class="small muted">No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>{/if}
     </div>
     <div id="wallet-saved-invoices">{#each view.invoices as row}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
     <form id="wallet-receive-form" hidden={w.receiveFormHidden} oninput={() => void w.receiveEdited()} onsubmit={submit(() => void w.receiveEdited())}>
@@ -199,7 +201,7 @@
         <p class="small muted" id="wallet-pay-hint" role={w.payProblem ? 'alert' : undefined}>{w.payProblem || 'You see the amount and the fee before you pay.'}</p>
       {:else}
         {#if !w.sendPreviewShown && !view.disabled}<button id="wallet-pay-again" type="button" class="button primary" onclick={() => void w.reviewPayment()}>Try again</button>{/if}
-        <button id="wallet-pay-other" type="button" class="text-button" disabled={view.disabled} onclick={() => w.anotherInvoice()}>Use another invoice</button>
+        <button id="wallet-pay-other" type="button" class="text-button" disabled={view.disabled} onclick={() => w.anotherInvoice()}>Use another code</button>
       {/if}
     </form>
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>
@@ -220,7 +222,7 @@
   <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.</p>
     <form id="wallet-backup" onsubmit={backup} oninput={() => { differs = false }}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label>{#if differs}<p class="error" role="alert">The two passwords are not the same.</p>{/if}<button class="button secondary" disabled={view.disabled}>Save backup</button>{#if w.backedUp}<p id="wallet-backed-up" class="small" role="status">Your backup is in your downloads. Keep it and its password in different safe places.</p>{/if}</form>
-    <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Add a mint<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add mint</button></form>
+    <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Another service to hold your balance<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add service</button></form>
     <button id="wallet-lock" class="text-button" onclick={() => void w.lock()}>Lock wallet</button>
   </details>
   </div>

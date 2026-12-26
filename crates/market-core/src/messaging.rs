@@ -61,7 +61,52 @@ use sha2::Sha256;
 pub type MessagingResult<T> = Result<T, String>;
 const APP_STATE: &str = "market/private-state-v1";
 const MAX_STORED_VALUE: usize = 16 * 1024 * 1024;
+/// What every app can read. Older ones drop anything longer without a word.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024;
+/// What the browser sends at most, counted the way it counts.
+const LONGEST_MESSAGE: usize = 16_000;
+
+fn too_long(text: &str) -> bool {
+    text.len() > LONGEST_MESSAGE && text.encode_utf16().count() > LONGEST_MESSAGE
+}
+/// Without the mint's extra signature proofs, which only matter offline.
+pub(crate) fn shorten(token: &mut cashu::Token) {
+    if let cashu::Token::TokenV4(token) = token {
+        for proof in token.token.iter_mut().flat_map(|part| &mut part.proofs) {
+            proof.dleq = None;
+        }
+    }
+}
+/// A long message as it is sent: its payment codes are written as short as they can be.
+fn fitting(text: &str) -> MessagingResult<String> {
+    use std::str::FromStr;
+    let text = text.trim();
+    if text.len() <= MAX_MESSAGE_BYTES {
+        return Ok(text.into());
+    }
+    let (mut short, mut rest, mut code) = (String::new(), text, false);
+    while let Some(start) = rest.find("cashu") {
+        short.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=')))
+            .unwrap_or(rest.len());
+        if let Ok(mut token) = cashu::Token::from_str(&rest[..end]) {
+            shorten(&mut token);
+            short.push_str(&token.to_string());
+            code = true;
+        } else {
+            short.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    short.push_str(rest);
+    match too_long(&short) {
+        false => Ok(short),
+        true if code => Err("This payment code is too long for a message. Add it to your wallet and send the money from there.".into()),
+        true => Err("This message is too long. Send it in two parts.".into()),
+    }
+}
 const MAX_OUTBOX: usize = 256;
 const MAX_THREADS: usize = 256;
 const MAX_THREAD_MESSAGES: usize = 10_000;
@@ -152,7 +197,7 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
             .count();
         let candidate = &rest[..end];
         if payment.is_none()
-            && candidate.len() <= MAX_MESSAGE_BYTES
+            && candidate.len() <= LONGEST_MESSAGE
             && let Ok(token) = cashu::Token::from_str(candidate)
             && let (Ok(amount), Ok(mint)) = (token.value(), token.mint_url())
             && let Ok(url) = url::Url::parse(&mint.to_string())
@@ -976,12 +1021,9 @@ impl Messaging {
         {
             return Err("This order is not shared with this person".into());
         }
-        let text = text.trim().to_string();
+        let text = fitting(text)?;
         if text.is_empty() {
             return Err("Write a message first".into());
-        }
-        if text.len() > MAX_MESSAGE_BYTES {
-            return Err("Message is too long".into());
         }
         if !self.state.conversations.contains_key(&id)
             && !self.state.notice_history.contains_key(&id)
@@ -1665,8 +1707,9 @@ impl Messaging {
         if order.buyer != owner && !returning {
             return Err("Only the buyer can send this order payment".into());
         }
-        let token = encoded.trim();
-        if token.is_empty() || token.len() > MAX_MESSAGE_BYTES {
+        let token = fitting(encoded)?;
+        let token = token.as_str();
+        if token.is_empty() {
             return Err("Invalid payment token size".into());
         }
         let peer = if returning {
@@ -1767,7 +1810,7 @@ impl Messaging {
         came: Option<u64>,
     ) -> MessagingResult<()> {
         let token = token.trim();
-        if token.is_empty() || token.len() > MAX_MESSAGE_BYTES {
+        if token.is_empty() || token.len() > LONGEST_MESSAGE {
             return Err("Invalid payment token size".into());
         }
         self.transaction(|this| {
@@ -2420,7 +2463,7 @@ impl Messaging {
         if inner.kind != Kind::from(14) {
             return Ok(());
         }
-        if inner.content.len() > MAX_MESSAGE_BYTES {
+        if too_long(&inner.content) {
             return Err("Received message is too long".into());
         }
         let mine = message.sender == self.owner;

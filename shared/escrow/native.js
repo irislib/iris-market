@@ -53,12 +53,16 @@
         .then(()=>call('requested'),error=>call('requested',{error:error?.message||'Could not send this order.'}));
       return;
     }
-    if(selection.inline){
-      document.documentElement.classList.add('esc-embedded');host.classList.add('esc-inline');
-      // The order page around this one gives it exactly the room it needs.
-      let last=0;const fit=()=>{const height=Math.ceil(host.getBoundingClientRect().height);if(height!==last){last=height;void call('size',{height}).catch(()=>{});}};
-      new ResizeObserver(fit).observe(host);
-    }
+    if(selection.inline){document.documentElement.classList.add('esc-embedded');host.classList.add('esc-inline');}
+    // The order page around an embedded one gives it exactly the room it needs. A page of its own says once that it is there.
+    let last=0;
+    const sized=new ResizeObserver(()=>{
+      const height=Math.ceil(host.getBoundingClientRect().height);
+      if(height===last || !selection.inline && !host.hasChildNodes())return;
+      last=height;void call('size',{height}).catch(()=>{});
+      if(!selection.inline)sized.disconnect();
+    });
+    sized.observe(host);
     // The page around an embedded one scrolls, so the app is told what to bring into view.
     const reveal=el=>requestAnimationFrame(()=>{const {top,bottom}=el.getBoundingClientRect();void call('show',{top,bottom}).catch(()=>{});});
     if(selection.inline){

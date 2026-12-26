@@ -40,6 +40,9 @@ struct NativeWalletSnapshot: Decodable, Sendable {
     var reviewRequired: Bool = false
     /// Why a backup can't take this wallet's place. Nil while nothing would be lost.
     var keeps: String? = nil
+    /// Only right after a restored wallet was checked.
+    var checked: Checked? = nil
+    struct Checked: Decodable, Sendable { let gone: UInt64, found: UInt64, testOnly: Bool }
     /// Somebody looked around or made a code, but no money ever came.
     var unused: Bool { keeps == nil && activity.allSatisfy { $0.kind == "top_up" && $0.status != "complete" } }
 }
@@ -190,7 +193,16 @@ private actor NativeWalletSession {
         }
     }
     func open(_ material: WalletCredentials.Material) { run { let current = self.epoch; let value = try await self.session.open(material); guard current == self.epoch else { return }; self.snapshot = value; self.opened = true } }
-    func refresh() { run { let current = self.epoch; let value = try await self.session.snapshot(refresh: true); guard current == self.epoch else { return }; self.snapshot = value } }
+    func refresh() { run { let current = self.epoch; let value = try await self.session.snapshot(refresh: true); guard current == self.epoch else { return }; self.snapshot = value; if let checked = value.checked { self.notice = Self.words(checked) } } }
+    /// Looks for money on its way without holding anybody up: what they press meanwhile comes next, and its result counts.
+    func look() async {
+        let current = epoch; guard opened, !busy, !snapshot.reviewRequired else { return }
+        guard let value = try? await session.snapshot(refresh: true), current == epoch, !busy else { return }; snapshot = value
+    }
+    private static func words(_ checked: NativeWalletSnapshot.Checked) -> String {
+        func text(_ sats: UInt64) -> String? { sats == 0 ? nil : sats.formatted() + (checked.testOnly ? " test sats" : " sats") }
+        return WalletWords.checked(gone: text(checked.gone), found: text(checked.found))
+    }
     func clearTokenReview() {
         tokenReviewGeneration += 1; preview = nil
         if error == Self.tokenReviewError { error = nil }
@@ -298,7 +310,7 @@ private actor NativeWalletSession {
                 if let replacing { try await self.session.clearEmpty(replacing, finished: finished); guard current == self.epoch else { return }; self.opened = false; self.snapshot = NativeWalletSnapshot() }
                 let snapshot = try await self.session.restore(material: try await material(seed), backup: backup, password: password)
                 guard current == self.epoch else { return }
-                self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Stop using the original copy and refresh before spending."
+                self.snapshot = snapshot; self.opened = true; self.notice = "Wallet restored. Don’t use the old wallet again."
             } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }
         }
     }

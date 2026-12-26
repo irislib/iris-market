@@ -8,6 +8,7 @@ struct EscrowInboxCards: View {
     @State private var selected: String?
     var peer: String? = nil
     var listing: String? = nil
+    private func name(_ key: String?) -> String? { key.map { (store.snapshot.people[$0] ?? .unnamed($0)).name } }
     private var trades: [EscrowCard] {
         let snapshot = store.snapshot
         return snapshot.unorderedTrades.filter { card in
@@ -22,7 +23,7 @@ struct EscrowInboxCards: View {
         ForEach(trades) { card in
             let amount = card.deal.sats.map { NativeWalletUnits.amount($0, mint: card.deal.mint ?? "") }
             Button { store.sawTrade(card.id); selected = card.id } label: {
-                Label(["Protected payment", card.deal.title, amount, card.standing].compactMap { $0 }.joined(separator: " · "), systemImage: "lock.shield.fill").multilineTextAlignment(.leading)
+                Label(["Protected payment", card.deal.title, amount, card.standing(for: store.snapshot.publicKey, name: name)].compactMap { $0 }.joined(separator: " · "), systemImage: "lock.shield.fill").multilineTextAlignment(.leading)
             }
         }
         .escrowTradePage($selected)
@@ -65,7 +66,7 @@ struct EscrowJobsList: View {
             HStack {
                 Text([name(job.deal.buyer), name(job.deal.seller)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
                 Spacer()
-                if !job.needsProvider { Text(job.status) }
+                if !job.needsProvider { Text(job.progress(for: store.snapshot.publicKey, name: name)).lineLimit(1).layoutPriority(1) }
             }.marketFont(size: 12)
             if job.needsProvider {
                 Label(job.joined ? "They need your help" : "Accept or decline", systemImage: "arrow.right.circle.fill").marketFont(size: 13, weight: .semibold)
@@ -121,11 +122,14 @@ struct MarketplaceEscrowView: View {
     @State private var chatPeer: String?
     @State private var wallet = false
     @State private var needed: MoneyNeeded?
+    @State private var shown = false
     var body: some View {
         MarketNavigationContainer {
             EscrowWeb(store: store, owner: store.snapshot.publicKey, listingID: listingID, tradeID: tradeID, checkout: checkout,
-                      events: EscrowEvents(orderCreated: created.map { value in { value.wrappedValue = $0 } }, sent: { dismiss() }, contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }),
+                      events: EscrowEvents(orderCreated: created.map { value in { value.wrappedValue = $0 } }, sent: { dismiss() }, contact: { chatPeer = $0 }, wallet: { wallet = true }, addMoney: { needed = $0 }, height: { _ in shown = true }),
                       revision: store.escrowRevision &+ (wallet || needed != nil ? 1 : 0))
+                // The page takes a moment to load.
+                .overlay { if !shown { ProgressView("Opening…").tint(MarketTheme.muted).foregroundStyle(MarketTheme.muted) } }
                 .background(MarketTheme.paper.ignoresSafeArea()).marketPlainBar()
                 .navigationTitle("Protected payment").marketInlineTitle()
                 .toolbar { ToolbarItem(placement:.cancellationAction) { MarketDoneButton { dismiss() } } }
@@ -538,7 +542,7 @@ private struct EscrowWeb {
                 }
                 return selection
             case "size":
-                if mode == .inline, let height = args["height"] as? Double, (1...20_000).contains(height) { events.height(height) }
+                if mode == .inline || mode == .page, let height = args["height"] as? Double, (1...20_000).contains(height) { events.height(height) }
                 return true
             case "show":
                 guard mode == .inline, let top = args["top"] as? Double, let bottom = args["bottom"] as? Double, top >= 0, bottom > top, bottom < 20_000 else { return true }

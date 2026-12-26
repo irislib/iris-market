@@ -304,8 +304,8 @@ test('the shared wallet collects a code by itself, and asks only about a service
   await ui.openToken(other, () => { receivedDone++; });
   await settle();
   assert.equal(calls.receiveToken.length, 1);
-  assert.match(field('wallet-receive-summary').textContent, /mint\.example\.com · Untrusted mint/);
-  assert.equal(field('wallet-receive-confirm').textContent, 'Trust mint and receive');
+  assert.match(field('wallet-receive-summary').textContent, /mint\.example\.com · You don’t know this service yet/);
+  assert.equal(field('wallet-receive-confirm').textContent, 'Trust it and receive');
   await click(field('wallet-receive-confirm'));
   assert.equal(calls.receiveToken[1].token, other);
   assert.equal(receivedDone, 2);

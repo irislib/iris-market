@@ -467,7 +467,11 @@ private fun BrowseViewModeControl(
         }
     }
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
-    if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
+    // Whoever has already sent an offer comes back to that one instead of a new form.
+    val market=model.state.collectAsStateWithLifecycle()
+    val sentOffer by remember(listing.id) { derivedStateOf { market.value.run { unorderedTrades.firstOrNull { !it.past && it.listing.removePrefix("30402:")==listing.id && it.participants[2]!=publicKey }?.id } } }
+    var openedOffer by remember(listing.id) { mutableStateOf<String?>(null) }
+    if(showEscrow) EscrowDialog(model,listing.id.takeIf { openedOffer==null },openedOffer){showEscrow=false}
     var editing by remember(listing.id) { mutableStateOf(false) }
     // News about posting it is old once its owner changed it.
     var edited by remember(listing.id) { mutableStateOf(false) }
@@ -548,7 +552,7 @@ private fun BrowseViewModeControl(
         if (!demo && !gone && !listing.mine && listing.externalOrder == null && listing.side == "offer")
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
         if(!listing.mine && !demo && !gone && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && snapshot.escrowUi)
-            OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange protected payment")}
+            OutlinedButton(onClick={openedOffer=sentOffer;showEscrow=true},modifier=Modifier.fillMaxWidth()){Text(if(sentOffer==null)"Arrange protected payment" else "See your protected payment")}
     }
     // Buying stays in reach however long the page is, as on iPhone.
     if(buyable) {

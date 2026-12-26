@@ -5,7 +5,7 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}`>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}`>;
 export type NextStepKey = Exclude<StepKey, QuestionKey | NoteKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
@@ -48,6 +48,8 @@ export interface OrderFacts {
   asksMore?:boolean;
   /** `ride`: people are going. The booking says how many; older apps leave it out, so a listing that takes only people says it too. */
   deliveryRequest?:{collection?:unknown;passengers?:number}; ride?:boolean; deliveryOrderId?:string;
+  /** The sale that this delivery was booked for is cancelled, or its money went back. */
+  saleOver?:boolean;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
@@ -79,6 +81,12 @@ export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
   // The seller’s own steps for goods that left say it already.
   if (plainKey(order, role)?.endsWith('-left')) return;
   return `${order.deliveryRequest ? 'parcel' : 'goods'}-out-${role}`;
+}
+/** Whoever booked the courier hears that there is nothing to deliver any more. */
+export function saleOver(order:OrderFacts, role:string):NoteKey|undefined {
+  if (role !== 'buyer' || !order.saleOver || !order.deliveryRequest) return;
+  if (order.status === 'requested' || order.status === 'accepted') return 'job-sale-over';
+  if (order.status === 'in-transit') return 'job-sale-over-out';
 }
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = plainKey(order, role);
@@ -238,6 +246,8 @@ export function orderNextStep(order:OrderFacts, role:string, other:string):NextS
   const key = nextStepKey(order, role);
   if (!key) return;
   const step = words(key, other), note = goodsOut(order, role);
+  const over = saleOver(order, role);
+  if (over) return {key, ...step, detail:[words(over, other).detail, step.detail].filter(Boolean).join(' ')};
   if (!note) return {key, ...step};
   const {detail} = words(note, other);
   return {key, yours:step.yours, title:step.title, detail:[step.detail, detail].filter(Boolean).join(' '), apart:true};

@@ -83,7 +83,7 @@ impl SharedMessage {
     fn valid(&self) -> bool {
         is_key(&self.chat)
             && is_key(&self.id)
-            && self.text.len() <= MAX_MESSAGE_BYTES
+            && !too_long(&self.text)
             && self.at <= now() + 300
             && self.order.as_ref().is_none_or(|id| id.len() <= 128)
             && self.context.as_ref().is_none_or(|c| c.validate().is_ok())

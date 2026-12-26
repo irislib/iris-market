@@ -33,7 +33,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-mod locking;
+pub(super) mod locking;
 
 static ESCROW_HTTPS_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -156,6 +156,13 @@ impl Wallet {
                 ))
             })
             .await
+    }
+    pub(super) fn escrow_client(&self, mint: &str) -> &'static reqwest::Client {
+        if self.developer_mint.as_deref() == Some(mint) {
+            &ESCROW_DEV_CLIENT
+        } else {
+            &ESCROW_HTTPS_CLIENT
+        }
     }
     pub(super) async fn escrow_funding_activity(&self) -> Result<Vec<super::Activity>> {
         let db = self.escrow_db().await?;
@@ -379,11 +386,7 @@ impl Wallet {
             "This trade already has different terms"
         );
         row.terms = Some(terms.clone());
-        let client = if self.developer_mint.as_deref() == Some(&terms.mint) {
-            &*ESCROW_DEV_CLIENT
-        } else {
-            &*ESCROW_HTTPS_CLIENT
-        };
+        let client = self.escrow_client(&terms.mint);
         let wallet = CdkWallet::new(
             &terms.mint,
             CurrencyUnit::Sat,
@@ -663,7 +666,7 @@ async fn decode_token(raw: &str, mint: &str, client: &reqwest::Client) -> Result
     let keysets: KeysetResponse = fetch(client.get(format!("{mint}/v1/keysets"))).await?;
     Ok(token.proofs(&keysets.keysets)?)
 }
-async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
+pub(super) async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
     crate::escrow::funding::response(request).await
 }
 

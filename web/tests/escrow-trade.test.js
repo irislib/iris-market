@@ -726,6 +726,22 @@ test('whoever asked for something agrees twice before paying more than their bud
     if(warned){await view.press(/^Accept anyway$/);assert.ok(joined());}
     view.page.close();
   }
+  // Nobody who set a budget in euros knows what 50 sats are.
+  const asked={...wanted,price:'5',currency:'EUR',sats_estimate:25},p=threePeople(),deal=E.dealFromListing(asked,seller,provider,mint,50,{refund_at:soon()});
+  await E.send(p.api(seller),seller,id,deal,{action:'invite',deal});
+  const view=await screenOf(p,buyer,{answers:{listing:()=>asked}});await view.until(/That’s about €10\.00, more than your budget of €5\.00/);
+  await view.press(/^Accept trade$/);assert.match(view.host.textContent,/Pay 50 sats, about €10\.00, though your budget is €5\.00\?/);view.page.close();
+});
+test('whoever offers something for a budget in euros sees what their sats are worth',async()=>{
+  const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');const host=document.createElement('div');
+  const page=E.mount(host,async(method)=>method==='context'?{owner:seller,names:{[buyer]:'Bea'},contacts:[{id:provider,name:'Iris'}],enabled:true,mints:[mint],allowFunding:true}
+    :method==='records'?[]:method==='discoverProviders'?[{id:provider,name:'Iris',advertised:true}]:method==='listing'?{...listing,author:buyer,side:'request',price:'5',currency:'EUR',sats_estimate:25}:undefined,{listing_id:listing.id},{});
+  try{
+    for(let i=0;i<20 && !host.querySelector('.esc-person');i++)await settle();
+    host.querySelector('.esc-person')?.click();await settle();
+    assert.match(host.textContent,/About €5\.00 at today’s rate/);
+    const sats=host.querySelector('input[type=number]');sats.value='35';sats.dispatchEvent(new window.Event('input'));assert.match(host.textContent,/About €7\.00 at today’s rate/);
+  }finally{page.close();}
 });
 
 test('a buyer who asked for the money back can get help without writing the reason again',async()=>{

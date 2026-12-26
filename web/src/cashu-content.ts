@@ -1,7 +1,9 @@
 import {isTestMint,mintUnitLabel,configuredLocalTestMint} from './wallet/mints.ts';
 import type {MoneyFound} from './wallet/gone.ts';
 import { byId, element as domElement, formFields } from './dom.ts';
-const MAX_TEXT = 16_000, MAX_TOKENS = 4;
+/** The longest message every app shows. */
+export const MAX_TEXT = 16_000;
+const MAX_TOKENS = 4;
 const TOKEN_PATTERN = /(?<![A-Za-z0-9_/:?=&-])(?:cashu:)?(cashu[AB][A-Za-z0-9_-]+={0,2})(?![A-Za-z0-9_=-])/g;
 export const containsCashu = text => typeof text === 'string' && /cashu[AB][A-Za-z0-9_-]/.test(text);
 
@@ -47,7 +49,7 @@ export function cashuAmount(part) {
 const element = <K extends keyof HTMLElementTagNameMap>(doc:Document,tag:K,text?:string,className?:string) => {const node=doc.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;};
 function hiddenText(doc,text,label) {
   const details=element(doc,'details'),summary=element(doc,'summary',label),field=element(doc,'textarea');
-  field.readOnly=true;field.rows=3;field.spellcheck=false;field.setAttribute('aria-label',label==='Show token'?'Cashu token text':'Message text');field.value=text;
+  field.readOnly=true;field.rows=3;field.spellcheck=false;field.setAttribute('aria-label',label==='Show code'?'Payment code':'Message text');field.value=text;
   details.append(summary,field);return details;
 }
 
@@ -72,7 +74,7 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
     if(found){card.append(status);fragment.append(card);continue;}
     if(onToken&&!mine){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}
     const copy=node('button','Copy payment code','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
-    card.append(actions,status,hiddenText(doc,part.token,'Show token'));fragment.append(card);
+    card.append(actions,status,hiddenText(doc,part.token,'Show code'));fragment.append(card);
   }
   return fragment;
 }

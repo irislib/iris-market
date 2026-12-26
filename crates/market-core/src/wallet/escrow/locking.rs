@@ -451,7 +451,7 @@ pub(super) async fn unblinded(
     Ok(proofs)
 }
 /// What the mint says about each coin.
-pub(super) async fn states(
+pub(in crate::wallet) async fn states(
     mint: &str,
     client: &reqwest::Client,
     ys: &[PublicKey],

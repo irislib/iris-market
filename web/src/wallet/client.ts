@@ -97,7 +97,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   const validate = value=>validateData(value,developerMint);
   const supported = allowedMints ? new Set(allowedMints.map(normalize)) : null;
   const isSupported = url => !supported || supported.has(url);
-  const requireSupported = url => { if (!isSupported(url)) fail('This mint is not supported by this Market website. Its saved wallet data is preserved.'); };
+  const requireSupported = url => { if (!isSupported(url)) fail('This website can’t use money kept by ' + new URL(url).hostname + '. It stays in your saved wallet.'); };
   const reclaimable = operation => {
     if(operation.escrow||operation.type!=='send'||operation.state!=='complete'||operation.reclaimId||!operation.token)return false;
     const sent=data.mints.find(mint=>mint.url===operation.mint)?.proofs.filter(item=>item.operationId===operation.id&&item.state==='sent')||[];

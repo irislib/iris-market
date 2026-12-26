@@ -19,6 +19,12 @@ struct ListingDetailView: View {
     @State private var readAccumulatedMs: Double = 0
     @State private var invitation = false
     @State private var showEscrow = false
+    @State private var openedOffer: String?
+    /// Whoever has already sent an offer comes back to that one instead of a new form.
+    private var sentOffer: String? {
+        let id = current.id
+        return store.snapshot.unorderedTrades.first { !$0.past && $0.deal.provider != store.snapshot.publicKey && [id, "30402:" + id].contains($0.deal.listingId) }?.id
+    }
     @State private var closing = false
     @State private var editing = false
     @State private var authorProfile = false
@@ -194,7 +200,7 @@ struct ListingDetailView: View {
                     if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
                     if !gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
-                        Button { showEscrow = true } label: { Label("Arrange protected payment", systemImage:"lock.shield.fill") }
+                        Button { openedOffer = sentOffer; showEscrow = true } label: { Label(sentOffer == nil ? "Arrange protected payment" : "See your protected payment", systemImage:"lock.shield.fill") }
                             .disabled(!store.snapshot.messagingReady)
                     }
                     if let quote = current.externalOrder {
@@ -273,7 +279,7 @@ struct ListingDetailView: View {
                     if delay > 0 { try? await Task.sleep(for: .seconds(min(delay, 86400 * 365))) }
                     if !Task.isCancelled && Double(deadline) <= Date().timeIntervalSince1970 { closeListing() }
                 }
-                .marketPage(isPresented: $showEscrow) { MarketplaceEscrowView(listingID:current.id).marketSheetScope() }
+                .marketPage(isPresented: $showEscrow) { MarketplaceEscrowView(listingID: openedOffer == nil ? current.id : nil, tradeID: openedOffer).marketSheetScope() }
                 .marketPage(isPresented: $authorProfile) { AuthorProfileView(author: current.author).marketSheetScope() }.navigationTitle("Listing").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { closeListing() } }; ToolbarItemGroup(placement: .confirmationAction) {
                     if let link { ShareLink(item: link) { Image(systemName: "square.and.arrow.up.fill") }.accessibilityLabel("Share listing").accessibilityIdentifier("shareListing") }

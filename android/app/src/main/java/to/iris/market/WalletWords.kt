@@ -2,6 +2,10 @@ package to.iris.market
 
 /** What the wallet page says about money, apart from how it looks. */
 internal object WalletWords {
+    /** How often an open wallet looks again for money on its way, and for how long. */
+    const val LOOKS = 15
+    const val LOOK_AGAIN = 20_000L
+
     /**
      * [note] is what is still open or did not happen, null once the money has simply moved.
      * [direction] is 1 for money that came in, -1 for money that went out, 0 for neither or unknown.
@@ -62,6 +66,12 @@ internal object WalletWords {
         "unfinished" -> "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
         else -> "This wallet may still hold the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
     }
+    /** What checking a restored wallet found out. Amounts are already in words, or null for nothing. */
+    fun checked(gone: String?, found: String?): String = listOfNotNull(
+        "Your wallet is checked and ready.",
+        gone?.let { "$it from the backup had already been used." },
+        found?.let { "$it that came in after the backup is here too." },
+    ).joinToString(" ")
     const val EMPTY_BACKUP = "There is no money left in this backup."
     const val UNREACHED_BACKUP = "The money in this backup could not be reached. Check your connection and try again."
     /** What opening a browser's backup brought here. Amounts are already in words, or null for nothing. */

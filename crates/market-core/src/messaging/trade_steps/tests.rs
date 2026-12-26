@@ -683,6 +683,8 @@ fn a_trade_says_what_it_waits_for_this_person_to_do() {
             }
             let needs = TradeStepIndex::new(&rows, owner).needs(&rows[0]);
             assert_eq!(json!(needs), case["needs"][place], "{case} for {place}");
+            let awaits = TradeStepIndex::new(&rows, owner).awaits(&rows[0]);
+            assert_eq!(json!(awaits), case["awaits"][place], "{case} for {place}");
             for row in rows.iter_mut().filter(|row| row.mine) {
                 row.elsewhere = true;
             }

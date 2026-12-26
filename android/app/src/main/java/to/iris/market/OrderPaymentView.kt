@@ -71,9 +71,12 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
             // The order page shows what happens next.
             session.run { payOrder(review, order.id); withContext(Dispatchers.Main) { close() } }
         }
-    } else if (missing != null) MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
+    } else if (missing != null) {
+        Text("You need ${money(missing)} more, payment fee included.", Modifier.testTag("payMissing"))
+        MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
+    }
     else if (wallet.error.isNotBlank()) MarketButton("Try again", primary = false, enabled = !wallet.busy, onClick = ::review)
     else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Checking your wallet…", color = Muted) }
     Text(if (returning) "The money goes straight back to ${payee.displayName}. They collect it on their order." else "The money goes straight to ${payee.displayName}. Until they collect it, you can take it back.", color = Muted, style = MaterialTheme.typography.bodySmall)
-    if (wallet.error.isNotBlank()) Text(wallet.error, color = MaterialTheme.colorScheme.error)
+    if (wallet.error.isNotBlank() && missing == null) Text(wallet.error, color = MaterialTheme.colorScheme.error)
 }

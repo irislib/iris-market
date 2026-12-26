@@ -670,7 +670,11 @@ test('a customer whose driver or courier cancelled finds another with one press'
     tags=['courier','parcel','passenger'];assert.equal(await again(),'courier');f.job.deliveryRequest={...request,passengers:2};assert.equal(await again(),'ride');
     f.job.deliveryRequest=request;tags=['courier','parcel'];assert.equal(await again(),'courier');tags=undefined;assert.equal(await again(),'courier');
     f.job.sourceOrderId='other';f.setState({});await settle();assert(!find(f.page,'Find someone else'),'a courier for an order is booked again on that order');
-    f.job.sourceOrderId=undefined;f.setState({ownerPubkey:seller});f.ui.open('job');await settle();assert(!find(f.page,'Find someone else'));
+    // The driver still has the money. Nobody has to wait for that before going on.
+    f.job.sourceOrderId=undefined;f.job.payment={mint:'https://testnut.cashu.space',amount:'5',unit:'sat',status:'received'};f.setState({});await settle();
+    assert.match(f.page.textContent,/has your money/);const other=find(f.page,'Find someone else');assert(!other.classList.contains('primary'));
+    f.job.cancelledBy=buyer;f.setState({});await settle();assert(!find(f.page,'Find someone else'),'whoever cancelled the trip themself');
+    f.job.cancelledBy=seller;f.setState({ownerPubkey:seller});f.ui.open('job');await settle();assert(!find(f.page,'Find someone else'));
   }finally{f.cleanup();}
 });
 
@@ -745,6 +749,8 @@ test('after the money went back the seller reaches the courier who still has the
     assert.match(step(),/The money went back after the order had left.*Your courier still has it\. Tell them whether to bring it back\./s);
     assert.deepEqual([...f.page.querySelectorAll('.order-next .button.primary')].map(node=>node.textContent.trim()),['Message courier']);
     find(f.page,'Message courier').click();await settle();assert.equal(opened.at(-1)[0],courier);assert.match(JSON.stringify(opened.at(-1)[1]),/drive/);
+    // The delivery page says it too, before it asks for the courier’s pay.
+    f.ui.open('drive');await settle();assert.match(step(),/The sale this is for is over\. Tell .+ whether to bring it back\./);
     f.job.status=drive.status='delivered';f.setState({});f.ui.open('job');await settle();assert.match(step(),/Your courier has delivered it\. Agree in messages how it comes back\./);assert(!find(f.page,'Message courier'));
   }finally{f.cleanup();}
 });

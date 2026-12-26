@@ -400,6 +400,18 @@
     if(owner!==d.beneficiary || did(d.funder,'cosign','release') || did(owner,'cosign','refund'))return;
     return did(d.funder,'return')?'return':did(owner,'payout','release')?'deliver':undefined;
   }
+  /** Whom a trade waits for when it is nobody's turn here: 'buyer', 'seller' or 'provider'. 'locked' and 'settling' tell where its money is. */
+  function awaits(steps, d, owner) {
+    const did=(who,action,direction)=>steps.some(r=>actor(r,owner)===who && r.step.action===action && (!direction || r.step.direction===direction));
+    const named=who=>who===owner?undefined:who===d.provider?'provider':who===d.buyer?'buyer':'seller';
+    if(!did(d.funder,'funded')){
+      const missing=[d.buyer,d.seller,d.provider].filter(who=>!did(who,'approve')), other=missing.find(who=>who!==owner);
+      return missing.length?other&&named(other):named(d.funder);
+    }
+    if(did(d.funder,'cosign','release') || did(d.beneficiary,'cosign','refund'))return 'settling';
+    if(did(d.funder,'return'))return named(d.beneficiary);
+    return owner===d.beneficiary?undefined:'locked';
+  }
   /** Whoever sent the invitation is in, also while the rest of it still has to go out. */
   function list(records, owner) {
     const items=new Map(),joined=new Set(records.filter(r=>r.mine && ['join','invite'].includes(r.step?.action)).map(r=>r.step.trade_id));
@@ -408,7 +420,10 @@
       if(s?.v!==1 || !hex.test(s.trade_id) || s.action!=='invite')continue;
       try{const d=validateDeal(s.deal);if(actor(r,owner)===d.taker && parties(d).includes(owner))items.set(s.trade_id,{id:s.trade_id,title:d.title,deal:d,peer:r.peer,joined:joined.has(s.trade_id),status:s.outcome==='disputed'?'Help requested':s.outcome==='declined'?'Declined':s.outcome==='release'?'Release receipt':s.outcome==='refund'?'Refund receipt':joined.has(s.trade_id)?'In progress':'Invitation'});}catch{}
     }
-    for(const t of items.values())if(t.status==='In progress')t.needs=needs(records.filter(r=>r.step?.trade_id===t.id),t.deal,owner);
+    for(const t of items.values())if(t.status==='In progress'){
+      const steps=records.filter(r=>r.step?.trade_id===t.id);
+      t.needs=needs(steps,t.deal,owner);t.awaits=awaits(steps,t.deal,owner);
+    }
     return [...items.values()].reverse();
   }
   globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,mintFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,orderCost,asked,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};

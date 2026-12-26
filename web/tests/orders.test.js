@@ -463,7 +463,11 @@ test('a courier’s taps carry the route and the goods order along, and a declin
  const job=await b.book.requestDelivery(order.id,service,{...home,coordinates:[24.95,60.18]},pickup);await pass(b,c,seller);await c.book.update(job.id,{status:'accepted'});
  assert.deepEqual(at(c,job.id).shipment.stops.map(stop=>[stop.id,stop.address,stop.status]),[['pickup','Shop counter','pending'],['destination','Home street 1','pending']]);
  await pass(c,b,courier);assert.equal(await b.book.followDeliveries(),false);
+ await c.book.update(job.id,{location:{stopId:'pickup',coordinates:[24.93,60.16]}});
  await c.book.update(job.id,{status:'in-transit'});assert.equal(at(c,job.id).shipment.stops[0].status,'completed');
+ // Whoever sets off is still where they just were.
+ for(const who of [c,b]){const {location}=(await pass(c,b,courier),at(who,job.id).shipment);assert.deepEqual([location.coordinates,location.stopId],[[24.93,60.16],'destination']);}
+ await c.book.update(job.id,{location:null});
  await pass(c,b,courier);await b.book.followDeliveries();await pass(b,a,seller);assert.equal(at(a,order.id).status,'in-transit');
  // Whoever waits at home follows the parcel until the courier stops sharing.
  const share=async location=>{

@@ -2,6 +2,9 @@ import Foundation
 
 /// What the wallet page says about money, apart from how it looks.
 enum WalletWords {
+    /// How often an open wallet looks again for money on its way, and for how long.
+    static let looks = 15
+    static let lookAgain: UInt64 = 20_000_000_000
     struct Entry: Equatable {
         let title: String
         /// What is still open or did not happen. Nil once the money has simply moved.
@@ -86,6 +89,10 @@ enum WalletWords {
         case "unfinished": return "A payment in this wallet isn’t finished yet. Take it back or wait until it has been used, then restore the backup here."
         default: return "This wallet may still hold the key to a protected order, so a backup can’t take its place. Restore the backup on another device."
         }
+    }
+    /// What checking a restored wallet found out. Amounts are already in words, or nil for nothing.
+    static func checked(gone: String?, found: String?) -> String {
+        ["Your wallet is checked and ready.", gone.map { "\($0) from the backup had already been used." }, found.map { "\($0) that came in after the backup is here too." }].compactMap { $0 }.joined(separator: " ")
     }
     static let emptyBackup = "There is no money left in this backup."
     static let unreachedBackup = "The money in this backup could not be reached. Check your connection and try again."

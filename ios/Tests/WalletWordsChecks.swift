@@ -19,6 +19,8 @@ import Foundation
         precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
         precondition(entry("token_receive", "something_new") == .init(title: "Payment"))
 
+        precondition(WalletWords.checked(gone: nil, found: nil) == "Your wallet is checked and ready.")
+        precondition(WalletWords.checked(gone: "250 sats", found: "60 sats") == "Your wallet is checked and ready. 250 sats from the backup had already been used. 60 sats that came in after the backup is here too.")
         precondition(WalletWords.gone("Operation(reason: \"This money was already spent\")") != nil && WalletWords.gone("The mint is away") == nil)
         precondition(NativeDefaultPicture(seed: String(repeating: "11", count: 32)).hue == 240 && Set(NativeDefaultPicture(seed: String(repeating: "11", count: 32)).cells.map { "\($0.x)\($0.y)" }) == Set("00 04 13 21 24 40 44 33".split(separator: " ").map(String.init)))
         precondition(NativeDefaultPicture(seed: String(repeating: "ab", count: 32)).hue == 0 && Set(NativeDefaultPicture(seed: String(repeating: "ab", count: 32)).cells.map { "\($0.x)\($0.y)" }) == Set("00 04 11 14 20 40 44 31 34".split(separator: " ").map(String.init)))

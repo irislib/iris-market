@@ -14,6 +14,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
@@ -117,7 +118,7 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                     is EscrowMode.Request -> put("request", JSONObject().put("id", mode.id).put("provider", mode.provider))
                 }
             }
-            "size" -> { val height = args.optDouble("height"); if (mode == EscrowMode.Inline && height in 1.0..20_000.0) onMain { events.height(height) }; true }
+            "size" -> { val height = args.optDouble("height"); if ((mode == EscrowMode.Inline || mode == EscrowMode.Page) && height in 1.0..20_000.0) onMain { events.height(height) }; true }
             "show" -> {
                 val top = args.optDouble("top"); val bottom = args.optDouble("bottom")
                 if (mode == EscrowMode.Inline && top >= 0 && bottom > top && bottom < 20_000) onMain { events.show(top, bottom) }
@@ -349,7 +350,12 @@ private class EscrowDestinations {
     FullPage(done) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.padding(start = 24.dp, end = 12.dp, top = 4.dp)) { PageHeader("Protected payment", "Done", done) }
-            EscrowWeb(model, listing, trade, checkout, EscrowMode.Page, EscrowEvents(orderCreated, { pages.chat = it }, { pages.wallet = true }, { pages.needed = it }, sent = done), pages.revision(state), Modifier.fillMaxWidth().weight(1f))
+            // The page takes a moment to load.
+            var shown by remember { mutableStateOf(false) }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                EscrowWeb(model, listing, trade, checkout, EscrowMode.Page, EscrowEvents(orderCreated, { pages.chat = it }, { pages.wallet = true }, { pages.needed = it }, height = { shown = true }, sent = done), pages.revision(state), Modifier.fillMaxSize())
+                if (!shown) CircularProgressIndicator()
+            }
         }
         EscrowDestinationPages(pages, state, model)
     }

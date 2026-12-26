@@ -119,6 +119,7 @@ struct AddMoneyView: View {
             Button(copied ? "Copied" : "Copy payment code") { MarketPlatform.copyPaymentToClipboard(invoice.invoice); copied = true }.buttonStyle(PrimaryButton(dark: false))
         }
         working("Waiting for the money. This page closes when it arrives.")
+        if !invoice.isTest { Text("No bitcoin yet? People sell it here: search for “bitcoin” on Home.").marketFont(size: 14).foregroundStyle(MarketTheme.muted) }
     }
     private func working(_ text: String) -> some View {
         HStack(spacing: 10) { ProgressView().controlSize(.small); Text(text).marketFont(size: 14).foregroundStyle(MarketTheme.muted) }

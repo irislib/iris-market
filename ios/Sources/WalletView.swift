@@ -129,6 +129,10 @@ private struct WalletPage: View {
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
             .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
             .task(id: waiting) { goOn() }
+            .task(id: step == .home && snapshot.activity.contains { $0.kind == "top_up" && $0.status == "pending" }) {
+                guard step == .home, snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) else { return }
+                for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; await wallet.look() }
+            }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; if adding == nil { kept = nil }; wallet.clear() }
             .onChange(of: store.ready) { if $0 { start() } }
@@ -292,8 +296,10 @@ private struct WalletPage: View {
     }
     @ViewBuilder private var problem: some View {
         if let error = wallet.error {
-            Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            if let missing = wallet.missing { Button("Add money") { add(MoneyNeeded(mint: payer, sats: missing)) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
+            if let missing = wallet.missing {
+                small("You need \(NativeWalletUnits.amount(missing, mint: payer)) more, payment fee included.")
+                Button("Add money") { add(MoneyNeeded(mint: payer, sats: missing)) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy)
+            } else { Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         } else if wallet.busy && step != .home { small("Working…") }
     }
     private static let unfinished = "The wallet could not finish"
@@ -317,7 +323,7 @@ private struct WalletPage: View {
 
     @ViewBuilder private var home: some View {
         if let notice = wallet.notice {
-            Label { Text(WalletWords.plain(notice)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "checkmark.circle.fill") }
+            Label { Text(WalletWords.plain(notice)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: notice == WalletWords.used ? "exclamationmark.circle.fill" : "checkmark.circle.fill") }
                 .marketFont(size: 15, weight: .medium).padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletNotice")
         }
@@ -586,8 +592,8 @@ private struct WalletPage: View {
     private var saveBackup: some View {
         fold("Save a backup", $saving) {
             small("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
-            SecureField("Backup password, at least 12 characters", text: $backupPassword).marketField()
-            SecureField("Repeat password", text: $backupRepeat).marketField()
+            SecureField("Backup password, at least 12 characters", text: $backupPassword).marketField().accessibilityLabel("Backup password, at least 12 characters")
+            SecureField("Repeat password", text: $backupRepeat).marketField().accessibilityLabel("Repeat password")
             if let problem = WalletWords.passwordProblem(backupPassword, backupRepeat) { small(problem) }
             Button("Save backup") { let password = backupPassword; backupPassword = ""; backupRepeat = ""; wallet.exportBackup(password: password) }.buttonStyle(PrimaryButton(dark: false))
                 .disabled(!ready || backupPassword.utf8.count < 12 || backupPassword != backupRepeat)
@@ -602,7 +608,7 @@ private struct WalletPage: View {
             if restoreEnvelope.isEmpty { small("A backup from the app or from a browser opens here.") }
             else if restoreFromBrowser {
                 small("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
-                SecureField("Backup password", text: $restorePassword).marketField()
+                SecureField("Backup password", text: $restorePassword).marketField().accessibilityLabel("Backup password")
                 if let hint = WalletWords.passwordHint(restorePassword) { small(hint) }
                 Button("Move the money here") { collect() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || restorePassword.utf8.count < 12)
                 if wallet.busy { small("Working…") }
@@ -611,7 +617,7 @@ private struct WalletPage: View {
             else {
                 small("The wallet from your backup opens for your current profile on this device." + (untouched ? "" : " It takes the place of the empty wallet here."))
                 if snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) { small("The code you made for adding money stops working then, so don’t pay it.") }
-                SecureField("Backup password", text: $restorePassword).marketField()
+                SecureField("Backup password", text: $restorePassword).marketField().accessibilityLabel("Backup password")
                 if let hint = WalletWords.passwordHint(restorePassword) { small(hint) }
                 Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).marketFont(size: 15)
                 Button("Restore wallet") { restore() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || !stoppedOriginal || restoreEnvelope.isEmpty || restorePassword.utf8.count < 12)

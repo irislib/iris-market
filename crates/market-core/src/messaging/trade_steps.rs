@@ -64,7 +64,7 @@ fn valid(step: &Value) -> bool {
             .is_some_and(|a| ACTIONS.contains(&a))
 }
 impl Record {
-    fn summary(&self, outcome: Option<&str>, needs: Option<&str>) -> Value {
+    fn summary(&self, outcome: Option<&str>, needs: Option<&str>, awaits: Option<&str>) -> Value {
         let mut step =
             json!({"v":1, "trade_id":self.step["trade_id"], "action":self.step["action"]});
         if self.step["action"] == "invite" {
@@ -103,8 +103,12 @@ impl Record {
             step["deal"] = public;
             if let Some(outcome) = outcome {
                 step["outcome"] = outcome.into();
-            } else if let Some(needs) = needs {
-                step["needs"] = needs.into();
+            } else {
+                for (name, value) in [("needs", needs), ("awaits", awaits)] {
+                    if let Some(value) = value {
+                        step[name] = value.into();
+                    }
+                }
             }
         }
         let mut row = json!({"id":self.id,"peer":self.peer,"mine":self.mine,"created_at":self.created_at,"operation_id":self.operation_id,"step":step});
@@ -339,14 +343,7 @@ impl<'a> TradeStepIndex<'a> {
             return None;
         }
         let deal = &invite.step["deal"];
-        let did = |who: &str, action: &str, direction: Option<&str>| {
-            rows.iter().any(|r| {
-                let actor = if r.mine { self.owner } else { r.peer };
-                r.step["action"] == action
-                    && direction.is_none_or(|way| r.step["direction"] == way)
-                    && deal[who] == actor.to_hex()
-            })
-        };
+        let did = self.did(rows, deal);
         let mine = |who: &str| deal[who] == self.owner_hex.as_str();
         if !did("funder", "funded", None) {
             let agreed = ["buyer", "seller", "provider"]
@@ -366,6 +363,56 @@ impl<'a> TradeStepIndex<'a> {
         did("beneficiary", "payout", Some("release")).then_some("deliver")
     }
 
+    /// Whether the buyer, seller, payer, receiver or provider of a trade has taken a step.
+    fn did<'b>(
+        &'b self,
+        rows: &'b [&Record],
+        deal: &'b Value,
+    ) -> impl Fn(&str, &str, Option<&str>) -> bool + 'b {
+        move |who, action, direction| {
+            rows.iter().any(|r| {
+                let actor = if r.mine { self.owner } else { r.peer };
+                r.step["action"] == action
+                    && direction.is_none_or(|way| r.step["direction"] == way)
+                    && deal[who] == actor.to_hex()
+            })
+        }
+    }
+
+    /// Whom a trade waits for when it is nobody's turn here: "buyer", "seller" or "provider".
+    /// "locked" and "settling" tell where its money is.
+    fn awaits(&self, invite: &Record) -> Option<&'static str> {
+        const PEOPLE: [&str; 3] = ["buyer", "seller", "provider"];
+        if invite.step["action"] != "invite" {
+            return None;
+        }
+        let rows = self.by_trade.get(invite.step["trade_id"].as_str()?)?;
+        let deal = &invite.step["deal"];
+        let did = self.did(rows, deal);
+        let mine = |who: &str| deal[who] == self.owner_hex.as_str();
+        // The payer and the receiver are the buyer and the seller, one way or the other.
+        let named = |who: &str| {
+            PEOPLE
+                .into_iter()
+                .find(|&p| deal[p] == deal[who] && !mine(p))
+        };
+        if !did("funder", "funded", None) {
+            let mut missing = PEOPLE.into_iter().filter(|who| !did(who, "approve", None));
+            return match missing.clone().next() {
+                Some(_) => missing.find(|who| !mine(who)),
+                None => named("funder"),
+            };
+        }
+        if did("funder", "cosign", Some("release")) || did("beneficiary", "cosign", Some("refund"))
+        {
+            return Some("settling");
+        }
+        if did("funder", "return", None) {
+            return named("beneficiary");
+        }
+        (!mine("beneficiary")).then_some("locked")
+    }
+
     pub(crate) fn summaries(&self) -> Vec<Value> {
         self.rows
             .iter()
@@ -373,6 +420,7 @@ impl<'a> TradeStepIndex<'a> {
                 row.summary(
                     self.receipts.for_invite(row, &self.owner_hex),
                     self.needs(row),
+                    self.awaits(row),
                 )
             })
             .collect()

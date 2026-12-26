@@ -275,5 +275,7 @@
   {"name": "the buyer cancelled goods that had left", "role": "seller", "order": {"status": "cancelled", "left": true, "fulfillment": "merchant-delivery", "cancelledByOther": true}, "key": "cancelled-left"},
   {"name": "the seller cancelled goods that had left", "role": "seller", "order": {"status": "cancelled", "left": true, "fulfillment": "merchant-delivery"}, "key": "cancelled-out", "note": "goods-out-seller"},
   {"name": "the seller cancelled goods that had left", "role": "buyer", "order": {"status": "cancelled", "left": true, "fulfillment": "merchant-delivery", "cancelledByOther": true, "payment": {"status": "received"}, "money": "returned"}, "key": "refunded-other-out", "note": "goods-out-buyer"},
-  {"name": "nobody said yet where to collect, and the money can be locked", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "fulfillment": "pickup"}, "key": "protected-pay-no-place"}
+  {"name": "nobody said yet where to collect, and the money can be locked", "role": "buyer", "order": {"status": "accepted", "escrowTradeId": "t", "fulfillment": "pickup"}, "key": "protected-pay-no-place"},
+  {"name": "the sale was called off before the courier collected it", "role": "buyer", "order": {"status": "accepted", "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}, "sourceOrderId": "s", "saleOver": true, "payment": {"status": "requested"}}, "key": "pay", "note": "job-sale-over"},
+  {"name": "the sale was called off while the courier drives", "role": "buyer", "order": {"status": "in-transit", "deliveryRequest": {"pickup": {"address": "A"}, "destination": {"address": "B"}}, "sourceOrderId": "s", "saleOver": true, "payment": {"status": "requested"}}, "key": "pay", "note": "job-sale-over-out"}
 ]

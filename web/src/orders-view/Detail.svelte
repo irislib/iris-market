@@ -140,8 +140,10 @@
       if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
       else also(label, finish)
     }
+    // Whoever was left standing need not wait until their money is back.
+    const leftStanding = !!order.cancelledBy && order.cancelledBy !== s.owner() && ['cancelled-owed', 'cancelled-collect', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-back-elsewhere'].includes(next?.key ?? '')
     // A courier for an order is booked again on that order.
-    if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '')) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut)
+    if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '') || leftStanding)) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut && !leftStanding)
     const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
     if (['buyer', 'seller'].includes(role)) (goodsOut || ['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))

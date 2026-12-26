@@ -128,7 +128,7 @@
       const changed=costs(draft.opened)===costs(l)?'':other+(price(draft.opened)!==price(l)?' changed the price from '+named(draft.opened)+' to '+named(l):' changed the delivery cost')+'. Check it before you send.';
       if(order&&order.quantity>1)form.append(row('Quantity',String(order.quantity)));
       if(!bitcoin&&cost.delivery!==undefined)form.append(row('Delivery',!(Number(cost.delivery)>0)?'Free':inSats?Number(cost.delivery).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(cost.delivery),l.currency)));
-      const sats=node('input');sats.type='number';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
+      const sats=node('input');sats.type='number';sats.inputMode='numeric';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
       let known=false;
       if(bitcoin){sats.value=String(l.escrow.sats);known=true;}
       // Other currencies use the app's rate. Only without one do the two people agree on the amount themselves.
@@ -142,7 +142,14 @@
       if(known)form.append(row(bitcoin?'Bitcoin amount':wanted?'You get':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
       else{
         form.append(field((order?'Order total in ':wanted?'You get, in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
-        if(wanted&&Number(l.price)>0)form.append(caption('Their budget is '+named(l)+'. Enter the price you two agreed on.'));
+        if(wanted&&Number(l.price)>0){
+          form.append(caption('Their budget is '+named(l)+'. Enter the price you two agreed on.'));
+          // Nobody counts in sats, so what was typed is shown in the money of the budget.
+          if(!inSats&&cost.sats){
+            const worth=caption(''), show=()=>{worth.textContent=Number(sats.value)>0?'About '+money(Number(sats.value)/cost.sats*cost.price,l.currency)+' at today’s rate.':'';};
+            worth.setAttribute('aria-live','polite');sats.addEventListener('input',show);show();form.append(worth);
+          }
+        }
         if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(cost.price,l.currency)+' is. They check it before they accept.'));
         else if(order)form.append(caption('This has no fixed price. Agree on one with '+other+' in messages first, then enter it here.'));
       }
@@ -314,12 +321,13 @@
         }
         // Whoever asked for something named a budget, and pays what the other person entered.
         const over=!selling&&!provider&&t.asked?.high, budget=over&&(t.asked.inSats?amount(t.asked.price,d.mint):money(t.asked.price,t.asked.currency));
-        if(over){const note=node('p','That’s more than your budget of '+budget+'.','esc-error');note.setAttribute('role','alert');box.append(note);}
+        const value=over&&t.asked.worth?money(t.asked.worth,t.asked.currency):'';
+        if(over){const note=node('p',(value?'That’s about '+value+', more':'That’s more')+' than your budget of '+budget+'.','esc-error');note.setAttribute('role','alert');box.append(note);}
         const accept=async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);};
         if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
         else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
         else if(a?.low||unsure)ask(box,'accept',{label:order_?of('Accept order','Accept job'):'Accept trade',question:a.unknown?'Accept '+total+' for this?':'Accept '+total+(a.worth?', about '+money(a.worth,a.currency)+',':'')+' for something you priced at '+price+'?',confirm:'Accept anyway',secondary:a.low,action:accept});
-        else if(over)ask(box,'accept',{label:'Accept trade',question:'Pay '+total+' though your budget is '+budget+'?',confirm:'Accept anyway',secondary:true,action:accept});
+        else if(over)ask(box,'accept',{label:'Accept trade',question:'Pay '+total+(value?', about '+value+',':'')+' though your budget is '+budget+'?',confirm:'Accept anyway',secondary:true,action:accept});
         else box.append(button(provider?'Accept':order_?of('Accept order','Accept job'):'Accept trade',accept));
         if(!inline || provider)ask(box,'decline',{label:'Decline',question:'Decline this trade?',confirm:'Decline',action:decline,secondary:true});
         return box;
@@ -347,7 +355,7 @@
             seen.recovered='';
             const {token}=await E.wallet(call,s.id,'fund',{terms:s.terms,max_fee:limit});await say('funded',{token});
           }));
-        }else if(short(auto.error))box.append(caption('Your wallet doesn’t have enough for this and the fee yet.'),walletButton('Add money',{mint:d.mint,sats:missing(auto.error)||d.sats}),retry('Check again'));
+        }else if(short(auto.error))box.append(caption(missing(auto.error)?'You need '+amount(missing(auto.error),d.mint)+' more, payment fee included.':'Your wallet doesn’t have enough for this and the fee yet.'),walletButton('Add money',{mint:d.mint,sats:missing(auto.error)||d.sats}),retry('Check again'));
         else if(!auto.error)box.append(caption('Checking your wallet…'));
         if(!inline)ask(box,'decline',{label:'Cancel',question:'Cancel this trade? No money has moved.',confirm:'Cancel trade',action:decline,secondary:true});
         return box;

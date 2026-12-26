@@ -35,9 +35,12 @@ class EscrowModelsTest {
         val asked = card("asked", people = people); val joined = card("in", joined = true, people = people)
         assertEquals(listOf(true, false, false), listOf(asked, joined, card("over", "declined", people = people)).map { it.waitsFor("me", none) })
         assertFalse("A provider finds jobs in Orders", card("job").waitsFor("me", none))
-        assertEquals(listOf("Accept or decline", "In progress"), listOf(asked, joined).map { it.standing })
+        assertEquals(listOf("Accept or decline", "In progress"), listOf(asked, joined).map { it.standing("me") { name -> name } })
         val turns = listOf("pay", "deliver", "return").map { joined.copy(needs = it) }
-        assertEquals(listOf("Your turn to pay", "Money locked, your turn", "They want their money back"), turns.map { it.standing })
+        assertEquals(listOf("Your turn to pay", "Money locked, your turn", "They want their money back"), turns.map { it.standing("me") { name -> name } })
+        val waits = listOf("seller", "provider", "locked", "settling").map { joined.copy(awaits = it) }
+        assertEquals(listOf("Waiting for SELLER", "Waiting for HELPER", "Money locked until you release it", "Money on its way"), waits.map { it.standing("me") { name -> name.uppercase() } })
+        assertEquals("Money locked", waits[2].progress("helper") { it })
         assertEquals(listOf(true, true, true), turns.map { it.waitsFor("me", none) })
         // Handing something over leaves no trace here, so opening it is enough.
         assertEquals(listOf(true, false, true), turns.map { it.waitsFor("me", setOf("in")) })

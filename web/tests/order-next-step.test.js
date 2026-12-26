@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle} from '../src/order-next-step.ts';
+import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle, saleOver} from '../src/order-next-step.ts';
 
 const read=name=>JSON.parse(readFileSync(new URL('../../shared/order-next-step/'+name,import.meta.url),'utf8'));
 const steps=read('steps.json'),vectors=read('vectors.json');
 for(const {name,role,order,key,cancel,note,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
   assert.equal(nextStepKey(order,role)??null,key);
-  assert.equal(goodsOut(order,role),note);
+  assert.equal(goodsOut(order,role)??saleOver(order,role),note);
   if(cancel)assert.equal(cancelQuestionKey(order,role),cancel);
   if(title)assert.equal(paymentTitle(order,role),title);
 });
@@ -15,6 +15,10 @@ test('every text is reachable, and names are filled in literally',()=>{
   assert.deepEqual(Object.keys(steps).filter(key=>!vectors.some(v=>v.key===key||v.cancel===key||v.note===key)),[]);
   const step=orderNextStep({status:'requested'},'buyer','$& Bea');
   assert.equal(step.title,'Waiting for $& Bea to accept');assert.equal(step.yours,false);
+});
+test('a delivery for a sale that is over says so before anything else',()=>{
+  const step=orderNextStep({status:'in-transit',deliveryRequest:{},saleOver:true,payment:{status:'requested'}},'buyer','Mia');
+  assert.equal(step.key,'pay');assert.match(step.detail,/^The sale this is for is over\. Tell Mia whether to bring it back\. /);assert(!step.apart);
 });
 test('whoever is left without the parcel, or with it, hears about it next to whatever else is said',()=>{
   const gone={status:'cancelled',left:true,deliveryRequest:{}},paid={payment:{status:'received'}};

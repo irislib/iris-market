@@ -128,6 +128,7 @@ struct NewListingView: View {
     }
     private var editor: some View {
         MarketNavigationContainer {
+            ScrollViewReader { scroll in
             Form {
                 if resumed {
                     Section { HStack { Text("We kept what you wrote."); Spacer(); Button("Start over") { startOver() }.accessibilityIdentifier("listingStartOver") } }
@@ -141,7 +142,7 @@ struct NewListingView: View {
                     HStack {
                         TextField("Price or budget", text: $price, prompt: Text(side == "offer" ? "Price · optional" : "Budget · optional").foregroundColor(MarketTheme.muted)).labelsHidden().marketDecimalKeyboard().focused($entry, equals: .price).accessibilityIdentifier("listingPrice")
                         Picker("Currency", selection: $currency) { ForEach(Self.currencies, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(width: 96)
-                    }
+                    }.id("price")
                     if !NativeMoney.readable(price) { priceHint }
                     TextField("Description", text: $description, prompt: Text(descriptionPrompt).foregroundColor(MarketTheme.muted), axis: .vertical).labelsHidden().lineLimit(4...8).accessibilityIdentifier("listingDescription")
                 }
@@ -204,12 +205,16 @@ struct NewListingView: View {
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
             }.formStyle(.grouped).disabled(publishing).interactiveDismissDisabled(publishing).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle(knownService ? "Your service" : "New listing").marketInlineTitle()
                 .onAppear { if currency.isEmpty { let own = store.snapshot.settings.currency.uppercased(); currency = Self.currencies.contains(own) ? own : "EUR" } }
+                // The keyboard’s own button must not cover the currency.
+                .onChange(of: entry) { field in if field == .price { Task { try? await Task.sleep(nanoseconds: 350_000_000); withAnimation { scroll.scrollTo("price", anchor: .center) } } } }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { publishTask?.cancel(); dismiss() } }
                     #if !os(macOS)
-                    ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { entry = nil; UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissKeyboard") }
+                    // Return goes on from the title to the price, so nothing covers the price then.
+                    ToolbarItemGroup(placement: .keyboard) { if entry != .title { Spacer(); Button("Done") { entry = nil; UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }.accessibilityIdentifier("dismissKeyboard") } }
                     #endif
                 }
+            }
             .marketPage(isPresented: $chooseServiceAreas) { ServiceAreaEditor(areas: $serviceAreas, place: $location).marketSheetScope() }
             #if !os(macOS)
             .marketPage(isPresented: $reviewPublish) { publicationReview.marketListingEditorSheetScope() }

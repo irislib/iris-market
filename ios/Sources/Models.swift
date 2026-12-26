@@ -68,8 +68,8 @@ struct EscrowDefault: Decodable, Hashable { let profile: String; let name: Strin
 struct EscrowInboxRow: Decodable {
     struct Step: Decodable {
         struct Deal: Decodable { let title: String?, taker: String?, buyer: String?, seller: String?, provider: String?, listingId: String?, orderId: String?, mint: String?; let sats: UInt64? }
-        let tradeId: String, action: String, deal: Deal?, outcome: String?, needs: String?
-        private enum CodingKeys: String, CodingKey { case tradeId, action, deal, outcome, needs }
+        let tradeId: String, action: String, deal: Deal?, outcome: String?, needs: String?, awaits: String?
+        private enum CodingKeys: String, CodingKey { case tradeId, action, deal, outcome, needs, awaits }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             tradeId = try values.decode(String.self, forKey: .tradeId)
@@ -77,6 +77,7 @@ struct EscrowInboxRow: Decodable {
             deal = try? values.decode(Deal.self, forKey: .deal)
             outcome = try? values.decode(String.self, forKey: .outcome)
             needs = try? values.decode(String.self, forKey: .needs)
+            awaits = try? values.decode(String.self, forKey: .awaits)
         }
     }
     let mine: Bool, peer: String, step: Step
@@ -96,14 +97,24 @@ struct EscrowCard: Identifiable {
     let status: String
     /// What it waits for this person to do: "pay", "deliver" or answer a "return".
     var needs: String?
+    /// Whom it waits for otherwise: "buyer", "seller" or "provider". "locked" and "settling" tell where its money is.
+    var awaits: String?
     var past: Bool { ["Payment released", "Payment refunded", "Declined"].contains(status) }
     /// A job this provider has to answer or settle.
     var needsProvider: Bool { status == "Help requested" || unanswered }
     var unanswered: Bool { !joined && !past }
     /// What a protected payment without an order says about itself in the inbox.
-    var standing: String {
+    func standing(for me: String?, name: (String?) -> String?) -> String {
         if unanswered { return "Accept or decline" }
-        return ["pay": "Your turn to pay", "deliver": "Money locked, your turn", "return": "They want their money back"][needs ?? ""] ?? status
+        return ["pay": "Your turn to pay", "deliver": "Money locked, your turn", "return": "They want their money back"][needs ?? ""] ?? progress(for: me, name: name)
+    }
+    /// Whom everybody waits for, or where the money is.
+    func progress(for me: String?, name: (String?) -> String?) -> String {
+        switch awaits {
+        case "locked": return deal.buyer == me ? "Money locked until you release it" : "Money locked"
+        case "settling": return "Money on its way"
+        default: return name(["buyer": deal.buyer, "seller": deal.seller, "provider": deal.provider][awaits ?? ""] ?? nil).map { "Waiting for " + $0 } ?? status
+        }
     }
     /// It waits for this person. Handing something over leaves no trace here, so that turn counts only until it has been seen.
     func waits(seen: [String]) -> Bool { unanswered || needs != nil && !(needs == "deliver" && seen.contains(id)) }
@@ -164,7 +175,7 @@ extension MarketSnapshot {
             case "disputed": status = "Help requested"
             default: status = joined.contains(id) ? "In progress" : "Invitation"
             }
-            return EscrowCard(id: id, deal: deal, joined: joined.contains(id), status: status, needs: row.step.needs)
+            return EscrowCard(id: id, deal: deal, joined: joined.contains(id), status: status, needs: row.step.needs, awaits: row.step.awaits)
         }
     }
 }

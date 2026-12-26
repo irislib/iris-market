@@ -278,6 +278,26 @@ impl Order {
                 && (&due.mint, &due.unit, &due.amount) == (&paid.mint, &paid.unit, &paid.amount)
         })
     }
+    /// Whoever goes on to another stop is still where they just were.
+    fn go_onward(&mut self) {
+        let Some(here) = &mut self.shipment.location else {
+            return;
+        };
+        let (stops, driver) = (&self.shipment.stops, &here.courier_pubkey);
+        let own = driver == &self.seller;
+        let open = |stop: &&ShipmentStop| stop.status != StopStatus::Completed;
+        if own && here.stop_id == DELIVER_TO
+            || stops.iter().filter(open).any(|s| s.id == here.stop_id)
+        {
+            return;
+        }
+        let theirs = |s: &&ShipmentStop| own || s.courier_pubkey.as_ref() == Some(driver);
+        match stops.iter().filter(open).find(theirs) {
+            Some(next) => here.stop_id = next.id.clone(),
+            None => self.shipment.location = None,
+        }
+    }
+
     fn delivery_organizer(&self) -> Option<&str> {
         match self.fulfillment {
             Some(Fulfillment::MerchantDelivery) => Some(&self.seller),
@@ -1053,8 +1073,12 @@ fn apply_with_mint(
             }
             if !order.status.terminal() {
                 if !current.route_id.is_empty() {
+                    // No snapshot carries a position. On the same route, the one already here still counts.
+                    let here = order.shipment.location.take();
                     order.shipment = current.shipment.clone();
+                    order.shipment.location = here.filter(|_| order.route_id == current.route_id);
                     order.route_id = current.route_id.clone();
+                    order.go_onward();
                 }
                 further(&mut record);
             }
@@ -1241,15 +1265,7 @@ fn apply_with_mint(
                         parse(event.payload.get("status").cloned().unwrap_or(Value::Null))?;
                     require(next >= stop.status, "Invalid delivery stop change")?;
                     stop.status = next;
-                    if stop.status == StopStatus::Completed
-                        && order
-                            .shipment
-                            .location
-                            .as_ref()
-                            .is_some_and(|p| p.stop_id == stop_id)
-                    {
-                        order.shipment.location = None;
-                    }
+                    order.go_onward();
                 } else {
                     if !crate::live_delivery::current(event.at, now) {
                         return Ok((record, false));
@@ -3418,9 +3434,23 @@ mod tests {
                 stop("Destination", "Home street 1", StopStatus::Pending)
             ]
         );
+        let here = json!({"location": {"stopId": "pickup", "coordinates": [24.93, 60.16]}});
+        c.update(&job, here, &courier, &courier, 1000).unwrap();
         c.update(&job, status("in-transit"), &courier, &courier, 1000)
             .unwrap();
         assert_eq!(stops(&c)[0].2, StopStatus::Completed);
+        pass(&mut c, &mut b, &courier, &seller);
+        // Whoever sets off is still where they just were.
+        for book in [&c, &b] {
+            let shipment = &book.records[&job].order.shipment;
+            let place = shipment.location.as_ref().unwrap();
+            assert_eq!(
+                (place.coordinates, &place.stop_id),
+                ([24.93, 60.16], &shipment.stops[1].id)
+            );
+        }
+        let stop = json!({ "location": null });
+        c.update(&job, stop, &courier, &courier, 1000).unwrap();
         pass(&mut c, &mut b, &courier, &seller);
         b.follow_deliveries(&seller, &seller, 1000).unwrap();
         pass(&mut b, &mut a, &seller, &buyer);

@@ -228,13 +228,13 @@ test('actual Cashu SDK + HTTP adapter signs, spends and recovers synthetic mint 
 
 test('configured mint allowlist rejects connections before enabling/adding and preserves unsupported imported records', async () => {
   const service = mintService(), vault = createVault({ backend: memoryBackend() }), wallet = createCashuWallet({ vault, sdkFactory: service.factory, allowedMints: [DEFAULT_MINT] });
-  await assert.rejects(wallet.enable({ mintUrl: 'https://unavailable.example' }), /not supported/); assert.equal(service.calls.loads, 0); assert.equal(wallet.state().status, 'disabled');
-  await wallet.enable(); const loads = service.calls.loads; await assert.rejects(wallet.addMint('https://unavailable.example'), /not supported/); assert.equal(service.calls.loads, loads);
+  await assert.rejects(wallet.enable({ mintUrl: 'https://unavailable.example' }), /can’t (use|pay)/); assert.equal(service.calls.loads, 0); assert.equal(wallet.state().status, 'disabled');
+  await wallet.enable(); const loads = service.calls.loads; await assert.rejects(wallet.addMint('https://unavailable.example'), /can’t (use|pay)/); assert.equal(service.calls.loads, loads);
   const preview = await wallet.previewReceive(token(8, 'https://unavailable.example')); assert.equal(preview.supported, false); assert.equal(service.calls.loads, loads);
   const unrestricted = make(service); await unrestricted.wallet.enable({ mintUrl: 'https://unavailable.example' }); await unrestricted.wallet.receive(token(8, 'https://unavailable.example')); const backup = await unrestricted.wallet.exportEncryptedBackup('preserve unsupported funds');
   const restored = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: service.factory, allowedMints: [DEFAULT_MINT] });
   await restored.importEncryptedBackup(backup, 'preserve unsupported funds'); assert.equal(restored.state().balance, '8'); assert.equal(restored.state().mints[0].supported, false); const afterImport = service.calls.loads;
-  await assert.rejects(restored.refresh(), /not supported/); assert.equal(service.calls.loads, afterImport); assert.equal(restored.state().balance, '8'); assert.ok(await restored.exportEncryptedBackup('preserve unsupported funds'));
+  await assert.rejects(restored.refresh(), /can’t (use|pay)/); assert.equal(service.calls.loads, afterImport); assert.equal(restored.state().balance, '8'); assert.ok(await restored.exportEncryptedBackup('preserve unsupported funds'));
 });
 
 test('same Lightning invoice cannot be paid twice using different quote identifiers', async () => {

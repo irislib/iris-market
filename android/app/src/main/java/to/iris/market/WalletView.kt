@@ -190,7 +190,18 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     }
     /** Looking never makes a wallet: a backup can only be restored where there is none yet. */
     suspend fun openExisting(){if(model.hasWallet(owner))open() else state.value=state.value.copy(untouched=true)}
-    fun refresh(network:Boolean){state.value=state.value.copy(snapshot=JSONObject(requireNotNull(wallet).snapshot(network)))}
+    /** Looks for money on its way without holding anybody up: what they press meanwhile comes next. */
+    suspend fun look(){
+        val snapshot=withContext(Dispatchers.IO){mutex.withLock {if(closing||state.value.busy||!state.value.ready)null else runCatching {JSONObject(requireNotNull(wallet).snapshot(true))}.getOrNull()}}
+        if(snapshot!=null&&!state.value.busy)state.value=state.value.copy(snapshot=snapshot)
+    }
+    fun refresh(network:Boolean){
+        val snapshot=JSONObject(requireNotNull(wallet).snapshot(network))
+        // Only right after a restored wallet was checked.
+        val checked=snapshot.optJSONObject("checked")
+        fun text(name:String)=checked?.optLong(name)?.takeIf {it>0}?.let {MarketMoney.whole(it,checked.optBoolean("test_only"))}
+        state.value=state.value.copy(snapshot=snapshot,message=if(checked==null)state.value.message else WalletWords.checked(text("gone"),text("found")))
+    }
     /** Reads a payment code. Money kept by a service this person already uses goes straight in; for any other, [NativeWalletState.preview] asks first. */
     fun take(token:String,done:()->Unit){
         val generation=tokenReviewGeneration.get()
@@ -336,6 +347,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             if (!receiving && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
         }
     }
+    val coming = step == WalletStep.HOME && wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }
+    LaunchedEffect(session, coming) { if (coming) repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); session.look() } }
     // Nothing is left in a code that was already used.
     LaunchedEffect(wallet.error) { if (wallet.error == WalletWords.GONE) incoming = "" }
     LaunchedEffect(session) { delay(700); slow = true }
@@ -413,8 +426,11 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
         PageHeader(step.title, if (step == WalletStep.HOME) "Close" else if (step == WalletStep.CODE && wallet.token != null) "Done" else "Cancel") { if (step == WalletStep.HOME) close() else go(WalletStep.HOME) }
         val problem: @Composable () -> Unit = {
             if (wallet.error.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(wallet.error, color = MaterialTheme.colorScheme.error)
-                wallet.missing?.let { missing -> MarketButton("Add money", primary = false, enabled = !wallet.busy) { add(MoneyNeeded(payer, missing)) } }
+                val missing = wallet.missing
+                if (missing == null) Text(wallet.error, color = MaterialTheme.colorScheme.error) else {
+                    Text("You need ${MarketMoney.whole(missing, isTestMint(payer))} more, payment fee included.")
+                    MarketButton("Add money", primary = false, enabled = !wallet.busy) { add(MoneyNeeded(payer, missing)) }
+                }
             } else if (wallet.busy && step != WalletStep.HOME) SmallText("Working…")
         }
         val checkCard: @Composable () -> Unit = {
@@ -582,7 +598,7 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
 }
 
 @Composable private fun WalletNotice(text: String) = Surface(Modifier.fillMaxWidth().testTag("walletNotice"), RoundedCornerShape(16.dp), color = Mint) {
-    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Icon(Icons.Filled.CheckCircle, null, Modifier.size(20.dp)); Text(text) }
+    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Icon(if (text == WalletWords.USED) Icons.Filled.Info else Icons.Filled.CheckCircle, null, Modifier.size(20.dp)); Text(text) }
 }
 
 @Composable private fun WalletBalance(places: List<WalletWords.Money>, money: WalletMoneyText, busy: Boolean) = Row(verticalAlignment = Alignment.Top) {

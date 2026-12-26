@@ -11,3 +11,8 @@ test('purchase enquiry remains a draft through sign-in and does not overwrite ty
   assert.equal(drafts.select('friend','Can I collect tomorrow?'),'Hello friend');
   drafts.clear('seller');assert.equal(drafts.select('seller','Hello friend'),'');
 });
+
+test('a payment code as long as a message may be is not cut off on the way into the draft',()=>{
+  const code='cashuB'+'a'.repeat(15_000);
+  assert.equal(createChatDrafts().select('seller','',code),code);
+});

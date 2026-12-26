@@ -100,6 +100,65 @@ fn invitation_messages_restart_and_wire_privacy() {
     assert_eq!(b.conversations()[0].messages.len(), 2);
 }
 
+/// A browser sends up to 16,000 characters, so a phone has to show them, payments above all.
+#[test]
+fn long_messages_arrive_and_payment_codes_are_sent_as_short_as_they_can_be() {
+    let (ad, bd) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (ak, bk) = (Keys::generate(), Keys::generate());
+    let mut a = Messaging::open(ad.path(), ak.clone()).unwrap();
+    let mut b = Messaging::open(bd.path(), bk).unwrap();
+    b.accept_invite(&a.invite().unwrap()).unwrap();
+    exchange(&mut a, &mut b);
+    let peer = ak.public_key().to_hex();
+    let received = |a: &Messaging| {
+        let thread = &a.conversations()[0];
+        thread.messages.last().unwrap().clone()
+    };
+
+    let long = "ä".repeat(15_000);
+    b.send(&peer, &long).unwrap();
+    exchange(&mut a, &mut b);
+    assert_eq!(received(&a).text, long);
+    let refused = b.send(&peer, &"a".repeat(16_001)).unwrap_err();
+    assert!(refused.to_string().contains("two parts"), "{refused}");
+
+    // Every coin with the mint's extra proof makes a code about twice as long.
+    let code = |coins: usize| {
+        let point = Keys::generate().public_key().to_hex();
+        let part = "ab".repeat(32);
+        let proofs: Vec<serde_json::Value> = (0..coins)
+            .map(|n| {
+                serde_json::json!({
+                    "amount": 1, "id": "009a1f293253e41e", "secret": format!("{n:064x}"),
+                    "C": format!("02{point}"), "dleq": {"e": part, "s": part, "r": part},
+                })
+            })
+            .collect();
+        let proofs = serde_json::from_value(serde_json::json!(proofs)).unwrap();
+        let mint = "https://mint.example.com".parse().unwrap();
+        cashu::Token::new(mint, proofs, None, cashu::CurrencyUnit::Sat).to_string()
+    };
+    let sixty = code(60);
+    assert!(sixty.len() > 16_000, "{}", sixty.len());
+    b.send(&peer, &format!("For the lamp: {sixty}")).unwrap();
+    exchange(&mut a, &mut b);
+    let paid = received(&a);
+    assert_eq!(paid.text, "For the lamp: Cashu payment");
+    let paid = paid.cashu.unwrap();
+    assert_eq!(paid.amount, "60");
+    assert!(
+        paid.token.len() < sixty.len() * 2 / 3,
+        "{}",
+        paid.token.len()
+    );
+
+    let refused = b.send(&peer, &code(200)).unwrap_err();
+    assert!(
+        refused.to_string().contains("Add it to your wallet"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn invalid_input_cannot_create_messages_or_reveal_secret() {
     let dir = TempDir::new().unwrap();

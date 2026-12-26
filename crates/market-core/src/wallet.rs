@@ -2,12 +2,14 @@
 //! Platform callers own the independent 64-byte seed in secure storage, scoped
 //! by owner and device. This module never derives money keys from Nostr keys.
 mod browser;
+mod counting;
 mod escrow;
 mod shortfall;
 use anyhow::{Context, Result, bail, ensure};
 pub use browser::{Collected, is_browser_backup};
 use cashu::{CurrencyUnit, Token};
 use cashu_service::{CashuWalletSeedStore, CashuWalletService};
+pub use counting::Checked;
 use nostr::PublicKey;
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,9 @@ pub struct WalletSnapshot {
     /// Why a backup cannot take this wallet's place, or none when nothing would be lost.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keeps: Option<Keeps>,
+    /// Only in the answer to the refresh that checked a restored wallet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Checked>,
 }
 /// What a wallet still holds that a restored backup would replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -149,6 +154,8 @@ pub struct Wallet {
     operation: tokio::sync::Mutex<()>,
     developer_mint: Option<String>,
     seed: Zeroizing<[u8; 64]>,
+    /// Mints that were asked whether this wallet's count is behind.
+    counted: tokio::sync::Mutex<std::collections::HashSet<String>>,
 }
 struct FixedSeedStore(Zeroizing<[u8; 64]>);
 impl CashuWalletSeedStore for FixedSeedStore {
@@ -269,11 +276,7 @@ fn normalize_mint(value: &str, developer_mint: Option<&str>) -> Result<String> {
 /// The same payment code without the mint's extra signature proofs, which only matter offline, so its picture stays easy to scan.
 pub fn short_token(encoded: &str) -> Result<String> {
     let mut token = Token::from_str(normalize_token(encoded)).context("Invalid ecash token")?;
-    if let Token::TokenV4(token) = &mut token {
-        for proof in token.token.iter_mut().flat_map(|part| &mut part.proofs) {
-            proof.dleq = None;
-        }
-    }
+    crate::messaging::shorten(&mut token);
     Ok(token.to_string())
 }
 /// The whole payment code in what somebody pasted or scanned, also from inside a message. One that was cut off does not count.
@@ -347,6 +350,7 @@ impl Wallet {
             escrow_database: tokio::sync::OnceCell::new(),
             operation: tokio::sync::Mutex::new(()),
             seed: backup_seed,
+            counted: Default::default(),
         })
     }
     pub fn verify_seed(&self, encoded: &str) -> Result<()> {
@@ -362,21 +366,37 @@ impl Wallet {
         let _guard = self.operation.lock().await;
         // A refresh is an explicit Wallet action. CDK retains and recovers its
         // own durable operations; no separate generic Market outbox is used.
-        if refresh {
-            self.service.review_restored_wallet().await?;
-        }
+        let checked = if refresh {
+            let checked = Box::pin(self.check_restored()).await?;
+            Box::pin(self.keep_count()).await;
+            checked
+        } else {
+            None
+        };
         let recovery_warnings = if refresh {
             self.service.recover_startup_state().await.warnings.len()
         } else {
             0
         };
         let overview = self.service.load_wallet_overview(false).await?;
+        let waiting = self.paid_only().await?;
         let mut activity: Vec<_> = self
             .service
             .load_wallet_activity()
             .await?
             .into_iter()
-            .map(redact_activity)
+            .map(|entry| {
+                // The invoice was paid, and the money is still on its way here.
+                let waits = entry
+                    .quote_id
+                    .as_ref()
+                    .is_some_and(|id| waiting.contains(id));
+                let mut entry = redact_activity(entry);
+                if waits && entry.kind == "top_up" {
+                    entry.status = "pending".into();
+                }
+                entry
+            })
             .collect();
         self.name_returned(&mut activity).await?;
         activity.extend(self.escrow_funding_activity().await?);
@@ -414,6 +434,7 @@ impl Wallet {
             activity,
             warning_count: overview.warnings.len() + recovery_warnings,
             review_required: self.service.restored_review_required(),
+            checked,
         })
     }
     pub async fn top_up(&self, mint: &str, amount: u64) -> Result<TopUp> {
@@ -441,6 +462,10 @@ impl Wallet {
             preview.mint == normalize_mint(approved_mint, self.developer_mint.as_deref())?,
             "Confirm the mint before receiving this token"
         );
+        // New coins need secrets that no mint has seen, also before the owner has checked a restored wallet.
+        if self.service.restored_review_required() {
+            self.count_on().await?;
+        }
         let received = self
             .service
             .receive_payment_token(normalize_token(encoded))

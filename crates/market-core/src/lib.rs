@@ -645,6 +645,31 @@ impl State {
             .messaging
             .as_ref()
             .map(messaging::Messaging::trade_step_index);
+        let over = orders
+            .iter()
+            .filter(|sale| {
+                let back = trade_index.as_ref().and_then(|index| {
+                    index
+                        .protected_payment(&sale.order, sale.other_device)
+                        .trouble
+                });
+                sale.order.status == orders::OrderStatus::Cancelled
+                    || sale.order.escrow.escrow_trade_id.is_some()
+                        && matches!(
+                            back,
+                            Some(
+                                order_next_step::Trouble::Returning
+                                    | order_next_step::Trouble::Refunded
+                            )
+                        )
+            })
+            .map(|sale| sale.order.id.clone())
+            .collect();
+        let known = Known {
+            statuses: couriers,
+            declined,
+            over,
+        };
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -667,14 +692,7 @@ impl State {
                             .and_then(|url| signer.url(&url, 160, 160, true))
                     })
             });
-            self.guide_order(
-                view,
-                &raw_conversations,
-                &couriers,
-                &declined,
-                trade_index.as_ref(),
-                now,
-            );
+            self.guide_order(view, &raw_conversations, &known, trade_index.as_ref(), now);
             if let [item] = view.order.items.as_slice()
                 && on_sale.contains(&item.id)
             {
@@ -864,9 +882,16 @@ impl State {
     }
 }
 
+/// What an order's page needs to know about the other orders.
+struct Known {
+    statuses: BTreeMap<String, orders::OrderStatus>,
+    /// Orders whose courier could not take the job.
+    declined: BTreeSet<String>,
+    /// Sales that ended without the goods being sold.
+    over: BTreeSet<String>,
+}
+
 impl State {
-    /// What this person does or waits for next, from the order, its messages and its payment.
-    /// Fills in what this person does next, and the buttons for it.
     /// People are going, not a parcel. Older apps don't say how many, but the listing may take only people.
     fn takes_people(&self, order: &orders::Order, now: u64) -> bool {
         let Some(job) = &order.delivery_request else {
@@ -882,12 +907,13 @@ impl State {
                         .is_some_and(|listing| orders::only_people(&listing))
                 })
     }
+    /// Fills in what this person does or waits for next, from the order, its messages and its payment, and the
+    /// buttons for it.
     fn guide_order(
         &self,
         view: &mut orders::OrderView,
         conversations: &[messaging::Conversation],
-        statuses: &BTreeMap<String, orders::OrderStatus>,
-        declined: &BTreeSet<String>,
+        known: &Known,
         trade_index: Option<&messaging::TradeStepIndex<'_>>,
         now: u64,
     ) {
@@ -953,8 +979,9 @@ impl State {
             courier: view
                 .delivery_order_id
                 .as_ref()
-                .and_then(|id| statuses.get(id).cloned()),
-            courier_declined: declined.contains(&order.id),
+                .and_then(|id| known.statuses.get(id).cloned()),
+            courier_declined: known.declined.contains(&order.id),
+            sale_over: (view.source_order_id.as_ref()).is_some_and(|id| known.over.contains(id)),
             stranded: view.stranded,
             cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
             acknowledged: receipt.is_some_and(|r| confirmed || r.collected_at + 120 > now),

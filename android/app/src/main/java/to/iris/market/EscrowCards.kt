@@ -21,7 +21,9 @@ import org.json.JSONObject
 /** A protected payment this person takes part in. Participants are the buyer, the seller and the provider. */
 @Immutable data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false, val testMoney: Boolean = false,
     /** What it waits for this person to do: "pay", "deliver" or answer a "return". */
-    val needs: String? = null) {
+    val needs: String? = null,
+    /** Whom it waits for otherwise: "buyer", "seller" or "provider". "locked" and "settling" tell where its money is. */
+    val awaits: String? = null) {
     fun matches(order: MarketOrder) = id == order.escrowTradeId && orderId == order.id && listing == order.items.firstOrNull()?.id &&
         participants == listOf(order.buyer, order.seller, order.escrowProvider)
     val status: String get() = when (outcome) { "release" -> "Payment released"; "refund" -> "Payment refunded"; "declined" -> "Declined"; "disputed" -> "Help requested"; else -> if (joined) "In progress" else "Invitation" }
@@ -30,8 +32,15 @@ import org.json.JSONObject
     val needsProvider: Boolean get() = outcome == "disputed" || unanswered
     val unanswered: Boolean get() = !joined && !past
     /** What a protected payment without an order says about itself in the inbox. */
-    val standing: String get() = if (unanswered) "Accept or decline" else when (needs) {
-        "pay" -> "Your turn to pay"; "deliver" -> "Money locked, your turn"; "return" -> "They want their money back"; else -> status
+    fun standing(me: String, name: (String) -> String) = if (unanswered) "Accept or decline" else when (needs) {
+        "pay" -> "Your turn to pay"; "deliver" -> "Money locked, your turn"; "return" -> "They want their money back"; else -> progress(me, name)
+    }
+    /** Whom everybody waits for, or where the money is. */
+    fun progress(me: String, name: (String) -> String): String = when (awaits) {
+        "locked" -> if (participants[0] == me) "Money locked until you release it" else "Money locked"
+        "settling" -> "Money on its way"
+        "buyer", "seller", "provider" -> "Waiting for " + name(participants[listOf("buyer", "seller", "provider").indexOf(awaits)])
+        else -> status
     }
     /** It waits for this buyer or seller. Handing something over leaves no trace here, so that turn counts only until it has been [seen]. */
     fun waitsFor(person: String, seen: Set<String>) = participants[2] != person && (unanswered || needs != null && !(needs == "deliver" && id in seen))
@@ -53,7 +62,7 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
         val participants = listOf("buyer", "seller", "provider").map { d.optString(it) }
         if (s.optString("action") != "invite" || d.optString("taker") != actor || owner !in participants) continue
         val id = s.optString("trade_id")
-        cards[id] = EscrowInboxCard(id, d.optString("title", "Trade"), participants, d.optString("listing_id"), d.optLong("sats").takeIf { it > 0 }, s.optString("outcome"), d.textOrNull("order_id"), testMoney = d.textOrNull("mint")?.let(::isTestMint) == true, needs = s.textOrNull("needs"))
+        cards[id] = EscrowInboxCard(id, d.optString("title", "Trade"), participants, d.optString("listing_id"), d.optLong("sats").takeIf { it > 0 }, s.optString("outcome"), d.textOrNull("order_id"), testMoney = d.textOrNull("mint")?.let(::isTestMint) == true, needs = s.textOrNull("needs"), awaits = s.textOrNull("awaits"))
     }
     return cards.values.reversed().map { it.copy(joined = it.id in joined) }
 }
@@ -97,7 +106,7 @@ internal val MarketSnapshot.escrowPageRevision: Int get() = 31 * escrowRevision 
     }
     if (cards.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         cards.forEach { card -> OutlinedButton(onClick = { SeenTurns.saw(context, card); active = card.id }) {
-            Icon(Icons.Filled.Lock, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(listOfNotNull("Protected payment", card.title, card.amount, card.standing).joinToString(" · "))
+            Icon(Icons.Filled.Lock, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(listOfNotNull("Protected payment", card.title, card.amount, card.standing(state.publicKey) { state.person(it).displayName }).joinToString(" · "))
         } }
     }
     active?.let { id -> EscrowDialog(model, null, id) { state.escrowCards.find { it.id == id }?.let { SeenTurns.saw(context, it) }; active = null } }
@@ -137,7 +146,7 @@ internal fun LazyListScope.escrowJobsItems(state: MarketSnapshot, openJob: (Stri
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(job.participants.take(2).joinToString(" · ") { state.person(it).displayName }, Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!job.needsProvider) Text(job.status, style = MaterialTheme.typography.bodySmall)
+            if (!job.needsProvider) Text(job.progress(state.publicKey) { state.person(it).displayName }, maxLines = 1, style = MaterialTheme.typography.bodySmall)
         }
         if (job.needsProvider) NextStepLine(if (job.joined) "They need your help" else "Accept or decline", yours = true)
     }

@@ -123,7 +123,7 @@
     </div>
     <Person orders={s} pubkey={listing.author} label={!service ? 'Seller' : riding ? 'Driver' : 'Courier'} />
     {#if places.length === 2}{#each places as value}<span hidden use:editor={value}></span>{/each}{/if}
-    <label class="order-field" hidden={extra.length > 0 || service}><span>Quantity</span><input bind:value={quantity} type="number" required min="1" max="999" step="1"></label>
+    <label class="order-field" hidden={extra.length > 0 || service}><span>Quantity</span><input bind:value={quantity} type="number" inputmode="numeric" required min="1" max="999" step="1"></label>
     {#if extra.length}
       <div class="order-basket-items">
         {#each lines as item (item.listing.id)}<p class="order-basket-row"><span>{item.quantity} × {item.listing.title}</span><span>{linePrice({...item.listing, quantity: item.quantity}, value => s.price(value))}</span></p>{/each}

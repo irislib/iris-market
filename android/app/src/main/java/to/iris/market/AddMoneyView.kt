@@ -94,6 +94,7 @@ import kotlinx.coroutines.delay
                 MarketButton(if (copied) "Copied" else "Copy payment code", primary = false) { copySensitive(context, code); copied = true }
             }
             Working("Waiting for the money. This page closes when it arrives.")
+            if (!test) Text("No bitcoin yet? People sell it here: search for “bitcoin” on Home.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         } else if (refusal != null) Text(refusal)
         else if (needed.sats > 0 && (wallet.busy || wallet.error.isBlank())) {
             Text(money(needed.sats), style = MaterialTheme.typography.headlineLarge)

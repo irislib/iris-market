@@ -188,7 +188,7 @@ impl Wallet {
             unfinished,
         })
     }
-    async fn mint_wallet(&self, mint: &str) -> Result<CdkWallet> {
+    pub(super) async fn mint_wallet(&self, mint: &str) -> Result<CdkWallet> {
         Ok(CdkWallet::new(
             mint,
             CurrencyUnit::Sat,

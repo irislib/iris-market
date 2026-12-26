@@ -68,11 +68,11 @@ function normalizeMintUrl(value: string): string {
 
 function validateSharedMintUrl(value: string, developerMint?: string): string {
   let url: URL
-  try { url = new URL(value) } catch { throw new Error('This mint address is invalid.') }
+  try { url = new URL(value) } catch { throw new Error('This address is invalid.') }
   const normalized = url.href.replace(/\/+$/, '')
   const allowedLocal = Boolean(developerMint && localTestMint(developerMint) === normalized)
   if ((url.protocol !== 'https:' && !allowedLocal) || url.username || url.password || url.search || url.hash) {
-    throw new Error('This mint is not supported by this wallet.')
+    throw new Error('This wallet can’t use this service.')
   }
   return normalized
 }
@@ -381,7 +381,7 @@ export class WalletView {
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
         share: !!onShare && !isTestMint(item.mint || state.selectedMint || '') && ['lightning', 'melt'].includes(item.type) && item.state === 'complete',
       })),
-      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
+      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Payment code · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
       invoice: this.currentInvoice(),
       invoiceLabel: invoiceLabel(this.currentInvoice()?.state ?? ''),
       // The amount is known already, so its code is all there is to see until that runs out.
@@ -721,9 +721,9 @@ export class WalletView {
         : 'Payment code'
       const mintLabel = mintName(preview.mintUrl) + (isTestMint(preview.mintUrl) ? ' · Test money' : '')
       this.receiveSummary = 'Receive ' + amountText + ' · ' + mintLabel
-        + (this.knows(preview) ? '' : ' · Untrusted mint')
+        + (this.knows(preview) ? '' : ' · You don’t know this service yet')
       this.receiveConfirmHidden = false
-      this.receiveConfirmLabel = this.knows(preview) ? 'Receive' : 'Trust mint and receive'
+      this.receiveConfirmLabel = this.knows(preview) ? 'Receive' : 'Trust it and receive'
       this.receivePreviewShown = true
     })
     // There is nothing to decide when we know who keeps the money.
@@ -772,7 +772,7 @@ export class WalletView {
   private async startWallet(mint: string): Promise<boolean> {
     if (this.useShared || this.wallet.status !== 'disabled') return true
     await this.run(async () => {
-      if (!this.supportedMints.includes(normalizeMintUrl(mint))) throw new Error('This mint is not supported by this wallet.')
+      if (!this.supportedMints.includes(normalizeMintUrl(mint))) throw new Error('This wallet can’t use this service.')
       await this.client.enable({mintUrl: mint}); this.wallet = this.client.state()
     })
     return this.wallet.status !== 'disabled'
@@ -913,7 +913,7 @@ export class WalletView {
       const client = this.client, order = this.paymentOrder, payment = order?.payment, send = this.paymentSend, done = this.paymentDone, revision = this.walletRevision
       const active = () => this.dialog.open && revision === this.walletRevision && this.paymentOrder === order && this.wallet.status === 'ready'
       if (!payment || !send || !active()) return
-      if (!this.supportedMints.includes(payment.mint)) throw new Error('This mint is not supported by this wallet.')
+      if (!this.supportedMints.includes(payment.mint)) throw new Error('This wallet can’t pay through ' + mintName(payment.mint) + '. Ask for another way to pay.')
       const operationId = this.paymentId(order)
       const previous = this.wallet.history?.find(item => item.id === operationId)
       let result

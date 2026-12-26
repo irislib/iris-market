@@ -16,7 +16,7 @@ import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
-import {cashuParts, containsCashu, parsePaymentNote} from '../cashu-content.ts'
+import {cashuParts, containsCashu, MAX_TEXT, parsePaymentNote} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
@@ -394,14 +394,14 @@ export class AccountController {
     if (this.inbox.open) this.options.onMessagePage(pubkey)
     if (this.pendingDraft) {
       const current = this.chatText, next = current.trim() ? current + '\n\n' + this.pendingDraft : this.pendingDraft
-      if (next.length <= 8000) { this.chatText = next; this.drafts.select(this.selectionKey(), next); this.pendingDraft = '' }
+      if (next.length <= MAX_TEXT) { this.chatText = next; this.drafts.select(this.selectionKey(), next); this.pendingDraft = '' }
       else this.chatError = 'Shorten this draft before adding the payment.'
     }
   }
   composeMessage(text: string) {
-    if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw new Error('This message is too long to share.')
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_TEXT) throw new Error('This message is too long to share.')
     const current = this.selected ? this.chatText : this.pendingDraft, next = current.trim() ? current + '\n\n' + text : text
-    if (next.length > 8000) throw new Error('Shorten this draft before adding the payment.')
+    if (next.length > MAX_TEXT) throw new Error('Shorten this draft before adding the payment.')
     if (this.selected) { this.chatText = next; this.drafts.select(this.selectionKey(), next) } else this.pendingDraft = next
     void this.showInbox(); if (this.selected) { flushNow(); this.textInput?.focus() }
   }

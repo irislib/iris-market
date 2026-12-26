@@ -219,13 +219,17 @@ internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhite
     }
 }
 
-@Composable private fun ProtectedPaymentOffer(draft: ListingDraft) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+/** What protected payment means for whoever posts this. */
+@Composable internal fun ProtectionSwitch(on: Boolean, offer: Boolean, transport: Boolean, change: (Boolean) -> Unit) =
     ToolSwitch("Offer protected payment", when {
-        !draft.protectedPayment -> "Money stays locked until the buyer has the order."
-        !draft.offer -> "You lock the money first. The seller gets it when you have your order."
-        draft.servesArea -> "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first."
+        !on -> "Money stays locked until the buyer has the order."
+        !offer -> "You lock the money first. The seller gets it when you have your order."
+        transport -> "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first."
         else -> "The buyer’s money is locked before you hand anything over. You approve each order."
-    }, draft.protectedPayment) { draft.protectedPayment = it }
+    }, on, change)
+
+@Composable private fun ProtectedPaymentOffer(draft: ListingDraft) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    ProtectionSwitch(draft.protectedPayment, draft.offer, draft.servesArea) { draft.protectedPayment = it }
     if (draft.protectedPayment && draft.bitcoinTrade) {
         MarketField(draft.bitcoinAmount, { draft.bitcoinAmount = it }, "Bitcoin amount in sats", keyboard = KeyboardType.Number)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

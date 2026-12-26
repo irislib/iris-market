@@ -410,9 +410,14 @@ export class OrdersState {
   }
   /** The delivery while it is under way. A courier I booked for these goods has the route in their own order. */
   trip(order:OrderView):string|undefined {
-    const from = order.shipment.stops[0]?.address ?? order.deliveryRequest?.pickup.address, to = order.shipment.stops.at(-1)?.address ?? order.deliveryRequest?.destination.address;
-    if (!order.deliveryRequest || terminal(order) || !from || !to) return;
-    return [order.status === 'requested' ? this.live(order)?.title : undefined, order.deliveryRequest.passengers && peopleLabel(order.deliveryRequest.passengers), `${from} → ${to}`].filter(Boolean).join(' · ');
+    const route = this.route(order);
+    if (!route || terminal(order)) return;
+    return [order.status === 'requested' ? this.live(order)?.title : undefined, order.deliveryRequest!.passengers && peopleLabel(order.deliveryRequest!.passengers), route].filter(Boolean).join(' · ');
+  }
+  /** From where to where a job goes. */
+  route(order:OrderView):string|undefined {
+    const from = order.shipment?.stops?.[0]?.address ?? order.deliveryRequest?.pickup.address, to = order.shipment?.stops?.at(-1)?.address ?? order.deliveryRequest?.destination.address;
+    return order.deliveryRequest && from && to ? `${from} → ${to}` : undefined;
   }
   live(order = this.current()):Live|null { return order ? liveDelivery(order, this.courierJob(order), this.owner()) : null; }
   shipmentMap(order):HTMLElement|null {

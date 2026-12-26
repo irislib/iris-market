@@ -963,6 +963,9 @@ impl State {
             order_next_step::payment_title(&view.order, &role, money).map(String::from);
         view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
         view.pickup_code = order_next_step::pickup_code(view, held);
+        if let Some(hint) = order_next_step::unpaid_scan(view) {
+            view.code_hint = Some(hint.into());
+        }
         view.actions = order_next_step::actions(view, &facts, held);
     }
 }

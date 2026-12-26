@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateSecretKey, getPublicKey, matchFilters, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, matchFilters, verifyEvent } from 'nostr-tools';
 import { createVault } from '../src/messaging/vault.ts';
 import { createMessaging } from '../src/messaging/client.ts';
 import {contextTags,messageContext,orderContext,messageThreadKey,listingContext} from '../src/message-context.ts';
@@ -477,11 +477,12 @@ test('a courier’s taps carry the route and the goods order along, and a declin
 });
 
 test('a courier who cancels on the way hands the order back to be sent again, whoever booked them',async()=>{
+ const secret=generateSecretKey(),courier=getPublicKey(secret),handoffKeys={deviceSecret:()=>new Uint8Array(32).fill(7),accountSigner:()=>event=>finalizeEvent(event,secret)};
  const service={...listing,id:courier+':parcel',author:courier,title:'Parcel',category:'transport',tags:['parcel']},pickup={label:'Shop',address:'Shop counter'},home={label:'Delivery',address:'Home street 1'};
  const keyOf={buyer,seller,courier},step=(who,id)=>{const all=who.book.state(),order=all.find(item=>item.id===id);return orderNextStep({...order,courierDeclined:all.some(job=>job.sourceOrderId===id&&job.status==='cancelled')},order.role)?.key;};
  const at=(who,id)=>who.book.state().find(item=>item.id===id);
  const start=async mode=>{
-  const who={buyer:await book(buyer),seller:await book(seller),courier:await book(courier)};
+  const who={buyer:await book(buyer),seller:await book(seller),courier:await book(courier,{handoffKeys})};
   const pass=async(from,to)=>{for(const job of who[from].book.jobs().filter(job=>job.recipient===keyOf[to])){await who[to].book.receive(job.rumor,keyOf[from]);await who[from].book.sent(job.id,job.recipient);}};
   const organizer=mode==='merchant-delivery'?'seller':'buyer',other=organizer==='seller'?'buyer':'seller';
   const {id}=await who.buyer.book.request(listing,{fulfillment:mode,...(organizer==='seller'?{deliverTo:home}:{})});await pass('buyer','seller');await who.seller.book.update(id,{status:'accepted'});
@@ -490,6 +491,17 @@ test('a courier who cancels on the way hands the order back to be sent again, wh
   const hire=async()=>{const job=await who[organizer].book.requestDelivery(id,service,home,organizer==='seller'?pickup:undefined);await pass(organizer,'courier');await pass(organizer,other);await who.courier.book.update(job.id,{status:'accepted'});await pass('courier',organizer);await who[organizer].book.followDeliveries();return job.id;};
   return {who,pass,organizer,other,id,hire,job:await hire()};
  };
+ // Checking the courier's code at the counter also moves the courier's own page on.
+ for(const mode of ['merchant-delivery','buyer-courier']){
+  const {who,pass,organizer,id,job}=await start(mode);
+  assert.equal(await who[organizer].book.followDeliveries(),false,'nothing has been handed over yet');
+  await who.seller.book.checkHandoff(id,'pickup',await who.courier.book.showHandoff(job,'pickup'));
+  await who.seller.book.followDeliveries();await pass('seller','buyer');await who[organizer].book.followDeliveries();await pass(organizer,'courier');
+  assert.equal(at(who.courier,job).status,'in-transit',mode);await who.courier.book.followDeliveries();
+  assert.deepEqual([step(who.courier,job),...at(who.courier,job).shipment.stops.map(stop=>stop.status)],['job-deliver','completed','pending'],mode);
+  assert.equal(await who.courier.book.followDeliveries(),false,'said once');
+  await pass('courier',organizer);assert.equal(await who[organizer].book.followDeliveries(),false);assert.equal(at(who[organizer],job).shipment.stops[0].status,'completed');
+ }
  for(const mode of ['merchant-delivery','buyer-courier']){
   const {who,pass,organizer,other,id,hire,job}=await start(mode);
   await who.seller.book.update(id,{status:'in-transit'});await pass('seller','buyer');assert.equal(at(who.buyer,id).status,'in-transit');

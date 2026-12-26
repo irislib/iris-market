@@ -14,7 +14,13 @@
   const submit = (action: (form: HTMLFormElement) => void) => (event: SubmitEvent) => { event.preventDefault(); action(event.currentTarget as HTMLFormElement) }
   // Passwords go straight from the field to the wallet and never into component state.
   const unlock = submit(form => { const fields = formFields(form), password = fields.password.value; fields.password.value = ''; void w.unlock(password) })
-  const backup = submit(form => { const fields = formFields(form), password = fields.password.value, repeat = fields.repeat.value; fields.password.value = fields.repeat.value = ''; void w.backup(password, repeat) })
+  let differs = $state(false)
+  const backup = submit(form => {
+    const fields = formFields(form), password = fields.password.value
+    differs = password !== fields.repeat.value
+    if (differs) { fields.repeat.focus(); return }
+    fields.password.value = fields.repeat.value = ''; void w.backup(password)
+  })
   const restore = submit(form => { const fields = formFields(form), file = fields.backup.files[0], password = fields.password.value; fields.password.value = ''; void w.importBackup(file, password, () => form.reset()) })
 
   function pushThemeToEmbed() {
@@ -213,7 +219,7 @@
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.</p>
-    <form id="wallet-backup" onsubmit={backup}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label><button class="button secondary" disabled={view.disabled}>Save backup</button>{#if w.backedUp}<p id="wallet-backed-up" class="small" role="status">Your backup is in your downloads. Keep it and its password in different safe places.</p>{/if}</form>
+    <form id="wallet-backup" onsubmit={backup} oninput={() => { differs = false }}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label>{#if differs}<p class="error" role="alert">The two passwords are not the same.</p>{/if}<button class="button secondary" disabled={view.disabled}>Save backup</button>{#if w.backedUp}<p id="wallet-backed-up" class="small" role="status">Your backup is in your downloads. Keep it and its password in different safe places.</p>{/if}</form>
     <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Add a mint<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add mint</button></form>
     <button id="wallet-lock" class="text-button" onclick={() => void w.lock()}>Lock wallet</button>
   </details>

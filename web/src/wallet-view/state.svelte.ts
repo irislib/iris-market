@@ -1128,10 +1128,9 @@ export class WalletView {
     })
   }
 
-  backup(password: string, repeat: string) {
+  backup(password: string) {
     this.backedUp = false
     return this.run(async () => {
-      if (password !== repeat) throw new Error('The passwords do not match.')
       const backup = await this.client.exportEncryptedBackup(password)
       const url = URL.createObjectURL(new Blob([typeof backup === 'string' ? backup : JSON.stringify(backup)], {type: 'application/json'}))
       const link = element('a'); link.href = url; link.download = 'iris-market-wallet-' + new Date().toISOString().slice(0, 10) + '.json'; link.click()

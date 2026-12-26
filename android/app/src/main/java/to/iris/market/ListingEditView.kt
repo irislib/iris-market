@@ -12,7 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** Changes the words and prices of an own listing. Photos, area and dates stay as they are. */
+/** Changes the words and prices of an own listing, and can add protected payment. Photos, area and dates stay as they are. */
 @Composable internal fun ListingEditView(listing: Listing, model: MarketModel, busy: Boolean, close: () -> Unit) = FullPage(close) {
     val cost = listing.deliveryCost?.price.orEmpty()
     var title by remember { mutableStateOf(listing.title) }
@@ -22,6 +22,7 @@ import org.json.JSONObject
     var currency by remember { mutableStateOf(firstCurrency) }
     var delivery by remember { mutableStateOf(cost) }
     var description by remember { mutableStateOf(listing.description) }
+    var protect by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // What this page opened with, so that news of the listing never looks like a change made here.
     val first = remember { listing }
@@ -29,7 +30,7 @@ import org.json.JSONObject
     // Only what this person changed is sent, so nothing else is rewritten.
     val changes = listOfNotNull(("title" to title).takeIf { title != first.title }, ("price" to price).takeIf { price != first.price },
         ("currency" to currency).takeIf { currency != knownCurrency(first.currency) && (price.isNotBlank() || delivery.isNotBlank()) },
-        ("delivery_cost" to delivery).takeIf { delivery != firstCost }, ("description" to description).takeIf { description != first.description })
+        ("delivery_cost" to delivery).takeIf { delivery != firstCost }, ("description" to description).takeIf { description != first.description }, ("protect" to true).takeIf { protect })
     val currencies = (listOf(firstCurrency) + listingCurrencies).distinct()
     val unit = currencyName(currency)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -43,6 +44,9 @@ import org.json.JSONObject
             MarketField(delivery, { delivery = it }, "Delivery cost in $unit · optional", keyboard = KeyboardType.Decimal)
             Text("Leave it empty to agree on it with each buyer. 0 is free.", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
+        // It can be added here, never by itself. An escrow provider's own listing is not something to buy.
+        if (first.escrow == null && "escrow-provider" !in first.tags && model.state.value.escrowUi)
+            ProtectionSwitch(protect, first.side == "offer", first.category.equals("transport", true) || NativeTransportType.classify(first.tags) != null) { protect = it }
         MarketField(description, { description = it }, "Description", lines = 4)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Save changes", Modifier.testTag("saveListing"), enabled = !busy && changes.isNotEmpty() && title.isNotBlank()) {

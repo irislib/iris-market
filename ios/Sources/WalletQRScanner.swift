@@ -132,7 +132,7 @@ struct MarketQRScanner: View {
         .alert("Could not verify this code", isPresented: $failedVerification) {
             Button("Try again") { feedback = nil; finished = false; resumeCamera() }
             Button("Cancel", role: .cancel) { dismiss() }
-        } message: { Text(feedback ?? "Ask for a new code for this handoff.") }
+        } message: { Text(feedback ?? "Ask for a new code.") }
         .onAppear {
             camera.onValue = accept
             #if os(macOS)

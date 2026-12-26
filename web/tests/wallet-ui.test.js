@@ -240,6 +240,15 @@ test('collecting an order payment needs the agreed mint and at least the agreed 
  await assert.rejects(ui.collect(token(TEST_MINT),paid('128')),/offline/);await ui.collect(token(TEST_MINT),paid('128'));
  assert.equal(received.length,2);assert.match(received[0],/^order-collect:one:[0-9a-f]{16}$/);assert.equal(received[0],received[1],'trying again finishes the same payment');assert.deepEqual(calls.enable,[TEST_MINT]);
 });
+test('two different backup passwords are kept to correct, and the reason is next to the button',async t=>{
+ const saved=[];const {ui,field}=fixture(t,{overrides:{exportEncryptedBackup:async password=>{saved.push(password);throw Error('stop here');}}});
+ await ui.open();await settle();
+ const form=field('wallet-backup'),{password,repeat}=form.elements,said=()=>/The two passwords are not the same\./.test(form.textContent);
+ type(password,'a long password');type(repeat,'a long passwort');await submit(form);
+ assert(said());assert.deepEqual([password.value,repeat.value,saved.length],['a long password','a long passwort',0]);
+ type(repeat,'a long password');await settle();assert(!said());await submit(form);
+ assert.deepEqual(saved,['a long password']);assert.deepEqual([password.value,repeat.value],['','']);
+});
 test('a restored wallet checks by itself what was spent since the backup, and keeps the money when that fails',async t=>{
  for(const offline of [false,true]){
   const seen=[];const {ui,field,client}=fixture(t,{status:'absent',overrides:{

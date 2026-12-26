@@ -92,9 +92,9 @@ struct OrderPickupReceiptView: View {
                         if role == "collector" && active {
                             if receipt != nil && fresh { Button("Show pickup receipt") { present(.acknowledgment) } }
                             else if receipt != nil { Button("Ask for the receipt again") { confirm() } }
-                            else if order.escrowTradeId != nil { Button("I’ve picked it up") { confirm() } }
+                            else if order.escrowTradeId != nil || order.deliveryRequest != nil && order.status == "in-transit" { Button("I’ve picked it up") { confirm() } }
                             if let handoff = order.handoffs?.first(where: { $0.kind == "pickup" && $0.action == "show" }) {
-                                Button("Show authorization code") { present(.authority(handoff)) }
+                                Button("Show pickup code") { present(.authority(handoff)) }
                             }
                         }
                         if role == "collector" || role == "observer" { Button("Scan receipt QR") { present(.scanReceipt) } }

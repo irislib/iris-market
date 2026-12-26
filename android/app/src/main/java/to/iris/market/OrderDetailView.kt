@@ -217,6 +217,12 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         }
         OrderPrices(order)
         if (order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
+        // Whoever decides reads what is asked for before the button that accepts it.
+        val deciding = seller && order.status == "requested"
+        if (deciding && (order.route != null || order.note.isNotBlank())) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            order.route?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+            if (order.note.isNotBlank()) Text(order.note)
+        }
         if (step != null) Surface(Modifier.fillMaxWidth(), color = White, shape = RoundedCornerShape(20.dp), border = BorderStroke(if (step.yours) 2.dp else 1.dp, if (step.yours) Action else Line)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 Text(step.title, Modifier.testTag("orderNextStep"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -245,7 +251,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             courier?.let { id -> Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") } }
             if (participant && order.actions.none { it.id == "message" && !it.other }) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }
         }
-        if (order.note.isNotBlank()) Text(order.note)
+        if (order.note.isNotBlank() && !deciding) Text(order.note)
         OrderDelivery(order, state, blocked, booked = courier != null, onOwnLeg = leg != null, openProfile, changePickup = { page = OrderPage.PickupPlace }, editRoute = { page = OrderPage.Route },
             updateStop = { stop, status -> update(JSONObject().put("stopId", stop).put("status", status)) }) { OrderLocationSharing(order, model, sharing) }
         if (!state.demo && !order.held && order.showsPickupReceipt) key(owner, order.id) {

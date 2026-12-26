@@ -209,7 +209,7 @@ class OrderHandoffTest {
         }
         // The order page offers collecting itself; an order with protected payment does it from this record.
         compose.onNodeWithText("Pickup receipt").performClick()
-        compose.onNodeWithText("Show authorization code").assertIsEnabled()
+        compose.onNodeWithText("Show pickup code").assertIsEnabled()
         compose.onNodeWithText("I’ve picked it up").performClick()
         compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
         compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
@@ -224,7 +224,7 @@ class OrderHandoffTest {
         compose.onNodeWithText("It appears here after the handover.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
         compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
-        compose.onNodeWithText("Show authorization code").assertDoesNotExist()
+        compose.onNodeWithText("Show pickup code").assertDoesNotExist()
     }
 
     @Test fun codeIsRequestedOnTapAndCanBeRenewed() {

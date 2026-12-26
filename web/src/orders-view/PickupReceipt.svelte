@@ -7,8 +7,10 @@
   /** `action` is what the person does at the handover; `receipt` keeps the signed record, folded away. `later`: something else comes first. */
   let {orders,order,part,later=false}:{orders:OrdersState;order:OrderView;part:'action'|'receipt';later?:boolean}=$props()
   const receipt=$derived(order.pickupReceipt),role=$derived(order.pickupReceiptRole)
-  // Releasing protected money already says the buyer has the order; the signed receipt is an extra.
-  const folded=$derived(!!order.escrowTradeId && role==='collector')
+  // Releasing protected money already says the buyer has the order, and so does the shop’s scan for a courier.
+  // The signed receipt is an extra then.
+  const folded=$derived(role==='collector' && (!!order.escrowTradeId || !!order.deliveryRequest && order.status==='in-transit' && !receipt))
+  const scanned=$derived(!!order.handoffs?.some(item=>item.kind==='pickup' && item.action==='checked'))
   const active=$derived(order.status==='accepted'||order.status==='in-transit')
   let busy=$state(false),error=$state(''),stale=$state(false)
   $effect(()=>{
@@ -28,7 +30,7 @@
   }
 </script>
 {#if part==='action'}
-  {#if active && receipt?.state!=='confirmed' && (role==='merchant' || (role==='collector' && !folded && (!receipt || !order.deliveryRequest)))}
+  {#if active && receipt?.state!=='confirmed' && (role==='merchant' && (!scanned || receipt) || (role==='collector' && !folded && (!receipt || !order.deliveryRequest)))}
     <div class="order-actions pickup-receipt">
       {#if role==='merchant' && receipt && !stale}
         <button class="button primary" type="button" disabled={busy} onclick={()=>act(true)}>Confirm handover</button>

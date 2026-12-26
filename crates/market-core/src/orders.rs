@@ -1135,12 +1135,14 @@ fn apply_with_mint(
                                 OrderStatus::Requested | OrderStatus::Accepted
                             )
                     }
+                    OrderStatus::InTransit if sender_role == "seller" => {
+                        matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit)
+                    }
+                    // Whoever booked a courier hears at the counter that they have the parcel.
                     OrderStatus::InTransit => {
-                        sender_role == "seller"
-                            && matches!(
-                                order.status,
-                                OrderStatus::Accepted | OrderStatus::InTransit
-                            )
+                        let job = order.delivery_request.as_ref();
+                        order.status == OrderStatus::Accepted
+                            && job.is_some_and(|job| job.collection.is_some())
                     }
                     OrderStatus::Delivered => {
                         matches!(order.status, OrderStatus::Accepted | OrderStatus::InTransit)
@@ -2119,12 +2121,33 @@ impl OrderBook {
         for (id, status) in moved {
             self.move_job(&id, status, owner, device, now)?;
         }
+        // The code was checked at the counter, so whoever booked this courier said that they
+        // have the parcel.
+        let collected: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|(id, r)| {
+                let (order, stops) = (&r.order, &r.order.shipment.stops);
+                let job = order.delivery_request.as_ref()?;
+                (order.seller == owner
+                    && job.collection.is_some()
+                    && order.status == OrderStatus::InTransit
+                    && stops.len() > 1
+                    && stops[0].status != StopStatus::Completed)
+                    .then(|| (id.clone(), stops[0].id.clone()))
+            })
+            .collect();
+        for (id, stop) in collected {
+            let done = json!({"stopId":stop,"status":StopStatus::Completed});
+            self.local(&id, "stop", done, owner, device, now)?;
+        }
         Ok(())
     }
     /// The person who booked a courier has both the goods order and the
     /// courier's job. Their app passes the courier's progress on to the goods
-    /// order, and frees it for another courier when one drops out. A cancelled
-    /// order also calls off its courier, unless they already have it.
+    /// order, and frees it for another courier when one drops out. When the parcel was
+    /// handed over at the counter, the courier's job moves on too. A cancelled order
+    /// also calls off its courier, unless they already have it.
     pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
         self.follow_handoffs(owner, device, now)?;
         let booked: Vec<_> = self
@@ -2164,6 +2187,13 @@ impl OrderBook {
                 if let Some(record) = self.records.get_mut(&id) {
                     record.delivery_order_id = None;
                 }
+                continue;
+            }
+            if status == OrderStatus::InTransit
+                && progress == OrderStatus::Accepted
+                && job.order.escrow.escrow_trade_id.is_none()
+            {
+                self.move_job(&job_id, OrderStatus::InTransit, owner, device, now)?;
                 continue;
             }
             // Only the seller's word moves the goods order; a buyer who booked
@@ -2901,9 +2931,27 @@ mod tests {
         merchant
             .verify_handoff(&id, &seller, HandoffKind::Pickup, &pickup, 1000)
             .unwrap();
+        let mut told = driver.clone();
         driver
             .verify_handoff(&job, &courier, HandoffKind::Dropoff, &dropoff, 1000)
             .unwrap();
+        // Checking the courier's code at the counter also moves the courier's own page on.
+        let accepted = take(&told, "status", &seller);
+        let routed = take(&told, "route", &seller);
+        for update in [&accepted, &routed] {
+            assert!(receive(&mut merchant, update, &courier, &seller));
+        }
+        merchant.follow_deliveries(&seller, &seller, 1000).unwrap();
+        let handed = take(&merchant, "status", &courier);
+        assert!(receive(&mut told, &handed, &seller, &courier));
+        told.follow_deliveries(&courier, &courier, 1000).unwrap();
+        let moving = &told.records[&job].order;
+        assert_eq!(moving.status, OrderStatus::InTransit);
+        let stops = moving.shipment.stops.iter().map(|stop| &stop.status);
+        assert!(stops.eq([&StopStatus::Completed, &StopStatus::Pending]));
+        let queued = told.jobs.len();
+        told.follow_deliveries(&courier, &courier, 1000).unwrap();
+        assert_eq!(told.jobs.len(), queued);
         // What was checked is said once: the shop's order is on its way, the courier's job done.
         merchant.follow_deliveries(&seller, &seller, 1000).unwrap();
         driver.follow_deliveries(&courier, &courier, 1000).unwrap();

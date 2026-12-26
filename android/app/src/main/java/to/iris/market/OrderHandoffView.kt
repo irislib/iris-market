@@ -185,8 +185,8 @@ private enum class PickupDialog { Authorization, Acknowledgment, Receipt, ScanRe
             if (role == "collector" && active) {
                 if (receipt != null && fresh) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Acknowledgment }) { Text("Show pickup receipt") }
                 else if (receipt != null) TextButton(enabled = enabled, onClick = ::collected) { Text("Ask for the receipt again") }
-                else if (order.escrowTradeId != null) TextButton(enabled = enabled, onClick = ::collected) { Text("I’ve picked it up") }
-                if (OrderHandoff("pickup", "show") in order.handoffs) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Authorization }) { Text("Show authorization code") }
+                else if (order.escrowTradeId != null || order.deliveryRequest != null && order.status == "in-transit") TextButton(enabled = enabled, onClick = ::collected) { Text("I’ve picked it up") }
+                if (OrderHandoff("pickup", "show") in order.handoffs) TextButton(enabled = enabled, onClick = { dialog = PickupDialog.Authorization }) { Text("Show pickup code") }
             }
             if (role == "collector" || role == "observer") TextButton(enabled = enabled, onClick = { dialog = PickupDialog.ScanReceipt }) { Text("Scan receipt QR") }
         }

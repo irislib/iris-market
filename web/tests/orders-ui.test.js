@@ -577,7 +577,10 @@ test('a courier has one place to go and one thing to tap at each stage',async()=
     f.setState({ownerPubkey:courier});f.ui.open('job');
     assert.deepEqual(primary(),['I’ve picked it up']);assert(find(f.page.querySelector('.order-leg'),'Shop counter'));assert(!f.page.querySelector('.transport-next-stop'));
     for(const gone of ['Mark on the way','Mark delivered','Complete stop','Edit delivery'])assert(!find(f.page,gone),gone);
-    f.job.status='in-transit';f.job.shipment.stops[0].status='completed';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
+    // The shop scanned the courier's code, which says it for them. Signing for it as well stays possible, folded away.
+    f.job.status='in-transit';f.job.shipment.stops[0].status='completed';f.setState({});
+    assert(!all(f.page.querySelector('.order-next')).some(node=>/I’ve picked it up/.test(node.textContent)));assert(find(f.page.querySelector('.pickup-receipt-fold'),'I’ve picked it up'));
+    f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
     assert.deepEqual(primary(),['Mark delivered']);assert(find(f.page.querySelector('.order-leg'),'Home street 1'));assert(!find(f.page,'Cancel order'));
     find(f.page,'Mark delivered').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'delivered'});
     // Neither a parcel booked directly nor a ride has anything to sign for.
@@ -691,6 +694,26 @@ test('both people read why the amount is not what the order comes to',async()=>{
     assert.match(says(),/You now ask for 20 test sats\. .* had already sent this\./);assert(find(f.page,'Collect 45 test sats'));assert.doesNotMatch(says(),/asked for less/);
     f.setState({ownerPubkey:buyer,conversations:[{pubkey:seller,messages:[{mine:true,text,context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
     assert.match(says(),/ now asks for 20 test sats\. You had already sent this\./);
+  }finally{f.cleanup();}
+});
+test('somebody who decides on a job reads the way and the note before the button that accepts it',async()=>{
+  const f=fixture({buyerView:true}),before=(a,b)=>!!(a.compareDocumentPosition(b)&4);try{
+    Object.assign(f.job,{status:'requested',note:'Two flights of stairs',deliveryRequest:{pickup:{address:'Harbour 1'},destination:{address:'Hill 2'}},shipment:{stops:[]}});
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    const step=f.page.querySelector('.order-next'),notes=all(f.page).filter(e=>e.classList?.contains('order-note'));
+    assert.deepEqual(notes.map(e=>e.textContent),['Harbour 1 → Hill 2','Two flights of stairs']);assert(notes.every(note=>before(note,step)));
+    f.setState({ownerPubkey:buyer});f.ui.open('job');await settle();
+    assert.deepEqual(all(f.page).filter(e=>e.classList?.contains('order-note')).map(e=>e.textContent),['Two flights of stairs']);
+  }finally{f.cleanup();}
+});
+test('scanning a pickup code for an unpaid order says so first',async()=>{
+  const f=fixture({buyerView:false,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'}}),said=()=>/Not paid yet\. Scan only if you agreed on another way to pay, such as cash\./.test(f.page.textContent);
+  try{
+    Object.assign(f.job,{status:'accepted',fulfillment:'pickup',pickupReceiptRole:'merchant',shipment:{stops:[{id:'pickup',label:'Pickup',address:'Harbour 1',status:'pending'}]}});
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    assert(find(f.page,'Scan pickup code'));assert(said());
+    f.job.payment.status='received';f.setState({});await settle();assert(find(f.page,'Scan pickup code'));assert(!said());
+    f.job.handoffs=[{kind:'pickup',action:'checked',id:'x',key:'k'}];f.setState({});await settle();assert(!find(f.page,'Scan pickup code'),'once is enough');
   }finally{f.cleanup();}
 });
 test('somebody who takes people and parcels hears which of them it is',async()=>{

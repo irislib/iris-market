@@ -281,6 +281,10 @@ pub(crate) fn revise(previous: &Event, change: ListingChange, at: u64) -> Result
             .collect::<Vec<_>>()
             .join("\n\n");
     }
+    let protect = change.protect && draft.escrow.is_none();
+    if protect {
+        draft.escrow = Some(crate::escrow::Offer::Goods);
+    }
     validate(&draft)?;
     let mut tags: Vec<Vec<String>> = Vec::new();
     for tag in previous.tags.iter() {
@@ -312,6 +316,9 @@ pub(crate) fn revise(previous: &Event, change: ListingChange, at: u64) -> Result
             &draft.delivery_cost,
             &draft.currency,
         ));
+    }
+    if protect {
+        crate::escrow::Offer::Goods.write_tags(&mut tags, &draft, false)?;
     }
     let tags: Vec<Tag> = tags.into_iter().map(Tag::parse).collect::<Result<_, _>>()?;
     Ok(EventBuilder::new(previous.kind, draft.description)
@@ -637,7 +644,7 @@ pub fn draft_from(l: &Listing) -> Draft {
 
 #[cfg(test)]
 mod link_tests {
-    use crate::model::ListingChange;
+    use crate::{escrow::Offer, model::ListingChange};
     use nostr::{EventBuilder, Keys, Kind, Tag, Timestamp};
 
     /// What the web app or another shop wrote survives an edit on a phone.
@@ -693,6 +700,24 @@ mod link_tests {
         let has = |tag: &[&str]| next.tags.iter().any(|t| t.as_slice() == tag);
         assert!(has(&["price", "18.50", "EUR", "month"]) && has(&["something", "new"]));
         assert!(has(&["published_at", "50"]) && has(&["g", "ud9w"]) && has(&["status", "active"]));
+
+        // Protected payment is added only when asked for, and once.
+        let safe = |event| super::parse(event, 200).unwrap().escrow;
+        let protect = |event| {
+            let change = ListingChange {
+                protect: true,
+                ..Default::default()
+            };
+            let next = super::revise(event, change, 90).unwrap();
+            next.sign_with_keys(&keys).unwrap()
+        };
+        let offered = protect(&first);
+        assert_eq!((safe(&next), safe(&offered)), (None, Some(Offer::Goods)));
+        let marks = |event: &nostr::Event| {
+            let marks = event.tags.iter().map(|tag| tag.as_slice()[0].clone());
+            marks.filter(|name| name == "iris-escrow").count()
+        };
+        assert_eq!((marks(&offered), marks(&protect(&offered))), (1, 1));
 
         // Another currency is the currency of both amounts.
         let sats = edit(ListingChange {

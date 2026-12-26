@@ -70,6 +70,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// The seller checks the collector's code, until the collector's receipt asks them to confirm instead.
     var scansPickup: Bool {
         pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && !(actions ?? []).contains { $0.id == "confirm-handover" }
+            && !(handoffs ?? []).contains { $0.kind == "pickup" && $0.action == "checked" }
     }
     /// Codes that mean something now: a drop-off code only once the order is on its way to that person.
     var currentHandoffs: [MarketOrderHandoff] {
@@ -158,8 +159,13 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     }
     /// A courier's job in one line: how far, from where and to where.
     var trip: String? {
-        guard deliveryRequest != nil, openStep != nil, let from = shipment.stops.first?.address ?? deliveryRequest?.pickup.address, let to = shipment.stops.last?.address ?? deliveryRequest?.destination.address, !from.isEmpty, !to.isEmpty else { return nil }
-        return [status == "requested" ? live?.title : nil, deliveryRequest?.people, "\(from) → \(to)"].compactMap { $0 }.joined(separator: " · ")
+        guard openStep != nil, let route else { return nil }
+        return [status == "requested" ? live?.title : nil, deliveryRequest?.people, route].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// From where to where a job goes.
+    var route: String? {
+        guard deliveryRequest != nil, let from = shipment.stops.first?.address ?? deliveryRequest?.pickup.address, let to = shipment.stops.last?.address ?? deliveryRequest?.destination.address, !from.isEmpty, !to.isEmpty else { return nil }
+        return "\(from) → \(to)"
     }
     /// The person on the other side of this order.
     func other(_ owner: String) -> String { seller == owner ? buyer : seller }
@@ -171,7 +177,7 @@ extension MarketOrder {
     /// This person's money is still locked or waits to be collected, so the order must not be put away.
     /// What is in it, for somebody who carries it.
     var contents: String { String(items.map { ($0.quantity > 1 ? "\($0.quantity) × " : "") + $0.title }.joined(separator: ", ").prefix(300)) }
-    var moneyWaits: Bool { ["check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
+    var moneyWaits: Bool { ["check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A job that was cancelled or paid back is history, unless this person still has something to do.

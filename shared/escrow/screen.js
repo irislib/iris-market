@@ -178,7 +178,7 @@
           const use=node('button','Use this profile address','esc-secondary');use.type='button';
           use.onclick=()=>run(async()=>{const key=await call('profileKey',{value:value.replace(/^(?:nostr:@?|@)/i,'').toLowerCase()});if(!key||key===context.owner||key===l.author)throw Error('Choose someone other than the buyer or seller.');draft.provider=key;draft.changing=false;});matches.append(use);
         }
-        status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value?'No provider found. Try another name or paste a profile address.':directoryChecked?'Nobody else offers escrow right now. Paste the profile address of somebody you both trust'+(order&&!order.without?', or go back and choose to pay '+other+' directly.':'.'):'Search by name, or look up people who offer escrow.';
+        status.textContent=looking?'Looking for people who offer escrow…':matches.childElementCount?'':value?'No provider found. Try another name or paste a profile address.':directoryChecked?'Nobody else offers escrow right now. Paste the profile address of somebody you both trust'+(order&&!order.without?', or go back and choose to pay '+other+' directly.':order?'. Or go back, cancel this order, and order again to pay '+other+' directly.':'.'):'Search by name, or look up people who offer escrow.';
         status.hidden=!status.textContent;
         chooser.append(field('Search',search),status,matches);
         if(!looking)chooser.append(button(directoryChecked?'Look again':'Find people who offer escrow',findProviders,true));
@@ -246,6 +246,7 @@
       /** The order goes out again with somebody else, and this one is cancelled. */
       const again='Choose someone else, and '+seller+' gets the order again to accept.', another=secondary=>button('Choose another provider',()=>call('chooseProvider',{trade_id:t.id}),secondary);
       const done=t.settled.release?'release':t.settled.refund?'refund':'';
+      const quote=(box,msg)=>{const {text,photos}=withPhotos(msg.text);box.append(node('p',person(msg.author)+': '+(text?'“'+text+'”':'')+(photos.length?(text?' · ':'')+(photos.length===1?'1 photo':photos.length+' photos')+' in the shared chat':'')));};
       /** The locked money never includes the provider's own price. */
       const unpaid=box=>{const price=asks(seen.price);if(price!=='Free')box.append(caption((price?'Your price, '+price+', isn’t part of this money.':'This money doesn’t include pay for you.')+' Ask '+buyer+' and '+seller+' for it in the shared chat.'));};
       /** Both sides read who the provider decided for and why, before anything else. */
@@ -267,7 +268,7 @@
         // The seller gave it back though nobody had asked them or the provider: the buyer hears why.
         const called=done==='refund' && me===d.funder && !t.disputed && !t.returnAsked && t.cosigners.refund.includes(d.beneficiary);
         const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':called?person(d.beneficiary)+' cancelled':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.')+(called&&t.trip?' Nobody is coming, so you can book someone else.':''):person(payee)+' has received '+total+'.','esc-now');
-        why(box,done);
+        why(box,done);if(called && t.messages.at(-1)?.author===d.beneficiary)quote(box,t.messages.at(-1));
         if(me===d.provider)unpaid(box);
         if(me!==d.provider && t.disputed && !t.rated){
           const stars=node('select');stars.append(node('option','Choose'));stars.options[0].value='';for(let i=5;i>=1;i--){const o=node('option',i+(i===1?' star':' stars'));o.value=String(i);stars.append(o);}
@@ -360,7 +361,7 @@
           :t.returnAsked?panel('You asked for your money back','Waiting for '+seller+' to answer. If you can’t agree, ask '+helper+' for help.','esc-now')
           :d.fiat?panel('Locked, waiting for '+fiatPayment(d.fiat),'Release the bitcoin only after the payment has arrived.','esc-now')
           :t.sent==='accepted'?panel('Paid and locked','Now it’s '+seller+'’s turn. '+of('Release the money only when you have your order and it’s right.','Release the money only when the job is done.'),'esc-now')
-          :t.sent==='delivered'?panel(of('Your order has arrived',seller+' says it’s done'),of('Check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
+          :t.sent==='delivered'?panel(of(t.pickup?'You’ve picked up your order':'Your order has arrived',seller+' says it’s done'),of('Check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
           :panel('Paid and locked',(t.sent?of('Your order is on the way. ','The trip has started. '):'')+of('Release the money when you have your order and it’s right.','Release the money when the job is done.'),'esc-now');
         box.append(row('Locked',total));
         if(!t.off)ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});
@@ -377,7 +378,7 @@
         if(safe)box.append(row('Locked for you',total+(t.asked?.worth?' (about '+money(t.asked.worth,t.asked.currency)+')':'')));
         // Why they want it back belongs next to the question, not only in the chat.
         const reason=(t.returnAsked||t.disputed) && t.messages.filter(m=>m.author===d.funder).at(-1);
-        if(safe && reason){const {text,photos}=withPhotos(reason.text);box.append(node('p',buyer+': '+(text?'“'+text+'”':'')+(photos.length?(text?' · ':'')+(photos.length===1?'1 photo':photos.length+' photos')+' in the shared chat':'')));}
+        if(safe && reason)quote(box,reason);
         if(safe && t.returnAsked)ask(box,'giveback',{label:'Give the money back',question:'Send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Give it back',action:sign('refund')});
       }
       if(me===d.funder && t.returnAsked && t.disputed)box.append(caption('You asked '+seller+' for the money back.'));
@@ -487,6 +488,13 @@
       const asks=[], needsText=b=>{b.disabled=pending||!wrong.trim();asks.push(b);return b;};
       if(canReturn)box.append(needsText(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true)));
       if(me===d.beneficiary && !stuck && !t.elsewhere && !t.returnAsked && !cancellable(t) && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
+        // What they wrote is the reason, and it reads best before the money moves.
+        const text=wrong.trim();
+        if(text || chosen.trouble.length){
+          const {whole,sent}=await written(t,'trouble',text);
+          if(pendingComment?.text!==whole)pendingComment={message_id:E.uid(),text:whole};
+          await say('comment',pendingComment);wrong='';chosen.trouble=[];pendingComment=null;sent();
+        }
         const swap=t.payouts.refund;await E.sameKey(call,me,t);const token=await E.verify(call,t);
         const out=await E.wallet(call,t.id,'cosign',{terms:t.terms,token,direction:'refund',recipient_key:t.joins[d.funder].key,swap});await say('cosign',{direction:'refund',swap:out.swap});}});
       if(canHelp)box.append(needsText(button('Ask '+helper+' for help',explain('dispute'),true)),caption(helper+' reads what you both write, then decides who gets the money.'));
@@ -539,7 +547,7 @@
           const note=form.querySelector('.esc-error')||form.querySelector('.esc-changed'), news=note?.textContent||'';if(news&&news!==shown)reveal(note);shown=news;return;}
         // How far the goods are decides whose turn it is.
         const linked=t.d.order_id && context.owner!==t.d.provider?await call('order',{id:t.d.order_id}).catch(()=>null):null;
-        t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;
+        t.sent=t.token&&['accepted','in-transit','delivered'].includes(linked?.status)?linked.status:'';t.trip=!!linked?.trip;t.pickup=linked?.fulfillment==='pickup';
         t.off=!!t.token && linked?.status==='cancelled';
         t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by,declined:linked.declined===true}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;

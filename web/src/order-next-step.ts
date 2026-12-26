@@ -72,12 +72,18 @@ export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
   const over = order.status === 'cancelled' ? order.left : order.status === 'in-transit' && ['returning', 'refunded'].includes(order.trouble ?? '');
   if (!over || role !== 'buyer' && role !== 'seller' || order.deliveryRequest && !isParcel(order)) return;
   // The seller’s own steps for goods that left say it already.
-  if (nextStepKey(order, role)?.endsWith('-left')) return;
+  if (plainKey(order, role)?.endsWith('-left')) return;
   return `${order.deliveryRequest ? 'parcel' : 'goods'}-out-${role}`;
 }
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
+  const key = plainKey(order, role);
+  // Lists show the title, so it says that something is still out there.
+  return (key === 'cancelled' || key === 'cancelled-other') && goodsOut(order, role) ? `${key}-out` : key;
+}
+function plainKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = usualKey(order, role), left = !!order.left && !order.deliveryRequest;
   if (key === 'pay' && order.asksMore) return 'pay-more';
+  if (key === 'check-arrival' && order.fulfillment === 'pickup') return 'check-collected';
   // Nobody pays without a word about where to go, and the seller can say so while the money is not there yet.
   if (order.fulfillment === 'pickup' && order.status === 'accepted' && !order.shipment?.stops?.length) {
     if (key === 'pay') return 'pay-no-place';
@@ -180,7 +186,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
 export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-check-unpaid', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
+export const moneyWaits = (key?:string) => ['check-arrival', 'check-collected', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
 
 function words(key:keyof typeof steps, other:string) {
   const {yours, title, detail, protected:covered, apart} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
@@ -225,5 +231,5 @@ export function orderNextStep(order:OrderFacts, role:string, other:string):NextS
   const step = words(key, other), note = goodsOut(order, role);
   if (!note) return {key, ...step};
   const {detail} = words(note, other);
-  return {key, yours:step.yours, title:step.title, detail:key === 'cancelled' || key === 'cancelled-other' ? detail : `${step.detail} ${detail}`, apart:true};
+  return {key, yours:step.yours, title:step.title, detail:[step.detail, detail].filter(Boolean).join(' '), apart:true};
 }

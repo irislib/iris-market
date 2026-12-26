@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Changes the words and prices of an own listing. Photos, area and dates stay as they are.
+/// Changes the words and prices of an own listing, and can add protected payment. Photos, area and dates stay as they are.
 struct ListingEditView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
@@ -11,6 +11,7 @@ struct ListingEditView: View {
     @State private var currency: String
     @State private var deliveryCost: String
     @State private var description: String
+    @State private var protect = false
     init(listing: MarketListing) {
         _listing = State(initialValue: listing)
         _title = State(initialValue: listing.title); _price = State(initialValue: listing.price); _currency = State(initialValue: Self.known(listing.currency))
@@ -27,8 +28,11 @@ struct ListingEditView: View {
         if currency != Self.known(listing.currency), !price.isEmpty || !deliveryCost.isEmpty { changes["currency"] = currency }
         if deliveryCost != listing.deliveryCost?.price ?? "" { changes["delivery_cost"] = deliveryCost }
         if description != listing.description { changes["description"] = description }
+        if protect { changes["protect"] = true }
         return changes
     }
+    /// It can be added here, never by itself. An escrow provider’s own listing is not something to buy.
+    private var canProtect: Bool { listing.escrow == nil && store.snapshot.settings.escrowUi && listing.tags?.contains("escrow-provider") != true }
     var body: some View {
         MarketNavigationContainer {
             Form {
@@ -40,6 +44,11 @@ struct ListingEditView: View {
                     Section {
                         HStack { TextField("Delivery cost", text: $deliveryCost, prompt: Text("Optional")).labelsHidden().marketDecimalKeyboard().accessibilityIdentifier("editListingDelivery"); Text(Self.name(currency)).foregroundStyle(MarketTheme.muted) }
                     } header: { Text("Delivery cost") } footer: { Text("Leave it empty to agree on it with each buyer. 0 is free.") }
+                }
+                if canProtect {
+                    Section { Toggle("Offer protected payment", isOn: $protect).accessibilityIdentifier("editListingProtection") } footer: {
+                        if protect { Text(NewListingView.protection(side: listing.side, transport: listing.isTransportService)) }
+                    }
                 }
                 Section("Description") { TextField("Description", text: $description, axis: .vertical).labelsHidden().lineLimit(4...12).accessibilityIdentifier("editListingDescription") }
                 Section {

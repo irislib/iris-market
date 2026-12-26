@@ -237,7 +237,7 @@ impl OrderBook {
             .get(order_id)
             .and_then(|r| r.handoff(owner, kind))
             .filter(|p| p.action == action)
-            .ok_or_else(|| "This handoff is unavailable for this order".into())
+            .ok_or_else(|| "This code isn’t used for this order".into())
     }
 
     /// Offers only the codes this device can make, and says where the others are.
@@ -312,15 +312,14 @@ impl OrderBook {
         let p = self.participant(order_id, owner, kind, HandoffAction::Show)?;
         let derived;
         let keys = if p.courier_signature {
-            account
-                .ok_or("Show this pickup pass on the device that holds your courier profile key")?
+            account.ok_or("Show this code on the device you set up your profile on")?
         } else {
             derived = recipient_keys(device, p.id)?;
             &derived
         };
         require(
             keys.public_key().to_hex() == p.key,
-            "Show this pass on the device that placed the order",
+            "Show this code on the device that placed the order",
         )?;
         let event = p
             .draft(now)?
@@ -338,7 +337,7 @@ impl OrderBook {
         now: u64,
     ) -> Result<()> {
         let p = self.participant(order_id, owner, kind, HandoffAction::Scan)?;
-        let wrong = "This pass does not match this handoff";
+        let wrong = "This code is for something else. Ask for the code of this order";
         require(pass.len() <= 220, wrong)?;
         let (prefix, signature) = pass.rsplit_once(':').ok_or(wrong)?;
         let (_, timestamp) = prefix.rsplit_once(':').ok_or(wrong)?;
@@ -353,7 +352,7 @@ impl OrderBook {
         )?;
         require(
             at >= now.saturating_sub(120) && at <= now.saturating_add(15),
-            "Pass expired or device clocks differ. Show a fresh pass",
+            "This code expired. Ask for a fresh one, and check the time on both devices",
         )?;
         p.draft(at)?
             .add_signature(signature.parse().map_err(|_| wrong)?)
@@ -364,12 +363,12 @@ impl OrderBook {
                 .records
                 .values()
                 .any(|r| r.checked_handoffs.contains(&key)),
-            "This handoff has already been checked",
+            "This code has already been checked",
         )?;
         let record = self.records.get_mut(order_id).ok_or(wrong)?;
         require(
             record.checked_handoffs.len() < 32,
-            "Too many replaced handoffs for this order",
+            "Too many codes were checked for this order",
         )?;
         record.checked_handoffs.insert(key);
         Ok(())

@@ -184,6 +184,14 @@ struct OrderDetailView: View {
             }
             prices(order)
             if mapFirst(order) { live(order) }
+            // Whoever decides reads what is asked for before the button that accepts it.
+            let deciding = seller && order.status == "requested"
+            if deciding && (order.route != nil || !order.note.isEmpty) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let route = order.route { Text(route).marketFont(size: 16, weight: .semibold) }
+                    if !order.note.isEmpty { Text(order.note).marketFont(size: 15).lineSpacing(4) }
+                }.fixedSize(horizontal: false, vertical: true)
+            }
             let step = step(order, held: held)
             if let step { stepCard(step, order: order) }
             if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order) { sentAgain = $0 }.id(order.id) }
@@ -203,7 +211,7 @@ struct OrderDetailView: View {
                     Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
                 }
             }
-            if !order.note.isEmpty { Text(order.note).marketFont(size: 15).lineSpacing(4) }
+            if !order.note.isEmpty && !deciding { Text(order.note).marketFont(size: 15).lineSpacing(4) }
             delivery(order, seller: seller, participant: participant)
             if !store.demo && !held && order.showsPickupReceipt { OrderHandoffActions(order: order, receipt: true).id(order.id) }
             buttons(order, other: true)

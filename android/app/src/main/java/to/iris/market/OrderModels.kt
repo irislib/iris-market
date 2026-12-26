@@ -229,13 +229,13 @@ internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? =
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
     val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && !it.apart && (it.protected || held && status != "in-transit") }
     /** The seller checks the collector's code, until the collector's receipt asks them to confirm instead. */
-    val scansPickup: Boolean get() = pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && actions.none { it.id == "confirm-handover" }
+    val scansPickup: Boolean get() = pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && actions.none { it.id == "confirm-handover" } && handoffs.none { it.kind == "pickup" && it.action == "checked" }
     /** Codes that mean something now: a drop-off code only once the order is on its way to that person. */
     val currentHandoffs: List<OrderHandoff> get() = handoffs.filter {
         if (it.kind == "pickup") !(it.action == "scan" && pickupReceiptRole == "merchant") && !(deliveryRequest != null && status != "accepted") else status == "in-transit"
@@ -310,8 +310,13 @@ internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? =
     val trip: String? get() {
         val request = deliveryRequest ?: return null
         if (openStep == null) return null
+        return route?.let { listOfNotNull(live?.title?.takeIf { status == "requested" }, request.people, it).joinToString(" · ") }
+    }
+    /** From where to where a job goes. */
+    val route: String? get() {
+        val request = deliveryRequest ?: return null
         val from = shipment.stops.firstOrNull()?.address ?: request.pickup.address; val to = shipment.stops.lastOrNull()?.address ?: request.destination.address
-        return if (from.isBlank() || to.isBlank()) null else listOfNotNull(live?.title?.takeIf { status == "requested" }, request.people, "$from → $to").joinToString(" · ")
+        return if (from.isBlank() || to.isBlank()) null else "$from → $to"
     }
     /** The person on the other side of this order. */
     fun other(owner: String) = if (seller == owner) buyer else seller

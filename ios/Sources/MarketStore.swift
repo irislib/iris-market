@@ -557,7 +557,7 @@ final class MarketStore: ObservableObject {
                         else if let onHandoffPass {
                             let validate = (value["type"] as? String == "show_pickup_receipt") ? MarketOrderHandoff.receiptInput : MarketOrderHandoff.passInput
                             guard let pass, let valid = validate(pass) else {
-                                self?.alert = "Could not prepare the handoff code."; completion?(false); return
+                                self?.alert = "Could not prepare the code."; completion?(false); return
                             }
                             onHandoffPass(valid); completion?(true)
                         } else { completion?(true) }

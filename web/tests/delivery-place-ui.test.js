@@ -27,7 +27,11 @@ test('a flat number keeps the chosen point, a different address does not',async 
  type('Helsinginkatu 12, Helsinki, A 5');assert.deepEqual(ui.read(),{label:'Helsinginkatu 12',address:'Helsinginkatu 12, Helsinki, A 5',coordinates:[24.95,60.18]});
  type('Mannerheimintie 1');assert.equal(ui.read().coordinates,undefined);
  type('');find(ui,'Use my location for delivery').click();type('My street 3 B');assert.deepEqual(ui.read().coordinates,[25,61]);
- type('');assert.throws(()=>ui.read());type('Elsewhere');assert.equal(ui.read().coordinates,undefined);ui.destroy();
+ type('');assert.throws(()=>ui.read());type('Elsewhere');assert.equal(ui.read().coordinates,undefined);
+ // Whoever shared where they are first can add the whole address, letter by letter.
+ type('');find(ui,'Use my location for delivery').click();for(const text of ['M','Mannerheimintie 1','Mannerheimintie 1, Helsinki'])type(text);
+ assert.deepEqual(ui.read(),{label:'Delivery',address:'Mannerheimintie 1, Helsinki',coordinates:[25,61]});assert.match(ui.element.querySelector('[role=status]').textContent,/stays where you put it\. Clear it if this address is somewhere else/);
+ find(ui,'Clear map point').click();assert.equal(ui.read().coordinates,undefined);ui.destroy();
 });
 const house=(name,town='Helsinki',extra={})=>({name,displayName:'Address',type:'house',class:'building',contextParts:[town],lat:60.18,lng:24.95,...extra});
 test('one matching house is taken as typed, and a longer number is another address',async t=>{

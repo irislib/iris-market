@@ -55,8 +55,8 @@ test('self-pickup availability, legacy echoes, sibling device, replay across ord
   const hint=person=>codeHint(person.book.state().find(item=>item.id===id),person.owner);
   assert.deepEqual([hint(a),hint(b),hint(sibling)],['','','Your code is on the device you ordered with.']);
   const qr=await a.book.showHandoff(id,'pickup'),queue=b.book.jobs().length;
-  await assert.rejects(b.book.checkHandoff(id,'dropoff',qr),/unavailable/);
-  await assert.rejects(a.book.checkHandoff(id,'pickup',qr),/unavailable/);
+  await assert.rejects(b.book.checkHandoff(id,'dropoff',qr),/isn’t used for this order/);
+  await assert.rejects(a.book.checkHandoff(id,'pickup',qr),/isn’t used for this order/);
   const echo=decodeOrder(jobs(b,a,'status').rumor);
   const record={order:a.book.state()[0],clocks:{},archived:false};
   for(const bad of [{...order.recipientHandoff,key:b.owner},{...order.recipientHandoff,key:a.owner},
@@ -86,7 +86,7 @@ test('self-pickup availability, legacy echoes, sibling device, replay across ord
   await restarted.book.update(second.id,{status:'accepted'});await assert.rejects(restarted.book.checkHandoff(second.id,'pickup',qr),/already checked/);
   assert.deepEqual(actions(restarted,second.id),[]);
   await restarted.book.update(id,{status:'delivered'});assert.deepEqual(actions(restarted,id),[{kind:'pickup',action:'checked'}]);
-  await assert.rejects(restarted.book.checkHandoff(id,'pickup',qr),/unavailable/);
+  await assert.rejects(restarted.book.checkHandoff(id,'pickup',qr),/isn’t used for this order/);
 });
 
 test('separate delivery shares the scoped destination key, authenticates the courier at pickup and never shares a source order',async()=>{
@@ -108,7 +108,7 @@ test('separate delivery shares the scoped destination key, authenticates the cou
     assert.deepEqual(actions(b,order.id),[{kind:'pickup',action:'scan'}]);
     await b.book.checkHandoff(order.id,'pickup',collection);
     const destinationQr=await a.book.showHandoff(order.id,'dropoff');
-    await assert.rejects(b.book.checkHandoff(order.id,'dropoff',destinationQr),/unavailable/);
+    await assert.rejects(b.book.checkHandoff(order.id,'dropoff',destinationQr),/isn’t used for this order/);
     await c.book.checkHandoff(separate.id,'dropoff',destinationQr);
     if(organizer===b){
       await b.book.followDeliveries();await c.book.followDeliveries();
@@ -120,7 +120,7 @@ test('separate delivery shares the scoped destination key, authenticates the cou
     await organizer.book.update(order.id,{pickupAuthorization:{courierPubkey:c.owner,reference:replace}});
     if(organizer!==b)await deliver(organizer,b,'pickup');
     assert.deepEqual(actions(b,order.id),[{kind:'pickup',action:'scan'}]);
-    await assert.rejects(b.book.checkHandoff(order.id,'pickup',collection),/does not match/);
+    await assert.rejects(b.book.checkHandoff(order.id,'pickup',collection),/for something else/);
   }
 });
 
@@ -132,7 +132,7 @@ test('own delivery and route-only privacy keep distinct scanners; escrow retries
   const route=jobs(b,courier,'route').rumor;
   assert(!JSON.stringify(route.tags).includes(order.recipientHandoff.key));assert(!JSON.stringify(route.tags).includes(order.recipientHandoff.id));
   await deliver(b,courier,'route');assert.deepEqual(actions(courier,order.id),[]);
-  await assert.rejects(b.book.checkHandoff(order.id,'dropoff',qr),/unavailable/);
+  await assert.rejects(b.book.checkHandoff(order.id,'dropoff',qr),/isn’t used for this order/);
   await b.book.update(order.id,{shipment:{stops:[],trackingUrl:'https://example.org/tracking'}});
   assert.deepEqual(actions(b,order.id),[]);
   await b.book.update(order.id,{shipment:{stops:[]}});await b.book.checkHandoff(order.id,'dropoff',qr);

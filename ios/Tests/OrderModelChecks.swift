@@ -57,6 +57,10 @@ import Foundation
         }
         let dropoff: [String: Any] = ["handoffs": [["kind": "dropoff", "action": "show"]]]
         try check(try product(.merchantDelivery, extra: dropoff).currentHandoffs.isEmpty && product(.merchantDelivery, status: "in-transit", extra: dropoff).currentHandoffs.count == 1, "A drop-off code shows once the order is on its way")
+        for (action, scans) in [("scan", true), ("checked", false)] {
+            let counter = try product(.pickup, extra: ["pickupReceiptRole": "merchant", "handoffs": [["kind": "pickup", "action": action]]])
+            check(counter.scansPickup == scans, "A pickup code is scanned once")
+        }
         check(MarketOrderHandoff(kind: "pickup", action: "future").buttonLabel == nil && MarketOrderHandoff(kind: "unknown", action: "show").buttonLabel == nil, "Unknown handoffs expose no actions")
         check(MarketOrderHandoff.passInput("lightning:invoice") == nil && MarketOrderHandoff.passInput("iris-handoff:1:private\nvalue") == nil && MarketOrderHandoff.passInput("iris-handoff:1:" + String(repeating: "a", count: 220)) == nil, "Reject unrelated, multiline and oversized QR input before verification")
         check(order.pickupReceiptRole == nil && order.pickupReceipt == nil && order.previousPickupReceipts == nil, "Existing orders decode without pickup receipts")

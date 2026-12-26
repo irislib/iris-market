@@ -121,6 +121,11 @@ export class DeliveryPlaceState {
     this.cancelSearch(); this.stopLocating()
     const text = this.input.value.trim()
     this.written = !!text
+    // Whoever put the pin there first now says what is at that place.
+    if (this.point && this.pinned && text && !this.named) {
+      this.status = /\d|,/.test(text) ? 'The map point stays where you put it. Clear it if this address is somewhere else.' : 'Map point selected.'
+      this.changed(); return
+    }
     if (this.point && text && (continues(text, this.named) || this.pinned && this.named && text.toLowerCase().startsWith(`${this.named.toLowerCase()},`))) { this.changed(); return }
     this.point = undefined; this.placeLabel = this.label; this.status = ''; this.changed()
     if (!this.plain) this.search(250)
@@ -204,7 +209,7 @@ export class DeliveryPlaceState {
     }, {enableHighAccuracy: false, timeout: 10000, maximumAge: 60000})
   }
 
-  clear() { if (this.destroyed) return; this.stopLocating(); this.point = undefined; this.status = ''; this.changed() }
+  clear() { if (this.destroyed) return; this.stopLocating(); this.point = undefined; this.status = ''; this.changed(); if (!this.named && !this.plain) this.search(0) }
 
   private dark() {
     const appearance = document.documentElement.dataset.appearance

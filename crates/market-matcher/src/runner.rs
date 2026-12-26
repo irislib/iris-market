@@ -38,7 +38,7 @@ pub fn set_up(dir: &Path, secret: &str, servers: &[String]) -> Result<String> {
     let owner = Keys::parse(secret).context("Invalid profile secret")?;
     network::validate_relays(servers)?;
     std::fs::create_dir_all(dir)?;
-    let _lock = lock(dir)?;
+    let lock = lock(dir)?;
     if !servers.is_empty() {
         ensure!(
             Market::seed_new_profile_relays(dir, servers)?,
@@ -54,6 +54,7 @@ pub fn set_up(dir: &Path, secret: &str, servers: &[String]) -> Result<String> {
     command(&market, json!({"type":"set_settings","settings":settings}))?;
     private_match(&market, json!({"op":"enable","enabled":true}))?;
     market.shutdown();
+    release(&lock);
     Ok(owner.public_key().to_bech32()?)
 }
 
@@ -63,6 +64,10 @@ fn lock(dir: &Path) -> Result<File> {
     lock.try_lock()
         .context("Another matchmaker is using this profile")?;
     Ok(lock)
+}
+/// Closing the file is not enough: a program started meanwhile may hold a copy, and the lock with it.
+fn release(lock: &File) {
+    let _ = lock.unlock();
 }
 
 /// Publishes the record that lets people write to this profile privately, unless it has one.
@@ -135,7 +140,7 @@ pub struct Runner {
     market: Market,
     desk: Desk,
     memory: PathBuf,
-    _lock: File,
+    lock: File,
     known: BTreeMap<String, Known>,
     look_up_at: BTreeMap<String, u64>,
     rules: Rules,
@@ -155,7 +160,7 @@ impl Runner {
             desk: load(&memory)?,
             market: Market::open(dir, secret, false)?,
             memory,
-            _lock: lock,
+            lock,
             known: BTreeMap::new(),
             look_up_at: BTreeMap::new(),
             rules,
@@ -191,6 +196,7 @@ impl Runner {
 
     pub fn close(self) {
         self.market.shutdown();
+        release(&self.lock);
     }
 
     fn view(&self) -> Result<View> {

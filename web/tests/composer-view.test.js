@@ -150,6 +150,20 @@ test('editing an own listing fills the form and keeps its expiry by default',()=
   assert.equal(f.$('h2').textContent,'Post a listing');assert.equal(f.field('title').value,'Other');assert.equal(f.$('.post-resumed'),null);
 });
 
+test('protected payment can be added to a listing that never offered it, and is not added by itself',async t=>{
+  const provider=globalThis.IrisEscrowDefault,storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  globalThis.IrisEscrowDefault={profile:'9'.repeat(64)};Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null,setItem(){}}});
+  t.after(()=>{globalThis.IrisEscrowDefault=provider;if(storage)Object.defineProperty(globalThis,'localStorage',storage);else delete globalThis.localStorage;});
+  const f=fixture(),box=()=>f.$('.post-trade-tools input[type=checkbox]'),shown=()=>!f.$('.post-trade-tools').hidden&&!box().closest('label').hidden;
+  const listing={author:owner,identifier:'desk-1',side:'offer',title:'Desk',description:'Oak',price:'10',currency:'EUR',location:'Helsinki',category:'home',tags:['home'],originalTags:[],createdAt:1};
+  f.composer.edit(listing);assert(shown());assert.equal(box().checked,false);assert.equal(f.$('.post-bitcoin').hidden,true);
+  box().checked=true;box().dispatchEvent(new Event('change',{bubbles:true}));flushSync();
+  f.review();f.$('#post-publish').click();await settle();flushSync();
+  assert(f.signed.at(-1).tags.some(tag=>tag[0]==='iris-escrow'));
+  // One that has it keeps it, and the next new listing starts as usual.
+  f.composer.edit({...listing,escrow:{trade:'goods'}});assert(!shown());
+  f.composer.open();f.$('#post-start-over').click();assert(shown()&&box().checked);
+});
 test('an unfinished listing is kept until its writer starts over',()=>{
   const f=fixture();f.composer.open();assert.equal(f.$('.post-resumed'),null);
   f.type('title','Lamp');f.type('price','12');f.composer.hide();f.composer.open();

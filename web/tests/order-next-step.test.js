@@ -18,7 +18,7 @@ test('every text is reachable, and names are filled in literally',()=>{
 });
 test('whoever is left without the parcel, or with it, hears about it next to whatever else is said',()=>{
   const gone={status:'cancelled',left:true,deliveryRequest:{}},paid={payment:{status:'received'}};
-  assert.deepEqual(orderNextStep({...gone,cancelledByOther:true},'buyer','Cora'),{key:'cancelled-other',yours:false,title:'Cora cancelled this',detail:'Cora has the parcel, so agree in messages how it comes back.',apart:true});
+  assert.deepEqual(orderNextStep({...gone,cancelledByOther:true},'buyer','Cora'),{key:'cancelled-other-out',yours:false,title:'Cora cancelled on the way',detail:'Cora has the parcel, so agree in messages how it comes back.',apart:true});
   const owed=orderNextStep({...gone,...paid,cancelledByOther:true},'buyer','Cora');
   assert.match(owed.title,/has your money/);assert.match(owed.detail,/send the money back here.*Cora has the parcel/);
   assert.equal(orderNextStep({...gone,deliveryRequest:{passengers:1}},'buyer','Dan').detail,'Nothing more happens here.');

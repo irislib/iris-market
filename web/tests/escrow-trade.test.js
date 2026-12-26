@@ -893,4 +893,9 @@ test('a seller who can’t deliver cancels and returns the locked money in one s
   const gave=await screenOf(p,seller);await gave.until(/Money returned/);assert.doesNotMatch(gave.host.textContent,/ cancelled/);
   const sent=threePeople({refund_at:soon()});await sent.agree();await sent.pay();sent.order.status='in-transit';
   const late=await screenOf(sent,seller);await late.until(/Something wrong/);assert.ok(!late.buttons().some(b=>/^Cancel/.test(b)));assert.ok(late.buttons().includes('Give the money back'),'still possible under “Something wrong?”');
+  // What the seller wrote next to the button goes along, and the buyer reads it where the money is.
+  const field=[...late.host.querySelectorAll('textarea')].find(node=>node.placeholder==='Write it here first');field.value='The car broke down.';field.dispatchEvent(new window.Event('input'));
+  await late.press(/^Give the money back$/);await late.press(/^Give it back$/);
+  assert.deepEqual(sent.log.filter(r=>r.from===seller&&['comment','cosign'].includes(r.step.action)).map(r=>r.step.text??r.step.direction).filter((d,i,all)=>all.indexOf(d)===i),['The car broke down.','refund']);
+  await sent.settle();const told=await screenOf(sent,buyer);await told.until(/Sam Seller cancelled/);assert.match(told.host.textContent,/Sam Seller: “The car broke down\.”/);
 });

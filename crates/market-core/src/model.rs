@@ -137,6 +137,9 @@ pub struct ListingChange {
         skip_serializing_if = "Option::is_none"
     )]
     pub delivery_cost: Option<String>,
+    /// Adds protected payment to a listing that never offered it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protect: bool,
 }
 fn eur() -> String {
     "EUR".into()

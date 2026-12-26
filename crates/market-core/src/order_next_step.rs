@@ -156,6 +156,16 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 });
 
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
+    let out = goods_out(order, role, &facts).is_some();
+    // Lists show the title, so it says that something is still out there.
+    match plain_key(order, role, facts) {
+        Some("cancelled") if out => Some("cancelled-out"),
+        Some("cancelled-other") if out => Some("cancelled-other-out"),
+        key => key,
+    }
+}
+
+fn plain_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
     let by_other = facts.cancelled_by_other;
     let goods = order.delivery_request.is_none();
@@ -169,11 +179,11 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     // A courier who took the job may hold the parcel already.
     let stops = !order.shipment.stops.is_empty();
     let carried = role == "seller" && parcel(order, &facts) && !facts.left && stops;
-    let nowhere = order.fulfillment == Some(Fulfillment::Pickup)
-        && order.status == OrderStatus::Accepted
-        && !stops;
+    let pickup = order.fulfillment == Some(Fulfillment::Pickup);
+    let nowhere = pickup && order.status == OrderStatus::Accepted && !stops;
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
+        Some("check-arrival") if pickup => Some("check-collected"),
         // Nobody pays without a word about where to go, and the seller can say so while the money
         // is not there yet.
         Some("pay") if nowhere => Some("pay-no-place"),
@@ -222,7 +232,10 @@ fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
     let job = order.delivery_request.is_some();
     // The seller's own steps for goods that left say it already.
     let said = |key: &str| key.ends_with("-left");
-    if !over || job && !parcel(order, facts) || key(order, role, facts.clone()).is_some_and(said) {
+    if !over
+        || job && !parcel(order, facts)
+        || plain_key(order, role, facts.clone()).is_some_and(said)
+    {
         return None;
     }
     match (role, job) {
@@ -713,7 +726,7 @@ pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option
     if let Some(note) = note {
         let NextStep { detail, .. } = words(note, other)?;
         step.detail = match step.key.as_str() {
-            "cancelled" | "cancelled-other" => detail,
+            "cancelled-out" | "cancelled-other-out" => detail,
             _ => format!("{} {detail}", step.detail),
         };
         (step.protected, step.apart) = (false, true);
@@ -770,7 +783,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         _ => buyer,
     };
     let collects = !held
-        && moving
+        // The shop's scan said already that a courier has it.
+        && (accepted || moving && order.delivery_request.is_none())
         && !escrow
         && view.pickup_receipt_role == Some(PickupReceiptRole::Collector)
         && view.pickup_receipt.is_none();
@@ -904,7 +918,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     match step {
         // A courier for an order is booked again on that order.
-        "refunded-other-job" | "cancelled-other" | "declined"
+        "refunded-other-job" | "cancelled-other" | "cancelled-other-out" | "declined"
             if buyer && order.delivery_request.is_some() && view.source_order_id.is_none() =>
         {
             add("find-other", "Find someone else", !is_out, false);
@@ -1046,6 +1060,14 @@ pub fn offer_take_down(view: &mut OrderView) {
         });
         view.actions.sort_by_key(|action| action.other);
     }
+}
+
+/// The scan finishes the handover, so an unpaid order says so first.
+pub fn unpaid_scan(view: &OrderView) -> Option<&'static str> {
+    let step = view.next_step.as_ref()?;
+    let scans = view.pickup_receipt_role == Some(PickupReceiptRole::Merchant);
+    (scans && matches!(&*step.key, "wait-payment" | "pickup-place"))
+        .then_some("Not paid yet. Scan only if you agreed on another way to pay, such as cash.")
 }
 
 /// What both people at the counter read aloud when a courier collects.
@@ -1225,6 +1247,23 @@ mod tests {
         assert_eq!(found("received").money, Money::Taken);
         assert_eq!(found("received").refunded, None);
         assert_eq!(found("requested").message.as_deref(), Some("extra"));
+    }
+
+    #[test]
+    fn scanning_for_an_unpaid_order_says_so_first() {
+        let of = |payment: &str, receipt: Option<&str>| {
+            let mut view: OrderView = serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s","items":[],
+                "createdAt":1,"updatedAt":1,"status":"accepted","fulfillment":"pickup",
+                "shipment":{"stops":[{"id":"pickup","label":"Pickup","address":"A","status":"pending"}]},
+                "payment":{"mint":"m","amount":"24","unit":"sat","status":payment},
+                "archived":false,"role":"seller","sync":"sent","locationFresh":false,"pickupReceiptRole":receipt}))
+            .unwrap();
+            view.next_step = next_step(&view.order, "seller", Facts::default(), "Bea");
+            unpaid_scan(&view).is_some()
+        };
+        assert!(of("requested", Some("merchant")));
+        assert!(!of("received", Some("merchant")));
+        assert!(!of("requested", None), "there is nothing to scan");
     }
 
     #[test]
@@ -1460,6 +1499,10 @@ mod tests {
         };
         assert_eq!(cancel("seller"), "I can’t deliver this");
         assert_eq!(cancel("buyer"), "Cancel order");
+        // The shop's scan of the courier's code says that they have it.
+        let mut scanned = trip.clone();
+        scanned["pickupReceiptRole"] = json!("collector");
+        assert_eq!(of("seller", scanned).0, ["finish"]);
         assert_eq!(of("seller", trip).0, ["finish"]);
         // The merchant confirms a fresh acknowledgment.
         let handed = Facts {

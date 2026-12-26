@@ -53,6 +53,12 @@ struct NewListingView: View {
     @State private var resumed = false
     @State private var opened = false
     @State private var finished = false
+    /// What protected payment means for whoever posts this.
+    static func protection(side: String, transport: Bool) -> String {
+        if side != "offer" { return "You lock the money first. The seller gets it when you have your order." }
+        return transport ? "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first."
+            : "The buyer’s money is locked before you hand anything over. You approve each order."
+    }
     private var escrowEnabled: Bool { (offerEscrow ?? (store.snapshot.escrowDefault != nil)) && store.snapshot.settings.escrowUi && !providerService }
     private var validBitcoin: Bool {
         !escrowEnabled || !bitcoinTrade || ((UInt64(bitcoinAmount) ?? 0) > 0 && currency != "BTC" && expiry != .never && (Decimal(string: price.replacingOccurrences(of: ",", with: ".")) ?? 0) > 0)
@@ -176,7 +182,7 @@ struct NewListingView: View {
                         Toggle("Offer protected payment", isOn: Binding(get: { escrowEnabled }, set: { offerEscrow = $0 })).accessibilityIdentifier("offerProtectedPayment")
                         if bitcoinTrade && escrowEnabled { bitcoinFields }
                     } footer: {
-                        if escrowEnabled { Text(servesArea && side == "offer" ? "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first." : side == "offer" ? "The buyer’s money is locked before you hand anything over. You approve each order." : "You lock the money first. The seller gets it when you have your order.") }
+                        if escrowEnabled { Text(Self.protection(side: side, transport: servesArea)) }
                     }
                 }
                 Section {

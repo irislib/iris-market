@@ -137,7 +137,7 @@
       else also(label, finish)
     }
     // A courier for an order is booked again on that order.
-    if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['refunded-other-job', 'cancelled-other', 'declined'].includes(next?.key ?? '')) add('Find someone else', () => s.options.onFindOther!(transportWord(s.options.current?.(order.items[0]?.id ?? ''))), !goodsOut)
+    if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '')) add('Find someone else', () => s.options.onFindOther!(transportWord(s.options.current?.(order.items[0]?.id ?? ''))), !goodsOut)
     const former = next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) })
     if (['buyer', 'seller'].includes(role)) (goodsOut || ['cancelled-owed', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
@@ -151,8 +151,12 @@
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
       order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, stops, place, funds, step, held, wantsAddress, driving, rides, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      // Whoever decides reads what is asked for before the button that accepts it.
+      deciding: role === 'seller' && order.status === 'requested', route: s.route(order),
       // Without a price the courier asks for one first.
       unpriced: next?.key === 'job-ask-price',
+      // The scan finishes the handover, so an unpaid order says so first.
+      unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code.
       code: order.status === 'accepted' && role === 'seller' && !held ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
@@ -262,13 +266,16 @@
       <span hidden use:shipmentMap={order}></span>
     </section>
   {/if}
+  {#if d.deciding && d.route}<p class="order-note"><strong>{d.route}</strong></p>{/if}
+  {#if d.deciding && order.note}<p class="order-note">{order.note}</p>{/if}
   {#if d.step}
     <section class="order-next" class:yours={d.step.yours} aria-label="What happens next">
       <h3>{d.step.title}</h3><p class="small muted">{d.step.detail}</p>
       {@render leg()}
-      {#if d.receipt && !d.unpriced}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
+      {#if d.receipt && !d.unpriced && !d.unpaid}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
       {@render actions(d.actions)}
-      {#if d.receipt && d.unpriced}{#key order.id}<PickupReceipt orders={s} {order} part="action" later />{/key}{/if}
+      {#if d.receipt && (d.unpriced || d.unpaid)}{#key order.id}<PickupReceipt orders={s} {order} part="action" later />{/key}{/if}
+      {#if d.receipt && d.unpaid}<p class="small muted">Not paid yet. Scan only if you agreed on another way to pay, such as cash.</p>{/if}
       {@render handoffs()}
       {#if d.leg && (d.driving || d.leg.id === DELIVER_TO)}{@render location(d.leg)}{/if}
     </section>
@@ -338,7 +345,7 @@
     {@const directions = d.role === 'seller' && !d.courier ? stopDirections(order.deliverTo) : null}
     <section class="order-address"><h3>Deliver to</h3><p>{order.deliverTo.address}</p>{#if directions && !d.done}<a class="button secondary" href={directions} target="_blank" rel="noopener noreferrer">Directions</a>{/if}</section>
   {/if}
-  {#if order.note}<p class="order-note">{order.note}</p>{/if}
+  {#if order.note && !d.deciding}<p class="order-note">{order.note}</p>{/if}
   {#if order.deliveryRequest && !d.stops.length}
     <section class="order-request-route">
       <h3>Requested route</h3>

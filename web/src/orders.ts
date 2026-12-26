@@ -271,6 +271,8 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     if(role==='courier')fail('Couriers cannot change the order status.');
     if(next==='cancelled'){}else if(next==='accepted'&&role==='seller'&&['requested','accepted'].includes(order.status)){}
     else if(next==='in-transit'&&role==='seller'&&['accepted','in-transit'].includes(order.status)){}
+    // Whoever booked a courier hears at the counter that they have the parcel.
+    else if(next==='in-transit'&&role==='buyer'&&order.deliveryRequest?.collection&&order.status==='accepted'){}
     else if(next==='delivered'&&(['accepted','in-transit'].includes(order.status)||(role==='seller'&&event.snapshot?.status==='delivered'))){}
     else fail('Invalid order status change.');
     const declined=order.status==='requested'&&role==='seller',left=order.status==='in-transit'||!!record.stranded;
@@ -341,7 +343,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
   const expect=(id:string,kind:HandoffKind,action:'show'|'scan')=>{
     const record=data.records.find(row=>row.order.id===id);
     const expected=record&&available(record).find(item=>item.kind===kind && item.action===action);
-    if(!expected)fail('This handoff is unavailable for this order.');
+    if(!expected)fail('This code isn’t used for this order.');
     return expected;
   };
   function matchingPickups(next:OrderData,ref:string) {
@@ -527,15 +529,21 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       const record=find(id),order=record?.order;if(!order||!['accepted','in-transit'].includes(order.status))continue;
       const checked=available(record).filter(expected=>expected.action==='scan'&&record.checkedHandoffs?.includes(checkId(expected))).map(({kind})=>kind);
       const next=checked.includes('dropoff')||checked.includes('pickup')&&order.fulfillment==='pickup'?'delivered':checked.includes('pickup')&&order.status==='accepted'?'in-transit':undefined;
-      if(next){await moveJob(id,next);changed=true;}
+      if(next){await moveJob(id,next);changed=true;continue;}
+      // The code was checked at the counter, so whoever booked this courier said that they have the parcel.
+      const [first,...rest]=order.shipment.stops;
+      if(order.seller===owner&&order.deliveryRequest?.collection&&order.status==='in-transit'&&rest.length&&first.status!=='completed'){
+        await local(id,'stop',{stopId:first.id,status:'completed'});changed=true;
+      }
     }
     return changed;
   }
   /**
    * The person who booked a courier has both the goods order and the courier's job.
    * Their app passes the courier's progress on to the goods order, and frees the
-   * order for another courier when one drops out. A cancelled order also calls off
-   * its courier, unless they already have it.
+   * order for another courier when one drops out. When the parcel was handed over at
+   * the counter, the courier's job moves on too. A cancelled order also calls off its
+   * courier, unless they already have it.
    */
   async function followDeliveries():Promise<boolean> {
     let changed=await followHandoffs();
@@ -551,6 +559,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         await serial(async()=>{const next=copy(data);delete next.records.find(record=>record.order.id===id).deliveryOrderId;await persist(next);});
         changed=true;continue;
       }
+      if(order.status==='in-transit'&&job.status==='accepted'&&!job.escrowTradeId){await setStatus(job.id,'in-transit');changed=true;continue;}
       // Only the seller's word moves the goods order; a buyer who booked the courier confirms the arrival themself.
       if(order.seller!==owner||!['in-transit','delivered'].includes(job.status))continue;
       if(order.status==='accepted'){await setStatus(id,'in-transit');changed=true;}
@@ -736,7 +745,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       const expected=expect(id,kind,'show');
       const qr=await signHandoff(expected,now(),handoffKeys);
       check();
-      if(checkId(expect(id,kind,'show'))!==checkId(expected))fail('The handoff has changed.');
+      if(checkId(expect(id,kind,'show'))!==checkId(expected))fail('This order has changed. Ask for a fresh code.');
       verifyHandoff(expected,qr,now());
       return qr;
     },
@@ -751,10 +760,10 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
         return;
       }
       const expected=expect(id,kind,'scan'),token=checkId(expected);
-      if(checked.has(token))fail('This handoff was already checked on this device.');
+      if(checked.has(token))fail('This code was already checked on this device.');
       verifyHandoff(expected,qr,now());
       const next=copy(data),record=next.records.find(row=>row.order.id===id);
-      if((record.checkedHandoffs?.length??0)>=32)fail('The handoff check limit for this order has been reached.');
+      if((record.checkedHandoffs?.length??0)>=32)fail('Too many codes were checked for this order.');
       (record.checkedHandoffs??=[]).push(token);
       await persist(next,token);
     });},

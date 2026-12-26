@@ -7,7 +7,7 @@
     showCode?:()=>Promise<string>;readCode?:(value:string)=>Promise<unknown>
   }=$props()
   let opened=$state(false), busy=$state(false), error=$state(''), image=$state(''), expired=$state(false)
-  let video:HTMLVideoElement, stream=$state.raw<MediaStream>(), timer:ReturnType<typeof setTimeout>, generation=0
+  let section:HTMLElement, video:HTMLVideoElement, stream=$state.raw<MediaStream>(), timer:ReturnType<typeof setTimeout>, generation=0
 
   function stop() {
     generation++
@@ -30,6 +30,8 @@
       stop()
     }
   })
+  // On a small screen the button is often at the bottom edge, and the code would open below it.
+  function reveal() {void tick().then(()=>section?.querySelector<HTMLElement>('img,video')?.scrollIntoView?.({block:'center'}))}
   async function show() {
     stop();const attempt=generation
     opened=true;busy=true;error='';expired=false
@@ -38,6 +40,7 @@
       if(attempt!==generation)return
       const qr=qrcode(0,'M');qr.addData(value,'Byte');qr.make()
       image='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(qr.createSvgTag({cellSize:4,margin:16,scalable:true}))
+      reveal()
       if(expires){
         const until=(Number(value.split(':')[4])+120)*1000-Date.now()
         timer=setTimeout(()=>{image='';expired=true},Math.max(0,until))
@@ -69,6 +72,7 @@
       if(attempt!==generation)return
       await tick();if(attempt!==generation)return
       video.srcObject=camera;await video.play();if(attempt!==generation)return
+      reveal()
       const canvas=document.createElement('canvas')
       const read=()=>{
         if(attempt!==generation)return
@@ -103,14 +107,14 @@
 {#if !opened}
   <button type="button" class="button secondary" onclick={showCode?show:scan}>{label}</button>
 {:else}
-  <section class="handoff" aria-label={label}>
+  <section class="handoff" aria-label={label} bind:this={section}>
     <h3>{label}</h3>
     {#if showCode}
       {#if image}<img src={image} alt={imageLabel} />{#if description}<p class="small muted">{description}</p>{/if}{/if}
       {#if expired}<p role="status">This code expired.</p>{/if}
       {#if !busy && !image}<button type="button" class="button secondary" onclick={show}>Show fresh code</button>{/if}
     {:else}
-      <video bind:this={video} class:active={!!stream} muted playsinline aria-label="Handoff camera"></video>
+      <video bind:this={video} class:active={!!stream} muted playsinline aria-label="Camera"></video>
       {#if !stream && !busy}<button type="button" class="button secondary" onclick={scan}>Try camera again</button>{/if}
       <label class="button secondary">Choose QR image<input class="sr-only" type="file" accept="image/*" onchange={file} /></label>
     {/if}

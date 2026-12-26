@@ -95,10 +95,10 @@ export function verifyHandoff(expected:Expected,qr:string,now:number) {
   const parts=typeof qr==='string' && qr.length<=220 ? qr.split(':') : [];
   const [prefix,version,kind,id,timestamp,sig]=parts;
   if(parts.length!==6 || prefix!=='iris-handoff' || version!=='1' || kind!==expected.kind || id!==expected.id)
-    throw Error('This code does not match this handoff.');
+    throw Error('This code is for something else. Ask for the code of this order.');
   const seconds=Number(timestamp);
   if(!Number.isSafeInteger(seconds) || seconds<0 || String(seconds)!==timestamp || seconds<now-120 || seconds>now+15)
-    throw Error('Ask for a fresh handoff code and check the time on both devices.');
+    throw Error('This code expired. Ask for a fresh one, and check the time on both devices.');
   const event=draft(expected,seconds);
   if(sig.length!==128 || !/^[a-f0-9]{128}$/.test(sig) || !verifyEvent({...event,id:getEventHash(event),sig}))
     throw Error('This signature does not match the expected person.');

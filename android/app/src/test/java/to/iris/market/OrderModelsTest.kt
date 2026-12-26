@@ -81,6 +81,7 @@ class OrderModelsTest {
         assertFalse(merchant.copy(actions = listOf(OrderAction("confirm-handover", "Confirm"))).scansPickup)
         assertFalse(merchant.copy(pickupReceipt = PickupReceipt("confirmed", 1, 2)).scansPickup)
         assertFalse(merchant.copy(status = "delivered").scansPickup)
+        assertFalse(merchant.copy(handoffs = listOf(OrderHandoff("pickup", "checked"))).scansPickup)
         assertFalse(merchant.showsPickupReceipt)
         assertTrue(merchant.copy(pickupReceiptRole = "collector").showsPickupReceipt)
         assertFalse(merchant.copy(pickupReceiptRole = "collector", status = "delivered").showsPickupReceipt)

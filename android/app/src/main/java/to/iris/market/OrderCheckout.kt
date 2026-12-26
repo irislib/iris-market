@@ -52,15 +52,18 @@ private class Receiving(state: MarketSnapshot) {
     Text("Total with delivery", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); Text(total, style = MaterialTheme.typography.titleLarge)
 }
 
+/** A minibus. Whoever needs more agrees on it in messages. */
+private const val MOST_PEOPLE = 20
+
 /** One listing, reviewed before it becomes an order request. */
 @Composable fun OrderReview(listing: Listing, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, done: (String?) -> Unit) {
     var quantity by remember(listing.id) { mutableIntStateOf(1) }
-    var note by remember(listing.id) { mutableStateOf("") }
+    var note by remember(listing.id) { mutableStateOf(if (listing.isTransport) state.used.note else "") }
     // Somebody who takes both has to know what to come with.
     val transport = NativeTransportType.classify(listing.tags); val either = transport == NativeTransportType.BOTH
     // Somebody looking for another driver has said this before.
     var cargo by remember(listing.id) { mutableStateOf(state.used.trip?.let { if (it.passengers != null) "People" else "A parcel" }.takeIf { either }) }
-    var people by remember(listing.id) { mutableIntStateOf(state.used.trip?.passengers ?: 1) }
+    var people by remember(listing.id) { mutableIntStateOf((state.used.trip?.passengers ?: 1).coerceAtMost(MOST_PEOPLE)) }
     val riding = if (either) cargo == "People" else transport == NativeTransportType.PASSENGER
     var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.trip?.pickup)) }
     var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(state.used.trip?.destination)) }
@@ -106,7 +109,7 @@ private class Receiving(state: MarketSnapshot) {
         UserRow(state.person(listing.author))
         if (!listing.isTransport) NumberStepper("Quantity", quantity, 999, "orderQuantity", "Quantity $quantity") { quantity = it }
         if (either) CargoChoice(cargo) { cargo = it }
-        if (riding) NumberStepper("How many people are going?", people, 99, "ridePeople", if (people == 1) "1 person" else "$people people") { people = it }
+        if (riding) NumberStepper("How many people are going?", people, MOST_PEOPLE, "ridePeople", if (people == 1) "1 person" else "$people people") { people = it }
         MarketField(note, { note = it.take(2000) }, if (listing.isTransport) "When, and anything they should know · optional" else "Note · optional", lines = 3)
         if (listing.isTransport) { PrivateDeliveryPlaceField(pickup) { pickup = it }; PrivateDeliveryPlaceField(destination) { destination = it } }
         if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)

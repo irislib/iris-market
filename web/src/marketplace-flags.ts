@@ -1,3 +1,5 @@
+// Every page asks this, also before anything about escrow has been opened.
+import '../../shared/escrow/default-provider.js';
 export type MarketplaceTool = 'escrow';
 let activeOwner = '';
 export type EscrowProvider = {profile:string; name:string; notice?:string};

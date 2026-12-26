@@ -16,6 +16,9 @@ pub struct NextStep {
     /// A protected payment's own card already says this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected: bool,
+    /// Shown next to a protected payment too, whose card doesn't say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 /// Something this person can do with the order now. The apps show the button and carry it out.
@@ -125,6 +128,9 @@ pub struct Facts {
     pub asks_more: bool,
     /// Nobody has said what it costs, or it costs nothing.
     pub cost: Option<Cost>,
+    /// People are going. The booking says how many; older apps leave it out, so a listing that
+    /// takes only people says it too.
+    pub ride: bool,
     pub courier_booked: bool,
     /// Status of the courier's own job, known only to the person who booked them.
     pub courier: Option<OrderStatus>,
@@ -151,7 +157,9 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
-    let (by_other, left) = (facts.cancelled_by_other, facts.left && role == "seller");
+    let by_other = facts.cancelled_by_other;
+    let goods = order.delivery_request.is_none();
+    let left = facts.left && role == "seller" && goods;
     let unasked = if order.escrow.escrow_trade_id.is_some() {
         facts.given_back
     } else {
@@ -159,13 +167,23 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     };
     let courier_told = facts.courier_booked && facts.courier == Some(OrderStatus::Cancelled);
     // A courier who took the job may hold the parcel already.
-    let carried = role == "seller" && parcel(order) && !order.shipment.stops.is_empty();
+    let stops = !order.shipment.stops.is_empty();
+    let carried = role == "seller" && parcel(order, &facts) && !facts.left && stops;
+    let nowhere = order.fulfillment == Some(Fulfillment::Pickup)
+        && order.status == OrderStatus::Accepted
+        && !stops;
     match usual_key(order, role, facts) {
         Some("pay") if asks_more => Some("pay-more"),
+        // Nobody pays without a word about where to go, and the seller can say so while the money
+        // is not there yet.
+        Some("pay") if nowhere => Some("pay-no-place"),
+        Some("protected-pay") if nowhere => Some("protected-pay-no-place"),
+        Some("pickup-go") if nowhere => Some("wait-pickup-place"),
+        Some("wait-payment" | "protected-check") if nowhere => Some("pickup-place"),
         // Whoever booked a courier hears that nobody comes for nothing.
         Some("cancelled") if courier_told => Some("cancelled-courier"),
         Some("cancelled-other") if courier_told => Some("cancelled-other-courier"),
-        Some("returning-seller") if left || order.status == OrderStatus::InTransit => {
+        Some("returning-seller") if left || goods && order.status == OrderStatus::InTransit => {
             Some("returning-left")
         }
         // The buyer hears that it was not them, and that nobody is on the way.
@@ -187,9 +205,33 @@ pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
 }
 
 /// A courier's job, not a ride.
-fn parcel(order: &Order) -> bool {
+fn parcel(order: &Order, facts: &Facts) -> bool {
     let job = order.delivery_request.as_ref();
-    job.is_some_and(|job| job.collection.is_some())
+    job.is_some_and(|job| job.passengers.is_none()) && !facts.ride
+}
+
+/// It is over, but somebody set off with the goods.
+fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
+    let over = match order.status {
+        OrderStatus::Cancelled => facts.left,
+        OrderStatus::InTransit => {
+            matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded))
+        }
+        _ => false,
+    };
+    let job = order.delivery_request.is_some();
+    // The seller's own steps for goods that left say it already.
+    let said = |key: &str| key.ends_with("-left");
+    if !over || job && !parcel(order, facts) || key(order, role, facts.clone()).is_some_and(said) {
+        return None;
+    }
+    match (role, job) {
+        ("buyer", true) => Some("parcel-out-buyer"),
+        ("buyer", false) => Some("goods-out-buyer"),
+        ("seller", true) => Some("parcel-out-seller"),
+        ("seller", false) => Some("goods-out-seller"),
+        _ => None,
+    }
 }
 
 fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
@@ -326,7 +368,7 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         } else if buyer {
             match (requested, status) {
                 (true, _) => "pay",
-                (_, Accepted) if request.collection.is_some() => "job-wait-collect",
+                (_, Accepted) if parcel(order, &facts) => "job-wait-collect",
                 (_, Accepted) => "job-wait-pickup",
                 _ => "job-moving",
             }
@@ -336,11 +378,13 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
             "job-route"
         } else {
             // Asked for already, so whoever sets off knows that it hasn't come.
-            match (request.collection.is_some(), requested) {
-                (true, false) => "job-collect",
-                (true, true) => "job-collect-unpaid",
-                (false, false) => "job-pickup",
-                (false, true) => "job-pickup-unpaid",
+            match (request.collection.is_some(), parcel(order, &facts)) {
+                (true, _) if requested => "job-collect-unpaid",
+                (true, _) => "job-collect",
+                (_, true) if requested => "job-parcel-unpaid",
+                (_, true) => "job-parcel",
+                _ if requested => "job-pickup-unpaid",
+                _ => "job-pickup",
             }
         });
     }
@@ -583,17 +627,35 @@ fn cancelled_money(order: &Order, buyer: bool, money: Option<Money>) -> Option<&
 }
 
 /// What cancelling means for money that was already sent, or for a parcel somebody carries.
-fn cancel_key(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'static str> {
+fn cancel_key(order: &Order, buyer: bool, facts: &Facts) -> Option<&'static str> {
     if order.status.terminal() {
         return None;
     }
-    if let Some(payment) = &order.payment
-        && order.escrow.escrow_trade_id.is_none()
-    {
-        let taken = payment.status == PaymentStatus::Received || money == Some(Money::Taken);
+    let money = facts.money;
+    let escrow = order.escrow.escrow_trade_id.is_some();
+    let moving = order.status == OrderStatus::InTransit;
+    let accepted = order.status == OrderStatus::Accepted;
+    let paid = !escrow
+        && order.payment.as_ref().is_some_and(|payment| {
+            payment.status == PaymentStatus::Received || money == Some(Money::Taken)
+        });
+    // What somebody carries comes first: money can be sent back from anywhere.
+    if moving && parcel(order, facts) {
+        return Some(match (buyer, paid) {
+            (true, true) => "cancel-job-moving-paid",
+            (true, false) => "cancel-job-moving",
+            (false, true) => "cancel-job-holding-paid",
+            (false, false) => "cancel-job-holding",
+        });
+    }
+    // A payment that was cut off may still go through.
+    if buyer && escrow && accepted && !facts.locked && facts.helper.is_none() {
+        return Some("cancel-unlocked");
+    }
+    if order.payment.is_some() && !escrow {
         match (buyer, money) {
-            (true, _) if taken => return Some("cancel-paid-buyer"),
-            (false, _) if taken => return Some("cancel-paid-seller"),
+            (true, _) if paid => return Some("cancel-paid-buyer"),
+            (false, _) if paid => return Some("cancel-paid-seller"),
             (true, Some(Money::Sent | Money::Elsewhere)) => {
                 return Some("cancel-uncollected-buyer");
             }
@@ -603,26 +665,20 @@ fn cancel_key(order: &Order, buyer: bool, money: Option<Money>) -> Option<&'stat
             _ => {}
         }
     }
-    if !parcel(order) {
-        return None;
+    if moving && order.delivery_request.is_some() {
+        return Some("cancel-trip");
     }
-    match (buyer, &order.status) {
-        (false, OrderStatus::Accepted | OrderStatus::InTransit) => Some("cancel-job"),
-        (true, OrderStatus::InTransit) => Some("cancel-job-moving"),
-        _ => None,
+    if moving {
+        return Some("cancel-left");
     }
+    (accepted && !buyer && parcel(order, facts)).then_some("cancel-job")
 }
 
-/// The question before cancelling an order that has been paid.
-pub fn cancel_question(
-    order: &Order,
-    role: &str,
-    money: Option<Money>,
-    other: &str,
-) -> Option<NextStep> {
+/// The question before cancelling an order that was paid, or that somebody carries.
+pub fn cancel_question(order: &Order, role: &str, facts: &Facts, other: &str) -> Option<NextStep> {
     let buyer = role == "buyer";
     (buyer || role == "seller").then_some(())?;
-    words(cancel_key(order, buyer, money)?, other)
+    words(cancel_key(order, buyer, facts)?, other)
 }
 
 /// The heading above the amount of a direct payment.
@@ -652,7 +708,17 @@ pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<
 }
 
 pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option<NextStep> {
-    words(key(order, role, facts)?, other)
+    let note = goods_out(order, role, &facts);
+    let mut step = words(key(order, role, facts)?, other)?;
+    if let Some(note) = note {
+        let NextStep { detail, .. } = words(note, other)?;
+        step.detail = match step.key.as_str() {
+            "cancelled" | "cancelled-other" => detail,
+            _ => format!("{} {detail}", step.detail),
+        };
+        (step.protected, step.apart) = (false, true);
+    }
+    Some(step)
 }
 
 fn words(key: &str, other: &str) -> Option<NextStep> {
@@ -663,6 +729,7 @@ fn words(key: &str, other: &str) -> Option<NextStep> {
         title: step.title.replace("{other}", other),
         detail: step.detail.replace("{other}", other),
         protected: step.protected,
+        apart: step.apart,
     })
 }
 
@@ -682,7 +749,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         return list;
     }
     let step = view.next_step.as_ref().map_or("", |step| &step.key);
-    let pays = matches!(step, "pay" | "pay-more");
+    let pays = matches!(step, "pay" | "pay-more" | "pay-no-place");
+    let is_out = goods_out(order, role, facts).is_some();
     let escrow = order.escrow.escrow_trade_id.is_some();
     let stops = &order.shipment.stops;
     let done = order.status.terminal();
@@ -812,7 +880,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         | "done-check"
         | "done-check-unpaid"
         | "job-wait-price"
-            if buyer =>
+        | "pay-no-place"
+        | "protected-pay-no-place"
+        | "wait-pickup-place"
+            if buyer && !is_out =>
         {
             add("message", "Message", false, false);
         }
@@ -820,12 +891,23 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         "cancelled-job" | "cancelled-other-job" => add("message", "Message", false, false),
         _ => {}
     }
+    if is_out {
+        // Money is one press away; how the parcel comes back takes words.
+        let money = matches!(
+            step,
+            "cancelled-take-back"
+                | "cancelled-collect"
+                | "cancelled-return"
+                | "cancelled-return-other"
+        );
+        add("message", "Message", !money, false);
+    }
     match step {
         // A courier for an order is booked again on that order.
         "refunded-other-job" | "cancelled-other" | "declined"
             if buyer && order.delivery_request.is_some() && view.source_order_id.is_none() =>
         {
-            add("find-other", "Find someone else", true, false);
+            add("find-other", "Find someone else", !is_out, false);
         }
         "courier-left" | "courier-left-buyer" => {
             add("message-courier", "Message courier", false, false);
@@ -837,7 +919,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     if seller && moving && stops.is_empty() && (pickup || own_courier) {
         // Asked for once it is the next thing to do; until then it is only possible.
-        let now = matches!(step, "pickup-ready" | "add-pickup-address");
+        let now = matches!(step, "pickup-ready" | "pickup-place" | "add-pickup-address");
         add("pickup-address", "Add pickup address", now, !now);
     }
     if !held && accepted && seller && !pickup {
@@ -856,7 +938,12 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 later,
             );
         } else if view.pickup_receipt_role != Some(PickupReceiptRole::Collector) {
-            add("send", "Start the trip", step != "job-ask-price", false);
+            let label = if parcel(order, facts) {
+                "I’ve picked it up"
+            } else {
+                "Start the trip"
+            };
+            add("send", label, step != "job-ask-price", false);
         }
     }
     // Whoever collects says so once: the button for that comes first, and this one after it.
@@ -865,11 +952,11 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     {
         // A driver finishes a trip; only a parcel is delivered.
         let job = order.delivery_request.as_ref();
-        let label = match (pickup, buyer, job.map(|job| job.collection.is_some())) {
+        let label = match (pickup, buyer, job.is_some()) {
             (true, ..) => "Mark picked up",
-            (_, true, Some(_)) => "Confirm arrival",
-            (_, true, None) => "Mark received",
-            (_, _, Some(false)) => "Finish the trip",
+            (_, true, true) => "Confirm arrival",
+            (_, true, _) => "Mark received",
+            (.., true) if !parcel(order, facts) => "Finish the trip",
             _ => "Mark delivered",
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
@@ -890,7 +977,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             "cancel",
             match job {
                 _ if decline => "Decline request",
-                Some(job) if order.status == InTransit && job.collection.is_some() => {
+                Some(_) if order.status == InTransit && parcel(order, facts) => {
                     "I can’t deliver this"
                 }
                 Some(_) if order.status == InTransit => "I can’t finish this trip",
@@ -1040,6 +1127,7 @@ mod tests {
                 released: given["released"] == true,
                 money: serde_json::from_value(given["money"].clone()).unwrap(),
                 cost: serde_json::from_value(given["cost"].clone()).unwrap(),
+                ride: given["ride"] == true,
                 courier_booked: given.get("deliveryOrderId").is_some(),
                 courier: given
                     .get("courierStatus")
@@ -1048,11 +1136,14 @@ mod tests {
                 confirmed: given["pickupReceipt"]["state"] == "confirmed",
             };
             let (role, money) = (case["role"].as_str().unwrap(), facts.money);
-            let found = key(&order, role, facts);
+            let found = key(&order, role, facts.clone());
             assert_eq!(found, case["key"].as_str(), "{}", case["name"]);
             seen.extend(found);
+            let note = goods_out(&order, role, &facts);
+            assert_eq!(note, case["note"].as_str(), "{}", case["name"]);
+            seen.extend(note);
             if let Some(question) = case["cancel"].as_str() {
-                let asked = cancel_key(&order, role == "buyer", money);
+                let asked = cancel_key(&order, role == "buyer", &facts);
                 assert_eq!(asked, Some(question), "{}", case["name"]);
                 seen.extend(asked);
             }

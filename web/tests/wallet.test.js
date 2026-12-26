@@ -152,6 +152,15 @@ test('restored backup checks spent proofs and does not revive value transferred 
   const restored = make(app.service); await restored.wallet.importEncryptedBackup(backup, 'correct backup password'); await restored.wallet.refresh(); assert.equal(restored.wallet.state().balance, '0');
 });
 
+test('a wallet that was moved elsewhere notices by itself that its coins are used, and says so', async () => {
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32)); const backup = await app.wallet.exportEncryptedBackup('correct backup password');
+  const phone = make(app.service); await phone.wallet.importEncryptedBackup(backup, 'correct backup password'); await phone.wallet.refresh(); await phone.wallet.send({ amount: 32, maxFee: 0 });
+  assert.equal(app.wallet.state().balance, '32', 'the browser cannot know yet');
+  await app.wallet.checkSent(); assert.equal(app.wallet.state().balance, '0');
+  const row = app.wallet.state().history.find(item => item.moved); assert.equal(row.amount, '32'); assert.equal(row.canReclaim, false); assert.equal(row.collected, true);
+  await app.wallet.checkSent(); assert.equal(app.wallet.state().history.filter(item => item.moved).length, 1);
+});
+
 test('duplicate receive and oversized/non-sat tokens are rejected without extra mint mutations', async () => {
   const app = make(); await app.wallet.enable(); const incoming = token(8); await app.wallet.receive(incoming); const swaps = app.service.calls.swaps;
   await assert.rejects(app.wallet.receive(incoming), /already been received/); await assert.rejects(app.wallet.previewReceive('cashuB' + 'x'.repeat(256 * 1024)), /256 KiB/);

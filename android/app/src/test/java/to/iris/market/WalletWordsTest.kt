@@ -13,6 +13,7 @@ class WalletWordsTest {
         assertEquals("iris-market-wallet-Bea-Buyer-2-2026-12-25.json", WalletWords.backupName("Bea Buyer / 2", java.time.LocalDate.of(2026, 12, 25)))
         assertEquals("iris-market-wallet-2026-12-25.json", WalletWords.backupName("", java.time.LocalDate.of(2026, 12, 25)))
         assertEquals(null, WalletWords.passwordProblem("short", ""))
+        assertTrue(WalletWords.passwordHint("short")!!.contains("12") && WalletWords.passwordHint("") == null && WalletWords.passwordHint("long enough to use") == null)
         assertTrue(WalletWords.passwordProblem("short", "short")!!.contains("12"))
         assertTrue(WalletWords.passwordProblem("long enough to use", "long enough to us")!!.contains("not the same"))
         assertEquals(null, WalletWords.passwordProblem("long enough to use", "long enough to use"))

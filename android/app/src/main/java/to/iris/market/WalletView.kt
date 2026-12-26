@@ -768,7 +768,10 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
                 if (entries(wallet.snapshot, "activity").any { it.optString("kind") == "top_up" && it.optString("status") == "pending" }) SmallText("The code you made for adding money stops working then, so don’t pay it.")
             }
         }
-        if (chosen && (fromBrowser || keeps.isEmpty())) WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
+        if (chosen && (fromBrowser || keeps.isEmpty())) {
+            WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy)
+            WalletWords.passwordHint(password)?.let { SmallText(it) }
+        }
         if (fromBrowser) MarketButton("Move the money here", enabled = !wallet.busy && password.toByteArray().size >= 12) {
             val data = backup; val secret = password; password = ""; problem = ""
             session.run { collectBackup(data, secret); backup = ""; fromBrowser = false }

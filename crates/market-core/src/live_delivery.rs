@@ -20,6 +20,9 @@ pub struct Live {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LiveMap {
+    /// People go, not a parcel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ride: bool,
     pub stops: Vec<LiveStop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LiveLocation>,
@@ -104,12 +107,19 @@ pub fn live(order: &Order, job: Option<&Order>, viewer: &str, now: u64) -> Optio
         .and_then(|here| remaining(&stops, here.coordinates, driving))
         .unzip();
     Some(Live {
-        map: LiveMap { stops, location },
+        map: LiveMap {
+            ride: route.delivery_request.as_ref().is_some_and(ride),
+            stops,
+            location,
+        },
         title,
         detail: detail.flatten(),
     })
 }
 
+fn ride(job: &DeliveryRequest) -> bool {
+    job.passengers.is_some()
+}
 /// The trip a courier or driver is asked to take, so they can judge it before accepting.
 fn asked(request: &DeliveryRequest) -> Option<Live> {
     let ends = [
@@ -125,6 +135,7 @@ fn asked(request: &DeliveryRequest) -> Option<Live> {
         title: Some(format!("{} trip", distance(meters))),
         detail: Some(about(minutes(meters))),
         map: LiveMap {
+            ride: ride(request),
             location: None,
             stops: ends
                 .map(|(id, label, at)| LiveStop {
@@ -258,6 +269,9 @@ mod tests {
         }
         if let Some([from, to]) = value["request"].as_array().map(Vec::as_slice) {
             order["deliveryRequest"] = json!({"pickup":place(from),"destination":place(to)});
+            if !value["passengers"].is_null() {
+                order["deliveryRequest"]["passengers"] = value["passengers"].clone();
+            }
         } else if job {
             order["deliveryRequest"] =
                 json!({"pickup":place(&json!([1,1])),"destination":place(&json!([1,1]))});
@@ -314,6 +328,7 @@ mod tests {
                 let mut value = json!({"located":live.map.location.is_some(),"stops":live.map.stops.iter().map(|s| {
                     format!("{}:{}", s.id, json!(s.status).as_str().unwrap())
                 }).collect::<Vec<_>>()});
+                if live.map.ride { value["ride"] = true.into(); }
                 if let Some(title) = live.title { value["title"] = title.into(); }
                 if let Some(detail) = live.detail { value["detail"] = detail.into(); }
                 value

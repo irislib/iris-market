@@ -4,7 +4,7 @@ import { LOCATION_TTL, isCurrent } from '../live-delivery.ts'
 
 type Point = [number, number]
 export interface ShipmentStop { id?: string; label?: string; coordinates?: readonly number[]; status?: string }
-export interface Shipment { stops?: ShipmentStop[]; location?: { coordinates?: readonly number[]; at: number } }
+export interface Shipment { /** People go, not a parcel. */ ride?: boolean; stops?: ShipmentStop[]; location?: { coordinates?: readonly number[]; at: number } }
 export interface ShipmentMapOptions { dark?: boolean; onError?: (error: Error) => void }
 
 const SOURCE = 'shipment-route'
@@ -16,6 +16,7 @@ const ROUTE_REDRAW_MS = 120
 const ICONS = {
   courier: 'M12 2.6 20 20.4 12 16.6 4 20.4z',
   pickup: 'M12 2 3 6.4 12 10.8 21 6.4zM2.4 8.2v9L11 21.6v-9.2zM13 12.4v9.2l8.6-4.4v-9z',
+  person: 'M12 11.6a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 1.9c-4.7 0-8.6 2.5-8.6 5.7v2h17.2v-2c0-3.2-3.9-5.7-8.6-5.7z',
   home: 'M12 3 2.5 11.2h2.7V20h5v-5.6h3.6V20h5v-8.8h2.7z',
   destination: 'M5 2.5h2V4h11.5l-3 4 3 4H7v9.5H5z',
   completed: 'm9.4 18.6-6-6 2.2-2.2 3.8 3.8 9-9 2.2 2.2z',
@@ -94,8 +95,8 @@ function icon(path: string) {
   return svg
 }
 const element = (className: string, ...children: (Node | string)[]) => { const value = document.createElement('div'); value.className = className; value.append(...children); return value }
-function stopMarker(stop, index: number, count: number, state: string) {
-  const kind = state === 'done' ? 'completed' : stop.id === 'deliver-to' ? 'home' : index === 0 && count > 1 && /^pick ?up$/i.test(stop.label || stop.id) ? 'pickup' : index === count - 1 && count < 4 ? 'destination' : null
+function stopMarker(stop, index: number, count: number, state: string, ride?: boolean) {
+  const kind = state === 'done' ? 'completed' : stop.id === 'deliver-to' ? 'home' : index === 0 && count > 1 && /^pick ?up$/i.test(stop.label || stop.id) ? ride ? 'person' : 'pickup' : index === count - 1 && count < 4 ? 'destination' : null
   const pin = element('delivery-stop-pin', kind ? icon(ICONS[kind]) : String(index + 1))
   return element(`delivery-stop is-${state}`, pin, ...(stop.label ? [element('delivery-stop-label', stop.label)] : []))
 }
@@ -174,11 +175,11 @@ export function createShipmentOverlay(map, {
     drawnAt = clock()
   }
   function drawStops() {
-    const { stops, current } = shipmentStops(shipment), key = JSON.stringify([stops, current])
+    const { stops, current } = shipmentStops(shipment), ride = !!shipment?.ride, key = JSON.stringify([stops, current, ride])
     if (key === stopsKey) return
     stopsKey = key
     for (const marker of stopMarkers) marker.remove()
-    stopMarkers = stops.flatMap((stop, index) => stop.coordinates ? [createMarker(stopMarker(stop, index, stops.length, stop.status === 'completed' ? 'done' : index === current ? 'now' : 'next'), stop.coordinates)] : [])
+    stopMarkers = stops.flatMap((stop, index) => stop.coordinates ? [createMarker(stopMarker(stop, index, stops.length, stop.status === 'completed' ? 'done' : index === current ? 'now' : 'next', ride), stop.coordinates)] : [])
   }
   function stopGlide() { if (frame !== undefined) cancelFrame(frame); frame = undefined }
   function glide() {

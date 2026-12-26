@@ -252,7 +252,9 @@
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
       // A payment that was cut off may still have gone through.
-      const nothing=me===d.funder && !t.elsewhere && t.approved.size===3 && seen.recovered!=='over'?'Checking whether your payment went through…':'No money was locked.';
+      const nothing=me===d.funder && !t.elsewhere && t.approved.size===3 && seen.recovered!=='over'?'Checking whether your payment went through…':
+        // Somebody else’s payment may have been cut off, which only their app knows.
+        me!==d.funder && t.approved.size===3?'No locked money has arrived.':'No money was locked.';
       if(t.cancelled){
         const by=t.cancelled.by;
         return panel(by?(by===me?'You':person(by))+(t.cancelled.declined?' declined this':' cancelled this'):'Cancelled',t.elsewhere?'The device you used for this order shows whether any money was locked.':nothing);
@@ -464,7 +466,7 @@
       // Money that is on its way but can’t be collected still needs somebody who helps.
       const stuck=auto.error && !unanswered(auto.error) && t.cosigners[me===d.funder?'refund':'release']?.length;
       if(me===d.provider || !t.token || t.settled.release || t.settled.refund || !stuck && Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
-      const box=fold('trouble','Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
+      const box=fold('trouble',me===d.beneficiary && t.sent==='in-transit'?words(t)('Something wrong?','Can’t finish, or something wrong?'):'Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
       // Say what is wrong together with the request, so nobody has to ask first.
       const explain=action=>async()=>{
         const text=wrong.trim();if(!text)throw Error('Write what’s wrong first.');

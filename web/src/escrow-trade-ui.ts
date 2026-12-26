@@ -1,4 +1,3 @@
-import '../../shared/escrow/default-provider.js';
 import '../../shared/escrow/trade.js';
 import '../../shared/escrow/screen.js';
 import {element as node} from './dom.ts';

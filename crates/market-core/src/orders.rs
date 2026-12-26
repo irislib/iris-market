@@ -637,6 +637,11 @@ fn transport_modes(tags: &[String]) -> (bool, bool) {
     (parcel || (courier && !passenger), passenger)
 }
 
+/// Whoever offers this drives people, never a parcel alone.
+pub(crate) fn only_people(listing: &crate::Listing) -> bool {
+    transport_modes(&listing.tags) == (false, true)
+}
+
 const RIDE_WORDS: &str = "ride rides taxi lift driver";
 const DELIVERY_WORDS: &str = "courier couriers delivery deliveries parcel";
 
@@ -1344,16 +1349,19 @@ fn wire_version(event: &Envelope) -> &'static str {
 }
 fn message_text(event: &Envelope, order: &Order) -> String {
     let title = &order.items[0].title;
+    let people = order.delivery_request.as_ref().and_then(|t| t.passengers);
+    let ride = people.is_some();
+    let (who, trip) = if ride {
+        ("driver", "Trip")
+    } else {
+        ("courier", "Delivery")
+    };
     match event.action.as_str() {
         "request" => format!(
             "Order requested: {} × {}{}{}",
             order.items[0].quantity,
             title,
-            match order
-                .delivery_request
-                .as_ref()
-                .and_then(|trip| trip.passengers)
-            {
+            match people {
                 Some(1) => ", 1 person".into(),
                 Some(count) => format!(", {count} people"),
                 None => String::new(),
@@ -1373,30 +1381,30 @@ fn message_text(event: &Envelope, order: &Order) -> String {
         }
         "pickup" if event.payload.is_null() => format!("No courier is booked now: {title}."),
         "pickup" => format!("A courier will pick up: {title}."),
-        "route" => format!("Delivery details updated for {title}."),
+        "route" => format!("{trip} details updated for {title}."),
         "stop" => match parse::<StopStatus>(event.payload["status"].clone()) {
-            Ok(StopStatus::Arrived) => format!("The courier has arrived: {title}."),
-            Ok(StopStatus::Completed) if event.payload["stopId"] == "pickup" => {
-                format!("The courier has collected: {title}.")
+            Ok(StopStatus::Arrived) => format!("The {who} has arrived: {title}."),
+            Ok(StopStatus::Completed) if event.payload["stopId"] != "pickup" => {
+                format!("The {who} has finished a stop: {title}.")
             }
-            Ok(StopStatus::Completed) => format!("The courier has finished a stop: {title}."),
-            _ => format!("Delivery details updated for {title}."),
+            Ok(StopStatus::Completed) if ride => format!("The pickup is done: {title}."),
+            Ok(StopStatus::Completed) => format!("The courier has collected: {title}."),
+            _ => format!("{trip} details updated for {title}."),
         },
         "location" => {
             if event.payload.is_null() {
                 "Location sharing stopped.".into()
             } else {
-                "Live location shared for this delivery.".into()
+                format!("Live location shared for this {}.", trip.to_lowercase())
             }
         }
-        _ => format!(
-            "Order {}: {title}.",
-            match parse::<OrderStatus>(event.payload["status"].clone()) {
-                Ok(OrderStatus::InTransit) => "on the way",
-                Ok(status) => status.label(),
-                Err(_) => "updated",
-            }
-        ),
+        _ => match parse::<OrderStatus>(event.payload["status"].clone()) {
+            Ok(OrderStatus::InTransit) if ride => format!("The trip has started: {title}."),
+            Ok(OrderStatus::Delivered) if ride => format!("The trip is finished: {title}."),
+            Ok(OrderStatus::InTransit) => format!("Order on the way: {title}."),
+            Ok(status) => format!("Order {}: {title}.", status.label()),
+            Err(_) => format!("Order updated: {title}."),
+        },
     }
 }
 /// What this person chose before, read from their own orders on this device.
@@ -1416,6 +1424,9 @@ pub struct Used {
     /// That trip, while nobody else has been booked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trip: Option<Trip>,
+    /// What was written with it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Trip {
@@ -1446,6 +1457,13 @@ pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
                     destination: job.destination.clone(),
                     passengers: job.passengers,
                 });
+                // The form adds the choice of a parcel to the note by itself.
+                let note = order.note.strip_prefix("A parcel. ");
+                let note = note.unwrap_or(&order.note);
+                used.note = note.to_owned();
+                if note == "A parcel" {
+                    used.note.clear();
+                }
             }
             // Only the last trip with somebody counts.
             if drove.insert(&order.seller) && dropped {
@@ -3706,7 +3724,7 @@ mod tests {
         // Finn cancelled by themself, or this person did: only the first is a reason to look further.
         assert!(found.dropped.is_empty() && found.trip.is_none());
         let left = |by: &str, at: u64| {
-            let mut gone = json!({"cancelledBy":by});
+            let mut gone = json!({"cancelledBy":by,"note":"A parcel. Two suitcases"});
             gone["deliveryRequest"] =
                 json!({"pickup":place("Station"),"destination":place("Hotel"),"passengers":3});
             view(&me, "finn", at, "cancelled", gone)
@@ -3723,6 +3741,7 @@ mod tests {
             (trip.destination.address.as_str(), trip.passengers),
             ("Hotel", Some(3))
         );
+        assert_eq!(found.note, "Two suitcases");
         assert_eq!(after(left(&me, 6), 10).dropped, Vec::<String>::new());
         assert_eq!(after(left("finn", 6), 90_000).trip, None);
         // Somebody else has been booked since, so the trip is taken care of.

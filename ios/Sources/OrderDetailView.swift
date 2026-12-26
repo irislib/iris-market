@@ -197,7 +197,7 @@ struct OrderDetailView: View {
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {
-                Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest == nil ? "Seller" : "Driver or courier") }.buttonStyle(.plain)
+                Button { profile = OrderSelection(id: other) } label: { UserRow(person: store.snapshot.people[other] ?? .unnamed(other), subtitle: other == order.buyer ? (order.deliveryRequest == nil ? "Buyer" : "Customer") : order.deliveryRequest?.who ?? "Seller") }.buttonStyle(.plain)
                 if let courier = courier(order) { Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier") }.buttonStyle(.plain) }
                 if participant, !(order.actions ?? []).contains(where: { $0.id == "message" }) {
                     Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
@@ -249,7 +249,7 @@ struct OrderDetailView: View {
     }
     /// A protected payment shows its own step; collecting and delivering are this page's.
     private func step(_ order: MarketOrder, held: Bool) -> MarketNextStep? {
-        let covered = order.escrowTradeId != nil && (order.nextStep?.protected == true || held && order.status != "in-transit")
+        let covered = order.escrowTradeId != nil && order.nextStep?.apart != true && (order.nextStep?.protected == true || held && order.status != "in-transit")
         return covered ? nil : order.nextStep
     }
     /// What happens now, whose turn it is, and the button for it.

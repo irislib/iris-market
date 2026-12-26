@@ -36,13 +36,15 @@ internal object WalletWords {
     /** Tells backups apart by person and day. Only letters and digits of the name go into it. */
     fun backupName(person: String, day: java.time.LocalDate = java.time.LocalDate.now()): String =
         listOf("iris-market-wallet", person.split(Regex("[^\\p{L}\\p{N}]+")).filter(String::isNotEmpty).joinToString("-").take(40), day.toString()).filter(String::isNotEmpty).joinToString("-") + ".json"
-    /** Why a backup did not open or could not take the place of the wallet here. */
+    /** Why the button below stays off while somebody types. */
+    fun passwordHint(password: String): String? = "The password of a backup has at least 12 characters.".takeIf { password.isNotEmpty() && password.toByteArray().size < 12 }
     fun passwordProblem(password: String, repeated: String): String? = when {
         repeated.isEmpty() -> null
         password.toByteArray().size < 12 -> "Use at least 12 characters."
         password != repeated -> "The two passwords are not the same."
         else -> null
     }
+    /** Why a backup did not open or could not take the place of the wallet here. */
     fun restoreProblem(reason: String?): String {
         fun says(vararg words: String) = words.any { reason?.contains(it, ignoreCase = true) == true }
         return when {

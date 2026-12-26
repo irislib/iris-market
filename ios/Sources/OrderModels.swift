@@ -198,11 +198,15 @@ struct MarketUsed: Decodable {
     var dropped: [String]?
     /// That trip, while nobody else has been booked for it.
     var trip: MarketDeliveryRequest?
+    /// What was written with it.
+    var note: String?
 }
 struct MarketNextStep: Decodable, Hashable {
     let key: String; let yours: Bool; let title: String; let detail: String
     /// A protected payment's own card already says this.
     let protected: Bool?
+    /// Shown next to a protected payment too, whose card doesn’t say it.
+    var apart: Bool? = nil
 }
 /// A button the core offers for this order now.
 struct MarketOrderAction: Decodable, Hashable, Identifiable {
@@ -258,7 +262,7 @@ enum MarketFulfillment: String, CaseIterable {
         switch self {
         case .merchantDelivery: return "Only the seller, and the courier they book, see your address."
         case .buyerCourier: return "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference."
-        case .pickup: return nil
+        case .pickup: return "The seller adds the pickup address here after they accept."
         }
     }
     var label: String {
@@ -339,6 +343,9 @@ struct MarketDeliveryRequest: Codable, Hashable {
     /// How many people ride: missing for a parcel, and when an older app made the booking.
     let passengers: Int?
     var people: String? { passengers.map(Self.people) }
+    var who: String { passengers != nil ? "Driver" : "Courier" }
+    /// A minibus. Whoever needs more agrees on it in messages.
+    static let mostPeople = 20
     static func people(_ count: Int) -> String { count == 1 ? "1 person" : "\(count) people" }
     init(pickup: MarketDeliveryPlace, destination: MarketDeliveryPlace, collection: MarketDeliveryCollection? = nil, passengers: Int? = nil) { self.pickup = pickup; self.destination = destination; self.collection = collection; self.passengers = passengers }
     func projection() throws -> [String: Any] { var value: [String: Any] = ["pickup": try pickup.projection(), "destination": try destination.projection()]; if let collection { value["collection"] = ["merchant": collection.merchant, "reference": collection.reference] }; if let passengers { value["passengers"] = passengers }; return value }
@@ -403,6 +410,8 @@ struct MarketLiveDelivery: Decodable, Hashable {
 struct MarketLiveMap: Codable, Hashable {
     struct Stop: Codable, Hashable { let id: String; let label: String; let status: String; var coordinates: [Double]? }
     struct Location: Codable, Hashable { let coordinates: [Double]; let at: Int64 }
+    /// People go, not a parcel.
+    var ride: Bool? = nil
     let stops: [Stop]
     var location: Location?
 }

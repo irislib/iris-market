@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import {droppedTrips} from '../src/dropped-trips.ts';
 
 const trip=(seller,createdAt,change={})=>({buyer:'me',seller,createdAt,updatedAt:createdAt,status:'cancelled',cancelledBy:seller,deliveryRequest:{pickup:{label:'',address:'Station'},destination:{label:'',address:'Hotel'}},...change});
+test('what was said for the last driver goes along to the next one, without the choice the form adds itself',()=>{
+  const note=text=>droppedTrips([trip('finn',5,{note:text})],'me',10).note;
+  assert.equal(note('Two suitcases'),'Two suitcases');assert.equal(note('A parcel. Ring twice'),'Ring twice');
+  assert.equal(note('A parcel'),undefined);assert.equal(note('A parcel of books'),'A parcel of books');
+});
 test('whoever dropped the last trip is known, and the trip itself until somebody else is booked for it',()=>{
   const found=droppedTrips([trip('finn',5)],'me',10);
   assert.deepEqual(found.people,['finn']);assert.equal(found.trip.destination.address,'Hotel');

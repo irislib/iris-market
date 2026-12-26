@@ -14,11 +14,11 @@ struct PersonalHomeSummary: Decodable, Equatable {
         let noun = engaged == 1 ? "listing" : "listings"
         if stage == "personalized" {
             let cats = categories == 1 ? "category" : "categories"
-            return "Personalized locally from \(engaged) \(noun) across \(categories) \(cats)."
+            return "Based on \(engaged) \(noun) in \(categories) \(cats). This stays on your device."
         }
         if stage == "prior" {
-            return "Using local taste from \(engaged) \(noun); adapts weights further as you browse or order."
+            return "Based on \(engaged) \(noun) you opened, saved or ordered. It learns more as you go."
         }
-        return "Recorded \(engaged) local \(noun) so far; activates after 2 opens or 1 save/order."
+        return "\(engaged) \(noun) so far. It starts after you open 2, or save or order 1."
     }
 }

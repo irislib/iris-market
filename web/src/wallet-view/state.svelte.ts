@@ -372,7 +372,7 @@ export class WalletView {
       })),
       history: (state.history || []).slice(0, 40).map(item => ({
         item,
-        label: escrowLabels[item.escrow] || (takenBack(item) ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
+        label: escrowLabels[item.escrow] || (item.moved ? 'Used on another device or in another app' : takenBack(item) ? 'Taken back' : item.type === 'receive' && item.state === 'cancelled' ? 'Not received' : typeLabels[item.type]) || 'Transfer',
         detail: (new Date(item.createdAt > 1e12 ? item.createdAt : item.createdAt * 1000).toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) + ' · ' + (takenBack(item) ? Number(item.back) < Number(item.amount) ? 'You sent ' + amountOf(item) + '. Fees took the rest.' : '' : item.type === 'receive' && item.state === 'cancelled' ? 'Already taken' : item.collected ? 'Collected' : item.state === 'complete' ? '' : item.state[0].toUpperCase() + item.state.slice(1))).replace(/ · $/, ''),
         amount: (item.type === 'receive' && item.state === 'cancelled' || takenBack(item) ? '' : ['send', 'lightning', 'melt'].includes(item.type) ? '−' : '+') + amountOf({mint: item.mint, amount: item.back ?? item.amount}),
         // Whoever locked the money paid for moving it too, so nothing is missing here.

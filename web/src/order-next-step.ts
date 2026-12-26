@@ -4,7 +4,9 @@ import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
 type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
-export type NextStepKey = Exclude<StepKey, QuestionKey>;
+/** Added to whatever else is said, while the goods of an order that is over are still out there. */
+type NoteKey = Extract<StepKey, `${string}-out-${string}`>;
+export type NextStepKey = Exclude<StepKey, QuestionKey | NoteKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
  * taken back by the buyer, sent back by the seller, sent back and collected, or sent back though this device of the buyer’s has nothing to collect. */
@@ -13,6 +15,8 @@ export interface NextStep {
   key:NextStepKey; yours:boolean; title:string; detail:string
   /** A protected payment's own card already says this. */
   protected?:boolean
+  /** Shown next to a protected payment too, whose card doesn’t say it. */
+  apart?:boolean
 }
 /** Whether an order says what it costs: a line without a price is still open, and one where all of it costs nothing is free. */
 export function openOrFree({items, deliveryCost}:{items:readonly {price?:string}[]; deliveryCost?:{price?:string}|null}):'open'|'free'|undefined {
@@ -42,7 +46,8 @@ export interface OrderFacts {
   cost?:'open'|'free';
   /** The seller asks for more than the order comes to. */
   asksMore?:boolean;
-  deliveryRequest?:{collection?:unknown}; deliveryOrderId?:string;
+  /** `ride`: people are going. The booking says how many; older apps leave it out, so a listing that takes only people says it too. */
+  deliveryRequest?:{collection?:unknown;passengers?:number}; ride?:boolean; deliveryOrderId?:string;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
@@ -61,19 +66,35 @@ export interface OrderFacts {
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
 
+const isParcel = (order:OrderFacts) => !!order.deliveryRequest && !order.ride && !order.deliveryRequest.passengers;
+/** It is over, but somebody set off with the goods. */
+export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
+  const over = order.status === 'cancelled' ? order.left : order.status === 'in-transit' && ['returning', 'refunded'].includes(order.trouble ?? '');
+  if (!over || role !== 'buyer' && role !== 'seller' || order.deliveryRequest && !isParcel(order)) return;
+  // The seller’s own steps for goods that left say it already.
+  if (nextStepKey(order, role)?.endsWith('-left')) return;
+  return `${order.deliveryRequest ? 'parcel' : 'goods'}-out-${role}`;
+}
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
-  const key = usualKey(order, role);
+  const key = usualKey(order, role), left = !!order.left && !order.deliveryRequest;
   if (key === 'pay' && order.asksMore) return 'pay-more';
+  // Nobody pays without a word about where to go, and the seller can say so while the money is not there yet.
+  if (order.fulfillment === 'pickup' && order.status === 'accepted' && !order.shipment?.stops?.length) {
+    if (key === 'pay') return 'pay-no-place';
+    if (key === 'protected-pay') return 'protected-pay-no-place';
+    if (key === 'pickup-go') return 'wait-pickup-place';
+    if (key === 'wait-payment' || key === 'protected-check') return 'pickup-place';
+  }
   // Whoever booked a courier hears that nobody comes for nothing.
   if ((key === 'cancelled' || key === 'cancelled-other') && order.deliveryOrderId && order.courierStatus === 'cancelled') return `${key}-courier`;
   // The buyer hears that it was not them, and that nobody is on the way.
   if (key === 'refunded-buyer' && (order.escrowTradeId ? order.givenBack : order.cancelledByOther)) return order.deliveryRequest ? 'refunded-other-job' : 'refunded-other';
   // The seller hears who cancelled, and that the goods are still out there.
-  if (key === 'returning-seller' && (order.left || order.status === 'in-transit')) return 'returning-left';
-  if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return order.left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
-  if (role === 'seller' && order.left && key === 'cancelled-other') return 'cancelled-left';
+  if (key === 'returning-seller' && !order.deliveryRequest && (left || order.status === 'in-transit')) return 'returning-left';
+  if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
+  if (role === 'seller' && left && key === 'cancelled-other') return 'cancelled-left';
   // A courier who took the job may hold the parcel already.
-  return role === 'seller' && (key === 'cancelled' || key === 'cancelled-other') && order.deliveryRequest?.collection && order.shipment?.stops?.length ? `${key}-job` : key;
+  return role === 'seller' && (key === 'cancelled' || key === 'cancelled-other') && isParcel(order) && !order.left && order.shipment?.stops?.length ? `${key}-job` : key;
 }
 function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const {fulfillment, payment} = order, buyer = role === 'buyer';
@@ -126,12 +147,12 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (collect) return collect;
     // Whoever sets off without a price could ask for anything afterwards.
     if (open && status === 'accepted' && (buyer || stops)) return buyer ? 'job-wait-price' : 'job-ask-price';
-    if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : order.deliveryRequest.collection ? 'job-wait-collect' : 'job-wait-pickup';
+    if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : isParcel(order) ? 'job-wait-collect' : 'job-wait-pickup';
     if (status === 'in-transit') return 'job-deliver';
     if (!stops) return 'job-route';
     // Asked for already, so whoever sets off knows that it hasn't come.
     const unpaid = payment?.status === 'requested';
-    return order.deliveryRequest.collection ? unpaid ? 'job-collect-unpaid' : 'job-collect' : unpaid ? 'job-pickup-unpaid' : 'job-pickup';
+    return `${order.deliveryRequest.collection ? 'job-collect' : isParcel(order) ? 'job-parcel' : 'job-pickup'}${unpaid ? '-unpaid' : ''}`;
   }
   if (status === 'requested') return buyer ? 'wait-accept' : free ? 'decide-free' : fulfillment === 'pickup' || fulfillment === 'buyer-courier' ? escrow ? 'decide-pickup-protected' : 'decide-pickup' : escrow ? 'decide-protected' : 'decide';
   if (!buyer && order.pickupReceipt?.state === 'awaiting-confirmation') return 'confirm-handover';
@@ -162,19 +183,24 @@ export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-c
 export const moneyWaits = (key?:string) => ['check-arrival', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
 
 function words(key:keyof typeof steps, other:string) {
-  const {yours, title, detail, protected:covered} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
-  return {yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {})};
+  const {yours, title, detail, protected:covered, apart} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
+  return {yours, title:named(title), detail:named(detail), ...(covered ? {protected:true} : {}), ...(apart ? {apart:true} : {})};
 }
 
 /** What cancelling means for money that was already sent, or for a parcel somebody carries. */
 export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|undefined {
   if (['delivered', 'cancelled'].includes(order.status) || !['buyer', 'seller'].includes(role)) return;
-  const who = role as 'buyer'|'seller';
+  const who = role as 'buyer'|'seller', moving = order.status === 'in-transit', paid = !!order.payment && !order.escrowTradeId && (order.payment.status === 'received' || order.money === 'taken');
+  // What somebody carries comes first: money can be sent back from anywhere.
+  if (moving && isParcel(order)) return `cancel-job-${role === 'seller' ? 'holding' : 'moving'}${paid ? '-paid' : ''}`;
+  // A payment that was cut off may still go through.
+  if (role === 'buyer' && order.escrowTradeId && order.status === 'accepted' && !order.locked && !order.helper) return 'cancel-unlocked';
   if (order.payment && !order.escrowTradeId) {
-    if (order.payment.status === 'received' || order.money === 'taken') return `cancel-paid-${who}`;
+    if (paid) return `cancel-paid-${who}`;
     if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
   }
-  if (order.status !== 'requested' && order.deliveryRequest?.collection) return role === 'seller' ? 'cancel-job' : order.status === 'in-transit' ? 'cancel-job-moving' : undefined;
+  if (moving) return order.deliveryRequest ? 'cancel-trip' : 'cancel-left';
+  if (order.status === 'accepted' && role === 'seller' && isParcel(order)) return 'cancel-job';
 }
 export function cancelQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
   const key = cancelQuestionKey(order, role);
@@ -195,5 +221,9 @@ export function paymentTitle(order:OrderFacts, role:string):string {
 
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
-  return key && {key, ...words(key, other)};
+  if (!key) return;
+  const step = words(key, other), note = goodsOut(order, role);
+  if (!note) return {key, ...step};
+  const {detail} = words(note, other);
+  return {key, yours:step.yours, title:step.title, detail:key === 'cancelled' || key === 'cancelled-other' ? detail : `${step.detail} ${detail}`, apart:true};
 }

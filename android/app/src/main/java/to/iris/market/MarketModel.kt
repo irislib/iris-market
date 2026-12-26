@@ -216,7 +216,7 @@ import to.iris.market.core.secretKeyBackup
 @Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
     /** One line for a list of chats. */
     val line:String get() {
-        if(text.isNotEmpty()||files.isEmpty())return if(text=="Cashu payment")"Payment" else text
+        if(text.isNotEmpty()||files.isEmpty())return if(text=="Cashu payment")"Payment"+cashu?.let {" · "+it.displayAmount}.orEmpty() else text.lines().filter(String::isNotBlank).joinToString(" · ")
         val photos=files.all {it.image}
         return if(files.size==1) (if(photos)"Photo" else "File") else "${files.size} ${if(photos)"photos" else "files"}"
     }
@@ -241,10 +241,10 @@ internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine}?.unread
         return when (stage) {
             "personalized" -> {
                 val cats = if (categories == 1) "category" else "categories"
-                "Personalized locally from $engaged $noun across $categories $cats."
+                "Based on $engaged $noun in $categories $cats. This stays on your device."
             }
-            "prior" -> "Using local taste from $engaged $noun; adapts weights further as you browse or order."
-            else -> "Recorded $engaged local $noun so far; activates after 2 opens or 1 save/order."
+            "prior" -> "Based on $engaged $noun you opened, saved or ordered. It learns more as you go."
+            else -> "$engaged $noun so far. It starts after you open 2, or save or order 1."
         }
     }
     companion object {

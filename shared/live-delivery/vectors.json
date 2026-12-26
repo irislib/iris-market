@@ -33,6 +33,8 @@
       "live": {"stops": ["deliver-to:pending"], "located": true, "title": "About 4 h away", "detail": "161 km"}},
     {"name": "someone asked to take a trip sees it first", "viewer": "driver", "order": {"status": "requested", "request": [[24.94, 60.17], [24.95, 60.18]]},
       "live": {"stops": ["pickup:pending", "destination:pending"], "located": false, "title": "1.2 km trip", "detail": "About 6 min"}},
+    {"name": "a ride is shown as one", "viewer": "buyer", "order": {"status": "in-transit", "passengers": 2, "request": [[24.93, 60.16], [24.95, 60.18]], "stops": [["pickup", "Pickup", "completed", [24.93, 60.16]], ["destination", "Destination", "pending", [24.95, 60.18]]], "location": [24.94, 60.17, 1000]},
+      "live": {"ride": true, "stops": ["pickup:completed", "destination:pending"], "located": true, "title": "About 6 min away", "detail": "1.2 km"}},
     {"name": "a requested trip without both map points has no map", "viewer": "driver", "order": {"status": "requested", "request": [[24.94, 60.17], null]}, "live": null},
     {"name": "nothing is live after delivery", "viewer": "buyer", "order": {"status": "delivered", "stops": [["b", "Delivery", "completed", [24.95, 60.18]]], "location": [24.95, 60.18, 1000]}, "live": null}
   ]

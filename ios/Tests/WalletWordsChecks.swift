@@ -36,6 +36,7 @@ import Foundation
 
         precondition(WalletWords.backupName("Bea Buyer / 2", Date(timeIntervalSince1970: 1_798_156_800), zone: TimeZone(identifier: "UTC")!) == "iris-market-wallet-Bea-Buyer-2-2026-12-25")
         precondition(WalletWords.backupName("", Date(timeIntervalSince1970: 1_798_156_800), zone: TimeZone(identifier: "UTC")!) == "iris-market-wallet-2026-12-25")
+        precondition(WalletWords.passwordHint("short")?.contains("12") == true && WalletWords.passwordHint("") == nil && WalletWords.passwordHint("long enough to use") == nil)
         precondition(WalletWords.passwordProblem("short", "") == nil && WalletWords.passwordProblem("short", "short")?.contains("12") == true)
         precondition(WalletWords.passwordProblem("long enough to use", "long enough to us")?.contains("not the same") == true && WalletWords.passwordProblem("long enough to use", "long enough to use") == nil)
         precondition(WalletWords.restoreProblem("This backup belongs to another profile; its wallet was preserved").contains("Sign in with that profile"))

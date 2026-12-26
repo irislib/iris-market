@@ -5,7 +5,7 @@ export const DELIVER_TO='deliver-to';
 export const LOCATION_TTL=120;
 export interface LiveStop {id:string;label:string;status:StopStatus;coordinates?:Coordinates}
 /** Everything the delivery map may know: no address, person or order. */
-export interface LiveMap {stops:LiveStop[];location?:{coordinates:Coordinates;at:number}}
+export interface LiveMap {/** People go, not a parcel. */ride?:boolean;stops:LiveStop[];location?:{coordinates:Coordinates;at:number}}
 export interface Live {map:LiveMap;title?:string;detail?:string}
 type LiveOrder=Pick<Order,'status'|'seller'|'shipment'|'deliverTo'|'deliveryRequest'>
 
@@ -38,14 +38,16 @@ export function liveDelivery(order:LiveOrder,job:LiveOrder|undefined,viewer:stri
   }
   if(!location&&!stops.some(stop=>stop.coordinates))return null;
   const driving=!!route.deliveryRequest&&route.seller===viewer||route.shipment?.location?.courierPubkey===viewer;
-  return {map:{stops,...(location?{location}:{})},...(location?remaining(stops,location.coordinates,driving):{})};
+  return {map:{...ride(route.deliveryRequest),stops,...(location?{location}:{})},...(location?remaining(stops,location.coordinates,driving):{})};
 }
 
+const ride=(job:DeliveryRequest|undefined)=>job?.passengers?{ride:true}:{};
 /** The trip a courier or driver is asked to take, so they can judge it before accepting. */
-function asked({pickup,destination}:DeliveryRequest):Live|null {
+function asked(job:DeliveryRequest):Live|null {
+  const {pickup,destination}=job;
   if(!pickup.coordinates||!destination.coordinates)return null;
   const trip=meters(pickup.coordinates,destination.coordinates);
-  return {title:`${distance(trip)} trip`,detail:about(minutes(trip)),map:{stops:[{id:'pickup',label:'Pickup',status:'pending',coordinates:pickup.coordinates},{id:'destination',label:'Destination',status:'pending',coordinates:destination.coordinates}]}};
+  return {title:`${distance(trip)} trip`,detail:about(minutes(trip)),map:{...ride(job),stops:[{id:'pickup',label:'Pickup',status:'pending',coordinates:pickup.coordinates},{id:'destination',label:'Destination',status:'pending',coordinates:destination.coordinates}]}};
 }
 function remaining(stops:LiveStop[],here:Coordinates,driving:boolean):{title?:string;detail?:string} {
   const arrived=stops.findIndex(stop=>stop.status==='arrived'),next=arrived>=0?arrived:stops.findIndex(stop=>stop.status!=='completed');

@@ -24,3 +24,13 @@ test('a visitor choice carries over to a profile without its own',()=>{
     setMarketplaceOwner('');setMarketplaceOwner('kept');assert.equal(marketplaceToolEnabled('escrow'),false,'an explicit profile choice wins');
   }finally{setMarketplaceOwner('');if(old)Object.defineProperty(globalThis,'localStorage',old);else delete globalThis.localStorage;}
 });
+
+test('a suggested provider turns protection on before anything about escrow has been opened',()=>{
+  const old=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),suggested=globalThis.IrisEscrowDefault;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null,setItem(){}}});
+  try{
+    assert.equal(suggested?.name,'Iris Escrow','every page knows whom it suggests');
+    globalThis.IrisEscrowDefault={...suggested,profile:'a'.repeat(64)};
+    assert.equal(marketplaceToolEnabled('escrow','new-seller'),true);
+  }finally{globalThis.IrisEscrowDefault=suggested;if(old)Object.defineProperty(globalThis,'localStorage',old);else delete globalThis.localStorage;}
+});

@@ -27,11 +27,11 @@ class NativeSettingsCommitTest {
         assertEquals("Off. Home uses public social connections, freshness and location.", empty.statusText(enabled = false))
         assertEquals("Learns locally from listings you open, save or order. Never leaves this device.", empty.statusText(enabled = true))
         val collecting = PersonalHomeSummary(stage = "insufficient-data", engaged = 1, hasData = true)
-        assertEquals("Recorded 1 local listing so far; activates after 2 opens or 1 save/order.", collecting.statusText(enabled = true))
+        assertEquals("1 listing so far. It starts after you open 2, or save or order 1.", collecting.statusText(enabled = true))
         val prior = PersonalHomeSummary(stage = "prior", engaged = 3, hasData = true)
-        assertEquals("Using local taste from 3 listings; adapts weights further as you browse or order.", prior.statusText(enabled = true))
+        assertEquals("Based on 3 listings you opened, saved or ordered. It learns more as you go.", prior.statusText(enabled = true))
         val personal = PersonalHomeSummary(stage = "personalized", engaged = 12, purchases = 2, categories = 3, hasData = true)
-        assertEquals("Personalized locally from 12 listings across 3 categories.", personal.statusText(enabled = true))
+        assertEquals("Based on 12 listings in 3 categories. This stays on your device.", personal.statusText(enabled = true))
     }
 
     @Test fun editorSaveAllowsAnEmptyServerList() {

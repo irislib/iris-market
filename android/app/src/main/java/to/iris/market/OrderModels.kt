@@ -80,6 +80,7 @@ internal fun addressContinues(typed: String, named: String): Boolean {
 @Immutable data class OrderDeliveryRequest(val pickup:OrderDeliveryPlace,val destination:OrderDeliveryPlace,val collection:OrderDeliveryCollection?=null,
     /** How many people ride: missing for a parcel, and when an older app made the booking. */
     val passengers:Int?=null) {
+    val who:String get()=if(passengers!=null)"Driver" else "Courier"
     val people:String? get()=passengers?.let {if(it==1)"1 person" else "$it people"}
     fun json()=JSONObject().put("pickup",pickup.json()).put("destination",destination.json()).apply {collection?.let {put("collection",JSONObject().put("merchant",it.merchant).put("reference",it.reference))};passengers?.let {put("passengers",it)}}
     companion object {fun parse(value:JSONObject)=OrderDeliveryRequest(OrderDeliveryPlace.parse(value.getJSONObject("pickup")),OrderDeliveryPlace.parse(value.getJSONObject("destination")),value.optJSONObject("collection")?.let {OrderDeliveryCollection(it.getString("merchant"),it.getString("reference"))},value.optInt("passengers").takeIf {it>0})}
@@ -89,9 +90,11 @@ internal fun addressContinues(typed: String, named: String): Boolean {
 /** What this person does or waits for next, worded by the core. */
 @Immutable data class OrderNextStep(val key: String, val yours: Boolean, val title: String, val detail: String,
     /** A protected payment's own card already says this. */
-    val protected: Boolean = false) {
+    val protected: Boolean = false,
+    /** Shown next to a protected payment too, whose card doesn’t say it. */
+    val apart: Boolean = false) {
     companion object {
-        fun parse(value: JSONObject) = OrderNextStep(value.optString("key"), value.optBoolean("yours"), value.optString("title"), value.optString("detail"), value.optBoolean("protected"))
+        fun parse(value: JSONObject) = OrderNextStep(value.optString("key"), value.optBoolean("yours"), value.optString("title"), value.optString("detail"), value.optBoolean("protected"), value.optBoolean("apart"))
     }
 }
 /** A button the core offers for this order now. */
@@ -107,19 +110,21 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     /** Whoever turned down or cancelled the last trip they were booked for, within a day. */
     val dropped: List<String> = emptyList(),
     /** That trip, while nobody else has been booked for it. */
-    val trip: OrderDeliveryRequest? = null
+    val trip: OrderDeliveryRequest? = null,
+    /** What was written with it. */
+    val note: String = ""
 ) {
     companion object {
         private fun people(value: JSONObject, name: String) = value.optJSONArray(name)?.let { rows -> List(rows.length()) { rows.optString(it) } }.orEmpty()
         fun parse(value: JSONObject) = UsedPlaces(value.optJSONObject("delivery")?.let(OrderDeliveryPlace::parse), value.optJSONObject("pickup")?.let(OrderDeliveryPlace::parse),
             people(value, "couriers"), people(value, "dropped"),
-            value.optJSONObject("trip")?.let(OrderDeliveryRequest::parse))
+            value.optJSONObject("trip")?.let(OrderDeliveryRequest::parse), value.optString("note"))
     }
 }
 @Immutable data class PickupAuthorization(val courierPubkey:String,val reference:String)
 enum class OrderFulfillment(val wire: String, val statusLabel: String, val checkoutLabel: String = statusLabel, val checkoutNote: String? = null) {
     MERCHANT_DELIVERY("merchant-delivery", "Seller arranges delivery", checkoutNote = "Only the seller, and the courier they book, see your address."),
-    PICKUP("pickup", "Pickup"),
+    PICKUP("pickup", "Pickup", checkoutNote = "The seller adds the pickup address here after they accept."),
     BUYER_COURIER("buyer-courier", "Buyer arranges delivery", "I’ll arrange my own delivery",
         "Booking here shares your destination with the delivery service. The seller receives the courier’s profile and a pickup reference.");
     /** The same, said to the person who does it. */
@@ -228,7 +233,7 @@ internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? =
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
-    val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && (it.protected || held && status != "in-transit") }
+    val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && !it.apart && (it.protected || held && status != "in-transit") }
     /** The seller checks the collector's code, until the collector's receipt asks them to confirm instead. */
     val scansPickup: Boolean get() = pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && actions.none { it.id == "confirm-handover" }
     /** Codes that mean something now: a drop-off code only once the order is on its way to that person. */

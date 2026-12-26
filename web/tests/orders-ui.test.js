@@ -580,9 +580,25 @@ test('a courier has one place to go and one thing to tap at each stage',async()=
     f.job.status='in-transit';f.job.shipment.stops[0].status='completed';f.job.pickupReceipt={state:'confirmed',collectedAt:5,confirmedAt:20};f.setState({});
     assert.deepEqual(primary(),['Mark delivered']);assert(find(f.page.querySelector('.order-leg'),'Home street 1'));assert(!find(f.page,'Cancel order'));
     find(f.page,'Mark delivered').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'delivered'});
-    // A ride has nothing to collect or sign for.
+    // Neither a parcel booked directly nor a ride has anything to sign for.
     delete f.job.pickupReceiptRole;delete f.job.pickupReceipt;delete f.job.deliveryRequest.collection;f.job.status='accepted';f.job.shipment.stops[0].status='pending';f.setState({});
-    assert.deepEqual(primary(),['Start the trip']);
+    assert.deepEqual(primary(),['I’ve picked it up'],'nobody hears that a parcel is moving while the courier is on the way to it');
+    f.job.deliveryRequest.passengers=2;f.setState({});assert.deepEqual(primary(),['Start the trip']);
+  }finally{f.cleanup();}
+});
+
+test('whoever stops a delivery on the way is warned first, and both people read who has the parcel',async()=>{
+  const f=fixture({buyerView:true}),step=()=>f.page.querySelector('.order-next');try{
+    const stops=[{id:'pickup',label:'Pickup',address:'A',status:'completed'},{id:'destination',label:'Destination',address:'B',status:'pending'}];
+    Object.assign(f.job,{status:'in-transit',deliveryRequest:{pickup:stops[0],destination:stops[1]},shipment:{stops}});
+    f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
+    find(f.page,'I can’t deliver this').click();await settle();
+    assert.match(f.page.textContent,/Give up this delivery\?\s*You have the parcel\. Agree in messages first how it goes back\./);
+    find(f.page,'Cancel anyway').click();await settle();assert.deepEqual(f.updates.at(-1).patch,{status:'cancelled'});
+    Object.assign(f.job,{status:'cancelled',left:true,cancelledBy:seller});f.setState({});await settle();
+    assert.match(step().textContent,/You have the parcel, so agree in messages how it goes back/);assert(all(step()).some(e=>/^Message /.test(e.textContent)&&e.tagName==='BUTTON'));
+    f.setState({ownerPubkey:buyer});f.ui.open('job');await settle();
+    assert.match(step().textContent,/has the parcel, so agree in messages how it comes back/);assert.doesNotMatch(step().textContent,/Nothing more happens/);
   }finally{f.cleanup();}
 });
 
@@ -621,7 +637,7 @@ test('a price that was open is shown as the amount they agreed on',async()=>{
 test('nobody sets off before there is a price, and a sale is not over before it is paid',async()=>{
   const f=fixture({buyerView:true}),section=()=>f.page.querySelector('.order-next'),primary=()=>[...section().querySelectorAll('.button.primary')].map(b=>b.textContent.trim());try{
     const stops=[{id:'pickup',label:'Pickup',address:'A',status:'pending'},{id:'destination',label:'Destination',address:'B',status:'pending'}];
-    Object.assign(f.job.items[0],{price:''});Object.assign(f.job,{deliveryRequest:{pickup:stops[0],destination:stops[1]},shipment:{stops}});
+    Object.assign(f.job.items[0],{price:''});Object.assign(f.job,{deliveryRequest:{pickup:stops[0],destination:stops[1],passengers:1},shipment:{stops}});
     f.setState({});f.ui.open('job');await settle();
     assert.match(section().textContent,/There is no price yet/);assert(all(section()).some(e=>/^Message /.test(e.textContent)&&e.tagName==='BUTTON'));
     f.setState({ownerPubkey:seller});f.ui.open('job');await settle();

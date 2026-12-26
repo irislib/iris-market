@@ -851,6 +851,21 @@ impl State {
 impl State {
     /// What this person does or waits for next, from the order, its messages and its payment.
     /// Fills in what this person does next, and the buttons for it.
+    /// People are going, not a parcel. Older apps don't say how many, but the listing may take only people.
+    fn takes_people(&self, order: &orders::Order, now: u64) -> bool {
+        let Some(job) = &order.delivery_request else {
+            return false;
+        };
+        job.passengers.is_some()
+            || job.collection.is_none()
+                && order.items.first().is_some_and(|item| {
+                    let found = self.store.verified_listing(&item.id, now);
+                    found
+                        .ok()
+                        .flatten()
+                        .is_some_and(|listing| orders::only_people(&listing))
+                })
+    }
     fn guide_order(
         &self,
         view: &mut orders::OrderView,
@@ -914,6 +929,7 @@ impl State {
             money,
             asks_more: view.agreed_sats.is_some(),
             cost: order_next_step::Cost::of(order),
+            ride: self.takes_people(order, now),
             declined: view.declined,
             left: view.left,
             reported: view.reported,
@@ -945,7 +961,7 @@ impl State {
         });
         view.payment_title =
             order_next_step::payment_title(&view.order, &role, money).map(String::from);
-        view.cancel_question = order_next_step::cancel_question(&view.order, &role, money, &name);
+        view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
         view.pickup_code = order_next_step::pickup_code(view, held);
         view.actions = order_next_step::actions(view, &facts, held);
     }

@@ -28,9 +28,11 @@
   /** Somebody who takes both has to know what to come with. */
   const either = service && courierListingType(listing) === 'both'
   /** Somebody looking for another driver has said this before. */
-  const before = service ? s.dropped().trip : undefined
+  const dropped = service ? s.dropped() : undefined, before = dropped?.trip
   let cargo = $state<string | undefined>(either && before ? before.passengers ? 'People' : 'A parcel' : undefined)
-  let people = $state(before?.passengers ?? 1)
+  /** A minibus. Whoever needs more agrees on it in messages. */
+  const mostPeople = 20
+  let people = $state(Math.min(before?.passengers ?? 1, mostPeople))
   const riding = $derived(service && (either ? cargo === 'People' : courierListingType(listing) === 'passenger'))
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
@@ -119,7 +121,7 @@
         {/if}
       </div>
     </div>
-    <Person orders={s} pubkey={listing.author} label={!service ? 'Seller' : courierListingType(listing) === 'passenger' ? 'Driver' : 'Courier'} />
+    <Person orders={s} pubkey={listing.author} label={!service ? 'Seller' : riding ? 'Driver' : 'Courier'} />
     {#if places.length === 2}{#each places as value}<span hidden use:editor={value}></span>{/each}{/if}
     <label class="order-field" hidden={extra.length > 0 || service}><span>Quantity</span><input bind:value={quantity} type="number" required min="1" max="999" step="1"></label>
     {#if extra.length}
@@ -136,6 +138,7 @@
         {#if addressMissing}<p class="error" role="alert">Add your delivery address, or choose another way to get your order.</p>{/if}
         <p class="small muted">Only the seller, and the courier they book, see your address.{delivery ? '' : ' Agree on the delivery cost with them in messages.'}</p>
       </div>
+      {#if fulfillment === 'pickup'}<p class="small muted">The seller adds the pickup address here after they accept.</p>{/if}
       {#if fulfillment === 'buyer-courier'}<p class="small muted">Share the destination only with your delivery provider.</p>{/if}
     {/if}
     {#if delivery && Number(delivery.price) > 0}
@@ -153,11 +156,11 @@
         <span class="order-basket-quantity" role="group" aria-label="How many people are going?">
           <button type="button" class="icon-button" aria-label="One person fewer" disabled={people <= 1} onclick={() => { people-- }}>−</button>
           <span aria-live="polite" aria-label={peopleLabel(people)}>{people}</span>
-          <button type="button" class="icon-button" aria-label="One person more" disabled={people >= 99} onclick={() => { people++ }}>+</button>
+          <button type="button" class="icon-button" aria-label="One person more" disabled={people >= mostPeople} onclick={() => { people++ }}>+</button>
         </span>
       </div>
     {/if}
-    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value="" maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
+    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value={dropped?.note ?? ''} maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}
       <fieldset class="order-protection">
         <legend>Payment</legend>

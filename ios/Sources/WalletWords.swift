@@ -27,6 +27,11 @@ enum WalletWords {
         }
     }
 
+    /// Why the button below stays off while somebody types.
+    static func passwordHint(_ password: String) -> String? {
+        password.isEmpty || password.utf8.count >= 12 ? nil : "The password of a backup has at least 12 characters."
+    }
+
     struct Money: Equatable { let mint: String, sats: UInt64, test: Bool }
     /// Test money is never part of what somebody has.
     static func totals(_ kept: [Money]) -> (real: UInt64, test: UInt64) {

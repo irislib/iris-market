@@ -240,7 +240,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val transport = order.deliveryRequest != null
             Row(Modifier.fillMaxWidth().clickable { openProfile(other) }.padding(vertical = 2.dp)) {
-                UserRow(state.person(other), if (other == order.buyer) (if (transport) "Customer" else "Buyer") else if (transport) "Driver or courier" else "Seller")
+                UserRow(state.person(other), if (other == order.buyer) (if (transport) "Customer" else "Buyer") else order.deliveryRequest?.who ?: "Seller")
             }
             courier?.let { id -> Row(Modifier.fillMaxWidth().clickable { openProfile(id) }.padding(vertical = 2.dp)) { UserRow(state.person(id), "Courier") } }
             if (participant && order.actions.none { it.id == "message" && !it.other }) TextButton(enabled = !blocked, onClick = ::chat) { Icon(Icons.Filled.ChatBubble, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Message") }

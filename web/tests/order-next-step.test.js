@@ -1,19 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, paymentTitle} from '../src/order-next-step.ts';
+import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle} from '../src/order-next-step.ts';
 
 const read=name=>JSON.parse(readFileSync(new URL('../../shared/order-next-step/'+name,import.meta.url),'utf8'));
 const steps=read('steps.json'),vectors=read('vectors.json');
-for(const {name,role,order,key,cancel,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
+for(const {name,role,order,key,cancel,note,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
   assert.equal(nextStepKey(order,role)??null,key);
+  assert.equal(goodsOut(order,role),note);
   if(cancel)assert.equal(cancelQuestionKey(order,role),cancel);
   if(title)assert.equal(paymentTitle(order,role),title);
 });
 test('every text is reachable, and names are filled in literally',()=>{
-  assert.deepEqual(Object.keys(steps).filter(key=>!vectors.some(v=>v.key===key||v.cancel===key)),[]);
+  assert.deepEqual(Object.keys(steps).filter(key=>!vectors.some(v=>v.key===key||v.cancel===key||v.note===key)),[]);
   const step=orderNextStep({status:'requested'},'buyer','$& Bea');
   assert.equal(step.title,'Waiting for $& Bea to accept');assert.equal(step.yours,false);
+});
+test('whoever is left without the parcel, or with it, hears about it next to whatever else is said',()=>{
+  const gone={status:'cancelled',left:true,deliveryRequest:{}},paid={payment:{status:'received'}};
+  assert.deepEqual(orderNextStep({...gone,cancelledByOther:true},'buyer','Cora'),{key:'cancelled-other',yours:false,title:'Cora cancelled this',detail:'Cora has the parcel, so agree in messages how it comes back.',apart:true});
+  const owed=orderNextStep({...gone,...paid,cancelledByOther:true},'buyer','Cora');
+  assert.match(owed.title,/has your money/);assert.match(owed.detail,/send the money back here.*Cora has the parcel/);
+  assert.equal(orderNextStep({...gone,deliveryRequest:{passengers:1}},'buyer','Dan').detail,'Nothing more happens here.');
 });
 test('an order without a price is told from a free one',()=>{
   const cost=(prices,delivery)=>openOrFree({items:prices.map(price=>({price})),deliveryCost:delivery===undefined?undefined:{price:delivery}});

@@ -693,7 +693,8 @@ test('everyone reads who really turned an order down, not whose app tidied up af
     view.page.close();
     assert.equal((await p.view(provider)).declined,buyer);
     for(const [who,text] of Object.entries(texts)){
-      view=await screenOf(p,who);await view.until(/No money was locked/);
+      // Before everybody has agreed nobody can have paid; after that only the buyer's app knows.
+      view=await screenOf(p,who);await view.until(joined?/No (?:locked money has arrived|money was locked)/:/No money was locked/);
       assert.match(view.host.querySelector('.esc-now, .esc-panel, section')?.textContent??view.host.textContent,text,who.slice(0,4)+' after '+by.slice(0,4));
       assert.ok(!view.buttons().some(b=>/Accept|Pay/.test(b)));view.page.close();
     }

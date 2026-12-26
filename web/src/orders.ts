@@ -177,9 +177,12 @@ export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.deliveryRequest?.passengers?`, ${peopleLabel(order.deliveryRequest.passengers)}`:''}${order.note?`\n${order.note}`:''}`;
   if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':'Payment requested.';
   if(event.action==='pickup')return event.payload?`A courier will pick up: ${title}.`:`No courier is booked now: ${title}.`;
-  if(event.action==='route')return `Delivery details updated for ${title}.`;
-  if(event.action==='stop')return event.payload.status==='arrived'?`The courier has arrived: ${title}.`:event.payload.status!=='completed'?`Delivery details updated for ${title}.`:event.payload.stopId==='pickup'?`The courier has collected: ${title}.`:`The courier has finished a stop: ${title}.`;
-  if(event.action==='location')return event.payload===null?'Location sharing stopped.':'Live location shared for this delivery.';
+  if(event.action==='route')return `${order.deliveryRequest?.passengers?'Trip':'Delivery'} details updated for ${title}.`;
+  const ride=!!order.deliveryRequest?.passengers,who=ride?'driver':'courier';
+  if(event.action==='stop')return event.payload.status==='arrived'?`The ${who} has arrived: ${title}.`:event.payload.status!=='completed'?`${ride?'Trip':'Delivery'} details updated for ${title}.`:event.payload.stopId!=='pickup'?`The ${who} has finished a stop: ${title}.`:ride?`The pickup is done: ${title}.`:`The courier has collected: ${title}.`;
+  if(event.action==='location')return event.payload===null?'Location sharing stopped.':`Live location shared for this ${ride?'trip':'delivery'}.`;
+  if(ride&&event.payload.status==='in-transit')return `The trip has started: ${title}.`;
+  if(ride&&event.payload.status==='delivered')return `The trip is finished: ${title}.`;
   return `Order ${event.payload.status==='in-transit'?'on the way':event.payload.status}: ${title}.`;
 };
 

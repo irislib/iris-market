@@ -431,7 +431,7 @@ struct OrderReviewView: View {
                     if !listing.isTransportService { Stepper("Quantity: \(quantity)", value: $quantity, in: 1...999).accessibilityIdentifier("orderQuantity") }
                     if either { CargoChoice(cargo: $cargo) }
                     if riding {
-                        Stepper(value: $people, in: 1...99) { HStack { Text("How many people are going?"); Spacer(); Text("\(people)").monospacedDigit() } }
+                        Stepper(value: $people, in: 1...MarketDeliveryRequest.mostPeople) { HStack { Text("How many people are going?"); Spacer(); Text("\(people)").monospacedDigit() } }
                             .accessibilityValue(MarketDeliveryRequest.people(people)).accessibilityIdentifier("ridePeople")
                     }
                     TextField(listing.isTransportService ? "When, and anything they should know · optional" : "Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
@@ -442,7 +442,8 @@ struct OrderReviewView: View {
                             guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.snapshot.used?.trip else { return }
                             pickup.address = trip.pickup.address; pickup.coordinates = trip.pickup.coordinates
                             destination.address = trip.destination.address; destination.coordinates = trip.destination.coordinates
-                            people = trip.passengers ?? 1; if either { cargo = trip.passengers == nil ? "A parcel" : "People" }
+                            people = min(trip.passengers ?? 1, MarketDeliveryRequest.mostPeople); if either { cargo = trip.passengers == nil ? "A parcel" : "People" }
+                            if note.isEmpty { note = store.snapshot.used?.note ?? "" }
                         }
                         PrivateDeliveryPlaceField(place: $destination)
                     }

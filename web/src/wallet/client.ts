@@ -15,10 +15,10 @@ type EscrowActivity='funding'|'payout'|'refund';
 interface StoredQuote {quote:string;request:string;amount:string;unit:string;state:string;expiry:number;fee_reserve?:string;pubkey?:string}
 interface StoredPreview {quote:StoredQuote;inputs?:SerializedProof[];outputData:SerializedOutputData[]}
 interface EscrowRecord {trade:string; terms:string; token?:string; direction?:'release'|'refund'; signed?:WireSwap}
-interface WalletOperation {escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
+interface WalletOperation {/** Another copy of this wallet used the coins. */moved?:boolean;escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
-interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean}
-export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
+interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean;/** A copy of this wallet may be in use somewhere else. */backedUp?:boolean}
+export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
 interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
 
 export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
@@ -121,7 +121,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     return { status, busy, error, password, selectedMint: data?.selectedMint || '', balance: mints.find(mint => mint.url === data?.selectedMint)?.balance || '0', mints,
       reviewRequired: !!data?.reviewRequired,
       invoices: (data?.invoices || []).map(invoice => ({ id: invoice.id, mint: invoice.mint, request: invoice.quote.request, amount: invoice.amount, state: invoice.state, expiresAt: invoice.quote.expiry })),
-      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation), ...(operation.type==='send'&&operation.state==='cancelled'?{back:data.ops.find(item=>item.id===operation.reclaimId)?.amount}:{}) })).reverse(),
+      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation),...(operation.moved?{moved:true}:{}), ...(operation.type==='send'&&operation.state==='cancelled'?{back:data.ops.find(item=>item.id===operation.reclaimId)?.amount}:{}) })).reverse(),
       pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'Check the mint to finish this operation.' })) };
   };
   const emit = () => { if (!destroyed) onChange(publicState()); };
@@ -329,6 +329,22 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The connection was lost before this finished. Check it again when you’re online.'; });
       throw cause;
     }
+  };
+  /** Coins another copy of this wallet has used are gone from here too, and the list of activity says so. */
+  const review = async () => {
+    assertReady();
+    for (const mint of data.mints) {
+      const wallet = await sdk(mint.url), ready = mint.proofs.filter(item => item.state === 'ready');
+      if (!ready.length) continue;
+      const states = await wallet.checkProofsStates(hydrateProofs(ready.map(item => item.proof)));
+      if (states.length !== ready.length) fail('The mint did not return every proof state.');
+      await commit(next => {
+        const stored = next.mints.find(item => item.url === mint.url), gone = [];
+        states.forEach((state, index) => { const proof = stored.proofs.find(item => item.proof.secret === ready[index].proof.secret); if (state.state === 'SPENT') { proof.state = 'spent'; gone.push(proof.proof); } else if (state.state !== 'UNSPENT') fail('Some funds are still pending at the mint. Try refreshing later.'); });
+        if (gone.length && next.ops.length < 1024) next.ops.push({ ...entry('send', mint.url, sum(gone)), state: 'complete', moved: true });
+      });
+    }
+    await commit(next => { next.reviewRequired = false; });
   };
   const entry = (type:OperationType, mint:string, amount:unknown, fee:unknown = '0'):WalletOperation => ({ id: id(), type, mint, amount: String(amount), fee: String(fee), state: 'pending', createdAt: now() });
   const tokenInfo = token => {
@@ -571,6 +587,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       assertReady();
       for(const {id} of data.ops.filter(item=>payout(item)&&item.phase==='escrow-signed'&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
       for(const parent of data.ops.filter(reclaimable).slice(-limit)){const wallet=await sdk(parent.mint);await foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs);}
+      // Whoever saved a backup may have opened this wallet somewhere else since.
+      if(data.backedUp)await review();
       return publicState();
     }),
     previewReclaimToken: operationId=>serial(async()=>{const {parent,fee}=await reclaimInputs(operationId);return {mint:parent.mint,amount:parent.amount,fee:fee.toString(),received:(BigInt(parent.amount)-fee).toString()};}),
@@ -631,21 +649,11 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       const record = {...entry('receive', parent.mint, preview.amount, preview.fees),parentPaymentId:parent.id,swap:serializeSwapPreview(preview)};
       await persistOperation(record); return attempt(record);
     }),
-    refresh: () => serial(async () => {
-      assertReady();
-      for (const mint of data.mints) {
-        const wallet = await sdk(mint.url), ready = mint.proofs.filter(item => item.state === 'ready');
-        if (!ready.length) continue;
-        const states = await wallet.checkProofsStates(hydrateProofs(ready.map(item => item.proof)));
-        if (states.length !== ready.length) fail('The mint did not return every proof state.');
-        await commit(next => { const stored = next.mints.find(item => item.url === mint.url); states.forEach((state, index) => { const proof = stored.proofs.find(item => item.proof.secret === ready[index].proof.secret); if (state.state === 'SPENT') proof.state = 'spent'; else if (state.state !== 'UNSPENT') fail('Some funds are still pending at the mint. Try refreshing later.'); }); });
-      }
-      await commit(next => { next.reviewRequired = false; }); return publicState();
-    }),
-    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); try { return await encryptBackup(data, passphrase); } catch (cause) { fail(cause.message); } }),
+    refresh: () => serial(async () => { await review(); return publicState(); }),
+    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); let backup; try { backup = await encryptBackup(data, passphrase); } catch (cause) { fail(cause.message); } await commit(next => { next.backedUp = true; }).catch(() => {}); return backup; }),
     importEncryptedBackup: (text, passphrase, { password: localPassword }:{password?:string} = {}) => serial(async () => {
       if ((await vault.status()).exists) fail('Restore a backup only in a browser with no existing wallet. Existing funds will never be overwritten.');
-      let imported; try { imported = validate(await decryptBackup(text, passphrase)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true;
+      let imported; try { imported = validate(await decryptBackup(text, passphrase)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true; imported.backedUp = true;
       if (!imported.mints.length) imported.mints.push({ url: imported.selectedMint = developerMint || DEFAULT_MINT, proofs: [], counters: {} });
       // A stale snapshot must never reuse output counters advanced by the original wallet.
       // Existing proofs and pending outputs are complete recovery records, independent of this new seed.

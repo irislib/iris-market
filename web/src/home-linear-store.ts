@@ -61,14 +61,14 @@ export function formatPersonalHomeStatus(summary: MarketPersonalSummary, enabled
   if (summary.stage === 'personalized') {
     const noun = summary.engaged === 1 ? 'listing' : 'listings';
     const cats = summary.categories === 1 ? 'category' : 'categories';
-    return `Personalized locally from ${summary.engaged} ${noun} across ${summary.categories} ${cats} (${summary.trainMs.toFixed(1)} ms fit).`;
+    return `Based on ${summary.engaged} ${noun} in ${summary.categories} ${cats}. This stays on your device.`;
   }
   if (summary.stage === 'prior') {
     const noun = summary.engaged === 1 ? 'listing' : 'listings';
-    return `Using local taste from ${summary.engaged} ${noun}; adapts weights further as you browse or order.`;
+    return `Based on ${summary.engaged} ${noun} you opened, saved or ordered. It learns more as you go.`;
   }
   const noun = summary.engaged === 1 ? 'listing' : 'listings';
-  return `Recorded ${summary.engaged} local ${noun} so far; activates after 2 opens or 1 save/order.`;
+  return `${summary.engaged} ${noun} so far. It starts after you open 2, or save or order 1.`;
 }
 
 export function createHomeLinearStore(options: HomeLinearStoreOptions = {}) {

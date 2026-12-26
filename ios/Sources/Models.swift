@@ -434,7 +434,10 @@ struct MarketMessage: Decodable, Identifiable, Hashable {
     let cashu: CashuPayment?
     /// One line for a list of chats.
     var line: String {
-        guard text.isEmpty, let files, !files.isEmpty else { return text == "Cashu payment" ? "Payment" : text }
+        guard text.isEmpty, let files, !files.isEmpty else {
+            if text == "Cashu payment" { return "Payment" + (cashu.map { " · " + $0.formattedAmount } ?? "") }
+            return text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: " · ")
+        }
         let photos = files.allSatisfy(\.image)
         return files.count == 1 ? (photos ? "Photo" : "File") : "\(files.count) \(photos ? "photos" : "files")"
     }

@@ -54,7 +54,8 @@ struct NewListingView: View {
     @State private var opened = false
     @State private var finished = false
     /// What protected payment means for whoever posts this.
-    static func protection(side: String, transport: Bool) -> String {
+    static func protection(_ on: Bool, side: String, transport: Bool) -> String {
+        if !on { return "Money stays locked until the buyer has the order." }
         if side != "offer" { return "You lock the money first. The seller gets it when you have your order." }
         return transport ? "The customer’s money is locked before you start. You approve each job. Someone who books you to deliver an order they sold pays you directly, so you can ask for the money first."
             : "The buyer’s money is locked before you hand anything over. You approve each order."
@@ -182,7 +183,7 @@ struct NewListingView: View {
                         Toggle("Offer protected payment", isOn: Binding(get: { escrowEnabled }, set: { offerEscrow = $0 })).accessibilityIdentifier("offerProtectedPayment")
                         if bitcoinTrade && escrowEnabled { bitcoinFields }
                     } footer: {
-                        if escrowEnabled { Text(Self.protection(side: side, transport: servesArea)) }
+                        Text(Self.protection(escrowEnabled, side: side, transport: servesArea))
                     }
                 }
                 Section {
@@ -195,7 +196,7 @@ struct NewListingView: View {
                 Section {
                     if store.demo { Label("Preview mode: publishing is turned off.", systemImage: "eye.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
                     else if !store.snapshot.canSign { Text("Sign in with your backup key or a signer app to publish listings.").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }
-                    VStack(alignment: .leading, spacing: 14) { publishListing("publishListing") }
+                    VStack(alignment: .leading, spacing: 14) { publishListing("publishListing", inset: 16) }
                     Button("Preview") { problem = nil; reviewPublish = true }.buttonStyle(.borderless).frame(maxWidth: .infinity)
                         .disabled(!complete || filesPreparing || publishing).accessibilityIdentifier("reviewListing")
                     if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
@@ -248,15 +249,18 @@ struct NewListingView: View {
     }
     private var complete: Bool { readablePrices && validBitcoin && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(servesArea && serviceAreas == nil) }
     /// Who will see the listing, what goes on while it is sent, and the one button that sends it.
-    @ViewBuilder private func publishListing(_ identifier: String) -> some View {
-        Text("Your listing and its photos will be public. Conversations stay private.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-        if !store.demo && store.snapshot.canSign && store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil {
-            // Feeds only show followed accounts, so tell a new poster how people will find them.
-            Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-        }
-        if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-        MarketInlineError()
-        if let progress { HStack(spacing: 10) { ProgressView(); Text(progress) }.font(.callout).accessibilityElement(children: .combine) }
+    /// The words need the inset in the form, whose rounded corners would cut them off.
+    @ViewBuilder private func publishListing(_ identifier: String, inset: CGFloat = 0) -> some View {
+        Group {
+            Text("Your listing and its photos will be public. Conversations stay private.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            if !store.demo && store.snapshot.canSign && store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil {
+                // Feeds only show followed accounts, so tell a new poster how people will find them.
+                Text("People see listings from accounts followed in their network. Until someone follows you, share your listing link with the people you want to reach.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            MarketInlineError()
+            if let progress { HStack(spacing: 10) { ProgressView(); Text(progress) }.font(.callout).accessibilityElement(children: .combine) }
+        }.padding(.horizontal, inset)
         Button("Publish listing") { publish() }.buttonStyle(PrimaryButton(fullWidth: true))
             .disabled(!complete || filesPreparing || store.demo || store.busy || publishing || !store.snapshot.canSign)
             .accessibilityIdentifier(identifier)

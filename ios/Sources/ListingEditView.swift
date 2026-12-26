@@ -47,7 +47,7 @@ struct ListingEditView: View {
                 }
                 if canProtect {
                     Section { Toggle("Offer protected payment", isOn: $protect).accessibilityIdentifier("editListingProtection") } footer: {
-                        if protect { Text(NewListingView.protection(side: listing.side, transport: listing.isTransportService)) }
+                        Text(NewListingView.protection(protect, side: listing.side, transport: listing.isTransportService))
                     }
                 }
                 Section("Description") { TextField("Description", text: $description, axis: .vertical).labelsHidden().lineLimit(4...12).accessibilityIdentifier("editListingDescription") }

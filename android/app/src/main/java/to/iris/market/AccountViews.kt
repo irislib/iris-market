@@ -326,11 +326,14 @@ private class InboxContextTitles(
                     Surface(color=if(m.mine) Action else White,contentColor=if(m.mine) OnInk else Ink,
                         shape=RoundedCornerShape(19.dp),modifier=Modifier.widthIn(max=290.dp)) {
                         Column(Modifier.padding(horizontal=15.dp,vertical=12.dp)) {
-                            if (m.cashu != null) PaymentMessage(m.cashu, m.mine, refund = !m.mine && escrowState.orders.any { it.id == (m.context?.orderId ?: m.orderId) && it.status == "cancelled" && it.buyer == escrowState.publicKey })
+                            if (m.cashu != null) {
+                                PaymentMessage(m.cashu, m.mine, refund = m.refund)
+                                if (m.words.isNotEmpty()) Text(m.words, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyLarge)
+                            }
                             else if (m.text.isEmpty() && m.files.isNotEmpty()) Unit
                             else if (!m.mine && !m.id.startsWith("notice-") && !m.escrow)
-                                TranslatedText(m.text) { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                            else Text(m.text, style = MaterialTheme.typography.bodyLarge)
+                                TranslatedText(m.words) { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                            else Text(m.words, style = MaterialTheme.typography.bodyLarge)
                             m.files.forEach { file -> Spacer(Modifier.height(6.dp)); ChatFileView(file, m.mine || answered, model) }
                             m.orderId?.takeIf { it != context?.orderId }?.let { id -> TextButton(onClick={openOrder(id)},colors=ButtonDefaults.textButtonColors(contentColor=if(m.mine) OnInk else Ink)) { Text("View order") } }
                             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {

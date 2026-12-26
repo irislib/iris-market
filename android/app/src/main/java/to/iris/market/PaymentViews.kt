@@ -26,12 +26,13 @@ import org.json.JSONObject
         val value = amount.toLongOrNull()
         return if (value != null && unit.lowercase() in listOf("sat", "sats")) MarketMoney.whole(value, testOnly || isTestMint(mint)) else "$amount ${unit.uppercase()}"
     }
-    /** A wallet found that the money is here, or that somebody used the code. */
-    val used: Boolean get() = status == "kept" || status == "gone"
+    /** A wallet found that the money is here, or that somebody used the code, or the same code came before. */
+    val used: Boolean get() = status in listOf("kept", "gone", "again")
     /** What a person should know about the money in a payment message. */
     fun state(mine: Boolean, refund: Boolean = false): String = when (status) {
         "kept" -> if (mine) "You took it back" else "In your wallet"
         "gone" -> if (mine) "Collected" else "Already collected, or taken back"
+        "again" -> if (mine) "You sent this code before, so it holds no new money." else "The same code as before, so it holds no new money."
         else -> if (mine) "Sent. Whoever gets it still has to collect it." else if (refund) "Your money back from the cancelled order. Open it in your wallet to keep it." else "Open it in your wallet to keep the money."
     }
     val mintLabel: String get() = runCatching { java.net.URI(mint).host }.getOrNull() ?: "Mint"

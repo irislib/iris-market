@@ -2,6 +2,7 @@
   import {onMount} from 'svelte'
   import {SHARED_WALLET_PROTOCOL} from '@iris/wallet'
   import {formFields} from '../dom.ts'
+  import HandoffCode from '../orders-view/HandoffCode.svelte'
   import {paymentCodeImage} from '../wallet/lightning-presentation.ts'
   import {mintName, type WalletView} from './state.svelte.ts'
 
@@ -9,6 +10,7 @@
   const view = $derived(w.view)
   const tokenImage = $derived(paymentCodeImage(w.tokenText))
   const hasShare = !!w.options.onShareMessage
+  const page = {dialog: w.dialog, render() {}}
   let embedFrame = $state<HTMLIFrameElement | null>(null)
 
   const submit = (action: (form: HTMLFormElement) => void) => (event: SubmitEvent) => { event.preventDefault(); action(event.currentTarget as HTMLFormElement) }
@@ -190,6 +192,7 @@
         <div class="wallet-actions"><button id="wallet-receive-confirm" type="button" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReceive()}>Try again</button><button id="wallet-receive-other" type="button" class="text-button" disabled={view.disabled} onclick={() => w.anotherCode()}>Use another code</button></div>
       {:else}<p class="small muted">Adding the money to your wallet…</p>{/if}
     </form>
+    {#if w.receiveShown && !w.receiveFormHidden && !w.receiveToken}<HandoffCode orders={page} label="Scan a payment code" readCode={code => w.scanned(code)} />{/if}
   </section>
   <section id="wallet-send" class="wallet-flow" hidden={!w.sendShown}>
     <h3>Send</h3>
@@ -204,6 +207,7 @@
         <button id="wallet-pay-other" type="button" class="text-button" disabled={view.disabled} onclick={() => w.anotherInvoice()}>Use another code</button>
       {/if}
     </form>
+    {#if w.sendShown && w.sendMode === 'lightning' && !w.payingInvoice}<HandoffCode orders={page} label="Scan an invoice" readCode={code => w.scannedInvoice(code)} />{/if}
     <div id="wallet-send-preview" hidden={!w.sendPreviewShown}><p id="wallet-send-summary">{w.sendSummary}</p><button id="wallet-send-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmSend()}>{w.sendConfirmLabel}</button></div>
     <div id="wallet-token" hidden={!w.tokenShown}>
       {#if tokenImage}<img id="wallet-token-qr" class="wallet-invoice-qr wallet-token-qr" alt="Payment code" src={tokenImage}><p class="small muted">The other person can scan this, or you can send it to them.</p>{/if}

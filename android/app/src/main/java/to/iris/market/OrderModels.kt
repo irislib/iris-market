@@ -52,9 +52,9 @@ internal fun Listing.totalWith(delivery: DeliveryCost, quantity: Int): String {
 }
 @Immutable data class Shipment(val stops: List<DeliveryStop>, val trackingUrl: String?, val eta: Long?)
 /** A delivery under way, worded by the core. [map] is all the separate map page may know: no address, person or order. */
-@Immutable data class LiveDelivery(val map: String, val located: Boolean, val title: String?, val detail: String?) {
+@Immutable data class LiveDelivery(val map: String, val located: Boolean, val title: String?, val detail: String?, /** People go, not a parcel. */ val ride: Boolean = false) {
     companion object {
-        fun parse(value: JSONObject): LiveDelivery? = value.optJSONObject("map")?.let { LiveDelivery(it.toString(), it.has("location"), value.textOrNull("title"), value.textOrNull("detail")) }
+        fun parse(value: JSONObject): LiveDelivery? = value.optJSONObject("map")?.let { LiveDelivery(it.toString(), it.has("location"), value.textOrNull("title"), value.textOrNull("detail"), it.optBoolean("ride")) }
     }
 }
 private val addressTown = Regex(",.*\\p{L}{3}")
@@ -223,7 +223,9 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** What the order comes to in sats, when the seller asks for less. The rest is not owed. */
     val wholeSats: Long? = null,
     /** What the two of them agreed to lock, when the order itself names no price. */
-    val protectedPay: ProtectedPay? = null
+    val protectedPay: ProtectedPay? = null,
+    /** The cancelled delivery of this order whose courier still has this person's money. */
+    val courierOwes: String? = null
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
@@ -356,7 +358,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
                 value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
-                value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) })
+                value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) }, value.textOrNull("courierOwes"))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

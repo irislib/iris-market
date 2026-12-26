@@ -44,7 +44,10 @@ test('one matching house is taken as typed, and a longer number is another addre
  found=[house('Kalevankatu 40'),house('Kalevankatu 40','Kerava')];await type('Kalevankatu 40 B 2');assert.equal(ui.read().coordinates,undefined);
  find(ui,'Kalevankatu 40 · Helsinki').click();assert.equal(ui.read().address,'Kalevankatu 40 B 2, Helsinki');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
  found=[{...house('Aleksanterinkatu'),type:'street',displayName:'Street',approximate:true}];await type('Aleksanterinkatu 1');assert.equal(ui.read().coordinates,undefined);
- find(ui,'Aleksanterinkatu · Helsinki').click();for(let i=0;i<9;i++)await Promise.resolve();flushSync();assert.equal(ui.read().address,'Aleksanterinkatu 1, Helsinki');assert.match(ui.element.textContent,/Move the pin/);ui.destroy();
+ find(ui,'Aleksanterinkatu · Helsinki').click();for(let i=0;i<9;i++)await Promise.resolve();flushSync();assert.equal(ui.read().address,'Aleksanterinkatu 1, Helsinki');assert.match(ui.element.textContent,/Move the pin/);
+ // A suggested street keeps the flat number too.
+ found=[house('Kalevankatu 40B','Helsinki',{suggested:true}),house('Kalevankatu 40B','Kerava',{suggested:true})];await type('Kalevan 40 B 12');
+ find(ui,'Kalevankatu 40B · Helsinki').click();assert.equal(ui.read().address,'Kalevankatu 40B 12, Helsinki');assert.deepEqual(ui.read().coordinates,[24.95,60.18]);ui.destroy();
 });
 test('a home address at checkout is looked up only when asked',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

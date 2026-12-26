@@ -63,6 +63,7 @@ private struct WalletPage: View {
     @State private var restoring = false
     @State private var backupPassword = ""
     @State private var backupRepeat = ""
+    @FocusState private var typingPassword: Bool
     @State private var restorePassword = ""
     @State private var restoreEnvelope = ""
     @State private var stoppedOriginal = false
@@ -108,6 +109,8 @@ private struct WalletPage: View {
             }
             .onChange(of: step) { _ in scroll.scrollTo("top", anchor: .top) }
             .onChange(of: wallet.notice) { if $0 != nil { withAnimation { scroll.scrollTo("top", anchor: .top) } } }
+            // The keyboard would hide what comes after the password.
+            .marketKeyboardShown { if typingPassword { withAnimation { scroll.scrollTo("restore", anchor: .top) } } }
             .refreshable { if ready && step == .home { wallet.refresh() } }
             .background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).marketKeyboardDismissal()
             .navigationTitle(step == .home ? "Wallet" : step == .receive ? "Receive" : step == .send ? "Send" : "Payment code").marketInlineTitle()
@@ -608,7 +611,7 @@ private struct WalletPage: View {
             if restoreEnvelope.isEmpty { small("A backup from the app or from a browser opens here.") }
             else if restoreFromBrowser {
                 small("This backup was made in a browser. Its money moves into the wallet on this device, so the browser has nothing left to spend.")
-                SecureField("Backup password", text: $restorePassword).marketField().accessibilityLabel("Backup password")
+                SecureField("Backup password", text: $restorePassword).focused($typingPassword).marketField().id("restore").accessibilityLabel("Backup password")
                 if let hint = WalletWords.passwordHint(restorePassword) { small(hint) }
                 Button("Move the money here") { collect() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || restorePassword.utf8.count < 12)
                 if wallet.busy { small("Working…") }
@@ -617,7 +620,7 @@ private struct WalletPage: View {
             else {
                 small("The wallet from your backup opens for your current profile on this device." + (untouched ? "" : " It takes the place of the empty wallet here."))
                 if snapshot.activity.contains(where: { $0.kind == "top_up" && $0.status == "pending" }) { small("The code you made for adding money stops working then, so don’t pay it.") }
-                SecureField("Backup password", text: $restorePassword).marketField().accessibilityLabel("Backup password")
+                SecureField("Backup password", text: $restorePassword).focused($typingPassword).marketField().id("restore").accessibilityLabel("Backup password")
                 if let hint = WalletWords.passwordHint(restorePassword) { small(hint) }
                 Toggle("I stopped using the original wallet and want to restore on this device", isOn: $stoppedOriginal).marketFont(size: 15)
                 Button("Restore wallet") { restore() }.buttonStyle(PrimaryButton()).disabled(wallet.busy || !stoppedOriginal || restoreEnvelope.isEmpty || restorePassword.utf8.count < 12)

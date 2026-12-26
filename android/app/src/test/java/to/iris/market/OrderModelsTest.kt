@@ -132,7 +132,15 @@ class OrderModelsTest {
         assertEquals(listOf("You took it back", "In your wallet"), listOf(true, false).map(payment.copy(status = "kept")::state))
         assertEquals(listOf("Collected", "Already collected, or taken back"), listOf(true, false).map(payment.copy(status = "gone")::state))
         assertFalse(payment.used)
-        assertTrue(payment.copy(status = "kept").used && payment.copy(status = "gone").used)
+        assertTrue(listOf("kept", "gone", "again").all {payment.copy(status = it).used})
+        assertEquals("The same code as before, so it holds no new money.", payment.copy(status = "again").state(mine = false, refund = true))
+        val message = Message("m", "Here you go: Cashu payment Thanks!", false, cashu = payment)
+        assertEquals(listOf("Here you go: Thanks!", "Here you go: payment code Thanks!"), listOf(message.words, message.line))
+        val words = message.copy(id = "w", text = "Hello", cashu = null, unread = true)
+        val collected = message.copy(text = "Cashu payment", cashu = payment.copy(status = "kept"))
+        assertTrue(listOf(words, collected).hasUnread)
+        assertFalse(listOf(words.copy(unread = false), collected).hasUnread)
+        assertEquals(listOf("", "Payment"), listOf(message.copy(text = "Cashu payment").words, message.copy(text = "Cashu payment", cashu = null).words))
     }
     @Test fun courierJobsHaveTheirOwnListAndLeg() {
         val job = order(stops = listOf(stop("pickup"), stop("destination"))).copy(deliveryRequest = route)

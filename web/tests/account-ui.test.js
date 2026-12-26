@@ -36,11 +36,11 @@ function fakeMessaging(initial){
 const page=()=>document.getElementById('workspace-page');
 const byText=(root,text)=>[...root.querySelectorAll('*')].filter(node=>node.textContent.trim()===text).at(-1);
 let current;
-function setup(initial,words=undefined){
+function setup(initial,words=undefined,more={}){
   for(const node of [...page().children])node.remove();
   document.getElementById('preferences-dialog').replaceChildren();
   const fake=fakeMessaging(initial);
-  const api=setupAccount({getRelays:()=>[],isPreview:()=>false,accountPage:page(),messagePage:page(),createMessaging:fake.factory,words});
+  const api=setupAccount({getRelays:()=>[],isPreview:()=>false,accountPage:page(),messagePage:page(),createMessaging:fake.factory,words,...more});
   current={api,...fake};
   return current;
 }
@@ -157,6 +157,17 @@ test('Messages lists threads, marks unread, shows queued delivery and sends with
   assert.equal(inbox.querySelectorAll('.chat-message').length,0);
 });
 
+test('protected payments stay in the list beside an open chat, which shows its own once',async()=>{
+  const conversations=[{pubkey:peer,messages:[{id:'m1',text:'Hello',mine:false,createdAt:1,delivery:'received',reactions:[]}]}];
+  const renderEscrowTrades=(host,person)=>{const group=document.createElement('section');group.dataset.escrowTrades='true';for(const trade of person?['mine']:['mine','other']){const row=document.createElement('button');row.dataset.trade=trade;group.append(row);}host.append(group);};
+  const {api}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations},undefined,{renderEscrowTrades});await api.restored;await settle();await api.showInbox();
+  const inbox=inboxSurface(),shown=root=>[...inbox.querySelectorAll(root+' [data-trade]')].filter(row=>!row.hidden).map(row=>row.dataset.trade);
+  assert.deepEqual(shown(':scope > [data-escrow-trades]'),['mine','other']);
+  inbox.querySelector('#chat-list .chat-row').click();await settle();
+  assert.deepEqual([shown(':scope > [data-escrow-trades]'),shown('#chat-person')],[['other'],['mine']]);
+  inbox.querySelector('.chat-back').click();await settle();
+  assert.deepEqual([shown(':scope > [data-escrow-trades]'),shown('#chat-person')],[['mine','other'],[]]);
+});
 test('a message that was begun is there again after a reload, for this person and conversation only',async()=>{
   const kept=new Map(),words={read:async name=>kept.get(name)??'',write:(name,text)=>{text?kept.set(name,text):kept.delete(name);},flush:async()=>{}};
   const conversations=[{pubkey:peer,messages:[{id:'m1',text:'Hello',mine:false,createdAt:1700000000,delivery:'received',reactions:[]}]}],ready={...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations};

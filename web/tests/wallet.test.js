@@ -312,7 +312,8 @@ test('order payment send and receive are idempotent across restart and reject ch
   const receiver=make(service).wallet;await receiver.enable();
   const receipt=await receiver.receive(payment.token,{operationId:'order-receipt:one'});
   const swaps=service.calls.swaps;
-  assert.equal((await receiver.receive(payment.token,{operationId:'order-receipt:one'})).id,receipt.id);
+  assert.equal(receipt.already,undefined);
+  const again=await receiver.receive(payment.token,{operationId:'order-receipt:one'});assert.deepEqual([again.id,again.already],[receipt.id,true],'nothing new came in');
   assert.equal(service.calls.swaps,swaps);
   await assert.rejects(receiver.receive(token(8),{operationId:'order-receipt:one'}));
   await assert.rejects(receiver.receive(payment.token,{operationId:'order-receipt:two'}));

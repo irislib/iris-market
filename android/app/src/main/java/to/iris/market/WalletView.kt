@@ -220,11 +220,11 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun clearActionFeedback(){clearPreview();state.value=state.value.copy(message="")}
     fun clearReviews(){state.value=state.value.copy(sendReview=null,lightningReview=null,token=null,error="",missing=null)}
     /** Orders and messages say where the money is once a wallet has found out. */
-    private suspend fun known(kept:Boolean,token:String,came:Long=0)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept,came)}
+    private suspend fun known(kept:Boolean,token:String,came:Long=0,orderID:String?=null)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept,came,orderID)}
     /** [move] tells how much came in, after fees. */
-    private suspend fun settling(token:String,move:()->Long){
+    private suspend fun settling(token:String,orderID:String?=null,move:()->Long){
         val came=try {move()} catch(e:Exception){if(WalletWords.gone(marketErrorMessage(e))!=null)known(false,token);throw e}
-        known(true,token,came)
+        known(true,token,came,orderID)
     }
     private fun receiving(token:String,mint:String):Long=JSONObject(requireNotNull(wallet).receive(token,mint)).optLong("amount")
     suspend fun receive(token:String,mint:String){
@@ -233,7 +233,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         state.value=state.value.copy(preview=null,message=if(came>0)"You got ${MarketMoney.whole(came,isTestMint(mint))}." else "The money is in your wallet.")
     }
     /** Collects a payment sent for one order into this wallet. */
-    suspend fun collect(token:String,mint:String)=once {settling(token){receiving(token,mint)}}
+    suspend fun collect(token:String,mint:String,orderID:String)=once {settling(token,orderID){receiving(token,mint)}}
     /** Brings back money this person sent for an order, while nobody has collected it. */
     suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint).toLong()}}
     private suspend fun once(task:suspend ()->Unit){open();try {task()} finally {release();state.value=state.value.copy(ready=false)}}

@@ -41,6 +41,8 @@ import Foundation
         check(cashu.formattedAmount == "120 sats" && cashu.mintLabel == "mint.example.invalid" && cashu.status == "unverified", "Cashu card amount and unverified state")
         let testCashu = try decoder.decode(CashuPayment.self, from: Data(#"{"token":"synthetic-not-redeemable","amount":"128","mint":"https://testnut.cashu.space","unit":"sat","status":"unverified"}"#.utf8))
         check(testCashu.formattedAmount == "128 test sats" && testCashu.isTestMoney, "Test tokens must remain separate from real sats")
+        let again = try decoder.decode(CashuPayment.self, from: Data(#"{"token":"synthetic-not-redeemable","amount":"120","mint":"https://mint.example.invalid","unit":"sat","status":"again"}"#.utf8))
+        check(again.used && again.state(mine: false, refund: true) == "The same code as before, so it holds no new money.", "A repeated code is not new money")
         var checkout = try JSONSerialization.jsonObject(with: Data(source.utf8)) as! [String: Any]
         func product(_ choice: MarketFulfillment?, status: String = "accepted", address: String? = nil, extra: [String: Any] = [:]) throws -> MarketOrder {
             var product = checkout

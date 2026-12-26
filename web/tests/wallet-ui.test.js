@@ -134,6 +134,21 @@ test('a pasted payment code goes into the wallet by itself, and its text leaves 
  wait.resolve();await settle();
  assert.equal(field('wallet-status').textContent,'You got 127 test sats. Fee 1 test sats');assert.equal(field('wallet-receive').hidden,true);
 });
+test('a payment code can be scanned from a picture, and something else says so',async t=>{
+ const {default:qrcode}=await import('qrcode-generator'),{ui,field,calls}=fixture(t);let shown='';
+ const before=HTMLCanvasElement.prototype.getContext;
+ HTMLCanvasElement.prototype.getContext=function(){return{drawImage(){},getImageData:()=>{
+  const qr=qrcode(0,'M');qr.addData(shown,'Byte');qr.make();const count=qr.getModuleCount(),scale=4,size=(count+8)*scale,data=new Uint8ClampedArray(size*size*4).fill(255);
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){const row=Math.floor(y/scale)-4,column=Math.floor(x/scale)-4;if(row>=0&&column>=0&&row<count&&column<count&&qr.isDark(row,column))data.fill(0,(y*size+x)*4,(y*size+x)*4+3);}
+  return{data,width:size,height:size};}};};
+ globalThis.createImageBitmap=async()=>({width:100,height:100,close(){}});
+ t.after(()=>{HTMLCanvasElement.prototype.getContext=before;delete globalThis.createImageBitmap;});
+ await ui.open();await click(field('wallet-receive-tab'));buttons(field('wallet-receive')).find(button=>button.dataset.receive==='cashu').click();await settle();
+ const scan=async text=>{shown=text;const input=document.querySelector('.handoff input[type=file]');Object.defineProperty(input,'files',{configurable:true,value:[{size:9}]});input.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<20;i++)await settle();};
+ buttons(field('wallet-receive')).find(button=>button.textContent==='Scan a payment code').click();await settle();
+ await scan('https://market.iris.to');assert.match(document.querySelector('.handoff .error').textContent,/not a payment code/);assert.equal(calls.receive.length,0);
+ await scan(token(TEST_MINT));assert.deepEqual(calls.receive,[token(TEST_MINT)]);assert.equal(document.querySelector('.handoff'),null);assert.doesNotMatch(document.body.innerHTML,/cashu[AB]/);
+});
 test('a code that could not be collected can be tried again without pasting it, unless its money is gone',async t=>{
  let failure='Could not reach the payment service.';const {ui,field,calls}=fixture(t,{overrides:{receive:async value=>{calls.receive.push(value);if(failure)throw Error(failure);return{amount:'127',fee:'0'};}}});
  await ui.open();type(field('wallet-receive-form').elements.token,token(TEST_MINT));await settle();
@@ -141,6 +156,13 @@ test('a code that could not be collected can be tried again without pasting it, 
  failure='Token already spent';await click(field('wallet-receive-confirm'));
  assert.match(field('wallet-error').textContent,/This money is gone/);assert(field('wallet-receive-form').elements.token);
  failure='';type(field('wallet-receive-form').elements.token,token(TEST_MINT));await settle();assert.equal(field('wallet-status').textContent,'You got 127 test sats');
+});
+test('a code whose money is here already is not announced as new money',async t=>{
+ const {ui,field}=fixture(t,{overrides:{receive:async()=>({amount:'127',fee:'1',already:true})}});let returned=0;
+ await ui.open();type(field('wallet-receive-form').elements.token,token(TEST_MINT));await settle();
+ assert.equal(field('wallet-error').textContent,'You already have this money. Nothing new came in.');assert.doesNotMatch(field('wallet-status').textContent,/You got/);
+ assert(field('wallet-receive-form').elements.token,'another one can be pasted');
+ await ui.openToken(token(TEST_MINT),()=>returned++);await settle();assert.equal(returned,0,'an order is not told that money came');
 });
 test('closing while money comes in keeps it without invoking a newer order return callback',async t=>{
  const wait=defer(),later=defer(),waits=[wait,later];const {ui}=fixture(t,{overrides:{receive:()=>waits.shift().promise}});let previous=0,next=0;

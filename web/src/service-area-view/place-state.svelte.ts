@@ -2,7 +2,7 @@ import type {createPlaceSearch, PlaceSearchHint} from '../places/search.ts'
 import {createServiceAreaOverlay} from '../service-area-ui.ts'
 import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
-import {expectedPlace, parseAddress, writtenAddress} from '../places/address.ts'
+import {expectedPlace, parseAddress, suggestedAddress, writtenAddress} from '../places/address.ts'
 
 type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; suggested?: boolean; lat: number; lng: number}
 const NOT_FOUND = 'Not found on the map. The address is used as you wrote it.'
@@ -171,8 +171,8 @@ export class DeliveryPlaceState {
             if (!active()) return
             // A typed house number says more than the street that was found for it.
             const typed = parseAddress(text), town = place.context || place.contextParts?.[0]
-            if (!typed || place.suggested && place.type === 'house' || place.type !== 'house' && place.type !== 'street') input.value = [place.name, town].filter(Boolean).join(', ').slice(0, 500)
-            else if (place.suggested) input.value = [writtenAddress(place.name, typed.number, place.contextParts), town].filter(Boolean).join(', ').slice(0, 500)
+            if (!typed || place.type !== 'house' && place.type !== 'street') input.value = [place.name, town].filter(Boolean).join(', ').slice(0, 500)
+            else if (place.suggested) input.value = [suggestedAddress(place.type === 'house' ? place.name : writtenAddress(place.name, typed.number, place.contextParts), typed), town].filter(Boolean).join(', ').slice(0, 500)
             // Whoever reads the address needs the town as much as the map does.
             else if (!typed.town && town) input.value = `${text}, ${town}`.slice(0, 500)
             this.take(place)

@@ -81,6 +81,8 @@
     const also = (label: string, run: () => void, _primary?: boolean) => actions.push({label, run, other: true})
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier' || ['rebook-courier', 'courier-left'].includes(next?.key ?? ''))
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
+    const owes = s.courierOwes(order)
+    if (owes) add('Get your money from the courier', () => s.showDetail(owes))
     if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
@@ -217,14 +219,14 @@
       destroy() { mounted?.remove(); mounted = null },
     }
   }
-  function funds(credit: HTMLElement, initial: {message: {text: string; money?: MoneyFound}; version: number; orderId: string}) {
+  function funds(credit: HTMLElement, initial: {message: {text: string; money?: MoneyFound}; again: boolean; version: number; orderId: string}) {
     let lastKey = '', ticket = 0
-    function paint({message, version, orderId}: typeof initial) {
+    function paint({message, again, orderId}: typeof initial) {
       const key = `${orderId}\0${message.text}\0${String(message.money ?? '')}`
       if (key === lastKey) return
       lastKey = key
       const current = ++ticket
-      void renderCashuContent(message.text, {found: message.money, isActive: () => current === ticket && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
+      void renderCashuContent(message.text, {found: message.money, again, isActive: () => current === ticket && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
         .then(content => { if (current === ticket && s.view === 'detail' && s.selected === orderId) credit.replaceChildren(content) })
     }
     paint(initial)
@@ -325,7 +327,7 @@
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}
-  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
+  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, again: s.again(order, message), version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
   {#if d.arrival && !live?.title}
     <section class="order-arrival" aria-label="Estimated arrival">
       <span class="small muted">Estimated arrival</span>

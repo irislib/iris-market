@@ -418,6 +418,9 @@ pub struct Message {
     pub escrow: Option<crate::escrow::AgreementMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cashu: Option<crate::messaging::CashuPayment>,
+    /// The seller of a cancelled order sends its money back with this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refund: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
@@ -829,6 +832,9 @@ pub enum Command {
         /// How much of it reached the wallet, after fees.
         #[serde(default)]
         came: Option<u64>,
+        /// The order it was collected for.
+        #[serde(default)]
+        order_id: Option<String>,
     },
     UpdateOrder {
         order_id: String,

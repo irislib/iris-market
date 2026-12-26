@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {matchFilters,verifyEvent} from 'nostr-tools';
 import {createMessaging} from '../src/messaging/client.ts';
 import {createVault} from '../src/messaging/vault.ts';
+import {orderContext} from '../src/message-context.ts';
 function memory(){let row;return{read:async()=>structuredClone(row),write:async(next,expected)=>{if((row?.version??0)!==expected)throw Error('conflict');row=structuredClone(next);}};}
 function relay(){const events=new Map(),subscriptions=new Set(),frames=[];return{frames,factory:()=>{const own=new Set();let closed=false;return{subscribe(filters,{onEvent}){const sub={filters,onEvent};subscriptions.add(sub);own.add(sub);queueMicrotask(()=>{if(!closed)for(const event of events.values())if(matchFilters(filters,event))onEvent(structuredClone(event));});return{close(){subscriptions.delete(sub);own.delete(sub);}};},async query(filters){return{events:[...events.values()].filter(event=>matchFilters(filters,event)),complete:true,sources:[]};},async publish(event){assert(verifyEvent(event));frames.push(structuredClone(event));events.set(event.id,structuredClone(event));for(const sub of subscriptions)if(matchFilters(sub.filters,event))queueMicrotask(()=>sub.onEvent(structuredClone(event)));return{remoteAccepted:true};},close(){closed=true;for(const sub of own)subscriptions.delete(sub);own.clear();}};}};}
 const wait=async predicate=>{const until=Date.now()+7000;while(!predicate()){if(Date.now()>until)throw Error('Timed out');await new Promise(resolve=>setTimeout(resolve,10));}};
@@ -76,4 +77,24 @@ test('three profiles privately match pending entries through encrypted delivery 
   assert.equal(buyer.privateMatchView().interests[proposal].revealed,null);
   assert(!JSON.stringify(bus.frames.filter(e=>[1059,1060].includes(e.kind))).includes(buyerId),'the reveal stays inside the encrypted chat');
   assert(encrypted.every(e=>!e.tags.some(([tag,key])=>tag==='p'&&[buyerId,sellerId,helperId].includes(key))));
+});
+
+test('a payment code counts once, however often and about whichever order it is sent',async t=>{
+  const bus=relay(),make=()=>createMessaging({vault:createVault({backend:memory()}),getRelays:()=>['wss://fixture.invalid'],transportFactory:bus.factory}),a=make(),b=make();
+  t.after(async()=>{await a.destroy();await b.destroy();});
+  await a.createAccount();await b.createAccount();await wait(()=>a.state().canSend&&b.state().canSend);
+  const alice=a.state().ownerPubkey,bob=b.state().ownerPubkey,code='cashuBsyntheticForTests',other='cashuBanotherForTests';
+  const orders=[];
+  for(const title of ['Lamp','Chair'])orders.push(orderContext((await a.requestOrder({id:bob+':'+title.toLowerCase(),author:bob,title,price:'10',currency:'EUR',side:'offer',status:'active'})).id));
+  const got=()=>(b.state().conversations.find(c=>c.pubkey===alice)?.messages??[]).filter(m=>m.text.includes('cashuB')),money=()=>got().map(m=>[m.money,m.came]);
+  await wait(()=>b.state().orders?.length===2);
+  await a.send(bob,code,orders[0]);await wait(()=>got().length===1);
+  await b.foundMoney(code,'kept','19',orders[0].order_id);assert.deepEqual(money(),[['kept','19']]);
+  await a.send(bob,'Again: '+code,orders[1]);await wait(()=>got().length===2);
+  assert.deepEqual(money(),[['kept','19'],['gone',undefined]],'the second order is not paid with it');
+  await b.foundMoney(code,'gone');await b.foundMoney(code,'kept','19',orders[1].order_id);
+  assert.deepEqual(money(),[['kept','19'],['gone',undefined]]);
+  // Both were there before anybody collected it: it came in for the order it was collected for.
+  await a.send(bob,other,orders[0]);await a.send(bob,other,orders[1]);await wait(()=>got().length===4);
+  await b.foundMoney(other,'kept','7',orders[1].order_id);assert.deepEqual(money().slice(2),[['gone',undefined],['kept','7']]);
 });

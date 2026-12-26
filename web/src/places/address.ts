@@ -6,7 +6,7 @@ import type {SearchResult} from './types.ts';
 
 // The catalog knows places and larger streets, and the map tiles know every street and house number.
 // Reading numbers from the tiles is adapted from Iris Maps (MIT), see SOURCE.md.
-export interface TypedAddress {street:string;number:string;town:string}
+export interface TypedAddress {street:string;number:string;town:string;/** The flat or stairs typed after the number. */flat:string}
 export interface Tile {z:number;x:number;y:number}
 export type TileReader=(tile:Tile)=>Promise<VectorTile|null>;
 type Point=[number,number];
@@ -22,8 +22,8 @@ export function parseAddress(text:string):TypedAddress|null {
   const [street,number,rest]=after?[after[1],after[2],after[3]]:before?[before[2],before[1],'']:['','',''];
   if(normalizeMapSearchText(street).length<3)return null;
   // Flat numbers, floors and postal codes are not part of a town's name.
-  const town=[rest,...others].map(part=>part.split(/\s+/).filter(word=>/^\p{L}[\p{L}'’.-]{2,}$/u.test(word)).join(' ')).find(Boolean)??'';
-  return {street:street.trim(),number:number.replace(/\s+/g,''),town};
+  const named=(word:string)=>/^\p{L}[\p{L}'’.-]{2,}$/u.test(word),town=[rest,...others].map(part=>part.split(/\s+/).filter(named).join(' ')).find(Boolean)??'';
+  return {street:street.trim(),number:number.replace(/\s+/g,''),town,flat:rest.split(/\s+/).filter(word=>word&&!named(word)).join(' ')};
 }
 
 const towns=(labels as {labels:{name:string;kind:string;lat:number;lng:number;population?:number}[]}).labels.filter(label=>label.kind==='city');
@@ -198,6 +198,10 @@ const NUMBER_FIRST=new Set(['United States','Canada','United Kingdom','Ireland',
 /** “Tapiolantie 13” in Espoo, “200 Bedford Avenue” in New York. */
 export function writtenAddress(street:string,number:string,context:string[]=[]):string {
   return context.some(part=>NUMBER_FIRST.has(part))?`${number} ${street}`:`${street} ${number}`;
+}
+/** The same, with the flat number somebody typed after the house number. */
+export function suggestedAddress(name:string,{number,flat}:TypedAddress):string {
+  return !flat?name:name.endsWith(number)?`${name} ${flat}`:`${name}, ${flat}`;
 }
 /** 1 for the same number, 2 for “12 A” when “12” was typed or the reverse, 3 for a range around it, else 0. */
 function sameHouse(candidate:string,wanted:string):number {

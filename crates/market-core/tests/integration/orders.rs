@@ -623,8 +623,9 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     // Taken back: the buyer may pay again, and the seller finds nothing.
     assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
     assert_eq!(b.uncollected(&id), None, "only the seller looks for it");
-    b.found_money(&token, MoneyFound::Kept, Some(1019)).unwrap();
-    m.found_money(&token, MoneyFound::Gone, None).unwrap();
+    b.found_money(&token, MoneyFound::Kept, Some(1019), None)
+        .unwrap();
+    m.found_money(&token, MoneyFound::Gone, None, None).unwrap();
     assert_eq!(m.uncollected(&id), None);
     assert_eq!(money(&b, true), Some((Money::Back, false)));
     assert_eq!(money(&m, false), Some((Money::Gone, false)));
@@ -636,7 +637,7 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
             .came
     };
     assert_eq!((came(&b), came(&m)), (Some(1019), None));
-    b.found_money(&token, MoneyFound::Gone, None).unwrap();
+    b.found_money(&token, MoneyFound::Gone, None, None).unwrap();
     assert_eq!(came(&b), Some(1019));
     assert_eq!(
         money(&b, true),
@@ -663,13 +664,14 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     exchange(&mut b, &mut m);
     assert_eq!(money(&m, false), Some((Money::Returning, false)));
     assert_eq!(money(&b, true), Some((Money::Returning, true)));
-    b.found_money(&refund, MoneyFound::Gone, None).unwrap();
+    b.found_money(&refund, MoneyFound::Gone, None, None)
+        .unwrap();
     assert_eq!(
         money(&b, true),
         Some((Money::ReturnedElsewhere, false)),
         "collected on another of the buyer's devices"
     );
-    b.found_money(&refund, MoneyFound::Kept, Some(1001))
+    b.found_money(&refund, MoneyFound::Kept, Some(1001), None)
         .unwrap();
     assert_eq!(money(&b, true), Some((Money::Returned, false)));
     let refunded = |who: &Messaging, buyer: bool| {
@@ -682,6 +684,18 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
             .unwrap()
             .refunded
     };
+    // The same code again brings nothing, also for another order.
+    let paid = |who: &Messaging| -> Vec<_> {
+        let threads = who.conversations();
+        let all = threads.iter().flat_map(|t| &t.messages);
+        let of = |m: &&iris_market_core::messaging::Message| {
+            m.cashu.as_ref().is_some_and(|c| c.token == refund)
+        };
+        all.filter(of).map(|m| m.money).collect()
+    };
+    m.send(&bk.public_key().to_hex(), &refund).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(paid(&b), [Some(MoneyFound::Kept), Some(MoneyFound::Gone)]);
     assert_eq!(
         refunded(&b, true).as_deref(),
         Some("1001"),
@@ -703,4 +717,73 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     assert_eq!(shown(&b, &refund), "kept");
     assert_eq!(shown(&m, &refund), "unverified");
     assert_eq!(shown(&m, &token), "gone");
+    // Only what covers the price is the money back, and a repeated code says so.
+    let gift = named_token(5, mint, "sorry about that");
+    m.send(&bk.public_key().to_hex(), &gift).unwrap();
+    exchange(&mut b, &mut m);
+    let codes = |who: &Messaging| -> Vec<_> {
+        let threads = who.conversations();
+        let all = threads.iter().flat_map(|t| &t.messages);
+        let of = |m: &&iris_market_core::messaging::Message| {
+            let code = m.cashu.as_ref().map(|c| c.token.as_str());
+            [Some(refund.as_str()), Some(gift.as_str())].contains(&code)
+        };
+        all.filter(of)
+            .map(|m| (m.cashu.clone().unwrap().status, m.refund))
+            .collect()
+    };
+    let row = |status: &str, refund| (status.to_owned(), refund);
+    assert_eq!(
+        codes(&b),
+        [
+            row("kept", true),
+            row("again", false),
+            row("unverified", false)
+        ]
+    );
+    assert_eq!(codes(&m)[1], row("again", false));
+}
+
+#[test]
+fn one_payment_code_never_pays_two_orders() {
+    use iris_market_core::{
+        messaging::MoneyFound,
+        order_next_step::{Money, direct_money},
+    };
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let token = named_token(1024, mint, "the only payment");
+    let ids = [0, 1].map(|_| {
+        let id = b.request_order(&listing(&mk), 1, "").unwrap();
+        exchange(&mut b, &mut m);
+        m.update_order(&id, json!({"status":"accepted"})).unwrap();
+        m.update_order(
+            &id,
+            json!({"payment":{"mint":mint,"amount":"1024","unit":"sat","status":"requested"}}),
+        )
+        .unwrap();
+        exchange(&mut b, &mut m);
+        b.send_order_payment_token(&id, &token).unwrap();
+        exchange(&mut b, &mut m);
+        id
+    });
+    m.found_money(&token, MoneyFound::Kept, Some(1019), Some(&ids[1]))
+        .unwrap();
+    let threads = m.conversations();
+    let thread = threads
+        .iter()
+        .find(|t| t.id == bk.public_key().to_hex())
+        .unwrap();
+    let money = |id: &str| {
+        let orders = m.orders();
+        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
+        direct_money(order, false, &thread.messages).map(|direct| direct.money)
+    };
+    assert_eq!(money(&ids[1]), Some(Money::Taken));
+    assert_eq!(money(&ids[0]), Some(Money::Gone));
 }

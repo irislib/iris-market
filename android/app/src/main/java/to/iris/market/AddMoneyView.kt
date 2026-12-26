@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 /** Adds what one payment needs, notices when it arrives and goes back to that payment. Zero sats: any amount, for the wallet itself. */
 @Composable internal fun AddMoneyView(needed: MoneyNeeded, state: MarketSnapshot, model: MarketModel, close: () -> Unit) {
@@ -33,7 +34,7 @@ import kotlinx.coroutines.delay
     val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
     var amount by remember { mutableStateOf(needed.sats.takeIf { it > 0 }?.toString().orEmpty()) }
-    var before by remember { mutableStateOf<Long?>(null) }
+    var asking by remember { mutableStateOf(false) }
     var asked by remember(session) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -41,9 +42,9 @@ import kotlinx.coroutines.delay
     val invoice = wallet.invoice
     val test = isTestMint(needed.mint) || invoice?.optBoolean("test_only") == true
     val value = amount.toLongOrNull()?.takeIf { it > 0 }
-    val arrived = before?.let { invoice != null && balance >= it + invoice.optLong("amount") } == true
+    val arrived = wallet.arrived(invoice)
     fun money(sats: Long) = displayWalletAmount(sats.toString(), needed.mint, state, test)
-    fun ask(sats: Long) { before = balance; session.run { topUp(needed.mint, sats.toULong()) } }
+    fun ask(sats: Long) { asking = true; session.run { topUp(needed.mint, sats.toULong()) } }
     LaunchedEffect(session) { session.run { open() } }
     LaunchedEffect(needed.mint) { PaymentMints.check(listOf(needed.mint)) }
     val refusal = PaymentMints.refusal(needed.mint)
@@ -104,7 +105,7 @@ import kotlinx.coroutines.delay
             OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("addMoneyAmount"), label = { Text(if (test) "Amount in test sats" else "Amount in sats") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { ask(value!!) }
             // Some mints take a while to answer.
-            if (wallet.busy && before != null) Working("Getting your payment code…")
+            if (wallet.busy && asking) Working("Getting your payment code…")
             Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "No bitcoin yet? People sell it here: search for “bitcoin” on Home. ${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
         (problem ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -115,6 +116,12 @@ import kotlinx.coroutines.delay
 @Composable private fun Working(text: String) =
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text(text, color = Muted, style = MaterialTheme.typography.bodyMedium) }
 
+/** Whether the money of one request for it has arrived. The balance can’t tell: spent coins of a restored wallet may leave it at the same moment. */
+internal fun NativeWalletState.arrived(invoice: JSONObject?): Boolean {
+    val id = invoice?.optString("id")?.takeIf(String::isNotEmpty) ?: return false
+    val entries = snapshot.optJSONArray("activity") ?: return false
+    return (0 until entries.length()).any { entries.getJSONObject(it).run { optString("id") == id && optString("status") == "complete" } }
+}
 internal fun NativeWalletState.balance(mint: String): Long {
     val rows = snapshot.optJSONArray("balances") ?: return 0
     return (0 until rows.length()).mapNotNull(rows::optJSONObject).firstOrNull { it.optString("mint").trimEnd('/') == mint.trimEnd('/') }?.optLong("amount") ?: 0

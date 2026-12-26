@@ -55,6 +55,8 @@ struct NativeWalletPreview: Decodable, Sendable {
 struct NativeWalletInvoice: Decodable, Sendable {
     let testOnly: Bool?
     var isTest: Bool { testOnly == true || NativeWalletUnits.isTest(mint) }
+    /// The entry in the activity that is complete once the money has arrived.
+    let id: String?
     let mint: String
     let amount: UInt64
     let invoice: String

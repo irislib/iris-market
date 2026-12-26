@@ -549,7 +549,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     }),
     receive: (token, { operationId }: {operationId?:string} = {}) => serial(async () => {
       assertReady(); const info = tokenInfo(token), wallet = await sdk(info.mint), decoded = wallet.decodeToken(token);
-      if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'receive' || previous.mint !== info.mint || JSON.stringify(previous.swap?.inputs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort()) !== JSON.stringify(decoded.proofs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort())) fail('Operation identifier belongs to a different payment.'); if (previous.state === 'cancelled') fail(MONEY_GONE); return attempt(previous, true); } }
+      if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'receive' || previous.mint !== info.mint || JSON.stringify(previous.swap?.inputs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort()) !== JSON.stringify(decoded.proofs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort())) fail('Operation identifier belongs to a different payment.'); if (previous.state === 'cancelled') fail(MONEY_GONE); const already = previous.state === 'complete'; return {...await attempt(previous, true), ...(already ? {already} : {})}; } }
       if (decoded.proofs.length > 2048) fail('This token has too many proofs.');
       if (new Set(decoded.proofs.map(proof => proof.secret)).size !== decoded.proofs.length) fail('This token contains repeated proofs.');
       for (const proof of decoded.proofs) {

@@ -19,7 +19,7 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
   document.getElementById('wallet-tab').onclick=()=>void open();
   return {
     open,
-    openToken:(token:string,onReceived?:()=>void)=>synced(wallet.openToken(token,onReceived)),
+    openToken:(token:string,onReceived?:()=>void,orderId?:string)=>synced(wallet.openToken(token,onReceived,orderId)),
     collect:(token:string,order:OrderView)=>synced(wallet.collect(token,order)),
     takeBack:(token:string,order:OrderView)=>synced(wallet.takeBack(token,order)),
     lookFor:(token:string)=>wallet.lookFor(token),

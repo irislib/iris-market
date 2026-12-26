@@ -39,6 +39,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let pickupAuthorization: MarketPickupAuthorization?
     let sourceOrderId: String?
     let deliveryOrderId: String?
+    /// The cancelled delivery of this order whose courier still has this person's money.
+    var courierOwes: String? = nil
     /// What the seller charges to bring it. Nil means they agree on it.
     var deliveryCost: MarketDeliveryCost? = nil
     var displayDelivery: MarketOrderDisplayPrice? = nil
@@ -447,13 +449,14 @@ struct CashuPayment: Decodable, Hashable {
     var isTestMoney: Bool { testOnly == true || ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host ?? "") }
     var formattedAmount: String { amount + " " + (["sat", "sats"].contains(unit.lowercased()) ? (isTestMoney ? "test sats" : "sats") : unit.uppercased()) }
     var mintLabel: String { URL(string: mint)?.host ?? "Mint" }
-    /// A wallet found that the money is here, or that somebody used the code.
-    var used: Bool { status == "kept" || status == "gone" }
+    /// A wallet found that the money is here, or that somebody used the code, or the same code came before.
+    var used: Bool { ["kept", "gone", "again"].contains(status) }
     /// What a person should know about the money in a payment message.
     func state(mine: Bool, refund: Bool = false) -> String {
         switch status {
         case "kept": return mine ? "You took it back" : "In your wallet"
         case "gone": return mine ? "Collected" : "Already collected, or taken back"
+        case "again": return mine ? "You sent this code before, so it holds no new money." : "The same code as before, so it holds no new money."
         default: return mine ? "Sent. Whoever gets it still has to collect it." : refund ? "Your money back from the cancelled order. Open it in your wallet to keep it." : "Open it in your wallet to keep the money."
         }
     }

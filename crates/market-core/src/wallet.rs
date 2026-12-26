@@ -97,6 +97,8 @@ pub struct TokenPreview {
 }
 #[derive(Serialize)]
 pub struct TopUp {
+    /// Names the entry in the activity that is complete once this money has arrived.
+    pub id: Option<String>,
     pub mint: String,
     pub test_only: bool,
     pub amount: u64,
@@ -447,7 +449,12 @@ impl Wallet {
                 amount,
             )
             .await?;
+        let entries = self.service.load_wallet_activity().await?;
+        let mine = |entry: &&cashu_service::CashuWalletActivityEntry| {
+            entry.quote_id.as_ref() == Some(&quote.quote_id)
+        };
         Ok(TopUp {
+            id: entries.iter().find(mine).map(|entry| entry.id.clone()),
             test_only: test_mint(&quote.mint_url),
             mint: quote.mint_url,
             amount: quote.amount,
@@ -1309,7 +1316,10 @@ mod wallet_acceptance {
             assert!(attempt < 119, "local issuance did not complete");
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        assert_eq!(sender.snapshot(false).await.unwrap().total_sats, 0);
+        let arrived = sender.snapshot(false).await.unwrap();
+        assert_eq!(arrived.total_sats, 0);
+        let entry = |e: &&Activity| Some(&e.id) == quote.id.as_ref() && e.status == "complete";
+        assert_eq!(arrived.activity.iter().find(entry).unwrap().amount, 128);
         let review = sender
             .preview_send(&mint, 16, "native-order:reviewed")
             .await

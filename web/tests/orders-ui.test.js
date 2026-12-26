@@ -624,6 +624,12 @@ test('after a courier drops out on the way, the shop reaches them and books anot
     assert.match(f.page.textContent,/If the courier has the parcel, agree in messages how it comes back/);
     assert.deepEqual([...f.page.querySelectorAll('.order-next .button.primary')].map(node=>node.textContent.trim()),['Book a courier']);assert(find(f.page,'Mark on the way'));
     find(f.page,'Message courier').click();await settle();assert.equal(opened.at(-1)[0],courier);assert.match(JSON.stringify(opened.at(-1)[1]),/second/);
+    // A courier who was paid before dropping out still has that money, and the order says so.
+    assert.doesNotMatch(f.page.textContent,/still has your money/);
+    orders[1].payment={mint:'https://testnut.cashu.space',amount:'3',unit:'sat',status:'received'};f.setState({});f.ui.open('job');await settle();
+    assert.match(f.page.textContent,/The courier who cancelled still has your money\./);
+    find(f.page,'Get your money from the courier').click();await settle();assert.match(f.page.textContent,/has your money/);
+    delete orders[1].payment;
     f.setState({ownerPubkey:buyer});f.ui.open('job');await settle();
     assert.match(f.page.textContent,/finds another way to bring your order/);assert.doesNotMatch(f.page.textContent,/order is on the way|Confirm arrival/);assert(!find(f.page,'Message courier'));
     // The courier is asked about the parcel before and after.
@@ -718,6 +724,22 @@ test('somebody who decides on a job reads the way and the note before the button
     assert.deepEqual(notes.map(e=>e.textContent),['Harbour 1 → Hill 2','Two flights of stairs']);assert(notes.every(note=>before(note,step)));
     f.setState({ownerPubkey:buyer});f.ui.open('job');await settle();
     assert.deepEqual(all(f.page).filter(e=>e.classList?.contains('order-note')).map(e=>e.textContent),['Two flights of stairs']);
+  }finally{f.cleanup();}
+});
+test('a pickup code on screen renews itself before it runs out, and a forgotten one stops',async t=>{
+  const f=fixture({buyerView:true});let made=0;
+  f.account.messaging.showOrderHandoff=async()=>{made++;return `iris-handoff:2:pickup:x:${Math.floor(Date.now()/1000)}:sig`;};
+  try{
+    Object.assign(f.job,{status:'accepted',fulfillment:'pickup',handoffs:[{kind:'pickup',action:'show',id:'x',key:'k'}]});f.setState({});f.ui.open('job');await settle();
+    // Only the page's own clock is moved, so what it waits for in between still settles.
+    const real=globalThis.setTimeout,waits=[];t.mock.method(globalThis,'setTimeout',(run,ms,...rest)=>ms>1000?(waits.push({run,ms}),0):real(run,ms,...rest));
+    const turn=async()=>{for(let i=0;i<5;i++)await settle();};
+    find(f.page,'Show pickup code').click();await turn();
+    assert.equal(made,1);assert.match(f.page.textContent,/It renews by itself/);
+    assert(waits.at(-1).ms>108_000&&waits.at(-1).ms<=110_000,String(waits.at(-1).ms));
+    for(let i=1;i<=10;i++){waits.at(-1).run();await turn();assert.equal(made,i+1);assert(f.page.querySelector('.handoff img'));assert(!find(f.page,'Show fresh code'));}
+    waits.at(-1).run();await turn();assert.equal(made,11);assert.match(f.page.textContent,/This code expired/);
+    find(f.page,'Show fresh code').click();await turn();assert.equal(made,12);assert(f.page.querySelector('.handoff img'));
   }finally{f.cleanup();}
 });
 test('scanning a pickup code for an unpaid order says so first',async()=>{

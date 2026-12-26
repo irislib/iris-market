@@ -227,7 +227,7 @@ class OrderHandoffTest {
         compose.onNodeWithText("Show pickup code").assertDoesNotExist()
     }
 
-    @Test fun codeIsRequestedOnTapAndCanBeRenewed() {
+    @Test fun codeIsRequestedOnTapAndNeedsNoRefreshing() {
         val issued = AtomicInteger()
         val handoffs = mutableStateOf(listOf(OrderHandoff("pickup", "show"), OrderHandoff("dropoff", "scan")))
         compose.setContent {
@@ -244,8 +244,8 @@ class OrderHandoffTest {
             issued.get() == count && compose.onAllNodesWithContentDescription("Pickup code QR code").fetchSemanticsNodes().isNotEmpty()
         }
         awaitCode(1)
-        compose.onNodeWithText("Refresh code").performClick()
-        awaitCode(2)
+        compose.onNodeWithText("It renews by itself.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Refresh code").assertDoesNotExist()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithContentDescription("Pickup code QR code").assertDoesNotExist()
         compose.runOnIdle { handoffs.value = listOf(OrderHandoff("dropoff", "checked")) }

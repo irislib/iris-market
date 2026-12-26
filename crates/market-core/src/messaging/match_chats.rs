@@ -329,6 +329,7 @@ impl Messaging {
             cashu: None,
             money: None,
             came: None,
+            refund: false,
         });
         alias.messages.sort_by_key(message_sort_millis);
         Ok(())
@@ -436,6 +437,7 @@ impl Messaging {
             cashu: None,
             money: None,
             came: None,
+            refund: false,
         });
         self.state.aliases.outbox.insert(
             event.id.to_hex(),

@@ -8,7 +8,7 @@ import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
 import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
-import {MONEY_GONE, isMoneyGone, type MoneyFound} from '../wallet/gone.ts'
+import {MONEY_GONE, MONEY_HERE, isMoneyGone, type MoneyFound} from '../wallet/gone.ts'
 import {leastRefund} from '../order-money.ts'
 import {
   handleSharedWalletEmbedMessage,
@@ -37,7 +37,7 @@ export interface WalletOptions {
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
   /** What became of a payment code: in this wallet now, or already used by somebody. */
-  onMoney?: (token: string, found: MoneyFound, came?: string) => unknown
+  onMoney?: (token: string, found: MoneyFound, came?: string, orderId?: string) => unknown
   /** An order as it is now. */
   order?: (id: string) => OrderView | undefined
   sharedWallet?: SharedWalletAppHelper | null
@@ -103,14 +103,14 @@ export class WalletView {
   readonly dialog: Surface
   readonly options: WalletOptions
   /** Runs what moves a code's money, and passes on whether it is here now or gone. */
-  private async moving<T>(token: string, task: () => Promise<T>): Promise<T> {
+  private async moving<T>(token: string, task: () => Promise<T>, orderId?: string): Promise<T> {
     try {
       const result = await task()
       // `false` means there was nothing of this wallet's to move.
       // The shared wallet names the code's worth and the fee, this browser's own what is left.
       const {amount, amountBits, feeBits} = (result || {}) as {amount?: unknown; amountBits?: number; feeBits?: number}
       const came = amount ?? (amountBits && Number.isSafeInteger(amountBits) ? amountBits - (feeBits || 0) : undefined)
-      if (result !== false) await this.options.onMoney?.(token, 'kept', /^\d+$/.test(String(came)) ? String(came) : undefined)
+      if (result !== false) await this.options.onMoney?.(token, 'kept', /^\d+$/.test(String(came)) ? String(came) : undefined, orderId)
       return result
     } catch (cause) {
       if (!isMoneyGone(cause)) throw cause
@@ -198,6 +198,8 @@ export class WalletView {
   private paymentSend: ((token: string) => Promise<void>) | undefined
   private paymentDone: (() => void) | undefined
   private receivedDone: (() => void) | undefined
+  /** The order this payment code was sent for. */
+  private receivedOrder: string | undefined
   private sendQuote: any
   private invoiceId: string | undefined
   private claiming: Promise<void> | undefined
@@ -731,8 +733,8 @@ export class WalletView {
   }
   private knows(preview: SharedWalletTokenPreview) { return preview.trusted || this.supportedMints.includes(normalizeMintUrl(preview.mintUrl)) }
 
-  async openToken(token: string, onReceived?: () => void) {
-    this.walletRevision++; this.receivedDone = onReceived; this.paymentOrder = undefined; this.paymentQuote = undefined
+  async openToken(token: string, onReceived?: () => void, orderId?: string) {
+    this.walletRevision++; this.receivedDone = onReceived; this.receivedOrder = orderId; this.paymentOrder = undefined; this.paymentQuote = undefined
     if (this.options.isPreview()) throw new Error(PREVIEW_NOTICE)
     if (typeof token !== 'string' || token.length > 16000 || !/^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(token)) throw new Error('This payment code is not valid.')
     const revision = this.walletRevision
@@ -821,7 +823,7 @@ export class WalletView {
     if (info.unit !== 'sat' || info.mint.replace(/\/+$/, '') !== mint || BigInt(info.amount.toString()) < BigInt(order.status === 'cancelled' ? leastRefund(Number(payment.amount)) : payment.amount)) throw new Error('This payment is different from what you asked for. Check it under Payment details.')
     await this.load()
     if (this.useShared) {
-      await this.moving(token, () => this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()))
+      await this.moving(token, () => this.sharedHelper.getClient().receiveToken(token, true, this.sharedHelper.getSelectedWalletId()), order.id)
       void this.refreshSharedSnapshot(); return info.amount.toString()
     }
     if (this.client.state().status === 'disabled') await this.client.enable({mintUrl: mint})
@@ -829,7 +831,7 @@ export class WalletView {
     if (!this.client.state().mints?.some(item => item.url === mint)) await this.client.addMint(mint)
     // A payment that was taken back can be followed by another.
     const operationId = 'order-collect:' + order.id + ':' + await codeId(token)
-    await this.moving(token, () => this.client.receive(token, {operationId}))
+    await this.moving(token, () => this.client.receive(token, {operationId}), order.id)
     this.wallet = this.client.state()
     return info.amount.toString()
   }
@@ -997,6 +999,18 @@ export class WalletView {
     else this.receiveProblem = 'This is not a whole payment code. Those start with “cashu”.'
   }
 
+  /** A code from the camera or a picture goes on by itself too, and never stands on the page. */
+  async scanned(code: string) {
+    const token = await wholeCode(code)
+    if (!token) throw new Error('This is not a payment code. Scan the one the other person shows you.')
+    if (this.dialog.open) void this.takeCode(token)
+  }
+  async scannedInvoice(code: string) {
+    if (!wholeInvoice(code)) throw new Error('This is not a Lightning invoice.')
+    this.payInvoice = code; this.invoiceEdited()
+  }
+
+  private orderOf(done?: () => void) { return done && this.receivedOrder }
   /** Straight into the wallet when we know who keeps the money. Trying again finishes the same payment. */
   private takeCode(token: string) {
     this.receiveText = ''; this.receiveProblem = ''; this.receiveToken = token; this.receivePreviewShown = false
@@ -1012,15 +1026,16 @@ export class WalletView {
         if (!client.state().mints?.some(item => item.url === mint)) await client.addMint(mint)
         if (!active()) return
         const operationId = 'code:' + await codeId(token)
-        const result = await this.moving(token, () => client.receive(token, {operationId}) as Promise<{amount?: string; fee?: string}>)
+        const result = await this.moving(token, () => client.receive(token, {operationId}) as Promise<{amount?: string; fee?: string; already?: boolean}>, this.orderOf(done))
         this.wallet = client.state()
         if (!active()) return
+        if (result?.already) throw new Error(MONEY_HERE)
         this.receiveToken = ''; this.receiveShown = false; this.receivedDone = undefined
         this.statusNote = result?.amount ? 'You got ' + this.reviewedAmount(result.amount, mint) + (Number(result.fee) ? '. Fee ' + this.reviewedAmount(result.fee!, mint) : '') : 'The money is in your wallet'
         if (done) { this.dialog.hide(); done() }
       } catch (cause) {
         // A used code is of no use a second time; anything else can be tried again.
-        if (active()) { if (cause?.message === MONEY_GONE) this.receiveToken = ''; else this.receivePreviewShown = true }
+        if (active()) { if ([MONEY_GONE, MONEY_HERE].includes(cause?.message)) this.receiveToken = ''; else this.receivePreviewShown = true }
         throw cause
       }
     })
@@ -1033,7 +1048,7 @@ export class WalletView {
         const shared = this.sharedHelper, revision = this.walletRevision, token = this.receiveToken, preview = this.sharedReceivePreview, done = this.receivedDone
         const active = () => this.dialog.open && revision === this.walletRevision && this.useShared && this.receiveToken === token
         if (!shared || !preview || !token || !active()) throw new Error('Review a payment code first.')
-        await this.moving(token, () => shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId()))
+        await this.moving(token, () => shared.getClient().receiveToken(token, !preview.trusted, shared.getSelectedWalletId()), this.orderOf(done))
         void this.refreshSharedSnapshot()
         if (!active()) return
         this.receiveToken = ''; this.sharedReceivePreview = null; this.receivePreviewShown = false; this.receiveShown = false; this.receivedDone = undefined

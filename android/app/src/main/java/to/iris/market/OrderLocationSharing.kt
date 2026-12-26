@@ -26,7 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
             // Asks only for what is missing. The notification shows that sharing goes on, and stops it from anywhere.
             else permission.launch(listOfNotNull(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray())
         }) { Icon(if (sharing) Icons.Filled.LocationOff else Icons.Filled.MyLocation, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(if (sharing) "Stop sharing location" else "Share live location") }
-        Text(if (sharing) "Sharing until the order arrives, for up to one hour. You can use other apps meanwhile." else if (order.deliveryRequest?.collection != null) "Only the sender and the receiver can see it." else "Shared privately with the people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Text(if (sharing) "Sharing until ${if (order.live?.ride == true) "the trip ends" else "the order arrives"}, for up to one hour. You can use other apps meanwhile." else if (order.deliveryRequest?.collection != null) "Only the sender and the receiver can see it." else "Shared privately with the people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         state.error?.takeIf { state.failed == order.id }?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }

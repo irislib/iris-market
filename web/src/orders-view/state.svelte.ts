@@ -15,9 +15,9 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
-import { cancelQuestion, goodsOut, nothingLeft, openOrFree, orderNextStep, paymentTitle, type OrderFacts } from '../order-next-step.ts';
+import { cancelQuestion, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type OrderFacts } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, orderSats, takenBack } from '../order-money.ts';
-import { cashuParts, containsCashu } from '../cashu-content.ts';
+import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
 import { openMint } from '../wallet/usual-mint.ts';
@@ -189,6 +189,7 @@ export class OrdersState {
     const buyer = this.role(order) === 'buyer';
     return order.escrowTradeId || !order.payment ? [] : this.messages(order).filter(message => message.mine === buyer && message.context?.order_id === order.id && containsCashu(message.text));
   }
+  again(order:OrderView, message:{id:string;mine:boolean;text:string}) { return sentBefore(message, this.messages(order)); }
   /** The sum this order is about now: what was asked for, what of it was sent back after fees, or what the buyer sent before another amount was asked for. */
   amount(order:OrderView) {
     const {message, refund, came} = this.money(order), text = (refund ?? message)?.text ?? '';
@@ -260,10 +261,14 @@ export class OrdersState {
     const sale = job.sourceOrderId ? this.orders().find(order => order.id === job.sourceOrderId) : undefined;
     return !!sale && (sale.status === 'cancelled' || !!sale.escrowTradeId && ['returning', 'refunded'].includes(this.escrow?.trouble?.(sale) ?? ''));
   }
+  /** The cancelled delivery of this order whose courier still has this person's money. */
+  courierOwes(order:OrderView) {
+    return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled' && this.role(job) === 'buyer').find(job => nextStepKey({...job, money: this.money(job).money}, 'buyer') === 'cancelled-owed');
+  }
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    return {...order, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierOwes: this.courierOwes(order)?.id, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
   }
   announce(text:string) { this.announcement = text; }
 

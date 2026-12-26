@@ -20,7 +20,7 @@ import {pageWords,type UnsentWords} from './unsent-words.ts';
 
 type Checkout={quantity:number;note:string;deliverTo?:DeliveryPlace;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;provider?:string;resume?:boolean;choose?:boolean;without?:string};
 /** What the page needs from the signed-in person's account. */
-type Account=Pick<ReturnType<typeof import('./account-ui.ts').setupAccount>,'messaging'|'state'|'onState'|'restored'|'showAccount'|'openChat'|'composeMessage'|'sendPhoto'|'openPhoto'>;
+type Account=Pick<ReturnType<typeof import('./account-ui.ts').setupAccount>,'messaging'|'state'|'onState'|'restored'|'showAccount'|'showInbox'|'openChat'|'composeMessage'|'sendPhoto'|'openPhoto'>;
 type People={buyer?:string;seller?:string;provider?:string};
 type Selection={trade_id?:string;listing_id?:string;order?:Checkout};
 type ProviderDraft={title:string;side:'offer';category:'services';tags:string[]};
@@ -146,8 +146,15 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
         case 'sent':leave();return true;
         case 'chooseProvider':onAnother?.();return true;
         case 'openWallet':{
-          const orderId=listedTrades(s.tradeSteps,owner).find(t=>t.id===activeTrade)?.deal.order_id, sats=Number(args?.sats);
-          leave();wallet().open(Number.isSafeInteger(sats)&&sats>0&&args.mint?{sats,mint:args.mint,then:()=>{if(orderId)openOrder(orderId);}}:undefined);return true;
+          const trade=listedTrades(s.tradeSteps,owner).find(t=>t.id===activeTrade), orderId=trade?.deal.order_id, sats=Number(args?.sats);
+          // Without an order, the payment comes back over the chat it belongs to.
+          const back=async()=>{
+            if(orderId){openOrder(orderId);return;}
+            if(!trade||account().state().ownerPubkey!==owner)return;
+            await a.openChat(trade.deal.seller===owner?trade.deal.buyer:trade.deal.seller).catch(()=>a.showInbox());
+            await open({trade_id:trade.id});
+          };
+          leave();wallet().open(Number.isSafeInteger(sats)&&sats>0&&args.mint?{sats,mint:args.mint,then:()=>void back()}:undefined);return true;
         }
         case 'rate':return a.messaging.publishEvent(buildReviewDraft({target:args.profile,author:owner,rating:args.rating}));
         default:throw Error('Unavailable trade action.');
@@ -222,7 +229,10 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     const trades=unordered(peer,listing?.replace(/^30402:/,''));
     if(!trades.length)return;
     const group=document.createElement('section');group.dataset.escrowTrades='true';group.setAttribute('aria-label','Protected payments');
-    for(const t of trades)group.append(entry(['Protected payment',t.title,Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),standing(t)].join(' · '),{trade_id:t.id}));
+    for(const t of trades){
+      const row=entry(['Protected payment',t.title,Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),standing(t)].join(' · '),{trade_id:t.id});
+      row.dataset.trade=t.id;group.append(row);
+    }
     const heading=host.querySelector(':scope > h2');if(heading)heading.after(group);else host.append(group);
   }
   function providerJobs(){

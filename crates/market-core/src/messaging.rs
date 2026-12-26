@@ -146,12 +146,19 @@ pub struct Message {
     /// How much of it reached this person's wallet, after fees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub came: Option<u64>,
+    /// The seller of a cancelled order sends its money back with this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refund: bool,
 }
 
 impl Message {
+    /// Nothing but money, which is in this person's wallet already: there is nothing left to read.
+    pub(crate) fn is_collected(&self) -> bool {
+        self.money == Some(MoneyFound::Kept) && self.text == PAYMENT_COPY
+    }
     /// A payment another device of this person has: copies leave the code itself out.
     pub(crate) fn is_payment_copy(&self) -> bool {
-        self.cashu.is_none() && self.text == "Cashu payment"
+        self.cashu.is_none() && self.text == PAYMENT_COPY
     }
 }
 
@@ -178,6 +185,8 @@ pub struct CashuPayment {
 fn bare_url(url: &url::Url) -> String {
     url.as_str().trim_end_matches('/').to_owned()
 }
+/// Stands in the text where a payment code was. Other devices of this person know it.
+const PAYMENT_COPY: &str = "Cashu payment";
 pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
     use std::str::FromStr;
     let mut clean = String::new();
@@ -220,7 +229,7 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
             });
         }
         // Never render bearer material, including malformed payment strings.
-        clean.push_str("Cashu payment");
+        clean.push_str(PAYMENT_COPY);
         rest = &rest[end..];
     }
     clean.push_str(rest);
@@ -1050,7 +1059,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, reactions:Vec::new(), update:false, read:false });
+                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
             let effects = result.effects;
@@ -1069,7 +1078,7 @@ impl Messaging {
                     escrow,
                     cashu: None,
                     money: None,
-                    came: None,
+                    came: None, refund: false,
                 reactions: Vec::new(),
                 update: false,
                 read: false,
@@ -1413,6 +1422,7 @@ impl Messaging {
                     cashu: None,
                     money: None,
                     came: None,
+                    refund: false,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -1442,6 +1452,8 @@ impl Messaging {
                 .retain(|m| self.retention().visible(m.created_at, m.expires_at, at));
             // One payment settles an order. Another code sent about it is not that payment.
             let mut settled = std::collections::HashSet::new();
+            // The same code sent again holds no more money.
+            let mut codes = std::collections::HashSet::new();
             for message in &mut conversation.messages {
                 if message.mine
                     && message.delivery == "pending"
@@ -1475,6 +1487,24 @@ impl Messaging {
                     && settled.insert(message.order_id.clone())
                 {
                     payment.status = "gone".into();
+                }
+                message.refund = !message.mine
+                    && message
+                        .order_id
+                        .as_ref()
+                        .and_then(|id| self.state.orders.get(id))
+                        .is_some_and(|order| {
+                            let due = order.payment.as_ref().zip(message.cashu.as_ref());
+                            order.buyer == mine
+                                && order.status == crate::orders::OrderStatus::Cancelled
+                                && due.is_some_and(|(due, sent)| due.is_returned_by(sent))
+                        });
+                if let Some(payment) = &mut message.cashu
+                    && message.delivery != "failed"
+                    && !codes.insert((message.mine, payment.token.clone()))
+                    && message.money != Some(MoneyFound::Kept)
+                {
+                    payment.status = "again".into();
                 }
             }
         }
@@ -1802,29 +1832,49 @@ impl Messaging {
         Some(message.cashu.as_ref()?.token.clone())
     }
 
-    /// Remembers what became of a payment code, so that nobody is asked to collect it again.
+    /// Remembers what became of a payment code, so that nobody is asked to collect it again. Money comes in once: when
+    /// somebody sent the same code twice, only the message it was collected from says so, and the others are used up.
     pub fn found_money(
         &mut self,
         token: &str,
         found: MoneyFound,
         came: Option<u64>,
+        order_id: Option<&str>,
     ) -> MessagingResult<()> {
         let token = token.trim();
         if token.is_empty() || token.len() > LONGEST_MESSAGE {
             return Err("Invalid payment token size".into());
         }
         self.transaction(|this| {
+            let came_with = this
+                .codes_from_others(token)
+                .min_by_key(|message| {
+                    let other = order_id.is_some() && message.order_id.as_deref() != order_id;
+                    let before = message.money == Some(MoneyFound::Kept);
+                    (!before, other, message_sort_millis(message))
+                })
+                .map(|message| message.id.clone());
             for thread in this.state.conversations.values_mut() {
                 for message in &mut thread.messages {
                     // What is known to be in the wallet stays known, whatever a later try says.
-                    if message.money != Some(MoneyFound::Kept) && message.text.contains(token) {
-                        message.money = Some(found);
-                        message.came = came.filter(|_| found == MoneyFound::Kept);
+                    if message.money == Some(MoneyFound::Kept) || !message.text.contains(token) {
+                        continue;
                     }
+                    let kept = found == MoneyFound::Kept
+                        && (message.mine || came_with.as_ref() == Some(&message.id));
+                    message.money = Some(if kept { found } else { MoneyFound::Gone });
+                    message.came = came.filter(|_| kept);
                 }
             }
             Ok(())
         })
+    }
+
+    fn codes_from_others<'a>(&'a self, token: &'a str) -> impl Iterator<Item = &'a Message> {
+        let threads = self.state.conversations.values();
+        threads
+            .flat_map(|thread| &thread.messages)
+            .filter(move |message| !message.mine && message.text.contains(token))
     }
 
     pub fn archive_order(&mut self, id: &str, archived: bool) -> MessagingResult<()> {
@@ -1892,6 +1942,7 @@ impl Messaging {
                         cashu: None,
                         money: None,
                         came: None,
+                        refund: false,
                         reactions: Vec::new(),
                         update: true,
                         read: false,
@@ -2240,8 +2291,17 @@ impl Messaging {
         Ok(())
     }
 
-    fn append(&mut self, peer: &str, message: Message) -> MessagingResult<()> {
+    fn append(&mut self, peer: &str, mut message: Message) -> MessagingResult<()> {
         self.ensure_conversation(peer)?;
+        // A code that was used before brings nothing the second time.
+        if !message.mine
+            && let Some(code) = cashu_content(&message.text).1
+            && self
+                .codes_from_others(&code.token)
+                .any(|m| m.id != message.id && m.money.is_some())
+        {
+            message.money = Some(MoneyFound::Gone);
+        }
         let thread = self
             .state
             .conversations
@@ -2531,6 +2591,7 @@ impl Messaging {
             cashu: None,
             money: None,
             came: None,
+            refund: false,
             reactions: Vec::new(),
             update,
             read: false,
@@ -2912,6 +2973,7 @@ mod chronology_tests {
             cashu: None,
             money: None,
             came: None,
+            refund: false,
             reactions: Vec::new(),
             update: false,
             read: false,

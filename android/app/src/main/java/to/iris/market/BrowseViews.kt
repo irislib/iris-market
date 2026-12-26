@@ -1,6 +1,7 @@
 package to.iris.market
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -124,6 +125,8 @@ private fun BrowseViewModeControl(
         if (query.isNotBlank() && value.isBlank()) { asked = ""; model.filter("", state.side) }
         query = value
     }
+    // Back leaves a search before it leaves the app.
+    BackHandler(query.isNotBlank()) { editQuery("") }
     val showAll = state.showAllResults
     var listLayout by rememberListLayout()
     var showMap by remember { mutableStateOf(false) }

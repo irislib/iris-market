@@ -66,21 +66,24 @@ private struct OrderHandoffCode: View {
     @State private var requestID = UUID()
     @State private var generating = false
     @State private var expired = false
+    /// A queue at the counter can take longer than one code lasts. A forgotten page stops in the end.
+    @State private var renewals = 0
+    private var renews: Bool { if case .authority = sheet { return true }; return false }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
                 if scenePhase == .active, let pass {
                     MarketQRCode(text: pass, label: sheet.heading, size: 285).privacySensitive()
-                    Text(sheet.isReceipt ? "Share this receipt only with someone involved in this pickup." : "Show this code in person. It is valid for two minutes.")
+                    Text(sheet.isReceipt ? "Share this receipt only with someone involved in this pickup." : renews ? "Show this code in person. It renews by itself." : "Show this code in person. It is valid for two minutes.")
                         .foregroundStyle(MarketTheme.muted)
                 } else if generating {
                     ProgressView("Preparing code…")
                 } else if expired {
                     Text("This code has expired.").foregroundStyle(MarketTheme.muted)
                 }
-                if !sheet.isReceipt || pass == nil {
-                    Button(sheet.isReceipt ? "Show receipt QR" : "Refresh code", action: generate)
+                if pass == nil || !sheet.isReceipt && !renews {
+                    Button(sheet.isReceipt ? "Show receipt QR" : "Refresh code") { renewals = 0; generate() }
                         .buttonStyle(PrimaryButton(dark: false)).disabled(generating || scenePhase != .active)
                 }
                 MarketInlineError()
@@ -89,27 +92,30 @@ private struct OrderHandoffCode: View {
         }
         .onAppear { generate() }
         .onDisappear { clear() }
-        .onChange(of: scenePhase) { if $0 != .active { clear() } }
+        .onChange(of: scenePhase) { if $0 != .active { clear() } else if renews, pass == nil, !generating { generate() } }
         .task(id: requestID) {
             guard !sheet.isReceipt else { return }
             let id = requestID
             try? await Task.sleep(nanoseconds: 110_000_000_000)
             guard !Task.isCancelled, requestID == id, pass != nil else { return }
-            clear(); expired = true
+            if renews, renewals < 10 { renewals += 1; generate(keeping: true) } else { clear(); expired = true }
         }
         .marketSheetFrame()
     }
 
     private func clear() { requestID = UUID(); pass = nil; generating = false; expired = false }
 
-    private func generate() {
-        clear()
+    /// The code on screen stays until the next one is ready.
+    private func generate(keeping: Bool = false) {
+        if keeping { requestID = UUID() } else { clear() }
         let id = requestID
         generating = true
         store.showOrderHandoff(sheet.request(orderID: orderID), onPass: { value in
             if requestID == id && scenePhase == .active { pass = value }
-        }) { _ in
-            if requestID == id { generating = false }
+        }) { ok in
+            guard requestID == id else { return }
+            generating = false
+            if !ok { pass = nil }
         }
     }
 }

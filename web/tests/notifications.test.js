@@ -69,6 +69,9 @@ test('order summaries only notify authenticated known orders, ignore own changes
   const tracker=createUnreadTracker({kind:'orders',storage:storage()});tracker.update('buyer',values);assert.equal(tracker.count(),1);
   tracker.read('order');assert.equal(tracker.count(),0);
   assert.equal(conversationNotifications(conversations)[0].items.some(item=>'text'in item||'orderId'in item),false);
+  // Money that was collected on the order page is no news in Messages, unless words came with it.
+  const paid=(id,text,money)=>({...incoming(id),text,money});
+  assert.deepEqual(conversationNotifications([{pubkey:'buyer',messages:[paid('a','cashuBtest','kept'),paid('b','cashuBtest'),paid('c','For the lamp: cashuBtest','kept'),paid('e','cashuBtest','gone')]}])[0].items.map(item=>item.id),['b','c','e']);
 });
 
 test('storage failure and malformed existing records keep session read state usable',()=>{

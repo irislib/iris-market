@@ -14,17 +14,18 @@ struct AddMoneyView: View {
     let needed: MoneyNeeded
     @ObservedObject private var mints = PaymentMints.shared
     @State private var amount = ""
-    @State private var before: UInt64?
     @State private var start: UInt64?
     @State private var asked = false
+    @State private var asking = false
     @State private var copied = false
     @State private var fullWallet = false
     private var value: UInt64? { UInt64(amount).flatMap { $0 > 0 ? $0 : nil } }
     private var balance: NativeWalletBalance? { wallet.snapshot.balances.first { $0.mint == needed.mint } }
     private var isTest: Bool { balance?.testOnly == true || wallet.invoice?.isTest == true || NativeWalletUnits.isTest(needed.mint) }
+    /// The balance can't tell: spent coins of a restored wallet may leave it at the same moment.
     private var arrived: Bool {
-        guard let before, let invoice = wallet.invoice else { return false }
-        return (balance?.amount ?? 0) >= before + invoice.amount
+        guard let id = wallet.invoice?.id else { return false }
+        return wallet.snapshot.activity.contains { $0.id == id && $0.status == "complete" }
     }
     private func money(_ sats: UInt64) -> String {
         let rate = store.snapshot.satsDisplayPrice
@@ -92,7 +93,7 @@ struct AddMoneyView: View {
             }
         }
     }
-    private func ask(_ sats: UInt64) { before = balance?.amount ?? 0; wallet.topUp(mint: needed.mint, amount: sats) }
+    private func ask(_ sats: UInt64) { asking = true; wallet.topUp(mint: needed.mint, amount: sats) }
     @ViewBuilder private var choose: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(value.map(money) ?? (needed.sats > 0 ? " " : "How much?")).marketFont(size: 34, weight: .semibold)
@@ -106,7 +107,7 @@ struct AddMoneyView: View {
         Button("Continue") { if let value { ask(value) } }
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
         // Some mints take a while to answer.
-        if wallet.busy && before != nil { working("Getting your payment code…") }
+        if wallet.busy && asking { working("Getting your payment code…") }
         Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "No bitcoin yet? People sell it here: search for “bitcoin” on Home. \(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
     @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {

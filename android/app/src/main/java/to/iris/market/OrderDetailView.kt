@@ -37,7 +37,7 @@ import org.json.JSONObject
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment",
-    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-source")
+    "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
@@ -111,7 +111,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 error = null
                 if (money == null) { chatAbout = order.id; page = OrderPage.Chat }
                 // Only the seller says that an order is paid. A buyer collects what came back.
-                else { uncollected = true; session.run { collect(money.token, money.mint); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
+                else { uncollected = true; session.run { collect(money.token, money.mint, order.id); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
             "send-back" -> page = OrderPage.Pay
@@ -122,6 +122,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
             "open-delivery" -> order.deliveryOrderId?.let(openOrder)
+            "open-owed" -> order.courierOwes?.let(openOrder)
             "open-source" -> order.sourceOrderId?.let(openOrder)
         }
     }

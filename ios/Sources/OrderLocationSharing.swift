@@ -106,7 +106,7 @@ struct OrderLocationSharing: View {
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
                 Button { if sharing { share.end() } else { share.start(order, in: store) } } label: { Label(sharing ? "Stop sharing location" : "Share live location", systemImage: sharing ? "location.slash.fill" : "location.fill") }.disabled(order.shareTo == nil || !active || store.demo)
-                Text(sharing ? "Sharing until the order arrives, for up to one hour. You can use other apps meanwhile." : order.deliveryRequest?.collection != nil ? "Only the sender and the receiver can see it." : "Shared privately with the people in this order.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                Text(sharing ? "Sharing until \(order.live?.map.ride == true ? "the trip ends" : "the order arrives"), for up to one hour. You can use other apps meanwhile." : order.deliveryRequest?.collection != nil ? "Only the sender and the receiver can see it." : "Shared privately with the people in this order.").font(.caption).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 if let error = share.error, share.failed == order.id { Text(error).font(.caption).foregroundStyle(.red) }
             }
         }

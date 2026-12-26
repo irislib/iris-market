@@ -354,6 +354,9 @@ pub struct OrderView {
     pub source_order_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_order_id: Option<String>,
+    /// The cancelled delivery of this order whose courier still has this person's money.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub courier_owes: Option<String>,
     /// Another of this person's devices has taken part in this order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_device: bool,
@@ -1634,6 +1637,7 @@ impl OrderBook {
                         code_hint: None,
                         source_order_id: r.source_order_id.clone(),
                         delivery_order_id: r.delivery_order_id.clone(),
+                        courier_owes: None,
                         other_device: r
                             .clocks
                             .keys()

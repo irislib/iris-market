@@ -501,7 +501,7 @@
       if(canReturn || canHelp){
         const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder=given?'':'Write it here first';
         what.oninput=()=>{wrong=what.value;keepWords();for(const b of asks)b.disabled=pending||!given&&!wrong.trim();};
-        if(given){const {text,photos}=withPhotos(given.text);box.append(caption('You wrote'+(text?': “'+text+'”':' this with photos')+(photos.length&&text?' and added photos':'')+'. '+helper+' gets it too.'));}
+        if(given){const {text,photos}=withPhotos(given.text);box.append(caption('You wrote'+(text?': “'+text+'”':' this with photos')+(photos.length&&text?' and added photos':'')+(!photos.length&&/[.!?…]$/.test(text)?' ':'. ')+helper+' gets it too.'));}
         box.append(field(given?'Anything to add?':'What’s wrong?',what),addPhotos('trouble'));
       }
       const asks=[], needsText=b=>{b.disabled=pending||!given&&!wrong.trim();asks.push(b);return b;};

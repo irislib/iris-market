@@ -63,7 +63,7 @@ internal fun handoffQRModules(pass: String): List<List<Boolean>> {
     }
     active?.takeIf { it in offered }?.let { handoff ->
         val heading = handoff.codeName.replaceFirstChar(Char::uppercaseChar)
-        if (handoff.action == "show") HandoffCodeDialog(heading, "$heading QR code", show = { show(handoff.kind) }) { active = null }
+        if (handoff.action == "show") HandoffCodeDialog(heading, "$heading QR code", renews = true, show = { show(handoff.kind) }) { active = null }
         else LocalQRScannerDialog("Scan ${handoff.codeName}", "Scan the code on the other person’s screen.",
             "Allow camera access to scan the code.", ::handoffQRValue, { pass ->
                 checking = true
@@ -81,7 +81,7 @@ internal fun handoffQRModules(pass: String): List<List<Boolean>> {
     Icon(Icons.Filled.CheckCircle, null, Modifier.size(18.dp)); Text(text, style = MaterialTheme.typography.bodyMedium)
 }
 
-@Composable private fun HandoffCodeDialog(title: String, imageLabel: String, permanent: Boolean = false, show: suspend () -> String, close: () -> Unit) {
+@Composable private fun HandoffCodeDialog(title: String, imageLabel: String, permanent: Boolean = false, renews: Boolean = false, show: suspend () -> String, close: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var modules by remember { mutableStateOf<List<List<Boolean>>?>(null) }
     var message by remember { mutableStateOf("") }
@@ -94,22 +94,25 @@ internal fun handoffQRModules(pass: String): List<List<Boolean>> {
         onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(attempt) {
-        val deadline = SystemClock.elapsedRealtime() + 120_000
         loading = true
         modules = null
         message = ""
         try {
-            val grid = withContext(Dispatchers.Default) { handoffQRModules(show()) }
-            if (permanent || SystemClock.elapsedRealtime() < deadline) {
-                modules = grid
-                loading = false
-                if (permanent) return@LaunchedEffect
-                delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            // A queue at the counter can take longer than one code lasts. A forgotten page stops in the end.
+            repeat(if (renews) 11 else 1) {
+                val deadline = SystemClock.elapsedRealtime() + if (renews) 110_000 else 120_000
+                val grid = withContext(Dispatchers.Default) { handoffQRModules(show()) }
+                if (permanent || SystemClock.elapsedRealtime() < deadline) {
+                    modules = grid
+                    loading = false
+                    if (permanent) return@LaunchedEffect
+                    delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                }
             }
             modules = null
             message = "This code has expired."
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { message = "Couldn’t create the code. Try again." }
+        catch (_: Exception) { modules = null; message = "Couldn’t create the code. Try again." }
         finally { loading = false }
     }
     AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
@@ -119,13 +122,13 @@ internal fun handoffQRModules(pass: String): List<List<Boolean>> {
                 if (loading) CircularProgressIndicator()
                 modules?.let {
                     MarketQr(it, imageLabel)
-                    Text(if (permanent) "Share this receipt only with someone involved in this pickup." else "Show this code in person. It is valid for two minutes.")
+                    Text(if (permanent) "Share this receipt only with someone involved in this pickup." else if (renews) "Show this code in person. It renews by itself." else "Show this code in person. It is valid for two minutes.")
                 }
                 if (message.isNotBlank()) Text(message)
             }
         },
         confirmButton = { TextButton(onClick = close) { Text("Done") } },
-        dismissButton = { if (!permanent || modules == null) TextButton(enabled = !loading, onClick = { attempt++ }) { Text(if (permanent) "Try again" else "Refresh code") } })
+        dismissButton = { if (modules == null || !permanent && !renews) TextButton(enabled = !loading, onClick = { attempt++ }) { Text(if (permanent) "Try again" else "Refresh code") } })
 }
 
 private enum class PickupDialog { Authorization, Acknowledgment, Receipt, ScanReceipt }

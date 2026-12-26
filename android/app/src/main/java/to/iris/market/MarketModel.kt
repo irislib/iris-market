@@ -220,17 +220,21 @@ import to.iris.market.core.secretKeyBackup
 @Immutable data class MessageReaction(val emoji:String,val count:Int,val reactedByMe:Boolean)
 /** A locked photo or file in a private message. */
 @Immutable data class MessageFile(val nhash:String,val name:String,val image:Boolean)
-@Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val files: List<MessageFile> = emptyList()) {
+/** Stands in the text where a payment code was. */
+private const val CODE = "Cashu payment"
+@Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val refund: Boolean = false, val files: List<MessageFile> = emptyList()) {
+    /** What the person wrote. A payment beside it is shown by itself. */
+    val words:String get()=if(cashu!=null)text.replace(CODE," ").replace(Regex(" +")," ").trim() else if(text==CODE)"Payment" else text.replace(CODE,"payment code")
     /** One line for a list of chats. */
     val line:String get() {
-        if(text.isNotEmpty()||files.isEmpty())return if(text=="Cashu payment")"Payment"+cashu?.let {" · "+it.displayAmount}.orEmpty() else text.lines().filter(String::isNotBlank).joinToString(" · ")
+        if(text.isNotEmpty()||files.isEmpty())return if(text==CODE)"Payment"+cashu?.let {" · "+it.displayAmount}.orEmpty() else text.replace(CODE,"payment code").lines().filter(String::isNotBlank).joinToString(" · ")
         val photos=files.all {it.image}
         return if(files.size==1) (if(photos)"Photo" else "File") else "${files.size} ${if(photos)"photos" else "files"}"
     }
     val threadKey:String get()=orderId?.let { "order:$it" }?:context?.key?:"general"
 }
-/** The newest message from the other person has not been opened. */
-internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine}?.unread==true
+/** The newest message from the other person has not been opened. Money that was collected on the order page says nothing about the words before it. */
+internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine&&(it.unread||it.cashu?.status!="kept")}?.unread==true
 @Immutable data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
 @Immutable data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
 @Immutable data class PersonalHomeSummary(
@@ -416,7 +420,7 @@ data class MarketSnapshot(
                     val c = cs.getJSONObject(i); val ms = c.optJSONArray("messages") ?: JSONArray()
                     Conversation(c.getString("id"), c.optString("name", "Conversation"),
                         (0 until ms.length()).map { j -> val m = ms.getJSONObject(j)
-                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),unread=m.optBoolean("unread"),update=m.optBoolean("update"),files=m.optJSONArray("files")?.let { values -> List(values.length()) { i -> values.getJSONObject(i).let { MessageFile(it.getString("nhash"),it.optString("name"),it.optBoolean("image")) } } }.orEmpty(),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
+                            Message(m.getString("id"), m.optString("text"), m.optBoolean("mine"), m.optional("order_id"), m.optJSONObject("cashu")?.let(CashuPayment::parse),m.optJSONObject("context")?.let(MessageContext::parse),createdAt=m.optLong("created_at",0L),delivery=m.optional("delivery"),escrow=!m.isNull("escrow"),unread=m.optBoolean("unread"),update=m.optBoolean("update"),refund=m.optBoolean("refund"),files=m.optJSONArray("files")?.let { values -> List(values.length()) { i -> values.getJSONObject(i).let { MessageFile(it.getString("nhash"),it.optString("name"),it.optBoolean("image")) } } }.orEmpty(),reactions=m.optJSONArray("reactions")?.let { values -> (0 until values.length()).map { i -> values.getJSONObject(i).let { reaction -> MessageReaction(reaction.getString("emoji"),reaction.getInt("count"),reaction.optBoolean("reacted_by_me")) } } } ?: emptyList()) }, if(c.isNull("timer_seconds")) null else c.getLong("timer_seconds"))
                 }, invite = o.optional("invite"), inviteQr = o.optJSONArray("invite_qr")?.let { rows -> (0 until rows.length()).map { y -> rows.getJSONArray(y).let { row -> (0 until row.length()).map { row.optBoolean(it) } } } }, aiSearch = o.optBoolean("ai_search"), sort = o.optString("sort", "suggested"),
                 liveLocationSupported = o.optBoolean("live_location_supported", false),
                 orders = o.optJSONArray("orders")?.let { a -> (0 until a.length()).map { MarketOrder.parse(a.getJSONObject(it)) } } ?: emptyList(),
@@ -1088,7 +1092,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
     }
     /** What the wallet found out about a payment code from a message: it is here now, or somebody used it. */
-    internal fun foundMoney(token:String,kept:Boolean,came:Long=0) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone").apply {if(kept&&came>0)put("came",came)},null,{})
+    internal fun foundMoney(token:String,kept:Boolean,came:Long=0,orderID:String?=null) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone").apply {if(kept&&came>0)put("came",came);if(orderID!=null)put("order_id",orderID)},null,{})
     /** Finds out whether money that waits for this seller is still there. */
     internal fun checkMoney(orderID:String) = submit(JSONObject().put("type","check_money").put("order_id",orderID),null,{})
     internal suspend fun escrowRead(method:String,value:String,owner:String,refresh:Boolean=false,tradeId:String=""):String = withContext(Dispatchers.IO) {

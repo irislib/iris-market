@@ -9,7 +9,7 @@
   <p class="handoff-checked" role="status">{item.kind==='pickup'?'Pickup':'Drop-off'} verified on this device</p>
 {:else if item.action==='show'}
   <HandoffCode {orders} label={'Show '+name+' code'} imageLabel={'Signed '+name+' code'}
-    description={'Show this only at '+name+'. Valid for two minutes.'} expires
+    description={'Show this only at '+name+'. It renews by itself.'} expires renews
     showCode={()=>orders.account.messaging.showOrderHandoff(orderId,item.kind)} />
 {:else}
   <HandoffCode {orders} label={'Scan '+name+' code'} readCode={value=>orders.account.messaging.checkOrderHandoff(orderId,item.kind,value)} />

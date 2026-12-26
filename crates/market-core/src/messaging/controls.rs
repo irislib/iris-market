@@ -754,6 +754,7 @@ mod tests {
             cashu: None,
             money: None,
             came: None,
+            refund: false,
             reactions: Vec::new(),
             update: false,
             read: false,
@@ -784,6 +785,18 @@ mod tests {
                 event_id: None,
             })
         })
+    }
+    #[test]
+    fn collected_money_is_no_news_unless_words_came_with_it() {
+        let paid = |text: &str, money| Message {
+            text: text.into(),
+            money,
+            ..message("m", false)
+        };
+        assert!(paid("Cashu payment", Some(MoneyFound::Kept)).is_collected());
+        assert!(!paid("For the lamp: Cashu payment", Some(MoneyFound::Kept)).is_collected());
+        assert!(!paid("Cashu payment", Some(MoneyFound::Gone)).is_collected());
+        assert!(!paid("Cashu payment", None).is_collected());
     }
     #[test]
     fn shared_emoji_compatibility_fixture() {

@@ -138,7 +138,7 @@ extension MarketSnapshot {
     var unreadThreads: Int {
         conversations.reduce(0) { count, conversation in
             var latestUnread: [String: Bool] = [:]
-            for message in conversation.messages where !message.mine {
+            for message in conversation.messages where !message.mine && (message.unread == true || message.cashu?.status != "kept") {
                 latestUnread[message.threadKey] = (message.unread == true)
             }
             return count + latestUnread.values.reduce(0) { $0 + ($1 ? 1 : 0) }
@@ -458,7 +458,8 @@ struct MarketMessageContext: Codable, Hashable {
     var key: String { orderId.map { "order:" + $0 } ?? "thread:" + threadId }
 }
 extension Array where Element == MarketMessage {
-    var hasUnread: Bool { last { !$0.mine }?.unread == true }
+    /// Money that was collected on the order page says nothing about the words before it.
+    var hasUnread: Bool { last { !$0.mine && ($0.unread == true || $0.cashu?.status != "kept") }?.unread == true }
 }
 
 /// A locked photo or file in a private message.
@@ -476,16 +477,25 @@ struct MarketMessage: Decodable, Identifiable, Hashable {
     var unread: Bool? = nil
     /// Written by an order as it moves along, not typed by a person.
     var update: Bool? = nil
+    /// The seller of a cancelled order sends its money back with this.
+    var refund: Bool? = nil
     var reactions: [NativeMessageReaction]? = nil
     let orderId: String?
     var context: MarketMessageContext? = nil
     var threadKey: String { orderId.map { "order:" + $0 } ?? context?.key ?? "general" }
     let cashu: CashuPayment?
+    /// Stands in the text where a payment code was.
+    private static let code = "Cashu payment"
+    /// What the person wrote. A payment beside it is shown by itself.
+    var words: String {
+        guard cashu != nil else { return text == Self.code ? "Payment" : text.replacingOccurrences(of: Self.code, with: "payment code") }
+        return text.replacingOccurrences(of: Self.code, with: " ").split(separator: " ").joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     /// One line for a list of chats.
     var line: String {
         guard text.isEmpty, let files, !files.isEmpty else {
-            if text == "Cashu payment" { return "Payment" + (cashu.map { " · " + $0.formattedAmount } ?? "") }
-            return text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: " · ")
+            if text == Self.code { return "Payment" + (cashu.map { " · " + $0.formattedAmount } ?? "") }
+            return text.replacingOccurrences(of: Self.code, with: "payment code").split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: " · ")
         }
         let photos = files.allSatisfy(\.image)
         return files.count == 1 ? (photos ? "Photo" : "File") : "\(files.count) \(photos ? "photos" : "files")"

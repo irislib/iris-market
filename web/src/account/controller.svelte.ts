@@ -16,7 +16,7 @@ import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
-import {cashuParts, containsCashu, MAX_TEXT, parsePaymentNote} from '../cashu-content.ts'
+import {cashuParts, containsCashu, copiedPayment, MAX_TEXT, parsePaymentNote, sentBefore} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
 import {npubEncode} from 'nostr-tools/nip19'
@@ -53,18 +53,18 @@ export type AccountView = {
 export type ChatPhotoDraft = {file: File; url: string; link?: string}
 export type ChatRowView = {pubkey: string; key: string; context?: MessageContext; pressed: boolean; title?: string; unread: boolean; at?: number; preview: string; searchText: string}
 export type InboxView = {
-  revision: number; threadMode: boolean; threadKey: string; escrowKey: string; guest: boolean; rows: ChatRowView[]; escrow: 'inbox' | 'person' | null
+  revision: number; threadMode: boolean; threadKey: string; escrowKey: string; guest: boolean; rows: ChatRowView[]; trades: boolean; escrow: boolean
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
   messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
 }
 /** The newest message in one line. Money in a message is named, never shown as a code. */
 function messagePreview(message?: {text?: string; mine?: boolean}) {
   if (!message) return ''
-  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : filesInWords(String(message.text ?? '')).replace(/\s+/g, ' ').trim().slice(0, 160)
+  const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Bitcoin' : filesInWords(copiedPayment(String(message.text ?? ''))).replace(/\s+/g, ' ').trim().slice(0, 160)
   return text && message.mine ? 'You: ' + text : text
 }
 const MAX_PHOTO_URLS = 32
-const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: '', escrowKey: '', guest: false, rows: [], escrow: null, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
+const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: '', escrowKey: '', guest: false, rows: [], trades: false, escrow: false, person: null, messages: [], empty: false, sendHidden: false, canSend: false, status: '', nearBottom: false})
 
 // Matches the markup before the first render point.
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
@@ -310,10 +310,11 @@ export class AccountController {
     const previousProse = this.visibleProse
     this.visibleProse = new Map()
     this.previousProse = previousProse
-    const escrow = guest || context?.order_id ? null : selected ? 'person' : 'inbox'
-    const escrowKey = escrow ? [escrow, selected ?? '', context?.listing ?? '', state.ownerPubkey ?? '', state.tradeSteps?.length ?? 0, state.orders?.length ?? 0].join('|') : ''
+    // Beside an open chat the list keeps its protected payments too. A phone shows one or the other.
+    const escrow = !guest && !!selected && !context?.order_id
+    const escrowKey = !guest ? [String(escrow), selected ?? '', context?.listing ?? '', state.ownerPubkey ?? '', state.tradeSteps?.length ?? 0, state.orders?.length ?? 0].join('|') : ''
     this.inboxView = {revision, threadMode, threadKey: this.selectionKey(), escrowKey, guest, rows, person, messages, nearBottom,
-      escrow, empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
+      trades: !guest, escrow, empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
     this.sendHidden = !selected || guest; this.sendDisabled = !state.canSend
     flushNow()
     this.previousProse = new Map()
@@ -340,6 +341,10 @@ export class AccountController {
     for (const item of sent) {
       if ((await cashuParts(item.text)).some(part => part.type === 'cashu' && part.amount === paid.amount && part.mint === paid.mint.replace(/\/+$/, ''))) return item.id === message.id ? 'gone' : undefined
     }
+  }
+  again(message: {id: string; mine: boolean; text: string}) {
+    const thread = this.state.conversations?.find(thread => thread.messages.some(item => item.id === message.id))
+    return !!thread && sentBefore(message, thread.messages)
   }
   active(revision: number) { return this.inbox.open && revision === this.inboxRevision && this.state.status === 'ready' }
 

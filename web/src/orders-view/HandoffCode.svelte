@@ -2,12 +2,12 @@
   import {onMount,tick} from 'svelte'
   import type {OrdersState} from './state.svelte.ts'
 
-  let {orders,label,imageLabel=label,description='',expires=false,showCode,readCode}: {
-    orders:OrdersState;label:string;imageLabel?:string;description?:string;expires?:boolean;
+  let {orders,label,imageLabel=label,description='',expires=false,renews=false,showCode,readCode}: {
+    /** The page it stands on: closing that turns the camera off. */orders:Pick<OrdersState,'dialog'|'render'>;label:string;imageLabel?:string;description?:string;expires?:boolean;/** A queue at the counter can take longer than one code lasts. */renews?:boolean;
     showCode?:()=>Promise<string>;readCode?:(value:string)=>Promise<unknown>
   }=$props()
   let opened=$state(false), busy=$state(false), error=$state(''), image=$state(''), expired=$state(false)
-  let section:HTMLElement, video:HTMLVideoElement, stream=$state.raw<MediaStream>(), timer:ReturnType<typeof setTimeout>, generation=0
+  let section:HTMLElement, video:HTMLVideoElement, stream=$state.raw<MediaStream>(), timer:ReturnType<typeof setTimeout>, generation=0, renewals=0
 
   function stop() {
     generation++
@@ -32,20 +32,25 @@
   })
   // On a small screen the button is often at the bottom edge, and the code would open below it.
   function reveal() {void tick().then(()=>section?.querySelector<HTMLElement>('img,video')?.scrollIntoView?.({block:'center'}))}
-  async function show() {
-    stop();const attempt=generation
+  const fresh=()=>{renewals=0;return show()}
+  async function show(keep=false) {
+    // The code on screen stays until the next one is ready.
+    const shown=image;stop();if(keep)image=shown
+    const attempt=generation
     opened=true;busy=true;error='';expired=false
     try {
       const [value,{default:qrcode}]=await Promise.all([showCode(),import('qrcode-generator')])
       if(attempt!==generation)return
       const qr=qrcode(0,'M');qr.addData(value,'Byte');qr.make()
       image='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(qr.createSvgTag({cellSize:4,margin:16,scalable:true}))
-      reveal()
+      if(!keep)reveal()
       if(expires){
         const until=(Number(value.split(':')[4])+120)*1000-Date.now()
-        timer=setTimeout(()=>{image='';expired=true},Math.max(0,until))
+        // A forgotten page stops in the end.
+        const again=renews&&renewals<10
+        timer=setTimeout(()=>{if(again){renewals++;void show(true)}else{image='';expired=true}},Math.max(0,again?until-10_000:until))
       }
-    } catch(cause) {if(attempt===generation)error=cause.message}
+    } catch(cause) {if(attempt===generation){error=cause.message;image=''}}
     finally {if(attempt===generation)busy=false}
   }
   async function check(value:string,attempt:number) {
@@ -105,14 +110,14 @@
 </script>
 
 {#if !opened}
-  <button type="button" class="button secondary" onclick={showCode?show:scan}>{label}</button>
+  <button type="button" class="button secondary" onclick={showCode?fresh:scan}>{label}</button>
 {:else}
   <section class="handoff" aria-label={label} bind:this={section}>
     <h3>{label}</h3>
     {#if showCode}
       {#if image}<img src={image} alt={imageLabel} />{#if description}<p class="small muted">{description}</p>{/if}{/if}
       {#if expired}<p role="status">This code expired.</p>{/if}
-      {#if !busy && !image}<button type="button" class="button secondary" onclick={show}>Show fresh code</button>{/if}
+      {#if !busy && !image}<button type="button" class="button secondary" onclick={fresh}>Show fresh code</button>{/if}
     {:else}
       <video bind:this={video} class:active={!!stream} muted playsinline aria-label="Camera"></video>
       {#if !stream && !busy}<button type="button" class="button secondary" onclick={scan}>Try camera again</button>{/if}

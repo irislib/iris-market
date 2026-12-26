@@ -715,9 +715,10 @@ final class MarketStore: ObservableObject {
         guard success else { throw NativeWalletProblem(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
     /// What the wallet found out about a payment code from a message: it is here now, or somebody used it.
-    func foundMoney(_ token: String, came: UInt64?) {
+    func foundMoney(_ token: String, came: UInt64?, orderID: String? = nil) {
         var command: [String: Any] = ["type": "found_money", "token": token, "found": came == nil ? "gone" : "kept"]
         if let came, came > 0 { command["came"] = came }
+        if let orderID { command["order_id"] = orderID }
         self.command(command)
     }
     /// Finds out whether money that waits for this seller is still there.

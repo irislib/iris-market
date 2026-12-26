@@ -5,7 +5,7 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}`>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-owes'>;
 export type NextStepKey = Exclude<StepKey, QuestionKey | NoteKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, with the seller though not confirmed,
@@ -50,6 +50,8 @@ export interface OrderFacts {
   deliveryRequest?:{collection?:unknown;passengers?:number}; ride?:boolean; deliveryOrderId?:string;
   /** The sale that this delivery was booked for is cancelled, or its money went back. */
   saleOver?:boolean;
+  /** The cancelled delivery of this order whose courier still has this person's money. */
+  courierOwes?:string|boolean;
   /** Status of the courier's own job, known only to the person who booked them. */
   courierStatus?:string;
   /** The last courier asked could not take it, and nobody else has been asked since. */
@@ -88,6 +90,8 @@ export function saleOver(order:OrderFacts, role:string):NoteKey|undefined {
   if (order.status === 'requested' || order.status === 'accepted') return 'job-sale-over';
   if (order.status === 'in-transit') return 'job-sale-over-out';
 }
+/** Whoever paid a courier who then cancelled reads it on the order too, not only on that delivery. */
+export const courierOwes = (order:OrderFacts):NoteKey|undefined => order.courierOwes ? 'courier-owes' : undefined;
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = plainKey(order, role);
   // Lists show the title, so it says that something is still out there.
@@ -245,7 +249,8 @@ export function paymentTitle(order:OrderFacts, role:string):string {
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
   const key = nextStepKey(order, role);
   if (!key) return;
-  const step = words(key, other), note = goodsOut(order, role);
+  const step = words(key, other), note = goodsOut(order, role), owes = courierOwes(order);
+  if (owes) step.detail = [step.detail, words(owes, other).detail].filter(Boolean).join(' ');
   const over = saleOver(order, role);
   if (over) return {key, ...step, detail:[words(over, other).detail, step.detail].filter(Boolean).join(' ')};
   if (!note) return {key, ...step};

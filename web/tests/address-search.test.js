@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findAddress,parseAddress,writtenAddress} from '../src/places/address.ts';
+import {findAddress,parseAddress,suggestedAddress,writtenAddress} from '../src/places/address.ts';
 import {createPlaceSearch} from '../src/places/search.ts';
 
 const Z=14,scale=2**Z,rad=Math.PI/180,extent=4096;
@@ -25,14 +25,16 @@ const street=(name,lng,lat,area)=>({name,displayName:'Street',type:'minor',class
 
 test('a typed address is split into street, number and town, without flat numbers or door codes',()=>{
   const cases={
-    'Helsinginkatu 12':['Helsinginkatu','12',''],
-    'Fleminginkatu 20 B 14':['Fleminginkatu','20B',''],
-    'Hämeentie 11, 00530 Helsinki':['Hämeentie','11','Helsinki'],
-    'Mannerheimintie 5 Helsinki':['Mannerheimintie','5','Helsinki'],
-    '221B Baker Street, London':['Baker Street','221B','London'],
-    'Lönnrotinkatu 4-6':['Lönnrotinkatu','4-6',''],
+    'Helsinginkatu 12':['Helsinginkatu','12','',''],
+    'Fleminginkatu 20 B 14':['Fleminginkatu','20B','','14'],
+    'Hämeentie 11, 00530 Helsinki':['Hämeentie','11','Helsinki',''],
+    'Mannerheimintie 5 A 3 Helsinki':['Mannerheimintie','5A','Helsinki','3'],
+    '221B Baker Street, London':['Baker Street','221B','London',''],
+    'Lönnrotinkatu 4-6':['Lönnrotinkatu','4-6','',''],
   };
-  for(const [text,[name,number,area]] of Object.entries(cases))assert.deepEqual(parseAddress(text),{street:name,number,town:area},text);
+  for(const [text,[name,number,area,flat]] of Object.entries(cases))assert.deepEqual(parseAddress(text),{street:name,number,town:area,flat},text);
+  assert.equal(suggestedAddress('Kalevankatu 40B',parseAddress('Kalevan 40 B 12')),'Kalevankatu 40B 12');
+  assert.equal(suggestedAddress('200 Bedford Avenue',parseAddress('Bedford Av 200 5C')),'200 Bedford Avenue, 5C');
   for(const text of ['','Kamppi','by the big clock','12','00530 Helsinki 3x'.slice(0,5)])assert.equal(parseAddress(text),null,text);
 });
 

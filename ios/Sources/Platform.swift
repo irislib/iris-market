@@ -86,6 +86,15 @@ extension View {
         #endif
     }
 
+    /// The page has room to scroll only once the keyboard stands there.
+    @ViewBuilder func marketKeyboardShown(_ action: @escaping () -> Void) -> some View {
+        #if os(macOS)
+        self
+        #else
+        onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in action() }
+        #endif
+    }
+
     @ViewBuilder func marketKeyboardDismissal() -> some View {
         #if os(macOS)
         self

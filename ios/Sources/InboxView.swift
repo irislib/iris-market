@@ -334,12 +334,12 @@ struct ConversationView: View {
                                     if message.mine { Spacer(minLength: 42) }
                                     VStack(alignment: .leading, spacing: 12) {
                                         if let payment = message.cashu {
-                                            PaymentMessageView(payment: payment, mine: message.mine, refund: !message.mine && store.snapshot.orders.contains { $0.id == (message.context?.orderId ?? message.orderId) && $0.status == "cancelled" && $0.buyer == store.snapshot.publicKey })
-                                            if message.text != "Cashu payment" && !message.text.isEmpty { Text(message.text).marketFont(size: 15).lineSpacing(3) }
+                                            PaymentMessageView(payment: payment, mine: message.mine, refund: message.refund == true)
+                                            if !message.words.isEmpty { Text(message.words).marketFont(size: 15).lineSpacing(3) }
                                         } else if message.mine || message.id.hasPrefix("notice-") {
-                                            if !message.text.isEmpty { Text(message.text).marketFont(size: 16).lineSpacing(3) }
+                                            if !message.text.isEmpty { Text(message.words).marketFont(size: 16).lineSpacing(3) }
                                         } else if !message.text.isEmpty {
-                                            MarketTranslation(fields: [AttributedString(message.text)]) { Text($0[0]).marketFont(size: 16).lineSpacing(3) }
+                                            MarketTranslation(fields: [AttributedString(message.words)]) { Text($0[0]).marketFont(size: 16).lineSpacing(3) }
                                         }
                                         ForEach(message.files ?? [], id: \.self) { ChatFileView(file: $0, open: message.mine || answered) }
                                         if let id = message.orderId, id != context?.orderId { Button("View order") { orderID = id }.marketFont(size: 13, weight: .semibold) }

@@ -94,7 +94,7 @@ struct OrderDetailView: View {
         withWallet { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
     }
     private func withWallet(_ move: @escaping (WalletCredentials.Material) -> Void) {
-        wallet.found = { store.foundMoney($0, came: $1) }
+        wallet.found = { store.foundMoney($0, came: $1, orderID: orderID) }
         let expectedOwner = owner
         Task {
             do {
@@ -143,12 +143,13 @@ struct OrderDetailView: View {
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
         case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
+        case "open-owed": relatedOrder = order.courierOwes.map { OrderSelection(id: $0) }
         case "open-source": relatedOrder = order.sourceOrderId.map { OrderSelection(id: $0) }
         default: break
         }
     }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }

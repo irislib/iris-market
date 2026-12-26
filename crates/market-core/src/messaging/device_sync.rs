@@ -272,6 +272,7 @@ impl Messaging {
                 cashu: None,
                 money: None,
                 came: None,
+                refund: false,
                 update: m.update,
                 read: !m.mine && m.at < joined,
             });

@@ -119,3 +119,20 @@ test('a protected payment without an order waits in Messages for as long as it n
     document.querySelector('.escrow-dialog')?.close();
   }finally{globalThis.localStorage=before;}
 });
+
+test('adding money for a payment without an order leads back to that payment, over the chat it belongs to',async()=>{
+  const wanted={...deal,terms:undefined};for(const key of ['order_id','quantity','terms'])delete wanted[key];
+  const book=createMarketTrades(vault(),buyer,id(5),()=>{});await book.load();await book.send([seller,provider],step('invite',{deal:wanted}),id(operation++));
+  const before=globalThis.localStorage;globalThis.localStorage={getItem:key=>key.startsWith('market-tools')?'1':null,setItem:()=>{}};
+  const mount=globalThis.IrisEscrow.mount,shown=[],chats=[],orders=[];let call,add,reachable=true,inboxes=0;
+  globalThis.IrisEscrow.mount=(body,own,selection,options)=>{call=own;shown.push(selection);return mount(body,own,selection,options);};
+  try{
+    const state=()=>({ownerPubkey:buyer,status:'ready',canSign:true,canSend:true,mode:'local',conversations:[],orders:[],tradeSteps:book.rows(false)});
+    const escrow=setupEscrowTrade({onSeen:()=>{},openOrder:order=>orders.push(order),account:()=>({state,restored:Promise.resolve(),messaging:{},showInbox:()=>inboxes++,openChat:async peer=>{if(!reachable)throw Error('Away');chats.push(peer);},onChange:()=>()=>{},onState:()=>()=>{}}),wallet:()=>({open:wanted=>{add=wanted;}}),lookup:async()=>undefined,isPreview:()=>false,relays:()=>[],inventory:()=>[],onOffer:()=>{}});
+    const host=document.createElement('div');escrow.inbox(host);host.querySelector('button').click();await new Promise(r=>setTimeout(r,20));
+    const more=async()=>{await call('openWallet',{sats:7,mint:'https://mint.example'});assert.equal(document.querySelector('.escrow-dialog'),null);assert.equal(add.sats,7);add.then();await new Promise(r=>setTimeout(r,20));assert(document.querySelector('.escrow-dialog'));};
+    await more();assert.deepEqual([shown.map(s=>s.trade_id),chats,orders,inboxes],[[trade,trade],[seller],[],0]);
+    reachable=false;await more();assert.deepEqual([shown.length,inboxes],[3,1]);
+    document.querySelector('.escrow-dialog')?.close();
+  }finally{globalThis.localStorage=before;globalThis.IrisEscrow.mount=mount;}
+});

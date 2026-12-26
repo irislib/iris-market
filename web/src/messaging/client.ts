@@ -31,7 +31,7 @@ import type { Vault } from './vault.ts';
 import type {TabTurn} from './tabs.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
-import { containsCashu, MAX_TEXT } from '../cashu-content.ts';
+import { cashuTokens, containsCashu, MAX_TEXT } from '../cashu-content.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
@@ -193,6 +193,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     if (signed.kind === 24242) validateUploadAuthorization(signed,undefined);
     return signed;
   };
+  const codesFromOthers = (token:string) => [...conversations.values()].flat().filter(row=>!row.mine&&row.text.includes(token));
   const saveMessage = (pubkey:string, message:ChatMessage) => {
     const attempt = generation;
     const operation = messageWrites.then(async () => {
@@ -202,6 +203,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if (index >= 0 && previous[index].mine !== message.mine) return;
       const next = [...previous];
       let combined=index<0?structuredClone(message):{...next[index],...message,_chat:next[index]._chat};
+      // A code that was used before brings nothing the second time.
+      if(index<0&&!combined.mine&&!combined.money&&cashuTokens(combined.text).some(token=>codesFromOthers(token).some(row=>row.money)))combined.money='gone';
       if(index>=0&&message.mine&&deliveryRank(next[index].delivery)>deliveryRank(combined.delivery))combined.delivery=next[index].delivery;
       if((deadline(retention,combined)??Infinity)<=now())return;
       const pending=controls?.pendingFor(pubkey,message.id)??[];
@@ -1179,13 +1182,17 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     },
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
     async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
-    /** Remembers what became of a payment code, so that nobody is asked to collect it again. */
-    async foundMoney(token:string,found:MoneyFound,came?:string) {
+    /** Remembers what became of a payment code, so that nobody is asked to collect it again. Money comes in once: when somebody
+     * sent the same code twice, only the message it was collected from says so, and the others are used up. */
+    async foundMoney(token:string,found:MoneyFound,came?:string,orderId?:string) {
       requireReady();if(!token)return;
       await changeChats(()=>{
         // What is known to be in the wallet stays known, whatever a later try says.
-        const about=(message:ChatMessage)=>message.money!=='kept'&&message.money!==found&&message.text.includes(token);
-        return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:found,...(found==='kept'&&came?{came}:{})}:row)]));
+        const codes=codesFromOthers(token).sort((a,b)=>messageMilliseconds(a)-messageMilliseconds(b));
+        const cameWith=codes.find(row=>row.money==='kept')??codes.find(row=>orderId&&row.context?.order_id===orderId)??codes[0];
+        const now=(row:ChatMessage):MoneyFound=>found==='kept'&&(row.mine||row.id===cameWith?.id)?'kept':'gone';
+        const about=(row:ChatMessage)=>row.money!=='kept'&&row.text.includes(token)&&row.money!==now(row);
+        return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:now(row),...(now(row)==='kept'&&came?{came}:{})}:row)]));
       });
       notify();
     },

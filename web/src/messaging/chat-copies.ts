@@ -1,6 +1,7 @@
 /** Chats as a person's devices hand them to each other. */
 import {messageMilliseconds} from '../message-timestamp.ts';
 import {validMessageContext, type MessageContext} from '../message-context.ts';
+import {PAYMENT_COPY} from '../cashu-content.ts';
 import {deadline, type Retention} from './retention.ts';
 import type {ChatMessage} from './client.ts';
 import type {Copies} from './device-sync.ts';
@@ -14,7 +15,7 @@ const time = () => Math.floor(Date.now() / 1000);
 const whole = (value:unknown):value is number => Number.isSafeInteger(value) && value as number >= 0;
 const optional = (value:unknown, valid:(value:unknown) => boolean) => value === undefined || value === null || valid(value);
 /** Whoever holds a payment code can spend it, so it stays on the device that has it. */
-const withoutMoney = (text:string) => text.replace(/cashu[AB][A-Za-z0-9_=+/-]*/g, 'Cashu payment');
+const withoutMoney = (text:string) => text.replace(/cashu[AB][A-Za-z0-9_=+/-]*/g, PAYMENT_COPY);
 const messageKey = (chat:string, id:string) => `message\n${chat}\n${id}`;
 
 function valid(value:unknown, owner:string):value is SharedMessage {

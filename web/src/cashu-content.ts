@@ -10,6 +10,16 @@ export const containsCashu = text => typeof text === 'string' && /cashu[AB][A-Za
 /** The payment tokens written in a message, unchecked. */
 export const cashuTokens = (text:string) => typeof text === 'string' && text.length <= MAX_TEXT ? [...text.matchAll(TOKEN_PATTERN)].map(match => match[1]) : [];
 
+/** Copies for another device of this person leave the code out. */
+export const PAYMENT_COPY = 'Cashu payment';
+export const copiedPayment = (text:string) => text === PAYMENT_COPY ? 'Payment' : text.replaceAll(PAYMENT_COPY, 'payment code');
+
+/** Whether an earlier message from the same person already had this payment code. Sending it again sends no money. */
+export function sentBefore(message:{id:string;mine:boolean;text:string}, messages:readonly {id:string;mine:boolean;text:string;delivery?:string}[]) {
+  const [token] = cashuTokens(message.text), before = token ? messages.slice(0, Math.max(0, messages.findIndex(item => item.id === message.id))) : [];
+  return before.some(item => item.mine === message.mine && item.delivery !== 'failed' && item.text.includes(token));
+}
+
 /** The whole payment code in what somebody pasted, also from inside a message. One that was cut off does not count. */
 export async function wholeCode(text:string): Promise<string|undefined> {
   const bare = text.trim().replace(/^cashu:/i,''), token = /^cashu[AB][A-Za-z0-9_-]+={0,2}$/.test(bare) ? bare : cashuTokens(text)[0];
@@ -54,10 +64,10 @@ function hiddenText(doc,text,label) {
 }
 
 /** What a person should know about the money in a payment message. */
-export const moneyState=(mine:boolean,found?:MoneyFound,refund=false)=>found==='kept'?mine?'You took it back':'In your wallet':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':refund?'Your money back from the cancelled order. Open it in your wallet to keep it.':'Open it in your wallet to keep the money.';
+export const moneyState=(mine:boolean,found?:MoneyFound,refund=false,again=false)=>found==='kept'?mine?'You took it back':'In your wallet':again?mine?'You sent this code before, so it holds no new money.':'The same code as before, so it holds no new money.':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':refund?'Your money back from the cancelled order. Open it in your wallet to keep it.':'Open it in your wallet to keep the money.';
 
 /** Caller guards attachment across conversation changes. Actions never run on render. */
-export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found,refund=false}: {/** Sent by this person. */mine?:boolean;/** Sent back after an order was cancelled. */refund?:boolean;/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
+export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found,refund=false,again=false}: {/** The same code was sent before. */again?:boolean;/** Sent by this person. */mine?:boolean;/** Sent back after an order was cancelled, or which code is. */refund?:boolean|((part:{amount:string;mint:string})=>boolean);/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
   const parts=await cashuParts(text),fragment=doc.createDocumentFragment();
   if(!isActive())return fragment;
   const node=<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,className?:string)=>element(doc,tag,text,className);
@@ -69,9 +79,9 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
     }
     const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Payment code');
     card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Payment code','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
-    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found,refund),'small muted');status.setAttribute('role','status');
+    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found,typeof refund==='function'?refund(part as {amount:string;mint:string}):refund,again),'small muted');status.setAttribute('role','status');
     // A used code is history: there is nothing left in it to open or copy.
-    if(found){card.append(status);fragment.append(card);continue;}
+    if(found||again){card.append(status);fragment.append(card);continue;}
     if(onToken&&!mine){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}
     const copy=node('button','Copy payment code','text-button');copy.type='button';copy.onclick=()=>{if(isActive())void Promise.resolve().then(()=>{if(isActive())return copyText(part.token)}).then(()=>{if(isActive())status.textContent='Copied'}).catch(()=>{if(isActive())status.textContent='Show the token to copy it.'})};actions.append(copy);
     card.append(actions,status,hiddenText(doc,part.token,'Show code'));fragment.append(card);

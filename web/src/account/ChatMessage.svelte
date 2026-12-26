@@ -1,7 +1,8 @@
 <script lang="ts">
   import {revealChatPicker} from '../chat-picker-state.ts'
   import {translatedParagraph} from '../translation-content.ts'
-  import {containsCashu, parsePaymentNote, renderPaymentNote, renderCashuContent} from '../cashu-content.ts'
+  import {containsCashu, copiedPayment, parsePaymentNote, renderPaymentNote, renderCashuContent} from '../cashu-content.ts'
+  import {leastRefund} from '../order-money.ts'
   import {messageMoment} from '../message-time.ts'
   import {splitFiles} from '../private-photos.ts'
   import ChatPhoto from './ChatPhoto.svelte'
@@ -15,7 +16,7 @@
   const notice = $derived(message.id.startsWith('notice-'))
   const payment = $derived(parsePaymentNote(message.text))
   const cashu = $derived(!payment && containsCashu(message.text))
-  const words = $derived(payment || cashu ? {text: message.text, files: []} : splitFiles(message.text))
+  const words = $derived(payment || cashu ? {text: message.text, files: []} : splitFiles(copiedPayment(message.text)))
   const translated = $derived(!!words.text && !payment && !cashu && !message.mine && !message.system && !notice)
   const rawDate = $derived(Number.isFinite(message.createdAt) ? new Date(message.createdAt * 1000) : null)
   const date = $derived(rawDate && Number.isFinite(rawDate.getTime()) ? rawDate : null)
@@ -23,7 +24,10 @@
     // The chat's own heading already leads there.
     && message.orderId !== c.selectedContext?.order_id)
   /** The seller of a cancelled order sent this back. */
-  const refund = () => { const order = c.state.orders?.find(order => order.id === (message.context?.order_id ?? message.orderId)); return !message.mine && order?.status === 'cancelled' && order.buyer === c.state.ownerPubkey }
+  const refund = ({amount, mint}: {amount: string; mint: string}) => {
+    const order = c.state.orders?.find(order => order.id === (message.context?.order_id ?? message.orderId)), due = order?.payment
+    return !message.mine && order?.status === 'cancelled' && order.buyer === c.state.ownerPubkey && !!due && mint === due.mint.replace(/\/+$/, '') && BigInt(amount) >= BigInt(leastRefund(Number(due.amount)))
+  }
   let item: HTMLElement, picker: HTMLDetailsElement, options: HTMLElement
   const active = () => c.active(revision)
 
@@ -40,7 +44,7 @@
       if (state.translated) { node.replaceChildren(c.prose(message, () => translatedParagraph(state.wordsText))); return }
       if (!state.cashu) return
       const placeholder = document.createElement('p'); placeholder.className = 'muted'; placeholder.textContent = 'Payment code'; node.replaceChildren(placeholder)
-      void Promise.resolve(state.money ?? c.collected(message)).then(found => renderCashuContent(state.text, {mine: message.mine, found: found as any, refund: refund(), isActive: () => current === ticket && active(), onToken: token => { if (current !== ticket || !active()) return; c.inbox.hide(); return c.options.onToken(token) }}))
+      void Promise.resolve(state.money ?? c.collected(message)).then(found => renderCashuContent(state.text, {mine: message.mine, found: found as any, refund, again: c.again(message), isActive: () => current === ticket && active(), onToken: token => { if (current !== ticket || !active()) return; c.inbox.hide(); return c.options.onToken(token) }}))
         .then(content => { if (current === ticket && active()) { node.replaceChildren(content); if (nearBottom) c.area.scrollTop = c.area.scrollHeight } })
         .catch(() => { if (current === ticket && active()) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Token unavailable. Reopen this conversation to retry.'; node.replaceChildren(p) } })
     }

@@ -1,4 +1,4 @@
-import {containsCashu} from './cashu-content.ts';
+import {containsCashu, PAYMENT_COPY} from './cashu-content.ts';
 import type {Money} from './order-next-step.ts';
 import type {MoneyFound} from './wallet/gone.ts';
 import {orderLines, type DeliveryCost} from './delivery-cost.ts';
@@ -44,7 +44,7 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   const about = messages.filter(message => !message.system && message.context?.order_id === order.id).reverse();
   const sent = (mine:boolean) => about.filter(message => message.mine === mine && containsCashu(message.text) && whole(message.text, false));
   // Another device of this person got or sent the message without the code in it.
-  const copied = (message:T) => message.text === 'Cashu payment';
+  const copied = (message:T) => message.text === PAYMENT_COPY;
   if (order.status === 'cancelled') {
     let elsewhere = false;
     for (const message of about.filter(message => message.mine !== buyer)) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getEncodedToken } from '@cashu/cashu-ts';
-import { cashuParts, cashuAmount, containsCashu, renderCashuContent, formatPaymentNote, parsePaymentNote, renderPaymentNote } from '../src/cashu-content.ts';
+import { cashuParts, cashuAmount, containsCashu, renderCashuContent, formatPaymentNote, parsePaymentNote, renderPaymentNote, copiedPayment, sentBefore } from '../src/cashu-content.ts';
 const proof={amount:8,id:'009a1f293253e41e',secret:'synthetic-test-only',C:'02'+'11'.repeat(32)};
 // SDK4 encodes v4 only; construct the standard legacy v3 envelope explicitly.
 const token=(mint='https://mint.example',version=4)=>version===3?'cashuA'+Buffer.from(JSON.stringify({token:[{mint,proofs:[proof]}],unit:'sat'})).toString('base64url'):getEncodedToken({mint,unit:'sat',proofs:[proof]});
@@ -46,6 +46,17 @@ test('money from a cancelled order says whose it is and why it is there',async()
   const read=async options=>visibleText(await renderCashuContent(token(),{document,...options}));
   assert.match(await read({refund:true}),/Your money back from the cancelled order\. Open it in your wallet to keep it/);
   assert.match(await read({refund:true,found:'kept'}),/In your wallet/);
+  assert.match(await read({refund:part=>Number(part.amount)>=8}),/Your money back/);assert.match(await read({refund:part=>Number(part.amount)>=9}),/^((?!Your money back).)*$/s);
+  assert.deepEqual(['Cashu payment','Here you go: Cashu payment','Hello'].map(copiedPayment),['Payment','Here you go: payment code','Hello']);
+});
+test('the same code sent again is not shown as more money',async()=>{
+  const row=(id,mine,text,delivery)=>({id,mine,text,delivery}),code=token(),chat=[row('a',false,'Here: '+code),row('b',false,'Again '+code),row('c',true,code,'failed'),row('d',true,code),row('e',false,'Thanks')];
+  assert.deepEqual(chat.map(message=>sentBefore(message,chat)),[false,true,false,false,false]);
+  for(const options of [{},{found:'gone'},{mine:true}]){
+    const fragment=await renderCashuContent(code,{document,again:true,onToken:()=>{},...options});
+    assert.match(visibleText(fragment),options.mine?/You sent this code before, so it holds no new money/:/The same code as before, so it holds no new money/);assert(!descendants(fragment).some(node=>node.tag==='button'));
+  }
+  assert.match(visibleText(await renderCashuContent(code,{document,again:true,found:'kept'})),/In your wallet/);
 });
 test('unparsed, extra and oversized bearer candidates remain hidden in the UI',async()=>{
   for(const text of ['cashuBbad',Array(5).fill(token()).join(' '),'a'.repeat(16001)+token()]){

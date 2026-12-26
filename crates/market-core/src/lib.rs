@@ -665,10 +665,25 @@ impl State {
             })
             .map(|sale| sale.order.id.clone())
             .collect();
+        let owing = orders
+            .iter()
+            .filter(|job| job.role.as_deref() == Some("buyer"))
+            .filter(|job| {
+                let thread = raw_conversations
+                    .iter()
+                    .find(|thread| thread.id == job.order.seller);
+                let money = thread.and_then(|thread| {
+                    order_next_step::direct_money(&job.order, true, &thread.messages)
+                });
+                order_next_step::owed(&job.order, money.map(|direct| direct.money))
+            })
+            .filter_map(|job| Some((job.source_order_id.clone()?, job.order.id.clone())))
+            .collect();
         let known = Known {
             statuses: couriers,
             declined,
             over,
+            owing,
         };
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
@@ -750,6 +765,7 @@ impl State {
                         .messages
                         .into_iter()
                         .map(|m| {
+                            let collected = m.is_collected();
                             let (text, files) = if m.cashu.is_some() || m.escrow.is_some() {
                                 (m.text, Vec::new())
                             } else {
@@ -759,6 +775,7 @@ impl State {
                                 // Reading is not recorded for match chats.
                                 unread: !m.mine
                                     && !private_match
+                                    && !collected
                                     && !m.read
                                     && self
                                         .messaging
@@ -777,6 +794,7 @@ impl State {
                                 order_id: m.order_id,
                                 escrow: m.escrow,
                                 cashu: m.cashu,
+                                refund: m.refund,
                             }
                         })
                         .collect(),
@@ -889,6 +907,8 @@ struct Known {
     declined: BTreeSet<String>,
     /// Sales that ended without the goods being sold.
     over: BTreeSet<String>,
+    /// Orders, each with the cancelled delivery whose courier still has the money.
+    owing: BTreeMap<String, String>,
 }
 
 impl State {
@@ -960,6 +980,7 @@ impl State {
             })
             .and_then(|due| due.amount.parse().ok())
             .and_then(|asked| rates::asked_less(view.order.lines(), asked, &self.rates, now));
+        view.courier_owes = known.owing.get(&view.order.id).cloned();
         let facts = order_next_step::Facts {
             trouble,
             given_back,
@@ -982,6 +1003,7 @@ impl State {
                 .and_then(|id| known.statuses.get(id).cloned()),
             courier_declined: known.declined.contains(&order.id),
             sale_over: (view.source_order_id.as_ref()).is_some_and(|id| known.over.contains(id)),
+            courier_owes: view.courier_owes.is_some(),
             stranded: view.stranded,
             cancelled_by_other: role != "courier" && view.cancelled_by.as_ref() == Some(peer),
             acknowledged: receipt.is_some_and(|r| confirmed || r.collected_at + 120 > now),
@@ -2535,11 +2557,16 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }
-            Command::FoundMoney { token, found, came } => {
+            Command::FoundMoney {
+                token,
+                found,
+                came,
+                order_id,
+            } => {
                 s.messaging
                     .as_mut()
                     .context("Private orders unavailable")?
-                    .found_money(&token, found, came)
+                    .found_money(&token, found, came, order_id.as_deref())
                     .map_err(anyhow::Error::msg)?;
             }
             Command::UpdateOrder { order_id, patch } => {
@@ -2599,7 +2626,7 @@ impl Market {
             // Another profile opened meanwhile has no such message, so nothing changes there.
             let found = messaging::MoneyFound::Gone;
             if let Some(chat) = s.messaging.as_mut()
-                && chat.found_money(&token, found, None).is_ok()
+                && chat.found_money(&token, found, None, None).is_ok()
             {
                 s.revision += 1;
             }

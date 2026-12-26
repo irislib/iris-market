@@ -497,6 +497,8 @@ pub struct Snapshot {
     pub basket: Vec<BasketGroup>,
     /// Listings somebody has open or in the basket that nobody can order any more.
     pub gone: Vec<GoneListing>,
+    /// Listings somebody has open that the current filters keep out of `listings`.
+    pub opened: Vec<Listing>,
     pub settings: Settings,
     pub conversations: Vec<Conversation>,
     pub orders: Vec<crate::orders::OrderView>,

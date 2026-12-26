@@ -5,12 +5,13 @@ import WebKit
 struct ShipmentMapView: View {
     let route: MarketLiveMap
     @State private var unavailable = false
+    @State private var loading = true
     @State private var retry = 0
     var body: some View {
         ZStack {
-            ShipmentMapContent(route: route, retry: retry, onFailure: { unavailable = true })
+            ShipmentMapContent(route: route, retry: retry, onReady: { loading = false }, onFailure: { unavailable = true })
                 .opacity(unavailable ? 0 : 1).allowsHitTesting(!unavailable).accessibilityHidden(unavailable)
-            if unavailable { MarketMapUnavailable { unavailable = false; retry += 1 } }
+            if unavailable { MarketMapUnavailable { unavailable = false; loading = true; retry += 1 } } else if loading { MarketMapLoading() }
         }.background(MarketTheme.surface)
     }
 }
@@ -18,6 +19,7 @@ struct ShipmentMapView: View {
 private struct ShipmentMapContent: MarketMapRepresentable {
     let route: MarketLiveMap
     let retry: Int
+    let onReady: () -> Void
     let onFailure: () -> Void
     @Environment(\.colorScheme) private var scheme
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -46,13 +48,14 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         return web
     }
     private func update(_ coordinator: Coordinator) {
-        coordinator.route = route; coordinator.dark = scheme == .dark; coordinator.onFailure = onFailure
+        coordinator.route = route; coordinator.dark = scheme == .dark; coordinator.onReady = onReady; coordinator.onFailure = onFailure
         coordinator.load(retry: retry); coordinator.send()
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var web: WKWebView?
         var route: MarketLiveMap?
         var dark = false
+        var onReady: (() -> Void)?
         var onFailure: (() -> Void)?
         private var lastRetry = -1
         private var ready = false
@@ -85,7 +88,7 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url), let value = message.body as? [String: Any], value["type"] as? String == "ready" else { return }
-            ready = true; lastPayload = ""; lastSentState = nil; send()
+            ready = true; lastPayload = ""; lastSentState = nil; onReady?(); send()
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             decisionHandler(!closed && trusted(navigationAction.request.url) && navigationAction.targetFrame?.isMainFrame == true ? .allow : .cancel)
@@ -105,7 +108,7 @@ private struct ShipmentMapContent: MarketMapRepresentable {
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
         func close(_ view: WKWebView) {
-            closed = true; ready = false; route = nil; lastPayload = ""; lastSentState = nil; onFailure = nil
+            closed = true; ready = false; route = nil; lastPayload = ""; lastSentState = nil; onReady = nil; onFailure = nil
             view.stopLoading(); view.configuration.userContentController.removeScriptMessageHandler(forName: "marketMap")
             view.navigationDelegate = nil; view.loadHTMLString("", baseURL: nil); web = nil
         }

@@ -9,12 +9,13 @@ struct ServiceAreaEditor: View {
     @Binding var place: String
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
+    @State private var loading = true
     @State private var retry = 0
     var body: some View {
         MarketNavigationContainer {
             ZStack {
-                ServiceAreaContent(areas: $areas, onPlace: { place = $0 }, retry: retry, onFailure: { failed = true })
-                if failed { MarketMapUnavailable { failed = false; retry += 1 } }
+                ServiceAreaContent(areas: $areas, onPlace: { place = $0 }, retry: retry, onReady: { loading = false }, onFailure: { failed = true })
+                if failed { MarketMapUnavailable { failed = false; loading = true; retry += 1 } } else if loading { MarketMapLoading() }
             }.navigationTitle("Service areas").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
         }
@@ -25,6 +26,7 @@ private struct ServiceAreaContent: MarketMapRepresentable {
     @Binding var areas: MarketServiceAreas?
     let onPlace: (String) -> Void
     let retry: Int
+    let onReady: () -> Void
     let onFailure: () -> Void
     @Environment(\.colorScheme) private var scheme
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -49,13 +51,14 @@ private struct ServiceAreaContent: MarketMapRepresentable {
     }
     private func update(_ context: Context) {
         let coordinator = context.coordinator
-        coordinator.changed = { areas = $0 }; coordinator.placed = onPlace; coordinator.failure = onFailure
+        coordinator.changed = { areas = $0 }; coordinator.placed = onPlace; coordinator.loaded = onReady; coordinator.failure = onFailure
         coordinator.update(areas: areas, dark: scheme == .dark, retry: retry)
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, CLLocationManagerDelegate {
         weak var web: WKWebView?
         var changed: ((MarketServiceAreas?) -> Void)?
         var placed: ((String) -> Void)?
+        var loaded: (() -> Void)?
         var failure: (() -> Void)?
         private var areas: MarketServiceAreas?
         private var dark = false, ready = false, closed = false
@@ -86,7 +89,7 @@ private struct ServiceAreaContent: MarketMapRepresentable {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url),
                   let value = message.body as? [String: Any], let type = value["type"] as? String else { return }
-            if type == "ready", value["mode"] as? String == "area", value["version"] as? Int == 1 { ready = true; readinessTimer?.invalidate(); send() }
+            if type == "ready", value["mode"] as? String == "area", value["version"] as? Int == 1 { ready = true; readinessTimer?.invalidate(); loaded?(); send() }
             else if type == "area", Set(value.keys).isSubset(of: ["type", "areas"]), let area = value["areas"],
                     JSONSerialization.isValidJSONObject(["area": area]),
                     let data = try? JSONSerialization.data(withJSONObject: area, options: [.fragmentsAllowed]), data.count <= 32832 {

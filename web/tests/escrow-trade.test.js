@@ -396,7 +396,7 @@ test('both sides read who the provider decided for and why, and choose a rating 
 
 test('whoever answers a buying request reads that the other person pays',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');
-  for(const [side,yes,no] of [['request',[/Bea pays, and the money is locked/,/Bea releases the money to you/,/You get\s*9/,/provider and buyer working together/],/You pay/],['offer',[/You pay, and the money is locked/,/You release the money to Bea/,/You pay\s*9/,/provider and seller working together/],/You get\s*9/]]){
+  for(const [side,yes,no] of [['request',[/Bea pays, and the money is locked/,/Bea releases the money to you/,/You get, in sats/,/Their budget is 9 sats/,/provider and buyer working together/],/You pay/],['offer',[/You pay, and the money is locked/,/You release the money to Bea/,/You pay\s*9/,/provider and seller working together/],/You get\s*9/]]){
     const host=document.createElement('div');
     const page=E.mount(host,async(method,args={})=>method==='context'?{owner:seller,names:{[buyer]:'Bea'},contacts:[{id:provider,name:'Iris'}],enabled:true,mints:[mint],allowFunding:true}
       :method==='records'?[]:method==='discoverProviders'?[{id:provider,name:'Iris',advertised:true}]:method==='listing'?{...listing,author:buyer,side,price:'9',currency:'SATS'}:undefined,{listing_id:listing.id},{});
@@ -404,6 +404,8 @@ test('whoever answers a buying request reads that the other person pays',async()
       for(let i=0;i<20 && !host.querySelector('.esc-person');i++)await settle();
       host.querySelector('.esc-person')?.click();await settle();
       for(const pattern of yes)assert.match(host.textContent,pattern);assert.doesNotMatch(host.textContent,no);
+      // The two may have agreed on another price than the budget, so it can be changed.
+      if(side==='request')assert.deepEqual([...host.querySelectorAll('input[type=number]')].map(i=>[i.value,i.disabled]),[['9',false]]);
     }finally{page.close();}
   }
 });
@@ -710,6 +712,32 @@ test('an order accepted on another device cannot be accepted again with a second
   const view=await screenOf(p,seller);await view.until(/You started this on another device/);
   assert.match(view.host.textContent,/Don’t hand anything over before that/);assert.ok(!view.buttons().some(b=>/Accept/.test(b)));view.page.close();
   await assert.rejects(E.join(p.api(seller),seller,await p.view(seller)),/another device/);
+});
+
+test('whoever asked for something agrees twice before paying more than their budget',async()=>{
+  const wanted={...listing,id:buyer+':camera',author:buyer,side:'request',price:'40',currency:'SATS'};
+  for(const [price,warned] of [['40',true],['60',false]]){
+    const asked={...wanted,price},p=threePeople(),deal=E.dealFromListing(asked,seller,provider,mint,50,{refund_at:soon()});
+    await E.send(p.api(seller),seller,id,deal,{action:'invite',deal});
+    const view=await screenOf(p,buyer,{answers:{listing:()=>asked}});await view.until(/Sam Seller wants to trade/);
+    assert.equal(/That’s more than your budget of 40 sats/.test(view.host.textContent),warned);
+    await view.press(/^Accept trade$/);assert.equal(/Pay 50 sats though your budget is 40 sats\?/.test(view.host.textContent),warned);
+    const joined=()=>p.log.some(r=>r.from===buyer&&r.step.action==='join');assert.equal(joined(),!warned);
+    if(warned){await view.press(/^Accept anyway$/);assert.ok(joined());}
+    view.page.close();
+  }
+});
+
+test('a buyer who asked for the money back can get help without writing the reason again',async()=>{
+  const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
+  const view=await screenOf(p,buyer);await view.until(/Something wrong/);
+  const write=text=>{const what=view.host.querySelector('.esc-panel textarea, details textarea');what.value=text;what.oninput();};
+  write('One leg is broken.');await view.press(/for my money back$/);await view.until(/You asked for your money back/);
+  await view.until(/You wrote: “One leg is broken\.”/);
+  const help=[...view.host.querySelectorAll('button')].find(b=>/^Ask Iris Escrow for help/.test(b.textContent));assert.equal(help.disabled,false);
+  await view.press(/^Ask Iris Escrow for help/);
+  const read=await p.view(provider);assert.equal(read.disputed,true);assert.deepEqual(read.messages.map(m=>m.text),['One leg is broken.'],'read once');
+  view.page.close();
 });
 
 test('a seller sees what the money is worth against their price before accepting, and while it is locked',async()=>{

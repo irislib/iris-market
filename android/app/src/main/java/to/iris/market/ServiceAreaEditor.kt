@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +40,7 @@ private class AreaBridge {
     var changed:(String?)->Unit={}
     var locate:(String)->Unit={}
     var placed:(String)->Unit={}
-    var ready=false
+    var ready by mutableStateOf(false)
     var closed=false
     var navigation=0
     @JavascriptInterface fun areaReady(){web?.post {if(!closed&&trustedArea(web?.url)){ready=true;send()}}}
@@ -111,7 +112,7 @@ private class AreaBridge {
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text("Service areas",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}
             if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
-            key(pages.current) {AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
+            Box(Modifier.weight(1f).fillMaxWidth()) {key(pages.current) {AndroidView(modifier=Modifier.fillMaxSize(),factory={WebView(it).apply {
                 fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
                 webViewClient=object:RestartingWebClient(pages){
@@ -123,6 +124,7 @@ private class AreaBridge {
                 }
                 loadUrl("https://market.iris.to/native-map?native=1&mode=area&theme=${if(dark)"dark" else "light"}")
             }},update={if(bridge.ready)it.evaluateJavascript("window.marketArea?.setDark($dark);",null)})}
+                if(!bridge.ready&&!failed) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Muted)}
         }}
     }
 }

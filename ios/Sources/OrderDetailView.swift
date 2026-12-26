@@ -138,8 +138,8 @@ struct OrderDetailView: View {
         case "pay", "send-back": paying = true
         case "take-back": takeBack(order)
         case "message": message(order)
-        case "find-other": store.findOther((store.snapshot.listings.first { $0.id == order.items.first?.id }?.transportType ?? .both).searchWord)
-        case "message-courier": if let job = store.snapshot.orders.formerCourier(of: order) { message(job) }
+        case "find-other": store.findOther((order.deliveryRequest?.passengers != nil || store.snapshot.listings.first { $0.id == order.items.first?.id }?.transportType == .passenger ? NativeTransportType.passenger : .parcel).searchWord)
+        case "message-courier": if let job = store.snapshot.orders.courierJob(of: order) { message(job) }
         case "collected": store.command(["type": "acknowledge_order_pickup", "order_id": order.id])
         case "confirm-handover": store.command(["type": "confirm_order_pickup", "order_id": order.id])
         case "open-delivery": relatedOrder = order.deliveryOrderId.map { OrderSelection(id: $0) }
@@ -158,7 +158,7 @@ struct OrderDetailView: View {
         case "send-back": if let due { return "Send back " + amount(due) }
         case "pay": if let due { return "Pay " + amount(due) }
         case "accept-ask", "ask":
-            if let sats = order.askSats { return (action.id == "ask" ? "Ask for " : "Accept and ask for ") + sats.formatted() + (order.testPriced ? " test sats" : " sats") }
+            if let sats = order.askSats { return (action.id == "ask" ? "Ask for " : "Accept and ask for ") + sats.formatted() + (order.testPriced ? " test sats" : " sats") + (order.askWorth.map { " (" + $0 + ")" } ?? "") }
         default: break
         }
         return action.label

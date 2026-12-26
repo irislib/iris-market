@@ -28,22 +28,28 @@ struct ListingDetailView: View {
     @State private var cachedDescriptionSource: String? = nil
     @State private var cachedDescriptionExternal = false
     @State private var cachedDescription = AttributedString()
+    /// News about posting it is old once its owner changed it.
+    @State private var edited = false
     private var activeID: String { selectedVariation?.id ?? listing.id }
     private var latest: MarketListing? {
-        store.snapshot.listings.first { $0.id == activeID }
-            ?? store.snapshot.savedListings?.first { $0.id == activeID }
-            ?? store.snapshot.listingVariations?.listing(for: activeID)
+        let snapshot = store.snapshot
+        for known in [snapshot.listings, snapshot.savedListings ?? [], snapshot.opened ?? []] {
+            if let listing = known.first(where: { $0.id == activeID }) { return listing }
+        }
+        return store.snapshot.listingVariations?.listing(for: activeID)
             ?? store.snapshot.profileListings?.listings.first { $0.id == activeID }
             ?? store.snapshot.profileListings?.collections?.lazy.flatMap(\.members).compactMap(\.listing).first { $0.id == activeID }
     }
     private var current: MarketListing { latest ?? selectedVariation ?? listing }
     private var link: URL? { store.demo || current.externalOrder != nil ? nil : listingLink(id: current.id).flatMap(URL.init(string:)) }
+    /// Whoever posts it does not claim more than the servers have confirmed.
+    private var waiting: Bool { current.delivery == "queued" }
     private var liveNotice: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "checkmark.circle.fill").marketFont(size: 22).foregroundStyle(MarketTheme.green)
+            Image(systemName: waiting ? "paperplane.circle.fill" : "checkmark.circle.fill").marketFont(size: 22).foregroundStyle(MarketTheme.green)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Your listing is live").marketFont(size: 16, weight: .semibold)
-                Text(store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil ? "Share it with the people you want to reach. Others find it once someone in their network follows you." : "Orders and questions arrive in your inbox.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                Text(waiting ? "Sending your listing…" : "Your listing is live").marketFont(size: 16, weight: .semibold)
+                Text(waiting ? "It goes out as soon as you’re connected. You can leave this page." : store.snapshot.people[store.snapshot.publicKey]?.connection.followDistance == nil ? "Share it with the people you want to reach. Others find it once someone in their network follows you." : "Orders and questions arrive in your inbox.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingIsLive")
     }
@@ -152,7 +158,7 @@ struct ListingDetailView: View {
                     #if os(macOS)
                     HStack(spacing: 12) { MarketPageBackButton(action: onDesktopBack); desktopSearch }
                     #endif
-                    if justPublished && current.mine { liveNotice }
+                    if justPublished && !edited && current.mine { liveNotice }
                     if gone { goneNotice }
                     if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
                     HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.kindLabel.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
@@ -164,8 +170,8 @@ struct ListingDetailView: View {
                             if let variations = activeVariations {
                                 ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
                             }
-                            if !store.demo && !gone && current.offersOrderEscrow {
-                                Label { Text("**Protected payment available.** Your money stays locked until \(current.isTransportService ? "the job is done" : "you have your order").") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
+                            if !store.demo && !gone, let protection = current.protection {
+                                Label { Text("**\(current.mine ? "You offer protected payment" : "Protected payment available").** \(protection)") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
                                     .marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("protectedPaymentAvailable")
                             }
                             if let terms = current.escrow?.bitcoinTerms { Text(terms).font(.subheadline).foregroundStyle(MarketTheme.muted) }
@@ -188,7 +194,7 @@ struct ListingDetailView: View {
                     if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
                     if !gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
-                        Button { showEscrow = true } label: { Label("Arrange escrow", systemImage:"lock.shield.fill") }
+                        Button { showEscrow = true } label: { Label("Arrange protected payment", systemImage:"lock.shield.fill") }
                             .disabled(!store.snapshot.messagingReady)
                     }
                     if let quote = current.externalOrder {
@@ -273,7 +279,7 @@ struct ListingDetailView: View {
                     if let link { ShareLink(item: link) { Image(systemName: "square.and.arrow.up.fill") }.accessibilityLabel("Share listing").accessibilityIdentifier("shareListing") }
                     if !current.mine { Button { store.save(current) } label: { Image(systemName: current.saved ? "heart.fill" : "heart") }.accessibilityLabel("Save listing") }
                 } }
-                .marketPage(isPresented: $editing) { ListingEditView(listing: current).marketSheetScope() }
+                .marketPage(isPresented: $editing) { ListingEditView(listing: current) { edited = true }.marketSheetScope() }
                 .marketPage(isPresented: $invitation) { InvitationView().marketSheetScope() }
                 .marketPage(item: $chat) { NewChatView(chat: $0) }
                 .marketPage(isPresented: $checkingOut, onDismiss: { if orderRequested { closeListing(); toOrders?.wrappedValue = true } }) { OrderReviewView(listing: current, requested: $orderRequested).marketSheetScope() }

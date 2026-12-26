@@ -72,14 +72,18 @@ import CoreLocation
 struct PrivatePlaceMapEditor: View {
     @Binding var place: MarketDeliveryPlace?
     @Environment(\.dismiss) private var dismiss
+    @State private var title = "Choose a place"
     @State private var failed = false
+    @State private var loading = true
     @State private var retry = 0
     var body: some View {
         MarketNavigationContainer {
             ZStack {
-                PrivatePlaceMapContent(place: $place, retry: retry, onFailure: { failed = true })
-                if failed { MarketMapUnavailable { failed = false; retry += 1 } }
-            }.navigationTitle("Choose a place").marketInlineTitle()
+                PrivatePlaceMapContent(place: $place, retry: retry, onReady: { loading = false }, onFailure: { failed = true })
+                if failed { MarketMapUnavailable { failed = false; loading = true; retry += 1 } } else if loading { MarketMapLoading() }
+            }.navigationTitle(title)
+                // What the place is for. Choosing one changes its label.
+                .onAppear { if let place, !place.label.isEmpty, ![place.address, "Meeting point"].contains(place.label) { title = place.label } }.marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
         }
     }
@@ -88,6 +92,7 @@ struct PrivatePlaceMapEditor: View {
 private struct PrivatePlaceMapContent: MarketMapRepresentable {
     @Binding var place: MarketDeliveryPlace?
     let retry: Int
+    let onReady: () -> Void
     let onFailure: () -> Void
     @Environment(\.colorScheme) private var scheme
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -113,12 +118,13 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
     }
     private func update(_ context: Context) {
         let coordinator = context.coordinator
-        coordinator.changed = { place = $0 }; coordinator.failure = onFailure
+        coordinator.changed = { place = $0 }; coordinator.loaded = onReady; coordinator.failure = onFailure
         coordinator.update(place: place, dark: scheme == .dark, retry: retry)
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, CLLocationManagerDelegate {
         weak var web: WKWebView?
         var changed: ((MarketDeliveryPlace?) -> Void)?
+        var loaded: (() -> Void)?
         var failure: (() -> Void)?
         private var place: MarketDeliveryPlace?
         private var dark = false, ready = false, closed = false
@@ -150,7 +156,7 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url),
                   let value = message.body as? [String: Any], let type = value["type"] as? String else { return }
-            if type == "ready", value["mode"] as? String == "place", value["version"] as? Int == 1 { ready = true; readinessTimer?.invalidate(); send() }
+            if type == "ready", value["mode"] as? String == "place", value["version"] as? Int == 1 { ready = true; readinessTimer?.invalidate(); loaded?(); send() }
             else if type == "place", Set(value.keys).isSubset(of: ["type", "place"]), let area = value["place"],
                     JSONSerialization.isValidJSONObject(["area": area]),
                     let data = try? JSONSerialization.data(withJSONObject: area, options: [.fragmentsAllowed]), data.count <= 4096 {

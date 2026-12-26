@@ -647,3 +647,48 @@ fn steps_handed_over_by_another_device_leave_that_device_in_charge() {
     let times: Vec<_> = rows.iter().map(|r| r["created_at"].as_u64()).collect();
     assert!(times.is_sorted());
 }
+
+/// The browser checks the same table in `web/tests/escrow-order-page.test.js`.
+#[test]
+fn a_trade_says_what_it_waits_for_this_person_to_do() {
+    let table: Value =
+        serde_json::from_str(include_str!("../../../../../shared/escrow/needs.json")).unwrap();
+    let people = [(); 3].map(|()| Keys::generate().public_key());
+    let [buyer, seller, provider] = people;
+    let deal = json!({"buyer":buyer,"funder":buyer,"taker":seller,"seller":seller,"beneficiary":seller,"provider":provider});
+    let who = |name: &Value| match name.as_str().unwrap() {
+        "buyer" => buyer,
+        "seller" => seller,
+        _ => provider,
+    };
+    for case in table["cases"].as_array().unwrap() {
+        for (place, owner) in people.into_iter().enumerate() {
+            let record = |n: usize, actor: PublicKey, step: Value| Record {
+                id: id(n as u32),
+                peer: if actor == owner { provider } else { actor },
+                mine: actor == owner,
+                elsewhere: false,
+                created_at: n as u64,
+                step,
+                operation_id: id(n as u32),
+            };
+            let invite = json!({"v":1,"trade_id":id(0),"action":"invite","deal":deal});
+            let mut rows = vec![record(1, seller, invite)];
+            for (n, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                let mut value = json!({"v":1,"trade_id":id(0),"action":step[1]});
+                if let Some(way) = step.get(2) {
+                    value["direction"] = way.clone();
+                }
+                rows.push(record(n + 2, who(&step[0]), value));
+            }
+            let needs = TradeStepIndex::new(&rows, owner).needs(&rows[0]);
+            assert_eq!(json!(needs), case["needs"][place], "{case} for {place}");
+            for row in rows.iter_mut().filter(|row| row.mine) {
+                row.elsewhere = true;
+            }
+            if rows.iter().any(|row| row.mine) {
+                assert_eq!(TradeStepIndex::new(&rows, owner).needs(&rows[0]), None);
+            }
+        }
+    }
+}

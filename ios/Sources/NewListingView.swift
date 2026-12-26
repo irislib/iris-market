@@ -84,7 +84,8 @@ struct NewListingView: View {
     }
     private var descriptionPrompt: String {
         if providerService { return "How you settle disputes, how fast you answer and what you charge" }
-        return servesArea && side == "offer" ? "When you’re available, what you can take and how you charge" : "Condition, size and anything a buyer should know"
+        if side != "offer" { return "What you need, and anything a seller should know" }
+        return servesArea ? "When you’re available, what you can take and how you charge" : "Condition, size and anything a buyer should know"
     }
     private var readablePrices: Bool { NativeMoney.readable(price) && (!delivers || NativeMoney.readable(deliveryCost)) }
     private var priceHint: some View { Text("Write the price like 1200 or 18.50").font(.footnote).foregroundStyle(.red).accessibilityIdentifier("priceHint") }

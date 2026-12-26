@@ -69,8 +69,13 @@ export interface OrderFacts {
 const isParcel = (order:OrderFacts) => !!order.deliveryRequest && !order.ride && !order.deliveryRequest.passengers;
 /** It is over, but somebody set off with the goods. */
 export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
-  const over = order.status === 'cancelled' ? order.left : order.status === 'in-transit' && ['returning', 'refunded'].includes(order.trouble ?? '');
+  const back = ['returning', 'refunded'].includes(order.trouble ?? '');
+  // Whoever booked a courier hears where the goods are, and can tell them what to do.
+  const courier = role !== 'seller' || order.deliveryRequest || !order.deliveryOrderId ? undefined
+    : order.courierStatus === 'delivered' ? 'arrived' : ['accepted', 'in-transit'].includes(order.courierStatus ?? '') ? 'courier' : undefined;
+  const over = order.status === 'cancelled' ? order.left : back && (order.status === 'in-transit' || order.status === 'delivered' && courier === 'arrived');
   if (!over || role !== 'buyer' && role !== 'seller' || order.deliveryRequest && !isParcel(order)) return;
+  if (courier) return `goods-out-seller-${courier}`;
   // The seller’s own steps for goods that left say it already.
   if (plainKey(order, role)?.endsWith('-left')) return;
   return `${order.deliveryRequest ? 'parcel' : 'goods'}-out-${role}`;
@@ -78,7 +83,8 @@ export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = plainKey(order, role);
   // Lists show the title, so it says that something is still out there.
-  return (key === 'cancelled' || key === 'cancelled-other') && goodsOut(order, role) ? `${key}-out` : key;
+  const said = key === 'cancelled' || key === 'cancelled-other' || !order.deliveryRequest && (key === 'refunded-seller' || key === 'refunded-buyer' || key === 'refunded-other');
+  return said && goodsOut(order, role) ? `${key}-out` : key;
 }
 function plainKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = usualKey(order, role), left = !!order.left && !order.deliveryRequest;
@@ -90,6 +96,9 @@ function plainKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (key === 'protected-pay') return 'protected-pay-no-place';
     if (key === 'pickup-go') return 'wait-pickup-place';
     if (key === 'wait-payment' || key === 'protected-check') return 'pickup-place';
+    // Before anybody asked for money, too: people also pay in cash at the counter.
+    if (key === 'ask-payment') return 'pickup-place-ask';
+    if (key === 'wait-payment-request') return 'wait-request-no-place';
   }
   // Whoever booked a courier hears that nobody comes for nothing.
   if ((key === 'cancelled' || key === 'cancelled-other') && order.deliveryOrderId && order.courierStatus === 'cancelled') return `${key}-courier`;

@@ -31,6 +31,14 @@ class OrderModelsTest {
         assertEquals("1 person", route.copy(passengers = 1).people)
         assertNull(route.people); assertEquals("Shop → Home", asked.copy(deliveryRequest = route).trip)
     }
+    @Test fun theCourierWhoCarriesItIsAskedBeforeOneWhoLeft() {
+        val job = { id: String, status: String, at: Long -> order(status).copy(id = id, sourceOrderId = "sale", createdAt = at) }
+        val jobs = listOf(job("first", "cancelled", 1), job("second", "cancelled", 2), job("now", "in-transit", 3))
+        val sale = order().copy(id = "sale")
+        assertEquals("now", jobs.courierJob(sale.copy(deliveryOrderId = "now"))?.id)
+        assertEquals("second", jobs.courierJob(sale)?.id)
+        assertNull(emptyList<MarketOrder>().courierJob(sale))
+    }
     @Test fun oneFormatForEveryPriceHoweverSmall() {
         assertEquals("4,000 sats", MarketMoney.amount(4000.0, "SATS"))
         assertEquals("12 test sats", MarketMoney.amount(12.0, "TESTSATS"))
@@ -185,6 +193,8 @@ class OrderModelsTest {
         assertEquals(listOf(false, true), listOf(6L, 7L).map(order::isMoreThanAgreed))
         val euros = order.copy(items = listOf(OrderItem("lamp", "Lamp", "5", "EUR", 1)), askSats = 10_000)
         assertEquals(listOf(false, true), listOf(11_000L, 11_001L).map(euros::isMoreThanAgreed))
+        // A price in euros stands beside the sats it asks for; sats need no second amount.
+        assertEquals(listOf(null, euros.items.single().displayPrice), listOf(order.askWorth, euros.askWorth))
         assertEquals(false, order.copy(askSats = null).isMoreThanAgreed(60))
     }
     @Test fun askingForLessSaysThatTheRestIsNotOwed() {

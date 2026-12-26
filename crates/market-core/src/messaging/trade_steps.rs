@@ -64,7 +64,7 @@ fn valid(step: &Value) -> bool {
             .is_some_and(|a| ACTIONS.contains(&a))
 }
 impl Record {
-    fn summary(&self, outcome: Option<&str>) -> Value {
+    fn summary(&self, outcome: Option<&str>, needs: Option<&str>) -> Value {
         let mut step =
             json!({"v":1, "trade_id":self.step["trade_id"], "action":self.step["action"]});
         if self.step["action"] == "invite" {
@@ -103,6 +103,8 @@ impl Record {
             step["deal"] = public;
             if let Some(outcome) = outcome {
                 step["outcome"] = outcome.into();
+            } else if let Some(needs) = needs {
+                step["needs"] = needs.into();
             }
         }
         let mut row = json!({"id":self.id,"peer":self.peer,"mine":self.mine,"created_at":self.created_at,"operation_id":self.operation_id,"step":step});
@@ -324,10 +326,55 @@ impl<'a> TradeStepIndex<'a> {
         }
     }
 
+    /// What a trade waits for this person to do: "pay", "deliver" or answer a "return".
+    /// Another device of theirs does its own.
+    fn needs(&self, invite: &Record) -> Option<&'static str> {
+        if invite.step["action"] != "invite" {
+            return None;
+        }
+        let rows = self.by_trade.get(invite.step["trade_id"].as_str()?)?;
+        let here = |r: &&&Record| matches!(r.step["action"].as_str(), Some("invite" | "join"));
+        let mut mine = rows.iter().filter(|r| r.mine);
+        if mine.clone().any(|r| r.elsewhere) && !mine.any(|r| !r.elsewhere && here(&r)) {
+            return None;
+        }
+        let deal = &invite.step["deal"];
+        let did = |who: &str, action: &str, direction: Option<&str>| {
+            rows.iter().any(|r| {
+                let actor = if r.mine { self.owner } else { r.peer };
+                r.step["action"] == action
+                    && direction.is_none_or(|way| r.step["direction"] == way)
+                    && deal[who] == actor.to_hex()
+            })
+        };
+        let mine = |who: &str| deal[who] == self.owner_hex.as_str();
+        if !did("funder", "funded", None) {
+            let agreed = ["buyer", "seller", "provider"]
+                .iter()
+                .all(|who| did(who, "approve", None));
+            return (mine("funder") && agreed).then_some("pay");
+        }
+        if !mine("beneficiary")
+            || did("funder", "cosign", Some("release"))
+            || did("beneficiary", "cosign", Some("refund"))
+        {
+            return None;
+        }
+        if did("funder", "return", None) {
+            return Some("return");
+        }
+        did("beneficiary", "payout", Some("release")).then_some("deliver")
+    }
+
     pub(crate) fn summaries(&self) -> Vec<Value> {
         self.rows
             .iter()
-            .map(|row| row.summary(self.receipts.for_invite(row, &self.owner_hex)))
+            .map(|row| {
+                row.summary(
+                    self.receipts.for_invite(row, &self.owner_hex),
+                    self.needs(row),
+                )
+            })
             .collect()
     }
 

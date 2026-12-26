@@ -27,7 +27,8 @@
     return {destroy() { URL.revokeObjectURL(url) }}
   }
   const hint = $derived(c.escrowService ? 'How you settle disputes, how fast you answer and what you charge'
-    : c.category === 'transport' && c.side === 'offer' ? 'When you’re available, what you can take and how you charge' : 'Condition, size and anything a buyer should know')
+    : c.side === 'request' ? 'What you need, and anything a seller should know'
+    : c.category === 'transport' ? 'When you’re available, what you can take and how you charge' : 'Condition, size and anything a buyer should know')
   function submit(event: SubmitEvent) { event.preventDefault(); void c.publish() }
   /** Publishing is a tap on its button, never the Enter key in a half-filled form. */
   function onKey(event: KeyboardEvent) { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault() }

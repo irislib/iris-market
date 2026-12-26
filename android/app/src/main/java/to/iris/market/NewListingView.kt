@@ -143,7 +143,8 @@ private class Publishing(val progress: String?, val problem: String?, val start:
         PriceHint(draft.price)
         MarketField(draft.description, { draft.description = it }, "Description", lines = 4, hint = when {
             draft.kind.provider -> "How you settle disputes, how fast you answer and what you charge"
-            draft.servesArea && draft.offer -> "When you’re available, what you can take and how you charge"
+            !draft.offer -> "What you need, and anything a seller should know"
+            draft.servesArea -> "When you’re available, what you can take and how you charge"
             else -> "Condition, size and anything a buyer should know"
         })
         // Escrow works from anywhere, so it asks for no place.

@@ -141,6 +141,9 @@ import Foundation
         check(guarded.headline(isTest).isEmpty, "The payment card tells the amount of a protected order")
         var cheaper = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "35", "currency": "TESTSAT", "quantity": 1]]])
         cheaper.askSats = 35
+        check(cheaper.askWorth == nil, "Sats need no second amount")
+        let inEuros = try product(.merchantDelivery, extra: ["items": [["id": "a", "title": "Lamp", "price": "5", "currency": "EUR", "quantity": 2]]])
+        check(inEuros.askWorth == NativeMoney.amount(10, "EUR"), "A price in euros stands beside the sats it asks for")
         check(cheaper.isLessThanAgreed(20) && !cheaper.isLessThanAgreed(35) && !cheaper.isMoreThanAgreed(35), "Asking for less than agreed is noticed")
         check(["", "12", "18,50", "1 200", "0,125", "18.", ".5", "1200.55"].allSatisfy(NativeMoney.readable) && !["abc12", "1,200", "12€", "-4", "1.200,50", "1,2,3"].contains(where: NativeMoney.readable), "Only prices the market can read are reviewed")
         check(MarketFulfillment.merchantDelivery.label(buyer: false) == "You arrange delivery" && MarketFulfillment.merchantDelivery.label(buyer: true) == "Seller arranges delivery" && MarketFulfillment.buyerCourier.label(buyer: true) == "You arrange delivery", "Each person reads who arranges the delivery")

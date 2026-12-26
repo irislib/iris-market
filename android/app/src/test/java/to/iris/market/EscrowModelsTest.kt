@@ -30,6 +30,22 @@ class EscrowModelsTest {
         val state = me.copy(orders = listOf(order("one", step = OrderNextStep("accept", true, "Answer", "")), order("two", step = OrderNextStep("wait", false, "Wait", ""))), escrowInvites = listOf(card("dispute", "disputed", true)))
         assertEquals(2, state.waitingForMe)
     }
+    @Test fun aTradeWithoutAnOrderWaitsForAsLongAsItNeedsThisPerson() {
+        val people = listOf("me", "seller", "helper"); val none = emptySet<String>()
+        val asked = card("asked", people = people); val joined = card("in", joined = true, people = people)
+        assertEquals(listOf(true, false, false), listOf(asked, joined, card("over", "declined", people = people)).map { it.waitsFor("me", none) })
+        assertFalse("A provider finds jobs in Orders", card("job").waitsFor("me", none))
+        assertEquals(listOf("Accept or decline", "In progress"), listOf(asked, joined).map { it.standing })
+        val turns = listOf("pay", "deliver", "return").map { joined.copy(needs = it) }
+        assertEquals(listOf("Your turn to pay", "Money locked, your turn", "They want their money back"), turns.map { it.standing })
+        assertEquals(listOf(true, true, true), turns.map { it.waitsFor("me", none) })
+        // Handing something over leaves no trace here, so opening it is enough.
+        assertEquals(listOf(true, false, true), turns.map { it.waitsFor("me", setOf("in")) })
+    }
+    @Test fun whatBelongsToAnOrderIsShownThere() {
+        val state = me.copy(escrowInvites = listOf(card("asked", joined = true), card("bought", joined = true)), orders = listOf(order("one", trade = "bought")))
+        assertEquals(listOf("asked"), state.unorderedTrades.map { it.id })
+    }
     @Test fun disputesStayVisibleInTheList() {
         for (key in listOf("trouble-tell", "trouble-wait", "return-decide", "return-wait", "refunded-buyer", "refunded-seller"))
             assertEquals(key, order("one", step = OrderNextStep(key, true, "Title", "Detail", protected = true)).openStep?.key)

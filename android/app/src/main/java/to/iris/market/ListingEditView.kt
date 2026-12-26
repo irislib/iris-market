@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** Changes the words and prices of an own listing, and can add protected payment. Photos, area and dates stay as they are. */
-@Composable internal fun ListingEditView(listing: Listing, model: MarketModel, busy: Boolean, close: () -> Unit) = FullPage(close) {
+@Composable internal fun ListingEditView(listing: Listing, model: MarketModel, busy: Boolean, saved: () -> Unit, close: () -> Unit) = FullPage(close) {
     val cost = listing.deliveryCost?.price.orEmpty()
     var title by remember { mutableStateOf(listing.title) }
     var price by remember { mutableStateOf(listing.price) }
@@ -51,7 +51,7 @@ import org.json.JSONObject
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Save changes", Modifier.testTag("saveListing"), enabled = !busy && changes.isNotEmpty() && title.isNotBlank()) {
             error = null
-            model.orderCommand(changes.fold(JSONObject().put("type", "edit").put("id", first.id)) { request, (name, value) -> request.put(name, value) }, close) { error = it }
+            model.orderCommand(changes.fold(JSONObject().put("type", "edit").put("id", first.id)) { request, (name, value) -> request.put(name, value) }, saved) { error = it }
         }
         Text("Orders you already have keep their price.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }

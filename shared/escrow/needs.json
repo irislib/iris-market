@@ -1,0 +1,13 @@
+{
+  "about": "What a protected payment without an order waits for this person to do. Steps are [who, action, direction]; `needs` names it for the buyer, the seller and the provider. The buyer pays.",
+  "cases": [
+    {"steps": [], "needs": [null, null, null]},
+    {"steps": [["buyer", "join"], ["seller", "join"], ["provider", "join"], ["buyer", "approve"], ["seller", "approve"]], "needs": [null, null, null]},
+    {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"]], "needs": ["pay", null, null]},
+    {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"], ["buyer", "funded"]], "needs": [null, null, null]},
+    {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"], ["buyer", "funded"], ["seller", "payout", "release"]], "needs": [null, "deliver", null]},
+    {"steps": [["buyer", "approve"], ["seller", "approve"], ["provider", "approve"], ["buyer", "funded"], ["seller", "payout", "release"], ["buyer", "return"]], "needs": [null, "return", null]},
+    {"steps": [["buyer", "funded"], ["seller", "payout", "release"], ["buyer", "return"], ["buyer", "payout", "refund"], ["seller", "cosign", "refund"]], "needs": [null, null, null]},
+    {"steps": [["buyer", "funded"], ["seller", "payout", "release"], ["buyer", "cosign", "release"]], "needs": [null, null, null]}
+  ]
+}

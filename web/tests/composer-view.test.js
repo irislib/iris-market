@@ -55,8 +55,12 @@ test('listing type tabs act as one radio group',()=>{
   assert.equal(selling.getAttribute('aria-checked'),'true');assert.equal(buying.getAttribute('aria-checked'),'false');assert.equal(buying.tabIndex,-1);
   buying.click();
   assert.equal(f.field('side').value,'request');assert.equal(buying.getAttribute('aria-checked'),'true');assert.equal(selling.tabIndex,-1);
+  // Whoever wants something reads about what they need, not about what they sell.
+  const words=()=>[f.field('price').parentElement.firstChild.textContent,f.field('description').placeholder,/The buyer’s money/.test(f.$('.post-trade-tools').textContent),f.$('.post-bitcoin summary').textContent];
+  assert.deepEqual(words(),['Budget','What you need, and anything a seller should know',false,'Buying bitcoin?']);
   selling.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Home',bubbles:true}));flushSync();
   assert.equal(f.field('side').value,'offer');assert.equal(document.activeElement===selling,true);
+  assert.deepEqual(words(),['Price','Condition, size and anything a buyer should know',true,'Selling bitcoin?']);
 });
 
 test('transport category reveals its type and areas; delivery reveals destinations',()=>{

@@ -185,7 +185,7 @@ export class ComposerState {
 
   /** Runs once the form is in the document: the trade tools insert their own controls into it. */
   attach() {
-    this.tradeTools = composerTradeTools(this.form, () => this.escrowService ? 'escrow' : this.category === 'transport' ? 'transport' : 'goods')
+    this.tradeTools = composerTradeTools(this.form, () => this.escrowService ? 'escrow' : this.category === 'transport' ? 'transport' : 'goods', () => this.side === 'request')
     this.fields.category.value = 'other'
     this.resetExpiry()
     this.dialog.addEventListener('close', () => { this.pinRequest++; this.uploadController?.abort(); this.releasePreview(); this.areaPicker.hide() })
@@ -280,7 +280,7 @@ export class ComposerState {
   }
 
   // Side
-  chooseSide(side: string) { if (this.busy) return; this.side = side; this.clearPending() }
+  chooseSide(side: string) { if (this.busy) return; this.side = side; this.tradeTools.sync(!!this.editing); this.clearPending() }
 
   // Files
   paintFiles() { this.files = this.selection.items() }

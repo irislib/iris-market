@@ -383,7 +383,7 @@
     const {price,sats,inSats}=orderCost(l,{quantity:d.quantity,fulfillment:order?.fulfillment});
     if(!price)return changed?{unknown:true}:null;
     // The rate moves between the order and its answer. A price in sats does not.
-    return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),worth:sats&&!inSats?d.sats/sats*price:null,...(changed?{changed}:{})};
+    return {price,currency:l.currency,sats,inSats,low:!!sats && d.sats<sats*(inSats?1:.9),high:!!sats && d.sats>sats*(inSats?1:1.1),worth:sats&&!inSats?d.sats/sats*price:null,...(changed?{changed}:{})};
   }
   /** Sends a reviewed order with a chosen provider in one step. Retrying with the same id repeats nothing. */
   async function request(api,context,{id,listing_id,provider,order,onOrder}){
@@ -391,6 +391,14 @@
     const mint=mintFor(context,listing,sats);
     insist(sats,'This price can’t be protected yet. Agree on a price in sats with the seller.');insist(mint,NO_MINT);
     return propose(api,context.owner,{id,listing,provider,mint,sats,order,onOrder});
+  }
+  /** What a trade waits for this person to do: 'pay', 'deliver' or answer a 'return'. Another device of theirs does its own. */
+  function needs(steps, d, owner) {
+    if(steps.some(r=>r.mine && r.elsewhere) && !steps.some(r=>r.mine && !r.elsewhere && ['join','invite'].includes(r.step.action)))return;
+    const did=(who,action,direction)=>steps.some(r=>actor(r,owner)===who && r.step.action===action && (!direction || r.step.direction===direction));
+    if(!did(d.funder,'funded'))return owner===d.funder && parties(d).every(who=>did(who,'approve'))?'pay':undefined;
+    if(owner!==d.beneficiary || did(d.funder,'cosign','release') || did(owner,'cosign','refund'))return;
+    return did(d.funder,'return')?'return':did(owner,'payout','release')?'deliver':undefined;
   }
   /** Whoever sent the invitation is in, also while the rest of it still has to go out. */
   function list(records, owner) {
@@ -400,6 +408,7 @@
       if(s?.v!==1 || !hex.test(s.trade_id) || s.action!=='invite')continue;
       try{const d=validateDeal(s.deal);if(actor(r,owner)===d.taker && parties(d).includes(owner))items.set(s.trade_id,{id:s.trade_id,title:d.title,deal:d,peer:r.peer,joined:joined.has(s.trade_id),status:s.outcome==='disputed'?'Help requested':s.outcome==='declined'?'Declined':s.outcome==='release'?'Release receipt':s.outcome==='refund'?'Refund receipt':joined.has(s.trade_id)?'In progress':'Invitation'});}catch{}
     }
+    for(const t of items.values())if(t.status==='In progress')t.needs=needs(records.filter(r=>r.step?.trade_id===t.id),t.deal,owner);
     return [...items.values()].reverse();
   }
   globalThis.IrisEscrow = {canonical,hash,uid,parties,recipient,isTestCurrency,isTestMint,mintsFor,mintFor,NO_MINT,validateDeal,dealFromListing,exactListing,exactOrder,candidates,project,send,wallet,join,propose,request,orderCost,asked,list,advance,tender,say,verify,claim,collect,sameKey,refundDue,refundTime,fairDeadline,REFUND_DAYS};

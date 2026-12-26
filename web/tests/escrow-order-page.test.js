@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './support/dom.mjs';
+import {readFileSync} from 'node:fs';
 import {getEventHash} from 'nostr-tools';
 import {createMarketTrades, TRADE_TAG} from '../src/messaging/market-trades.ts';
 import {setupPeople} from '../src/people.ts';
@@ -78,4 +79,39 @@ test('the order page and list see the money go back or be decided on, and carry 
   await receive(book,step('cosign',{...terms,direction:'release',swap}),provider);assert.deepEqual(facts(),[undefined,false],'nobody asked for a decision');
   await receive(book,step('dispute',terms));assert.deepEqual(facts(),['decided',true]);
   await send(step('settled',{...terms,direction:'release'}));assert.deepEqual(facts(),['decided',true],'still said after the money was collected');
+});
+
+const {cases}=JSON.parse(readFileSync(new URL('../../shared/escrow/needs.json',import.meta.url),'utf8'));
+test('a trade says what it waits for this person to do',()=>{
+  const people=[buyer,seller,provider],made={...deal};delete made.order_id;delete made.quantity;
+  for(const {steps,needs} of cases)people.forEach((owner,place)=>{
+    const row=(actor,s,elsewhere)=>({mine:actor===owner,peer:actor===owner?id(8):actor,step:s,...(elsewhere?{elsewhere:true}:{})});
+    const rows=elsewhere=>[row(buyer,step('invite',{deal:made}),elsewhere&&owner===buyer),row(owner,step('join'),elsewhere),
+      ...steps.map(([who,action,direction])=>row(deal[who],step(action,direction?{direction}:{}),elsewhere&&deal[who]===owner))];
+    const listed=elsewhere=>globalThis.IrisEscrow.list(rows(elsewhere),owner)[0].needs??null;
+    assert.equal(listed(false),needs[place],JSON.stringify([steps,place]));assert.equal(listed(true),null,'another device does its own');
+  });
+});
+
+test('a protected payment without an order waits in Messages for as long as it needs this person',async()=>{
+  // Whoever asked for something has no order: Messages is the only place that can tell them.
+  const wanted={...deal,terms:undefined};for(const key of ['order_id','quantity','terms'])delete wanted[key];const hash=await globalThis.IrisEscrow.hash(wanted),terms={deal_hash:hash,terms_hash:id(12)};
+  const book=createMarketTrades(vault(),seller,id(5),()=>{});await book.load();await receive(book,step('invite',{deal:wanted}));
+  let orders=[],told=0;const saved=new Map(),before=globalThis.localStorage;globalThis.localStorage={getItem:key=>key.startsWith('market-tools')?'1':saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)};
+  try{
+    const state=()=>({ownerPubkey:seller,status:'ready',canSign:true,mode:'local',conversations:[],orders,tradeSteps:book.rows(false)});
+    const escrow=setupEscrowTrade({onSeen:()=>told++,account:()=>({state,restored:Promise.resolve(),messaging:{},onChange:()=>()=>{},onState:()=>()=>{}}),wallet:()=>undefined,lookup:async()=>undefined,isPreview:()=>false,relays:()=>[],inventory:()=>[],onOffer:()=>{}});
+    const host=()=>{const el=document.createElement('div');escrow.inbox(el);return el;};
+    assert.deepEqual([escrow.waiting(),host().textContent],[1,'Protected payment · Coffee · 10 sats · Accept or decline']);
+    orders=[{escrowTradeId:trade}];assert.deepEqual([escrow.waiting(),host().textContent],[0,''],'Orders shows its own');orders=[];
+    const send=s=>book.send([buyer,provider],s,id(operation++));
+    await send(step('join',{deal_hash:hash,key:'02'+id(6)}));assert.equal(escrow.waiting(),0);assert.match(host().textContent,/In progress$/);
+    await send(step('approve',terms));await receive(book,step('funded',{...terms,token:'locked'}));assert.equal(escrow.waiting(),0,'this device checks the money first');
+    await send(step('payout',{...terms,direction:'release',swap:{inputs:[]}}));
+    assert.equal(escrow.waiting(),1);assert.match(host().textContent,/Money locked, your turn$/);
+    // Nothing here says that it was handed over, so opening it is enough.
+    host().querySelector('button').click();await new Promise(r=>setTimeout(r,20));assert.deepEqual([escrow.waiting(),told],[0,1]);assert.match(host().textContent,/your turn$/);
+    await receive(book,step('return',{...terms}));assert.equal(escrow.waiting(),1);assert.match(host().textContent,/They want their money back$/);
+    document.querySelector('.escrow-dialog')?.close();
+  }finally{globalThis.localStorage=before;}
 });

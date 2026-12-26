@@ -54,6 +54,15 @@
   })
 
   const showBuy = !isPreview && !listing.externalOrder && listing.author !== owner
+  const own = !isPreview && !!owner && listing.author === owner
+  /** What protected payment means for whoever looks at this listing, its owner included. */
+  const protection = $derived.by(() => {
+    const locked = `Your money stays locked until ${service || transport ? 'the job is done' : 'you have your order'}.`
+    if (!own) return showBuy && offersOrderEscrow(listing) ? locked : ''
+    if (listing.externalOrder || listing.status === 'sold' || listing.escrow?.trade !== 'goods') return ''
+    if (listing.side === 'request') return locked
+    return service ? 'The customer’s money is locked before you start.' : 'The buyer’s money is locked before you hand anything over.'
+  })
   const showEdit = !isPreview && !listing.externalOrder && listing.author === owner && !!onEdit
   // Nostr accounts are free, so feeds only show followed accounts; tell a new poster how people will find them.
   const undiscovered = showEdit && !!discoverable && !discoverable(listing.author)
@@ -148,7 +157,7 @@
             <p class="error small" role="alert">{problem}</p>
           </details>
         {/if}
-        {#if showBuy && !draftPreview && offersOrderEscrow(listing)}<p class="small detail-protection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Zm-1.2 14.2-3.5-3.5 1.5-1.5 2 2 4.4-4.4 1.5 1.5-5.9 5.9Z"/></svg><span><strong>Protected payment available.</strong> Your money stays locked until {service ? 'the job is done' : 'you have your order'}.</span></p>{/if}
+        {#if protection && !draftPreview}<p class="small detail-protection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Zm-1.2 14.2-3.5-3.5 1.5-1.5 2 2 4.4-4.4 1.5 1.5-5.9 5.9Z"/></svg><span><strong>{own ? 'You offer protected payment.' : 'Protected payment available.'}</strong> {protection}</span></p>{/if}
         {#if undiscovered}<p class="small muted detail-discovery-hint">People see listings from accounts followed in their network. Until someone follows you, share this listing’s link with the people you want to reach.</p>{/if}
       {/snippet}
       {#if listing.externalOrder}

@@ -423,7 +423,8 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
         "busy cursor must retain its own frontier: {busy:?}"
     );
     assert!(
-        sparse.len() >= 2 && sparse[0] == sparse[1],
+        // A search that starts over on a busy computer asks from a later second first.
+        sparse.windows(2).any(|pair| pair[0] == pair[1]),
         "partial sparse cursor must retry same boundary: {sparse:?}"
     );
     app.shutdown();

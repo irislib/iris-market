@@ -1619,6 +1619,14 @@ fn a_basket_groups_by_seller_totals_lines_and_survives_reopening() {
         gone(false),
         "still open on somebody's screen"
     );
+    // One that is only hidden by the filters keeps its page current.
+    call(json!({"type":"record_listing_view","id":pie,"dwell_ms":null}));
+    let state = call(json!({"type":"set_filter","query":"nothing like it","side":"all"}));
+    assert_eq!(state["listings"], json!([]));
+    assert_eq!(state["opened"].as_array().unwrap().len(), 1);
+    assert_eq!(state["opened"][0]["id"], pie);
+    let state = call(json!({"type":"set_filter","query":"","side":"all","network_only":false}));
+    assert_eq!(state["opened"], json!([]), "listed already");
     drop(app);
     let app = Market::open(dir.path(), &viewer.secret_key().to_secret_hex(), false).unwrap();
     let state: Value = serde_json::from_str(

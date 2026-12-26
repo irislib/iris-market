@@ -203,6 +203,12 @@ impl State {
         self.home_curation()
             .then(|| self.settings.ai.home_feed_prompt())
     }
+    /// An open page keeps showing what its listing says, also when it closes or the filters hide it.
+    fn note_opened(&mut self, id: &str) {
+        self.opened.retain(|opened| opened != id);
+        self.opened.push_front(id.to_owned());
+        self.opened.truncate(8);
+    }
     pub(crate) fn note_listings_changed(&mut self) {
         self.revision += 1;
         self.listings_generation = self.listings_generation.wrapping_add(1);
@@ -409,6 +415,11 @@ impl State {
                 });
             }
         }
+        let mut opened: Vec<_> = listings
+            .iter()
+            .filter(|listing| self.opened.contains(&listing.id))
+            .cloned()
+            .collect();
         // Lines nobody can order any more are named separately.
         let mut basket_lines: Vec<(Listing, u16)> = in_basket
             .into_iter()
@@ -447,10 +458,13 @@ impl State {
             home_linear_changed = self.home_linear.ingest_orders(&orders, &listings, now);
         }
         self.filter_and_rank_listings(&mut listings, now, home_linear_changed);
+        opened.retain(|open| !listings.iter().any(|listing| listing.id == open.id));
         let used = orders::used(&orders, &owner_hex, now);
-        // Whoever just dropped a trip comes last when somebody looks for the next one.
-        if !self.query.trim().is_empty() && !used.dropped.is_empty() {
-            listings.sort_by_key(|l| used.dropped.contains(&l.author) && orders::is_transport(l));
+        // Whoever just dropped a trip comes last when somebody looks for the next one, and nobody books themselves.
+        if !self.query.trim().is_empty() {
+            listings.sort_by_key(|l| {
+                (l.mine || used.dropped.contains(&l.author)) && orders::is_transport(l)
+            });
         }
         let raw_conversations = self
             .messaging
@@ -507,6 +521,7 @@ impl State {
         for listing in listings
             .iter_mut()
             .chain(saved_listings.iter_mut())
+            .chain(opened.iter_mut())
             .chain(basket_lines.iter_mut().map(|(l, _)| l))
         {
             rates::project(listing, &self.rates, &self.settings.currency, now);
@@ -827,6 +842,7 @@ impl State {
                 saved_listings,
                 basket,
                 gone,
+                opened,
                 trade_steps,
                 settings: self.settings.clone(),
                 conversations,
@@ -1549,15 +1565,13 @@ impl Market {
         };
         let mut view = state.snapshot()?;
         // The current filters may hide it, and its owner still wants to see it.
-        view.published = match view.listings.iter().find(|l| l.id == id) {
-            Some(listing) => Some(Box::new(listing.clone())),
-            None => state
-                .store
-                .listings(&state.owner.to_hex(), listing::now())?
-                .into_iter()
-                .find(|l| l.id == id)
-                .map(Box::new),
-        };
+        view.published = view
+            .listings
+            .iter()
+            .chain(&view.opened)
+            .find(|listing| listing.id == id)
+            .cloned()
+            .map(Box::new);
         Ok(serde_json::to_string(&view)?)
     }
     fn apply(&self, command: Command) -> Result<()> {
@@ -1805,9 +1819,7 @@ impl Market {
             Command::RecordListingView { id, dwell_ms } => {
                 let now = listing::now();
                 s.home_linear.set_defer_rerank(false);
-                s.opened.retain(|opened| opened != &id);
-                s.opened.push_front(id.clone());
-                s.opened.truncate(8);
+                s.note_opened(&id);
                 if let Ok(Some(parsed)) = s.store.verified_listing(&id, now) {
                     s.record_home_signal(
                         &parsed,
@@ -1998,7 +2010,10 @@ impl Market {
                 if let Some(area) = &area {
                     s.store.remember_listing_area(area)?;
                 }
-                s.just_published = Some(listing::parse(&event, listing::now())?.id);
+                let id = listing::parse(&event, listing::now())?.id;
+                // Its page opens next, and shows when the listing has gone out.
+                s.note_opened(&id);
+                s.just_published = Some(id);
                 s.status = "Saved · publishing".into();
                 self.notify.notify_waiters();
             }
@@ -3345,6 +3360,86 @@ mod tests {
         assert!(state.receive_private(&both));
         assert!(state.messaging.as_ref().unwrap().has_other_devices());
         drop(state);
+        app.shutdown();
+    }
+
+    #[test]
+    fn a_new_listing_that_the_filters_hide_still_says_when_it_has_gone_out() {
+        let dir = tempfile::tempdir().unwrap();
+        store::Store::open(&dir.path().join("market.sqlite"))
+            .unwrap()
+            .save_settings(&model::Settings {
+                relays: vec![],
+                ..Default::default()
+            })
+            .unwrap();
+        let app = Market::open_fresh(dir.path(), &generate_secret_key()).unwrap();
+        let call = |value: serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(&app.command(&value.to_string()).unwrap()).unwrap()
+        };
+        call(serde_json::json!({"type":"update_profile","name":"Bea"}));
+        call(serde_json::json!({"type":"set_filter","query":"","side":"offer"}));
+        let publish = |title: &str, side: &str, category: &str| {
+            call(
+                serde_json::json!({"type":"publish","draft":{"title":title,"description":"","side":side,
+                "price":"20","currency":"EUR","location":"","category":category,"image_url":"","tags":[]}}),
+            )
+        };
+        let state = publish("Garden chair", "request", "other");
+        let id = state["published"]["id"].clone();
+        assert_eq!(
+            state["listings"],
+            serde_json::json!([]),
+            "Home shows what is for sale"
+        );
+        assert_eq!(state["opened"][0]["id"], id);
+        assert_eq!(state["opened"][0]["delivery"], "queued");
+        {
+            let mut state = app.state.lock().unwrap();
+            for event in state.store.pending().unwrap() {
+                state.store.acknowledge(&event.id.to_hex()).unwrap();
+            }
+            state.revision += 1;
+        }
+        let state: serde_json::Value = serde_json::from_str(&app.snapshot().unwrap()).unwrap();
+        assert_eq!(state["opened"][0]["delivery"], "published");
+        app.shutdown();
+    }
+
+    #[test]
+    fn whoever_looks_for_a_driver_finds_their_own_service_last() {
+        let dir = tempfile::tempdir().unwrap();
+        store::Store::open(&dir.path().join("market.sqlite"))
+            .unwrap()
+            .save_settings(&model::Settings {
+                relays: vec![],
+                ..Default::default()
+            })
+            .unwrap();
+        let (me, driver) = (Keys::generate(), Keys::generate());
+        let app = Market::open(dir.path(), &me.secret_key().to_secret_hex(), false).unwrap();
+        for (who, at) in [(&driver, 1), (&me, 2)] {
+            let draft: Draft = serde_json::from_value(
+                serde_json::json!({"title":"Rides in town","description":"",
+                "side":"offer","price":"20","currency":"EUR","location":"","category":"transport",
+                "image_url":"","tags":["passenger"]}),
+            )
+            .unwrap();
+            let event =
+                listing::build(who, &draft, "rides", listing::now() - 10 + at, false).unwrap();
+            app.ingest_event(&event).unwrap();
+        }
+        let found = |query: &str| -> Vec<bool> {
+            let filter = serde_json::json!({"type":"set_filter","query":query,"side":"all","network_only":false});
+            app.command(&filter.to_string()).unwrap();
+            app.command(&serde_json::json!({"type":"set_sort","sort":"newest"}).to_string())
+                .unwrap();
+            let mut state = app.state.lock().unwrap();
+            let listings = state.snapshot().unwrap().listings;
+            listings.iter().map(|listing| listing.mine).collect()
+        };
+        assert_eq!(found("ride"), [false, true]);
+        assert_eq!(found(""), [true, false], "elsewhere the newest comes first");
         app.shutdown();
     }
 

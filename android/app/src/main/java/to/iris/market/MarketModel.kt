@@ -112,6 +112,13 @@ import to.iris.market.core.secretKeyBackup
     /** An order for this can use a protected payment. */
     val offersOrderEscrow: Boolean get() = side == "offer" && !mine && status == "active" && externalOrder == null && escrow?.trade == "goods" &&
         (expiresAt == null || expiresAt > System.currentTimeMillis() / 1000)
+    /** What protected payment means for whoever looks at this listing, its owner included. */
+    val protection: String? get() = when {
+        !mine && !offersOrderEscrow || mine && (status != "active" || externalOrder != null || escrow?.trade != "goods") -> null
+        !mine || side == "request" -> "Your money stays locked until ${if (isTransport) "the job is done" else "you have your order"}."
+        isTransport -> "The customer’s money is locked before you start."
+        else -> "The buyer’s money is locked before you hand anything over."
+    }
     val reviewAddress: String get() = if(isBitcoinOffer) id else "30402:" + id
     val matchesSearch: Boolean get() = externalOrder != null || relevanceShow == true
     val justPosted: Boolean get() = mine && createdAt > System.currentTimeMillis() / 1000 - 600
@@ -315,7 +322,9 @@ data class MarketSnapshot(
     val revision: Long = 0, val aiMessage: String? = null, val aiTestResult: NativeAITestResult? = null, val savedListings: List<Listing>? = null, val basket: List<BasketGroup> = emptyList(), val gone: List<GoneListing> = emptyList(), val escrowInvites: List<EscrowInboxCard> = emptyList(), val escrowRevision: Int = 0, val aiConfigured: Boolean = true, val profileNameRequired: Boolean = false,
     val escrowDefault: EscrowDefault? = null, val used: UsedPlaces = UsedPlaces(),
     /** The listing that was just posted, only in the reply to posting it. */
-    val published: Listing? = null
+    val published: Listing? = null,
+    /** Listings somebody has open that the current filters keep out of [listings]. */
+    val opened: List<Listing> = emptyList()
 ) {
     internal val parsedSettings: ParsedSettings by lazy(LazyThreadSafetyMode.PUBLICATION) { ParsedSettings.from(settings) }
     val escrowUi: Boolean get() = parsedSettings.escrowUi
@@ -331,6 +340,13 @@ data class MarketSnapshot(
             escrowInvites.filter { it.joined || it.id in linked }
         }
     }
+    /** Protected payments that belong to no order. Orders and Escrow jobs already show their own. */
+    val unorderedTrades: List<EscrowInboxCard> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val ordered = orders.mapNotNullTo(mutableSetOf()) { it.escrowTradeId }
+        escrowCards.filter { it.id !in ordered }
+    }
+    /** How many of them wait for this person. */
+    fun tradesWaiting(seen: Set<String>): Int = unorderedTrades.count { it.waitsFor(publicKey, seen) }
     /** Trades this person settles for others, the ones that need them first. */
     val escrowJobs: List<EscrowInboxCard> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         escrowCards.filter { it.participants[2] == publicKey }.sortedByDescending { it.needsProvider }
@@ -354,6 +370,7 @@ data class MarketSnapshot(
     /** The newest version of a listing that is open on its own. */
     fun latest(id: String): Listing? = listings.firstOrNull { it.id == id }
         ?: savedListings?.firstOrNull { it.id == id }
+        ?: opened.firstOrNull { it.id == id }
         ?: listingVariations?.listingFor(id)
         ?: profileListings?.listings?.firstOrNull { it.id == id }
         ?: profileListings?.collections?.asSequence()?.flatMap { it.members.asSequence() }?.firstOrNull { it.id == id && it.listing != null }?.listing
@@ -392,6 +409,7 @@ data class MarketSnapshot(
                 satsDisplayPrice = o.optJSONObject("sats_display_price")?.let { d -> PriceDisplay(d.optDouble("amount"),d.optString("currency"),d.optBoolean("approximate"),d.optBoolean("stale")) },
                 savedListings = o.optJSONArray("saved_listings")?.let { a -> (0 until a.length()).map { Listing.parse(a.getJSONObject(it)) } },
                 basket = o.optJSONArray("basket")?.let { a -> (0 until a.length()).map { BasketGroup.parse(a.getJSONObject(it)) } } ?: emptyList(),
+                opened = o.optJSONArray("opened")?.let { a -> (0 until a.length()).map { Listing.parse(a.getJSONObject(it)) } } ?: emptyList(),
                 gone = o.optJSONArray("gone")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { GoneListing(it.getString("id"), it.optString("title"), it.optBoolean("in_basket")) } } ?: emptyList(),
                 aiConfigured = o.optBoolean("ai_configured",true), profileNameRequired = o.optBoolean("profile_name_required"),
                 conversations = (0 until cs.length()).map { i ->
@@ -1475,7 +1493,6 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun markMessagesRead(messageIDs:List<String>,onComplete:(Boolean)->Unit) = submit(JSONObject().put("type","mark_messages_read").put("message_ids",JSONArray(messageIDs.take(256))),{onComplete(true)},{onComplete(false)})
     fun recordListingView(listingId: String, dwellMs: Long? = null) {
         if (listingId.isBlank()) return
-        if (!state.value.personalizeHome) return
         val payload = JSONObject().put("type", "record_listing_view").put("id", listingId)
         if (dwellMs != null && dwellMs >= 4_000L) payload.put("dwell_ms", dwellMs.coerceAtMost(45_000L))
         submit(payload, null, null)

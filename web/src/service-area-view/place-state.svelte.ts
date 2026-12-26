@@ -38,9 +38,9 @@ export class DeliveryPlaceState {
   written = $state(false)
   mapReady = $state(false)
 
-  readonly label: string
+  label = $state('')
   readonly optional: boolean
-  readonly title: string
+  title = $state('')
   readonly plain: boolean
   readonly root: HTMLElement
   // Keeps the last mounted field: read() still works after destroy, as callers may read a closed form.
@@ -249,6 +249,8 @@ export class DeliveryPlaceState {
 
   async showMap() { if (this.destroyed) return; this.details.open = true; await this.openMap() }
 
+  /** What this place is for, once that is known. */
+  rename(label: string) { this.label = label; this.title = label }
   setValue(next: DeliveryPlace) {
     if (this.destroyed) return
     this.cancelSearch(); this.locationTicket++

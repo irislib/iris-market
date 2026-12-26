@@ -185,6 +185,14 @@ test('available goods offers say a protected payment is possible, including befo
   assert.match(render({...item,category:'transport'},{}).textContent,/stays locked until the job is done/,'a ride or delivery has no order to receive');
 });
 
+test('whoever posted a listing sees that it offers protected payment',()=>{
+  const item={...listing,escrow:{trade:'goods'}},own={owner:listing.author},text=patch=>render({...item,...patch},own).textContent;
+  assert.match(text({}),/You offer protected payment\. The buyer’s money is locked before you hand anything over/);
+  assert.match(text({category:'transport'}),/The customer’s money is locked before you start/);
+  assert.match(text({side:'request'}),/Your money stays locked until you have your order/);
+  for(const patch of [{status:'sold'},{escrow:undefined}])assert.doesNotMatch(text(patch),/protected payment/i);
+});
+
 test('variable listings display option chips and select the chosen variation',()=>{
   const small={...listing,id:'hoodie-s',title:'Hoodie - S'};
   const large={...listing,id:'hoodie-l',title:'Hoodie - L'};

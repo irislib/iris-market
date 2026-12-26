@@ -49,7 +49,7 @@ private class PrivatePlaceBridge {
     var current:String?=null
     var changed:(String?)->Unit={}
     var locate:(String)->Unit={}
-    var ready=false
+    var ready by mutableStateOf(false)
     var closed=false
     var navigation=0
     @JavascriptInterface fun placeReady(){web?.post {if(!closed&&trustedPrivatePlace(web?.url)){ready=true;send()}}}
@@ -76,6 +76,8 @@ private class PrivatePlaceBridge {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable fun PrivatePlaceMapEditor(value:String?,change:(String?)->Unit,close:()->Unit) {
     val context=LocalContext.current
+    // What the place is for. Choosing one changes its label.
+    val title=remember {runCatching {JSONObject(value.orEmpty())}.getOrNull()?.let {place->place.optString("label").takeUnless {it.isBlank()||it=="Meeting point"||it==place.optString("address")}} ?: "Choose a place"}
     val bridge=remember {PrivatePlaceBridge().also {it.current=value}}
     val latestChange by rememberUpdatedState(change)
     val handler=remember {Handler(Looper.getMainLooper())}
@@ -119,10 +121,10 @@ private class PrivatePlaceBridge {
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         PageBars()
         Surface(Modifier.fillMaxSize()) {Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text("Choose a place",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {Text(title,style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));TextButton(onClick=close){Text("Done")}}
             error?.let {Text(it,Modifier.padding(16.dp))}
             if(failed) {Text("Map unavailable",Modifier.padding(16.dp));OutlinedButton(onClick={failed=false;bridge.ready=false;bridge.web?.reload()}){Text("Retry")}}
-            key(pages.current) {AndroidView(modifier=Modifier.weight(1f).fillMaxWidth(),factory={WebView(it).apply {
+            Box(Modifier.weight(1f).fillMaxWidth()) {key(pages.current) {AndroidView(modifier=Modifier.fillMaxSize(),factory={WebView(it).apply {
                 fillPage();settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.allowFileAccess=false;settings.allowContentAccess=false;settings.javaScriptCanOpenWindowsAutomatically=false;settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 addJavascriptInterface(bridge,"MarketMapBridge");bridge.web=this
                 webViewClient=object:RestartingWebClient(pages){
@@ -134,6 +136,7 @@ private class PrivatePlaceBridge {
                 }
                 loadUrl("https://market.iris.to/native-map?native=1&mode=place&theme=${if(dark)"dark" else "light"}")
             }},update={if(bridge.ready)it.evaluateJavascript("window.marketPlace?.setDark($dark);",null)})}
+                if(!bridge.ready&&!failed) CircularProgressIndicator(Modifier.align(Alignment.Center),color=Muted)}
         }}
     }
 }

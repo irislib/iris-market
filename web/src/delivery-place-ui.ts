@@ -14,6 +14,7 @@ export function createDeliveryPlaceInput(options:DeliveryPlaceInputOptions) {
     point:()=>place.point,
     searchAddress(){place.searchAddress();flushSync();},
     async showMap(){const opening=place.showMap();flushSync();await opening;flushSync();},
+    rename(label:string){place.rename(label);root.setAttribute('aria-label',label);flushSync();},
     setValue(next:Place){place.setValue(next);flushSync();},
     destroy(){if(!place.destroy())return;void unmount(view);root.remove();},
   };

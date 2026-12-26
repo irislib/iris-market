@@ -9,11 +9,10 @@ struct EscrowInboxCards: View {
     var peer: String? = nil
     var listing: String? = nil
     private var trades: [EscrowCard] {
-        let snapshot = store.snapshot, ordered = Set(snapshot.orders.compactMap(\.escrowTradeId))
-        return snapshot.escrowCards.filter { card in
+        let snapshot = store.snapshot
+        return snapshot.unorderedTrades.filter { card in
             let d = card.deal
-            // Orders and Escrow jobs already show their own.
-            if ordered.contains(card.id) || peer == nil && d.provider == snapshot.publicKey { return false }
+            if peer == nil && d.provider == snapshot.publicKey { return false }
             if let peer, ![d.buyer, d.seller, d.provider].contains(peer) { return false }
             if let listing, let id = d.listingId, listing != id && listing != "30402:" + id { return false }
             return true
@@ -21,11 +20,13 @@ struct EscrowInboxCards: View {
     }
     var body: some View {
         ForEach(trades) { card in
-            let amount = card.deal.sats.map { $0.formatted() + " sats" }
-            Button { selected = card.id } label: {
-                Label(["Escrow", card.deal.title, amount, card.status].compactMap { $0 }.joined(separator: " · "), systemImage: "lock.shield.fill")
+            let amount = card.deal.sats.map { NativeWalletUnits.amount($0, mint: card.deal.mint ?? "") }
+            Button { store.sawTrade(card.id); selected = card.id } label: {
+                Label(["Protected payment", card.deal.title, amount, card.standing].compactMap { $0 }.joined(separator: " · "), systemImage: "lock.shield.fill").multilineTextAlignment(.leading)
             }
-        }.escrowTradePage($selected)
+        }
+        .escrowTradePage($selected)
+        .onChange(of: selected) { [selected] _ in if let selected { store.sawTrade(selected) } }
     }
 }
 
@@ -48,7 +49,8 @@ struct EscrowJobsList: View {
     @ViewBuilder private func section(_ title: String, _ jobs: [EscrowCard]) -> some View {
         if !jobs.isEmpty {
             Text(title).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
-            ForEach(jobs) { job in
+            // A lazy list keeps the row it once drew for an id, so a job that moved on needs another one.
+            ForEach(jobs, id: \.rowID) { job in
                 Button { selected = job.id } label: { row(job) }.buttonStyle(.plain)
             }
         }

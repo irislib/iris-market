@@ -123,6 +123,10 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
               returnsMoney(owner) || payment.status == "requested" && buyer == owner && status != "cancelled" else { return nil }
         return (payment, amount)
     }
+    /// What the asked sats are in the money the order names, when that is another one.
+    var askWorth: String? {
+        lines.contains { !["SAT", "SATS", "TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } ? MarketOrderItem.total(lines) : nil
+    }
     var testPriced: Bool { !items.isEmpty && items.allSatisfy { ["TESTSAT", "TESTSATS"].contains($0.currency.uppercased()) } }
     /// Exchange rates move a little, so only a price in sats is exact.
     func isMoreThanAgreed(_ sats: UInt64) -> Bool {
@@ -193,7 +197,8 @@ extension MarketOrder {
 }
 extension [MarketOrder] {
     /// The job of the courier who dropped out last.
-    func formerCourier(of order: MarketOrder) -> MarketOrder? { filter { $0.sourceOrderId == order.id && $0.status == "cancelled" }.max { $0.createdAt < $1.createdAt } }
+    /// The job of whoever carries it now, or of the courier who dropped out last.
+    func courierJob(of order: MarketOrder) -> MarketOrder? { first { $0.id == order.deliveryOrderId } ?? filter { $0.sourceOrderId == order.id && $0.status == "cancelled" }.max { $0.createdAt < $1.createdAt } }
 }
 /// Addresses and couriers from this person's own orders, to choose again.
 struct MarketUsed: Decodable {

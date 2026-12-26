@@ -430,11 +430,15 @@ private class InboxContextTitles(
         Text("Settings",style=MaterialTheme.typography.headlineMedium)
         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(vertical=10.dp)) {
             UserAvatar(state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey),70.dp)
-            Spacer(Modifier.width(17.dp));Column { Text(if(state.demo) "Preview profile" else state.people[state.publicKey]?.name?.takeIf { it.isNotBlank() && it != "Unnamed user" } ?: "Your profile",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+            Spacer(Modifier.width(17.dp));Column { Text(if(state.demo) "Preview profile" else if(state.profileNameRequired) "Your profile" else (state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey)).displayName,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
                 if(state.demo) Text("Sample listings",color=Muted,style=MaterialTheme.typography.bodySmall) }
         }
         OutlinedButton(onClick={signIn=true},enabled=!state.demo) {Icon(Icons.Filled.Login,null);Spacer(Modifier.width(8.dp));Text(if(state.profileNameRequired) "Set up profile" else "Use another profile")}
         if(!state.demo&&!state.canSign) Text("Sign in with your profile key to publish listings.",color=Muted,style=MaterialTheme.typography.bodySmall)
+        var renaming by remember { mutableStateOf(false) }
+        val ownName = (state.people[state.publicKey] ?: PublicPerson.unnamed(state.publicKey)).displayName
+        if (!state.demo && state.canSign && !state.profileNameRequired) SettingsRow(Icons.Filled.Edit, "Your name", ownName) { renaming = true }
+        if (renaming) MarketSheet({ renaming = false }) { ProfileSetupView(model, busy, ownName) { renaming = false } }
         var backup by remember { mutableStateOf(false) }
         if (rememberCanBackUp(model, state.publicKey)) SettingsRow(Icons.Filled.Key, "Back up your profile", "The only way back in if you lose this phone") { backup = true }
         if (backup) ProfileBackupView(model, state.publicKey) { backup = false }

@@ -160,10 +160,15 @@ final class MarketStore: ObservableObject {
         #endif
     }
     private func applySnapshot(_ next: MarketSnapshot) {
-        unreadThreads = next.unreadThreads
+        unreadThreads = next.unreadThreads + next.tradesWaiting
         waitingForMe = next.waitingForMe
         lastSnapshotRevision = next.revision
         snapshot = next
+    }
+    /// Whoever opens a trade has seen that the money is locked.
+    func sawTrade(_ id: String) {
+        guard snapshot.unorderedTrades.contains(where: { $0.id == id && $0.needs == "deliver" }), !SeenTurns.ids.contains(id) else { return }
+        SeenTurns.add(id); objectWillChange.send(); unreadThreads = snapshot.unreadThreads + snapshot.tradesWaiting
     }
     var aiSearchEnabled: Bool {
         let ai = snapshot.settings.ai
@@ -721,7 +726,7 @@ final class MarketStore: ObservableObject {
         command(["type": "archive_order", "order_id": order.id, "archived": !order.archived], completion: completion)
     }
     func recordListingView(_ listingID: String, dwellMs: UInt64? = nil) {
-        guard snapshot.settings.personalizeHome, !listingID.isEmpty else { return }
+        guard !listingID.isEmpty else { return }
         var payload: [String: Any] = ["type": "record_listing_view", "id": listingID]
         if let dwellMs, dwellMs >= 4_000 { payload["dwell_ms"] = min(45_000, dwellMs) }
         command(payload)

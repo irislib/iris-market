@@ -7,6 +7,7 @@ struct ProfileView: View {
     @State private var mapCleared = false
     @State private var aiSettings = false
     @State private var signIn = false
+    @State private var renaming = false
     @State private var publicProfile = false
     @State private var connectionSettings = false
     @State private var transport = false
@@ -14,6 +15,11 @@ struct ProfileView: View {
     @State private var backup = false
     /// This device holds the profile's own key.
     private var canBackUp: Bool { store.ready && store.hasBackupKey }
+    /// What others call this person, once there is a profile that this device can change.
+    private var ownName: String? {
+        guard store.ready, !store.demo, store.snapshot.canSign, store.snapshot.profileNameRequired != true else { return nil }
+        return (store.snapshot.people[store.snapshot.publicKey] ?? .unnamed(store.snapshot.publicKey)).displayName
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 25) {
@@ -22,6 +28,10 @@ struct ProfileView: View {
                     // A profile already exists here; this opens setup for a fresh one or switches to another key.
                     profileRow(store.snapshot.profileNameRequired == true ? "Set up profile" : "Use another profile", symbol: "person.crop.circle.badge.checkmark") { signIn = true }.disabled(store.demo)
                     Divider().padding(.leading, 61)
+                    if let ownName {
+                        profileRow("Your name", subtitle: ownName, symbol: "pencil") { renaming = true }.accessibilityIdentifier("profileNameRow")
+                        Divider().padding(.leading, 61)
+                    }
                     if canBackUp {
                         profileRow("Back up your profile", subtitle: "The only way back in if you lose this device", symbol: "key.fill") { backup = true }.accessibilityIdentifier("profileBackupRow")
                         Divider().padding(.leading, 61)
@@ -88,6 +98,7 @@ struct ProfileView: View {
             .marketPage(isPresented: $backup) { ProfileBackupView().marketSheetScope() }
             .marketPage(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
             .sheet(isPresented: $signIn) { if store.snapshot.profileNameRequired == true { ProfileNameEntryView().marketSheetFrame() } else { AccountSignInView().marketSheetScope().marketSheetFrame() } }
+            .sheet(isPresented: $renaming) { ProfileNameEntryView(current: ownName ?? "").marketSheetFrame() }
             .marketPage(isPresented: $aiSettings) { AISettingsView(settings: store.snapshot.settings).marketSheetScope() }
             .marketPage(isPresented: $publicProfile) { AuthorProfileView(author: store.snapshot.publicKey).marketSheetScope() }
             .marketPage(isPresented: $connectionSettings) { ConnectionSettingsView(settings: store.snapshot.settings).marketSheetScope() }

@@ -469,13 +469,15 @@ private fun BrowseViewModeControl(
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
     if(showEscrow) EscrowDialog(model,listing.id,null){showEscrow=false}
     var editing by remember(listing.id) { mutableStateOf(false) }
-    if(editing) ListingEditView(listing,model,busy) { editing=false }
+    // News about posting it is old once its owner changed it.
+    var edited by remember(listing.id) { mutableStateOf(false) }
+    if(editing) ListingEditView(listing,model,busy,saved={ editing=false;edited=true }) { editing=false }
     val snapshot by model.state.collectAsStateWithLifecycle()
     val gone=!listing.mine&&snapshot.isGone(listing.id)
     val buyable=!listing.mine&&!gone&&listing.side=="offer"&&!listing.isBitcoinOffer&&listing.externalOrder==null
     Column(Modifier.fillMaxWidth()) {
     Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=if(buyable)16.dp else 30.dp)) {
-        if(justPublished&&listing.mine) ListingIsLive(snapshot)
+        if(justPublished&&!edited&&listing.mine) ListingIsLive(snapshot,waiting=listing.delivery=="queued")
         if(gone) Surface(Modifier.fillMaxWidth().padding(bottom=16.dp).testTag("listingGone"),color=MaterialTheme.colorScheme.surfaceContainerHighest,shape=RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 Text("No longer available",fontWeight=FontWeight.SemiBold)
@@ -501,9 +503,10 @@ private fun BrowseViewModeControl(
         if(listing.placeLabel.isNotBlank()) Row(Modifier.padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Icon(Icons.Filled.LocationOn,null,Modifier.size(17.dp),tint=Muted);Spacer(Modifier.width(5.dp));Text(listing.placeLabel,color=Muted)
         }
-        if(!demo&&!gone&&listing.offersOrderEscrow) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
+        val protection=listing.protection
+        if(!demo&&!gone&&protection!=null) Row(Modifier.padding(top=12.dp,bottom=6.dp).testTag("protectedPaymentAvailable")) {
             Icon(Icons.Filled.VerifiedUser,null,Modifier.size(18.dp),tint=Forest);Spacer(Modifier.width(7.dp))
-            Column { Text("Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text("Your money stays locked until ${if(listing.isTransport)"the job is done" else "you have your order"}.",color=Muted,style=MaterialTheme.typography.bodyMedium) }
+            Column { Text(if(listing.mine) "You offer protected payment" else "Protected payment available",fontWeight=FontWeight.SemiBold,style=MaterialTheme.typography.bodyMedium);Text(protection,color=Muted,style=MaterialTheme.typography.bodyMedium) }
         }
         var expiryNow by remember(listing.id) { mutableLongStateOf(System.currentTimeMillis()/1000) }
         if (listing.expiresAt != null) {
@@ -545,7 +548,7 @@ private fun BrowseViewModeControl(
         if (!demo && !gone && !listing.mine && listing.externalOrder == null && listing.side == "offer")
             key(listing.id, model.state.value.publicKey) { MerchantNoticeButton(listing.id, model) }
         if(!listing.mine && !demo && !gone && listing.escrow!=null && (listing.isBitcoinOffer || listing.side=="request") && snapshot.escrowUi)
-            OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange escrow")}
+            OutlinedButton(onClick={showEscrow=true},modifier=Modifier.fillMaxWidth()){Text("Arrange protected payment")}
     }
     // Buying stays in reach however long the page is, as on iPhone.
     if(buyable) {
@@ -576,12 +579,13 @@ private fun BrowseViewModeControl(
     else Row(around, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { content { Modifier.weight(it) } }
 }
 
-@Composable private fun ListingIsLive(state: MarketSnapshot) = Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("listingIsLive"), color = Mint, shape = RoundedCornerShape(18.dp)) {
+/** Whoever posts it does not claim more than the servers have confirmed. */
+@Composable private fun ListingIsLive(state: MarketSnapshot, waiting: Boolean) = Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("listingIsLive"), color = Mint, shape = RoundedCornerShape(18.dp)) {
     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(Icons.Filled.CheckCircle, null, tint = Forest)
+        Icon(if (waiting) Icons.Filled.Schedule else Icons.Filled.CheckCircle, null, tint = Forest)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Your listing is live", fontWeight = FontWeight.SemiBold)
-            Text(if (state.people[state.publicKey]?.connection?.distance == null) "Share it with the people you want to reach. Others find it once someone in their network follows you." else "Orders and questions arrive in your inbox.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text(if (waiting) "Sending your listing…" else "Your listing is live", fontWeight = FontWeight.SemiBold)
+            Text(if (waiting) "It goes out as soon as you’re connected. You can leave this page." else if (state.people[state.publicKey]?.connection?.distance == null) "Share it with the people you want to reach. Others find it once someone in their network follows you." else "Orders and questions arrive in your inbox.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

@@ -154,8 +154,8 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                             else if (index == 0) model.filter("", "offer")
                         }
                     }, icon = {
-                        val waiting = when (index) { 2 -> state.unreadThreads; 3 -> state.waitingForMe; else -> 0 }
-                        BadgedBox(badge = { if (waiting > 0) Badge(Modifier.semantics { contentDescription = if (index == 2) { if (waiting == 1) "1 unread conversation" else "$waiting unread conversations" } else if (waiting == 1) "1 order waits for you" else "$waiting orders wait for you" }, containerColor = Action, contentColor = OnInk) { Text("$waiting") } }) { Icon(icon, label, Modifier.size(23.dp)) }
+                        val waiting = when (index) { 2 -> state.unreadThreads + state.tradesWaiting(SeenTurns.ids()); 3 -> state.waitingForMe; else -> 0 }
+                        BadgedBox(badge = { if (waiting > 0) Badge(Modifier.semantics { contentDescription = if (index == 2) { "$waiting new in your inbox" } else if (waiting == 1) "1 order waits for you" else "$waiting orders wait for you" }, containerColor = Action, contentColor = OnInk) { Text("$waiting") } }) { Icon(icon, label, Modifier.size(23.dp)) }
                     }, label = { Text(label) },
                         colors = NavigationBarItemDefaults.colors(selectedIconColor = Ink, selectedTextColor = Ink,
                             indicatorColor = Mint, unselectedIconColor = Muted, unselectedTextColor = Muted))
@@ -276,7 +276,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         SettingsView(state, model, busy) { settings = false }
     }
     if (profileSetupRequested) MarketSheet(model::dismissProfileSetup) {
-        ProfileSetupView(model, busy, model::dismissProfileSetup)
+        ProfileSetupView(model, busy, close = model::dismissProfileSetup)
     }
     val approval by model.signerApproval.collectAsStateWithLifecycle()
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -291,15 +291,18 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
 }
 
 @Composable
-fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
+fun ProfileSetupView(model: MarketModel, busy: Boolean, current: String? = null, close: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
-    var name by remember(state.publicKey) { mutableStateOf("") }
+    // The name to change, once there is a profile. Nothing means that this sets one up.
+    val editing = current != null
+    var name by remember(state.publicKey) { mutableStateOf(current.orEmpty()) }
     var existingProfile by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    LaunchedEffect(state.profileNameRequired) { if (!state.profileNameRequired && state.publicKey.isNotBlank()) close() }
+    LaunchedEffect(state.profileNameRequired) { if (!editing && !state.profileNameRequired && state.publicKey.isNotBlank()) close() }
+    val ready = !busy && state.publicKey.isNotBlank() && !(editing && (name.isBlank() || name.trim() == current))
     fun submit() {
-        if (busy || state.publicKey.isBlank()) return
+        if (!ready) return
         focusManager.clearFocus()
         keyboardController?.hide()
         model.command(org.json.JSONObject().put("type","update_profile").put("name",name.trim())) { close() }
@@ -325,8 +328,9 @@ fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Your name (optional)") },
+                    label = { Text(if (editing) "Your name" else "Your name (optional)") },
                     placeholder = { Text(NativeProfileNames.name(state.publicKey)) },
+                    supportingText = { Text("Everyone sees this name." + if (editing) "" else " Leave it empty to be called ${NativeProfileNames.name(state.publicKey)}. You can change it later.") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -340,11 +344,11 @@ fun ProfileSetupView(model: MarketModel, busy: Boolean, close: () -> Unit) {
                     ),
                 )
                 Button(
-                    enabled = !busy && state.publicKey.isNotBlank(),
+                    enabled = ready,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     onClick = ::submit,
-                ) { Text("Continue") }
-                TextButton(
+                ) { Text(if (editing) "Save" else "Continue") }
+                if (!editing) TextButton(
                     onClick = { focusManager.clearFocus(); keyboardController?.hide(); existingProfile = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("I already have a profile") }

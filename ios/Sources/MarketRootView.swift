@@ -111,7 +111,7 @@ struct MarketRootView: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Image(systemName: item.symbol).marketFont(size: 19, weight: .medium).frame(height: 24)
-                                    .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you").offset(x: 13, y: -5) } }
+                                    .overlay(alignment: .topTrailing) { if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "new in your inbox" : "waiting for you").offset(x: 13, y: -5) } }
                                 Text(item.rawValue).marketFont(size: 10, weight: tab == item ? .semibold : .medium)
                             }.foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted.opacity(0.85))
                                 .frame(maxWidth: .infinity).padding(.top, 13).padding(.bottom, 8)
@@ -248,7 +248,7 @@ struct MarketRootView: View {
             if item == .saved { store.filter(query: "", side: "all") }
             else if item == .browse { resetBrowse() }
         } label: {
-            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "unread conversations" : "waiting for you") } }.marketFont(size: 14, weight: tab == item ? .semibold : .regular)
+            HStack { Label(item.rawValue, systemImage: item.symbol); Spacer(); if waiting(item) > 0 { MarketCountBadge(count: waiting(item), meaning: item == .inbox ? "new in your inbox" : "waiting for you") } }.marketFont(size: 14, weight: tab == item ? .semibold : .regular)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 11)
                 .foregroundStyle(tab == item ? MarketTheme.ink : MarketTheme.muted)
                 .background(tab == item ? MarketTheme.mint : .clear, in: RoundedRectangle(cornerRadius: 10))
@@ -714,7 +714,11 @@ struct ProfileNameEntryView: View {
     @State private var name = ""
     @FocusState private var nameFocused: Bool
     @State private var existingProfile = false
-    private func close() { store.dismissProfileSetup(); dismiss() }
+    /// The name to change, once there is a profile. Nothing means that this sets one up.
+    var current: String?
+    private var editing: Bool { current != nil }
+    private var made: String { NativeProfileNames.name(seed: store.snapshot.publicKey) }
+    private func close() { if !editing { store.dismissProfileSetup() }; dismiss() }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -724,26 +728,30 @@ struct ProfileNameEntryView: View {
                         .marketFont(size: 28, weight: .semibold)
                         .multilineTextAlignment(.center)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Your name (optional)").font(.subheadline).foregroundStyle(MarketTheme.muted)
-                        TextField(NativeProfileNames.name(seed: store.snapshot.publicKey), text: $name)
+                        Text(editing ? "Your name" : "Your name (optional)").font(.subheadline).foregroundStyle(MarketTheme.muted)
+                        TextField(made, text: $name)
                             .textContentType(.nickname).submitLabel(.continue).textFieldStyle(.plain).focused($nameFocused)
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
-                            .accessibilityLabel("Your name (optional)").accessibilityIdentifier("profileName").onSubmit { complete() }
+                            .accessibilityLabel(editing ? "Your name" : "Your name (optional)").accessibilityIdentifier("profileName").onSubmit { complete() }
+                        Text(editing ? "Everyone sees this name." : "Everyone sees this name. Leave it empty to be called \(made). You can change it later.")
+                            .font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Continue") { complete() }
+                    Button(editing ? "Save" : "Continue") { complete() }
                         .buttonStyle(PrimaryButton(fullWidth: true))
-                        .disabled(store.busy || !store.ready)
+                        .disabled(store.busy || !store.ready || editing && (chosen.isEmpty || chosen == current))
                         .accessibilityIdentifier("completeProfileName")
-                    HStack(spacing: 12) {
-                        Rectangle().fill(MarketTheme.line).frame(height: 1)
-                        Text("or").font(.footnote).foregroundStyle(MarketTheme.muted)
-                        Rectangle().fill(MarketTheme.line).frame(height: 1)
+                    if !editing {
+                        HStack(spacing: 12) {
+                            Rectangle().fill(MarketTheme.line).frame(height: 1)
+                            Text("or").font(.footnote).foregroundStyle(MarketTheme.muted)
+                            Rectangle().fill(MarketTheme.line).frame(height: 1)
+                        }
+                        Button("I already have a profile") { nameFocused = false; existingProfile = true }
+                            .marketFont(size: 15, weight: .semibold)
+                            .frame(maxWidth: .infinity)
                     }
-                    Button("I already have a profile") { nameFocused = false; existingProfile = true }
-                        .marketFont(size: 15, weight: .semibold)
-                        .frame(maxWidth: .infinity)
                     MarketInlineError()
                 }
                 .frame(maxWidth: 380)
@@ -755,8 +763,8 @@ struct ProfileNameEntryView: View {
             .navigationTitle("Your name").marketInlineTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { nameFocused = false; close() } } }
             .sheet(isPresented: $existingProfile) { AccountSignInView().environmentObject(store).marketSheetFrame() }
-            .onChange(of: store.snapshot.profileNameRequired) { required in if required != true { close() } }
-            .onAppear { store.signingIn = true }.onDisappear { store.signingIn = false }
+            .onChange(of: store.snapshot.profileNameRequired) { required in if required != true && !editing { close() } }
+            .onAppear { if let current, name.isEmpty { name = current }; if !editing { store.signingIn = true } }.onDisappear { if !editing { store.signingIn = false } }
             .task {
                 #if os(macOS)
                 nameFocused = true
@@ -764,9 +772,9 @@ struct ProfileNameEntryView: View {
             }
         }
     }
+    private var chosen: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private func complete() {
-        guard store.ready && !store.busy else { return }
-        let chosen = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.ready && !store.busy && !(editing && chosen.isEmpty) else { return }
         store.command(["type": "update_profile", "name": chosen]) { success in if success { close() } }
     }
 }

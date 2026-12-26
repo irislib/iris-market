@@ -116,8 +116,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
             "send-back" -> page = OrderPage.Pay
             "message" -> chat()
-            "find-other" -> findOther((order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } ?: NativeTransportType.BOTH).searchWord)
-            "message-courier" -> state.orders.formerCourier(order)?.let(::chat)
+            "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
+            "message-courier" -> state.orders.courierJob(order)?.let(::chat)
             "pay" -> page = OrderPage.Pay
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
@@ -168,13 +168,14 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     /** Buttons that move money say how much. */
     fun label(action: OrderAction): String {
         val due = order.payment?.let { CashuPayment("", it.amount, it.mint, it.unit, "").displayAmount }
+        val worth = order.askWorth?.let { " ($it)" }.orEmpty()
         return when (action.id) {
             "collect" -> money?.let { "Collect " + it.displayAmount }
             "take-back" -> money?.let { "Take back " + it.displayAmount }
             "send-back" -> due?.let { "Send back $it" }
             "pay" -> due?.let { "Pay $it" }
-            "accept-ask" -> order.askSats?.let { "Accept and ask for " + MarketMoney.whole(it, order.testPriced) }
-            "ask" -> order.askSats?.let { "Ask for " + MarketMoney.whole(it, order.testPriced) }
+            "accept-ask" -> order.askSats?.let { "Accept and ask for " + MarketMoney.whole(it, order.testPriced) + worth }
+            "ask" -> order.askSats?.let { "Ask for " + MarketMoney.whole(it, order.testPriced) + worth }
             else -> null
         } ?: action.label
     }

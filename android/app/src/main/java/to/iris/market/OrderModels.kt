@@ -174,7 +174,8 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
 }
 
 /** The job of the courier who dropped out of this order last. */
-internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? = filter { it.sourceOrderId == order.id && it.status == "cancelled" }.maxByOrNull { it.createdAt }
+/** The job of whoever carries it now, or of the courier who dropped out last. */
+internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = firstOrNull { it.id == order.deliveryOrderId } ?: filter { it.sourceOrderId == order.id && it.status == "cancelled" }.maxByOrNull { it.createdAt }
 
 @Immutable data class MarketOrder(
     val id: String, val buyer: String, val seller: String, val items: List<OrderItem>, val note: String,
@@ -291,6 +292,8 @@ internal fun List<MarketOrder>.formerCourier(order: MarketOrder): MarketOrder? =
         val whole = MarketMoney.whole(wholeSats ?: return null, test)
         return "The order comes to $whole. " + if (buyer == owner) "You are asked for less, and won’t owe the rest." else "You asked for less, so they won’t owe you the rest."
     }
+    /** What the asked sats are in the money the order names, when that is another one. */
+    val askWorth: String? get() = lines.takeIf { all -> all.any { it.currency.uppercase() !in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") } }?.let(::linesTotal)
     val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
     /** What several lines come to, a sum for each currency, when all prices are numbers. */
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)

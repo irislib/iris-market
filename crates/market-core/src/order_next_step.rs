@@ -157,10 +157,14 @@ static STEPS: LazyLock<BTreeMap<String, NextStep>> = LazyLock::new(|| {
 
 pub fn key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let out = goods_out(order, role, &facts).is_some();
+    let goods = order.delivery_request.is_none();
     // Lists show the title, so it says that something is still out there.
     match plain_key(order, role, facts) {
         Some("cancelled") if out => Some("cancelled-out"),
         Some("cancelled-other") if out => Some("cancelled-other-out"),
+        Some("refunded-seller") if out && goods => Some("refunded-seller-out"),
+        Some("refunded-buyer") if out && goods => Some("refunded-buyer-out"),
+        Some("refunded-other") if out && goods => Some("refunded-other-out"),
         key => key,
     }
 }
@@ -190,6 +194,9 @@ fn plain_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         Some("protected-pay") if nowhere => Some("protected-pay-no-place"),
         Some("pickup-go") if nowhere => Some("wait-pickup-place"),
         Some("wait-payment" | "protected-check") if nowhere => Some("pickup-place"),
+        // Before anybody asked for money, too: people also pay in cash at the counter.
+        Some("ask-payment") if nowhere => Some("pickup-place-ask"),
+        Some("wait-payment-request") if nowhere => Some("wait-request-no-place"),
         // Whoever booked a courier hears that nobody comes for nothing.
         Some("cancelled") if courier_told => Some("cancelled-courier"),
         Some("cancelled-other") if courier_told => Some("cancelled-other-courier"),
@@ -222,20 +229,30 @@ fn parcel(order: &Order, facts: &Facts) -> bool {
 
 /// It is over, but somebody set off with the goods.
 fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
+    let back = matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded));
+    let job = order.delivery_request.is_some();
+    // Whoever booked a courier hears where the goods are, and can tell them what to do.
+    let courier = match &facts.courier {
+        _ if role != "seller" || job || !facts.courier_booked => None,
+        Some(OrderStatus::Delivered) => Some("goods-out-seller-arrived"),
+        Some(OrderStatus::Accepted | OrderStatus::InTransit) => Some("goods-out-seller-courier"),
+        _ => None,
+    };
     let over = match order.status {
         OrderStatus::Cancelled => facts.left,
-        OrderStatus::InTransit => {
-            matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded))
-        }
+        OrderStatus::InTransit => back,
+        OrderStatus::Delivered => back && courier == Some("goods-out-seller-arrived"),
         _ => false,
     };
-    let job = order.delivery_request.is_some();
     // The seller's own steps for goods that left say it already.
     let said = |key: &str| key.ends_with("-left");
-    if !over
-        || job && !parcel(order, facts)
-        || plain_key(order, role, facts.clone()).is_some_and(said)
-    {
+    if !over || job && !parcel(order, facts) {
+        return None;
+    }
+    if courier.is_some() {
+        return courier;
+    }
+    if plain_key(order, role, facts.clone()).is_some_and(said) {
         return None;
     }
     match (role, job) {
@@ -763,7 +780,8 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     let step = view.next_step.as_ref().map_or("", |step| &step.key);
     let pays = matches!(step, "pay" | "pay-more" | "pay-no-place");
-    let is_out = goods_out(order, role, facts).is_some();
+    let out = goods_out(order, role, facts);
+    let (is_out, carried) = (out.is_some(), out == Some("goods-out-seller-courier"));
     let escrow = order.escrow.escrow_trade_id.is_some();
     let stops = &order.shipment.stops;
     let done = order.status.terminal();
@@ -897,6 +915,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         | "pay-no-place"
         | "protected-pay-no-place"
         | "wait-pickup-place"
+        | "wait-request-no-place"
             if buyer && !is_out =>
         {
             add("message", "Message", false, false);
@@ -913,8 +932,12 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 | "cancelled-collect"
                 | "cancelled-return"
                 | "cancelled-return-other"
+                | "cancelled-return-left"
         );
-        add("message", "Message", !money, false);
+        if carried {
+            add("message-courier", "Message courier", !money, false);
+        }
+        add("message", "Message", !money && !carried, false);
     }
     match step {
         // A courier for an order is booked again on that order.
@@ -933,7 +956,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     }
     if seller && moving && stops.is_empty() && (pickup || own_courier) {
         // Asked for once it is the next thing to do; until then it is only possible.
-        let now = matches!(step, "pickup-ready" | "pickup-place" | "add-pickup-address");
+        let now = matches!(
+            step,
+            "pickup-ready" | "pickup-place" | "pickup-place-ask" | "add-pickup-address"
+        );
         add("pickup-address", "Add pickup address", now, !now);
     }
     if !held && accepted && seller && !pickup {
@@ -1017,13 +1043,16 @@ pub fn offer_ask(view: &mut OrderView) {
     if view.ask_sats.is_none() {
         return;
     }
+    // Where to pick it up comes first, and then the price is still one press away.
+    let step = view.next_step.as_ref().map_or("", |step| &step.key);
+    let later = step == "pickup-place-ask";
     let Some(at) = view.actions.iter().position(|action| {
-        action.primary && matches!(action.id.as_str(), "accept" | "request-payment")
+        (action.primary || later) && matches!(action.id.as_str(), "accept" | "request-payment")
     }) else {
         return;
     };
     let action = &mut view.actions[at];
-    let accepts = action.id == "accept";
+    let (accepts, primary) = (action.id == "accept", action.primary);
     action.primary = false;
     action.label = if accepts {
         "Accept only"
@@ -1041,7 +1070,7 @@ pub fn offer_ask(view: &mut OrderView) {
                 "Ask for payment"
             }
             .into(),
-            primary: true,
+            primary,
             other: false,
         },
     );
@@ -1066,7 +1095,11 @@ pub fn offer_take_down(view: &mut OrderView) {
 pub fn unpaid_scan(view: &OrderView) -> Option<&'static str> {
     let step = view.next_step.as_ref()?;
     let scans = view.pickup_receipt_role == Some(PickupReceiptRole::Merchant);
-    (scans && matches!(&*step.key, "wait-payment" | "pickup-place"))
+    let unpaid = matches!(
+        &*step.key,
+        "wait-payment" | "pickup-place" | "ask-payment" | "pickup-place-ask"
+    );
+    (scans && unpaid)
         .then_some("Not paid yet. Scan only if you agreed on another way to pay, such as cash.")
 }
 
@@ -1252,16 +1285,21 @@ mod tests {
     #[test]
     fn scanning_for_an_unpaid_order_says_so_first() {
         let of = |payment: &str, receipt: Option<&str>| {
+            let payment = match payment {
+                "" => Value::Null,
+                status => json!({"mint":"m","amount":"24","unit":"sat","status":status}),
+            };
             let mut view: OrderView = serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s","items":[],
                 "createdAt":1,"updatedAt":1,"status":"accepted","fulfillment":"pickup",
                 "shipment":{"stops":[{"id":"pickup","label":"Pickup","address":"A","status":"pending"}]},
-                "payment":{"mint":"m","amount":"24","unit":"sat","status":payment},
+                "payment":payment,
                 "archived":false,"role":"seller","sync":"sent","locationFresh":false,"pickupReceiptRole":receipt}))
             .unwrap();
             view.next_step = next_step(&view.order, "seller", Facts::default(), "Bea");
             unpaid_scan(&view).is_some()
         };
         assert!(of("requested", Some("merchant")));
+        assert!(of("", Some("merchant")), "nobody has asked for money yet");
         assert!(!of("received", Some("merchant")));
         assert!(!of("requested", None), "there is nothing to scan");
     }
@@ -1299,6 +1337,28 @@ mod tests {
         );
         // On its way, asking is possible but not the next thing to do.
         assert_ne!(of("in-transit", Some(9))[0].0, "ask");
+    }
+
+    #[test]
+    fn a_pickup_without_a_place_asks_for_that_first_and_the_price_stays_one_press_away() {
+        let mut view: OrderView = serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s","items":[],
+            "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},"status":"accepted","fulfillment":"pickup",
+            "archived":false,"role":"seller","sync":"sent","locationFresh":false}))
+        .unwrap();
+        view.next_step = next_step(&view.order, "seller", Facts::default(), "Bea");
+        view.actions = actions(&view, &Facts::default(), false);
+        view.ask_sats = Some(9);
+        offer_ask(&mut view);
+        let shown = view.actions.iter().filter(|a| !a.other);
+        let shown: Vec<_> = shown.map(|a| (a.id.as_str(), a.primary)).take(3).collect();
+        assert_eq!(
+            shown,
+            [
+                ("pickup-address", true),
+                ("ask", false),
+                ("request-payment", false)
+            ]
+        );
     }
 
     #[test]
@@ -1383,6 +1443,20 @@ mod tests {
         assert_eq!(rest, ["message-courier", "send"]);
         let buyer = view("buyer", json!({"payment":paid("received")}), &gone, false);
         assert!(buyer.0.is_empty() && buyer.1.is_empty());
+        // The money went back while the courier drives: they are the first to hear about it.
+        let back = |courier| Facts {
+            trouble: Some(Trouble::Refunded),
+            courier_booked: true,
+            courier: Some(courier),
+            ..Facts::default()
+        };
+        let driving = json!({"status":"in-transit","escrowTradeId":"t"});
+        let (first, rest, _) = view("seller", driving, &back(OrderStatus::InTransit), false);
+        assert_eq!(first, ["message-courier"]);
+        assert!(rest.contains(&"message".to_string()));
+        let brought = json!({"status":"delivered","escrowTradeId":"t"});
+        let (first, ..) = view("seller", brought, &back(OrderStatus::Delivered), false);
+        assert_eq!(first, ["message"]);
         // Nobody sets off before there is a price, unless they agreed on it elsewhere.
         let unpriced = Facts {
             cost: Some(Cost::Open),

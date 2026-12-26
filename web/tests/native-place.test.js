@@ -7,7 +7,7 @@ test('private place bridge isolates draft data and clears native coordinates aft
   const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage:v=>messages.push(v)}}};
   globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};
   try {
-    const api=mountNativePlace({createPicker:settings=>{options=settings;return{element:{},showMap(){opened++;},searchAddress(){},setValue:v=>values.push(v),destroy(){destroyed++}}}});
+    const api=mountNativePlace({createPicker:settings=>{options=settings;return{element:{},rename(){},showMap(){opened++;},searchAddress(){},setValue:v=>values.push(v),destroy(){destroyed++}}}});
     assert.deepEqual(messages,[{type:'ready',mode:'place',version:1}]);assert.equal(opened,1,'dedicated native place editor opens its map immediately');
     const place={label:'Door',address:'Meeting point',coordinates:[24,60]};api.setValue(place);assert.equal(values.length,1);
     api.setValue({...place,orderId:'private'});assert.equal(values.length,1);
@@ -22,7 +22,7 @@ test('private place bridge isolates draft data and clears native coordinates aft
 test('a place that is only near the address says so without troubling installed apps',()=>{
   const ios=[],android=[];let change;
   const mount=win=>{globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};
-    mountNativePlace({createPicker:settings=>{change=settings.onDraftChange;return{element:{},showMap(){},searchAddress(){},setValue(){},destroy(){}}}});};
+    mountNativePlace({createPicker:settings=>{change=settings.onDraftChange;return{element:{},rename(){},showMap(){},searchAddress(){},setValue(){},destroy(){}}}});};
   const place={label:'Door',address:'Street 999',coordinates:[24,60]};
   try{
     const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage:v=>ios.push(v)}}};mount(win);
@@ -40,10 +40,23 @@ test('private point projections reject unrelated fields, oversized addresses and
   assert.throws(()=>cleanNativePlace({label:'x',address:'x',coordinates:[0,NaN]}));
   assert.deepEqual(cleanNativePlace({label:'',address:''}),{label:'',address:''});
 });
+test('the page says what the place is for, and a place name alone is no reason to',()=>{
+ for(const [first,names] of [[{label:'Destination',address:'Tapiolantie 13'},['Destination']],[{label:'Destination',address:''},['Destination']],[{label:'Helsinki',address:'Helsinki'},[]],[{label:'',address:''},[]]]){
+  const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage(){}}}};
+  globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>null,querySelectorAll:()=>[]};const named=[];
+  try{const api=mountNativePlace({createPicker:()=>({element:{},rename(label){named.push(label);},showMap(){},searchAddress(){},setValue(){},destroy(){}})});
+  api.setValue(first);
+  // What is chosen afterwards is the place itself.
+  api.setValue({label:'Kalevankatu 40',address:'Kalevankatu 40, Helsinki'});assert.deepEqual(named,names);
+  win.dispatchEvent(new Event('pagehide'));
+  }finally{delete globalThis.window;delete globalThis.document;}
+ }
+});
+
 test('opening native search with a manually typed place starts suggestions once',()=>{
  const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage(){}}}};
  globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};let searches=0;
- try{const api=mountNativePlace({createPicker:()=>({element:{},showMap(){},searchAddress(){searches++;},setValue(){},destroy(){}})});
+ try{const api=mountNativePlace({createPicker:()=>({element:{},rename(){},showMap(){},searchAddress(){searches++;},setValue(){},destroy(){}})});
  api.setValue({label:'Helsinki',address:'Helsinki'});assert.equal(searches,1);
  api.setValue({label:'Tampere',address:'Tampere'});assert.equal(searches,1);
  win.dispatchEvent(new Event('pagehide'));

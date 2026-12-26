@@ -132,14 +132,17 @@
       let known=false;
       if(bitcoin){sats.value=String(l.escrow.sats);known=true;}
       // Other currencies use the app's rate. Only without one do the two people agree on the amount themselves.
-      else if(cost.sats&&(inSats||order)){sats.value=String(cost.sats);known=true;}
+      else if(cost.sats&&(inSats||order)&&!wanted){sats.value=String(cost.sats);known=true;}
+      // A budget is where the talk starts, so whoever sells can ask for what the two agreed on.
+      else if(wanted&&cost.sats)sats.value=String(cost.sats);
       if(!known && draft.amount)sats.value=draft.amount;
       const mints=E.mintsFor(context,l);
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
       mint.value=draft.mint && [...mint.options].some(o=>o.value===draft.mint)?draft.mint:E.mintFor(context,l,Number(sats.value))||'';
       if(known)form.append(row(bitcoin?'Bitcoin amount':wanted?'You get':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
       else{
-        form.append(field((order?'Order total in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
+        form.append(field((order?'Order total in ':wanted?'You get, in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
+        if(wanted&&Number(l.price)>0)form.append(caption('Their budget is '+named(l)+'. Enter the price you two agreed on.'));
         if(order&&Number(l.price)>0)form.append(caption('Today’s exchange rate isn’t available. Agree with '+other+' how many sats '+money(cost.price,l.currency)+' is. They check it before they accept.'));
         else if(order)form.append(caption('This has no fixed price. Agree on one with '+other+' in messages first, then enter it here.'));
       }
@@ -309,10 +312,14 @@
             :'Your price is '+price+'. Today’s exchange rate isn’t available, so check what '+total+' is worth before you accept.',a.low?'esc-error':'esc-caption');
           if(a.low)note.setAttribute('role','alert');box.append(note);
         }
+        // Whoever asked for something named a budget, and pays what the other person entered.
+        const over=!selling&&!provider&&t.asked?.high, budget=over&&(t.asked.inSats?amount(t.asked.price,d.mint):money(t.asked.price,t.asked.currency));
+        if(over){const note=node('p','That’s more than your budget of '+budget+'.','esc-error');note.setAttribute('role','alert');box.append(note);}
         const accept=async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);};
         if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
         else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
         else if(a?.low||unsure)ask(box,'accept',{label:order_?of('Accept order','Accept job'):'Accept trade',question:a.unknown?'Accept '+total+' for this?':'Accept '+total+(a.worth?', about '+money(a.worth,a.currency)+',':'')+' for something you priced at '+price+'?',confirm:'Accept anyway',secondary:a.low,action:accept});
+        else if(over)ask(box,'accept',{label:'Accept trade',question:'Pay '+total+' though your budget is '+budget+'?',confirm:'Accept anyway',secondary:true,action:accept});
         else box.append(button(provider?'Accept':order_?of('Accept order','Accept job'):'Accept trade',accept));
         if(!inline || provider)ask(box,'decline',{label:'Decline',question:'Decline this trade?',confirm:'Decline',action:decline,secondary:true});
         return box;
@@ -467,10 +474,13 @@
       // Money that is on its way but can’t be collected still needs somebody who helps.
       const stuck=auto.error && !unanswered(auto.error) && t.cosigners[me===d.funder?'refund':'release']?.length;
       if(me===d.provider || !t.token || t.settled.release || t.settled.refund || !stuck && Object.values(t.cosigners).some(c=>c.length) || t.disputed && (me===d.funder?t.returnAsked:!t.payouts.refund))return null;
+      const given=me===d.funder && t.returnAsked ? t.messages.filter(m=>m.author===me).at(-1) : null;
       const box=fold('trouble',me===d.beneficiary && t.sent==='in-transit'?words(t)('Something wrong?','Can’t finish, or something wrong?'):'Something wrong?'), helper=person(d.provider), say=(action,more)=>E.say(call,me,t,action,more);
       // Say what is wrong together with the request, so nobody has to ask first.
       const explain=action=>async()=>{
-        const text=wrong.trim();if(!text)throw Error('Write what’s wrong first.');
+        const text=wrong.trim();if(!text&&!(given&&action==='dispute'))throw Error('Write what’s wrong first.');
+        // What the other person already read goes to the provider as it is.
+        if(!text&&!chosen.trouble.length)return say(action,{message_id:given.id,text:given.text});
         // Photos go first, so a request never arrives without them.
         const {whole,sent}=await written(t,'trouble',text);
         if(pendingComment?.text!==whole)pendingComment={message_id:E.uid(),text:whole};
@@ -481,11 +491,12 @@
       const soon=d.refund_at && me===d.beneficiary && d.refund_at-Date.now()/1000<7*86400;
       const canReturn=me===d.funder && !t.returnAsked && !stuck, canHelp=!t.disputed && !soon;
       if(canReturn || canHelp){
-        const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder='Write it here first';
-        what.oninput=()=>{wrong=what.value;keepWords();for(const b of asks)b.disabled=pending||!wrong.trim();};
-        box.append(field('What’s wrong?',what),addPhotos('trouble'));
+        const what=node('textarea');what.rows=2;what.maxLength=1900;what.value=wrong;what.placeholder=given?'':'Write it here first';
+        what.oninput=()=>{wrong=what.value;keepWords();for(const b of asks)b.disabled=pending||!given&&!wrong.trim();};
+        if(given){const {text,photos}=withPhotos(given.text);box.append(caption('You wrote'+(text?': “'+text+'”':' this with photos')+(photos.length&&text?' and added photos':'')+'. '+helper+' gets it too.'));}
+        box.append(field(given?'Anything to add?':'What’s wrong?',what),addPhotos('trouble'));
       }
-      const asks=[], needsText=b=>{b.disabled=pending||!wrong.trim();asks.push(b);return b;};
+      const asks=[], needsText=b=>{b.disabled=pending||!given&&!wrong.trim();asks.push(b);return b;};
       if(canReturn)box.append(needsText(button('Ask '+person(d.beneficiary)+' for my money back',explain('return'),true)));
       if(me===d.beneficiary && !stuck && !t.elsewhere && !t.returnAsked && !cancellable(t) && t.payouts.refund)ask(box,'giveback',{label:'Give the money back',question:'Send '+amount(d.sats,d.mint)+' back to '+person(d.funder)+'? You can’t undo this.',confirm:'Give it back',secondary:true,action:async()=>{
         // What they wrote is the reason, and it reads best before the money moves.
@@ -551,8 +562,8 @@
         t.off=!!t.token && linked?.status==='cancelled';
         t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by,declined:linked.declined===true}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;
-        // A seller must see what the money is worth against their own price, before and after it is locked.
-        if(context.owner===t.d.beneficiary && !t.d.fiat && seen.asked===undefined)seen.asked=await E.asked(call,t.d).catch(()=>undefined);
+        // Whoever posted the listing must see how the money compares with what it says, before and after it is locked.
+        if((context.owner===t.d.beneficiary || context.owner===t.d.funder && t.d.maker===t.d.funder) && !t.d.fiat && seen.asked===undefined)seen.asked=await E.asked(call,t.d).catch(()=>undefined);
         t.asked=seen.asked;
         if(seen.price===undefined)seen.price=await call('price',{key:t.d.provider}).catch(()=>null);
         if(t.elsewhere && t.token && context.owner===t.d.funder && !seen.sameKey)seen.sameKey=await E.sameKey(call,context.owner,t).then(()=>true,()=>false);

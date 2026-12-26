@@ -45,13 +45,22 @@ struct MarketMapView: View {
     var fitKey: String = ""
     let onSelect: (MarketListing) -> Void
     @State private var unavailable = false
+    @State private var loading = true
     @State private var retry = 0
     var body: some View {
         ZStack {
-            MarketMapContent(listings: listings, fitKey: fitKey, onSelect: onSelect, retry: retry, onFailure: { unavailable = true })
+            MarketMapContent(listings: listings, fitKey: fitKey, onSelect: onSelect, retry: retry, onReady: { loading = false }, onFailure: { unavailable = true })
                 .opacity(unavailable ? 0 : 1).allowsHitTesting(!unavailable).accessibilityHidden(unavailable)
-            if unavailable { MarketMapUnavailable { unavailable = false; retry += 1 } }
+            if unavailable { MarketMapUnavailable { unavailable = false; loading = true; retry += 1 } } else if loading { MarketMapLoading() }
         }
+    }
+}
+
+/// Shown until a map page says it is there, so nobody looks at an empty page.
+struct MarketMapLoading: View {
+    var body: some View {
+        ProgressView("Loading the map…").font(.subheadline).tint(MarketTheme.muted).foregroundStyle(MarketTheme.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.surface).allowsHitTesting(false)
     }
 }
 
@@ -71,6 +80,7 @@ private struct MarketMapContent: MarketMapRepresentable {
     let fitKey: String
     let onSelect: (MarketListing) -> Void
     let retry: Int
+    let onReady: () -> Void
     let onFailure: () -> Void
     @EnvironmentObject private var store: MarketStore
     @Environment(\.colorScheme) private var scheme
@@ -99,19 +109,20 @@ private struct MarketMapContent: MarketMapRepresentable {
         web.underPageBackgroundColor = .clear
         context.coordinator.web = web
         context.coordinator.onArea = { cells in store.command(["type": "set_map_area", "cells": cells]) }
-        context.coordinator.onFailure = onFailure
+        context.coordinator.onReady = onReady; context.coordinator.onFailure = onFailure
         context.coordinator.update(listings: listings, dark: scheme == .dark, cacheMiB: MapStorageSettings.sanitized(mapCacheMiB), fitKey: fitKey, onSelect: onSelect)
         context.coordinator.load(retry: retry)
         return web
     }
     private func updateWebView(context: Context) {
-        context.coordinator.onFailure = onFailure
+        context.coordinator.onReady = onReady; context.coordinator.onFailure = onFailure
         context.coordinator.update(listings: listings, dark: scheme == .dark, cacheMiB: MapStorageSettings.sanitized(mapCacheMiB), fitKey: fitKey, onSelect: onSelect)
         context.coordinator.load(retry: retry)
         context.coordinator.send()
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var web: WKWebView?
+        var onReady: (() -> Void)?
         var onFailure: (() -> Void)?
         var onArea: (([String]) -> Void)?
         private var lastRetry = -1
@@ -169,7 +180,7 @@ private struct MarketMapContent: MarketMapRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url), let value = message.body as? [String: Any] else { return }
             if value["type"] as? String == "discover", let cells = value["cells"] as? [String], cells.count <= 256, cells.allSatisfy({ $0.utf8.count <= 8 }) { onArea?(cells) }
-            if value["type"] as? String == "ready" { ready = true; lastPayload = ""; lastSentState = nil; send() }
+            if value["type"] as? String == "ready" { ready = true; lastPayload = ""; lastSentState = nil; onReady?(); send() }
             if value["type"] as? String == "select", let id = value["id"] as? String, let listing = listings.first(where: { $0.id == id }) { callback?(listing) }
         }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -195,7 +206,7 @@ private struct MarketMapContent: MarketMapRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
         func close(_ view: WKWebView) {
             onArea?([]); onArea = nil
-            closed = true; ready = false; listings = []; callback = nil; onFailure = nil; lastPayload = ""; lastFitKey = nil; lastSentState = nil
+            closed = true; ready = false; listings = []; callback = nil; onReady = nil; onFailure = nil; lastPayload = ""; lastFitKey = nil; lastSentState = nil
             view.stopLoading(); view.configuration.userContentController.removeScriptMessageHandler(forName: "marketMap")
             view.navigationDelegate = nil; web = nil
         }

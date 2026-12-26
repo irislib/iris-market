@@ -15,7 +15,7 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
-import { cancelQuestion, nothingLeft, openOrFree, orderNextStep, paymentTitle, type OrderFacts } from '../order-next-step.ts';
+import { cancelQuestion, goodsOut, nothingLeft, openOrFree, orderNextStep, paymentTitle, type OrderFacts } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, orderSats, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu } from '../cashu-content.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
@@ -171,6 +171,8 @@ export class OrdersState {
   }
   /** The job of the courier who dropped out last. */
   formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
+  /** The courier who still has the goods of an order that is over. */
+  carrying(order:OrderView) { return goodsOut(this.facts(order), this.role(order)) === 'goods-out-seller-courier' ? this.courierJob(order) : undefined; }
   courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
   /** Whether each payment code read so far covers what was asked for. */
   private whole = new Map<string, boolean>();

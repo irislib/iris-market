@@ -12,7 +12,9 @@ struct ListingEditView: View {
     @State private var deliveryCost: String
     @State private var description: String
     @State private var protect = false
-    init(listing: MarketListing) {
+    private let saved: () -> Void
+    init(listing: MarketListing, saved: @escaping () -> Void) {
+        self.saved = saved
         _listing = State(initialValue: listing)
         _title = State(initialValue: listing.title); _price = State(initialValue: listing.price); _currency = State(initialValue: Self.known(listing.currency))
         _deliveryCost = State(initialValue: listing.deliveryCost?.price ?? ""); _description = State(initialValue: listing.description)
@@ -64,6 +66,6 @@ struct ListingEditView: View {
         }
     }
     private func save() {
-        store.command(["type": "edit", "id": listing.id].merging(changes) { $1 }) { if $0 { dismiss() } }
+        store.command(["type": "edit", "id": listing.id].merging(changes) { $1 }) { if $0 { saved(); dismiss() } }
     }
 }

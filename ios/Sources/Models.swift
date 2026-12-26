@@ -43,6 +43,8 @@ struct MarketSnapshot: Decodable {
     var basket: [MarketBasketGroup]?
     /// Listings somebody has open or in the basket that nobody can order any more.
     var gone: [MarketGoneListing]?
+    /// Listings somebody has open that the current filters keep out of `listings`.
+    var opened: [MarketListing]?
     var goneFromBasket: [MarketGoneListing] { (gone ?? []).filter(\.inBasket) }
     var aiTestResult: NativeAITestResult?
     var aiMessage: String?
@@ -66,17 +68,25 @@ struct EscrowDefault: Decodable, Hashable { let profile: String; let name: Strin
 struct EscrowInboxRow: Decodable {
     struct Step: Decodable {
         struct Deal: Decodable { let title: String?, taker: String?, buyer: String?, seller: String?, provider: String?, listingId: String?, orderId: String?, mint: String?; let sats: UInt64? }
-        let tradeId: String, action: String, deal: Deal?, outcome: String?
-        private enum CodingKeys: String, CodingKey { case tradeId, action, deal, outcome }
+        let tradeId: String, action: String, deal: Deal?, outcome: String?, needs: String?
+        private enum CodingKeys: String, CodingKey { case tradeId, action, deal, outcome, needs }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             tradeId = try values.decode(String.self, forKey: .tradeId)
             action = try values.decode(String.self, forKey: .action)
             deal = try? values.decode(Deal.self, forKey: .deal)
             outcome = try? values.decode(String.self, forKey: .outcome)
+            needs = try? values.decode(String.self, forKey: .needs)
         }
     }
     let mine: Bool, peer: String, step: Step
+}
+
+/// Trades this person has opened since their money was locked.
+enum SeenTurns {
+    private static let key = "market.tradeTurns"
+    static var ids: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
+    static func add(_ id: String) { UserDefaults.standard.set(Array((ids.filter { $0 != id } + [id]).suffix(64)), forKey: key) }
 }
 
 struct EscrowCard: Identifiable {
@@ -84,9 +94,20 @@ struct EscrowCard: Identifiable {
     let deal: EscrowInboxRow.Step.Deal
     let joined: Bool
     let status: String
+    /// What it waits for this person to do: "pay", "deliver" or answer a "return".
+    var needs: String?
     var past: Bool { ["Payment released", "Payment refunded", "Declined"].contains(status) }
     /// A job this provider has to answer or settle.
-    var needsProvider: Bool { status == "Help requested" || !joined && !past }
+    var needsProvider: Bool { status == "Help requested" || unanswered }
+    var unanswered: Bool { !joined && !past }
+    /// What a protected payment without an order says about itself in the inbox.
+    var standing: String {
+        if unanswered { return "Accept or decline" }
+        return ["pay": "Your turn to pay", "deliver": "Money locked, your turn", "return": "They want their money back"][needs ?? ""] ?? status
+    }
+    /// It waits for this person. Handing something over leaves no trace here, so that turn counts only until it has been seen.
+    func waits(seen: [String]) -> Bool { unanswered || needs != nil && !(needs == "deliver" && seen.contains(id)) }
+    var rowID: String { [id, status, String(joined)].joined(separator: "|") }
     func matches(_ order: MarketOrder) -> Bool {
         id == order.escrowTradeId && deal.orderId == order.id && deal.provider == order.escrowProvider &&
             deal.buyer == order.buyer && deal.seller == order.seller && deal.listingId == order.items.first?.id
@@ -112,6 +133,16 @@ extension MarketSnapshot {
             return count + latestUnread.values.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
     }
+    /// Protected payments that belong to no order. Orders and Escrow jobs already show their own.
+    var unorderedTrades: [EscrowCard] {
+        let ordered = Set(orders.compactMap(\.escrowTradeId))
+        return escrowCards.filter { !ordered.contains($0.id) }
+    }
+    /// How many of them wait for this person.
+    var tradesWaiting: Int {
+        let seen = SeenTurns.ids
+        return unorderedTrades.filter { $0.deal.provider != publicKey && $0.waits(seen: seen) }.count
+    }
     var waitingForMe: Int { orders.filter(\.waitsForMe).count + escrowJobs.filter(\.needsProvider).count }
     var escrowCards: [EscrowCard] {
         let rows = tradeSteps ?? []
@@ -133,7 +164,7 @@ extension MarketSnapshot {
             case "disputed": status = "Help requested"
             default: status = joined.contains(id) ? "In progress" : "Invitation"
             }
-            return EscrowCard(id: id, deal: deal, joined: joined.contains(id), status: status)
+            return EscrowCard(id: id, deal: deal, joined: joined.contains(id), status: status, needs: row.step.needs)
         }
     }
 }
@@ -166,6 +197,13 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     var offersOrderEscrow: Bool {
         side == "offer" && !mine && status == "active" && (expiresAt ?? .max) > Int64(Date().timeIntervalSince1970)
             && externalOrder == nil && escrow?.trade == "goods"
+    }
+    /// What protected payment means for whoever looks at this listing, its owner included.
+    var protection: String? {
+        if !mine { return offersOrderEscrow ? "Your money stays locked until \(isTransportService ? "the job is done" : "you have your order")." : nil }
+        guard status == "active", externalOrder == nil, escrow?.trade == "goods" else { return nil }
+        if side == "request" { return "Your money stays locked until \(isTransportService ? "the job is done" : "you have your order")." }
+        return isTransportService ? "The customer’s money is locked before you start." : "The buyer’s money is locked before you hand anything over."
     }
     var hasGoodsFulfillment: Bool {
         side == "offer" && !isBitcoinOffer && !isTransportService && (escrow?.trade == "goods" || !["service", "services", "work", "digital"].contains(categoryKey))

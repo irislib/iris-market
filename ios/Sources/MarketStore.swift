@@ -152,6 +152,8 @@ final class MarketStore: ObservableObject {
     @Published private(set) var localAIProgress: String?
     @Published private(set) var localAIStatus: String?
     @Published private(set) var searchPaused = false
+    /// Read together with the snapshot, which is set right after it.
+    private(set) var loadingListings = true
     @Published private(set) var aiTestBusy = false
     @Published private(set) var aiTestResult: NativeAITestResult?
     @Published private(set) var aiTestError: String?
@@ -247,6 +249,7 @@ final class MarketStore: ObservableObject {
         unreadThreads = next.unreadThreads + tradesWaitingCount
         waitingForMe = next.orders.filter(\.waitsForMe).count + jobs.filter(\.needsProvider).count
         lastSnapshotRevision = next.revision
+        loadingListings = NativePhotoFilter.underway(before: loadingListings, status: next.status)
         snapshot = next
     }
     /// Whoever opens a trade has seen that the money is locked.

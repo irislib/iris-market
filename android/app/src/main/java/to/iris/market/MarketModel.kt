@@ -317,6 +317,8 @@ internal data class ParsedSettings(
 data class MarketSnapshot(
     val chatRetention:LocalChatRetention=LocalChatRetention(),
     val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val deviceHistory: DeviceHistory? = null, val serverCopy: ServerCopy? = null, val demo: Boolean = false, val status: String = "Opening your market…",
+    /** Kept by this app, see [NativePhotoFilter.underway]. */
+    val loadingListings: Boolean = true,
     val error: String? = null, val query: String = "", val side: String = "offer",
     val listings: List<Listing> = emptyList(), val savedCount: Int = 0,
     val settings: String = "{}", val conversations: List<Conversation> = emptyList(),
@@ -640,6 +642,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private val mutex = Mutex()
     private val mutable = MutableStateFlow(MarketSnapshot(demo = preview))
     val state = mutable.asStateFlow()
+    private fun read(raw: String) = read(JSONObject(raw))
+    private fun read(raw: JSONObject): MarketSnapshot = MarketSnapshot.parse(raw).let { it.copy(loadingListings = NativePhotoFilter.underway(state.value.loadingListings, it.status)) }
     private val working = MutableStateFlow(false)
     val busy = working.asStateFlow()
     private val mutableProfileSetupRequested = MutableStateFlow(false)
@@ -880,7 +884,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 }
             }
             val finalRaw = if (drainedPush) app.snapshot() else latestRaw
-            val next = MarketSnapshot.parse(finalRaw)
+            val next = read(finalRaw)
             mutable.value = next
             if (state.value === next) lastSnapshotRevision = next.revision.toULong()
             if(!preview && !NativePushBridge.withCurrent(this) {
@@ -916,7 +920,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             val currentApp = core ?: return@perform
                             if(!JSONObject(currentApp.snapshot()).optBoolean("ai_configured", true)) {
                                 val updated = currentApp.command(JSONObject().put("type", "set_settings").put("settings", settings).toString())
-                                publishSnapshot(MarketSnapshot.parse(updated))
+                                publishSnapshot(read(updated))
                             }
                         }
                     }
@@ -1089,7 +1093,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             } else {
                 lease.first.snapshot()
             }
-            MarketSnapshot.parse(raw)
+            read(raw)
         }.getOrNull()?.let { next ->
             if (remoteSnapshotLease === lease && accountGeneration == lease.second && core === lease.first) {
                 publishSnapshot(next)
@@ -1103,7 +1107,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         } else {
             app.snapshot()
         }
-        val next = MarketSnapshot.parse(raw)
+        val next = read(raw)
         if (reset) {
             mutable.value = next
             val current = state.value
@@ -1258,7 +1262,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 val raw = (core ?: error("Profile unavailable")).command(request.put("order_id", orderId).toString())
                 if (generation != accountGeneration || state.value.publicKey != owner) throw CancellationException("Profile changed")
                 val reply = JSONObject(raw)
-                val next = MarketSnapshot.parse(reply)
+                val next = read(reply)
                 next.error?.takeIf { it.isNotBlank() }?.let { error(it) }
                 publishSnapshot(next)
                 reply.optString("handoff_pass").takeIf { it.isNotBlank() }
@@ -1316,14 +1320,14 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                                 val fresh=JSONObject(app.snapshot()).optJSONObject("settings") ?: JSONObject()
                                 if(expectedAIIntent==null) commit.getJSONObject("settings").put("ai",fresh.getJSONObject("ai"))
                                 else commit.put("settings",JSONObject(NativeSettingsCommit.editorSave(fresh.fields(),commit.getJSONObject("settings").fields())))
-                                MarketSnapshot.parse(app.command(commit.toString()))
+                                read(app.command(commit.toString()))
                             } ?: throw CancellationException("Superseded AI preference")
                             publishSnapshot(next)
                         } else {
                             val commit=JSONObject(request.toString())
                             if(publishExpiry!=null && requestType=="publish") commit.getJSONObject("draft").put("expires_at",publishExpiry.deadline(System.currentTimeMillis()/1000) ?: JSONObject.NULL)
                             val response = app.command(commit.toString())
-                            val next = MarketSnapshot.parse(response)
+                            val next = read(response)
                             onReply(next)
                             publishSnapshot(next.copy(published = null))
                         }
@@ -1349,7 +1353,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                     val settings=JSONObject(app.snapshot()).optJSONObject("settings") ?: JSONObject()
                     if(requestedAI!=null) settings.put("ai",JSONObject(requestedAI.toString()))
                     settings.getJSONObject("ai").put("enabled",false)
-                    MarketSnapshot.parse(app.command(JSONObject().put("type","set_settings").put("settings",settings).toString()))
+                    read(app.command(JSONObject().put("type","set_settings").put("settings",settings).toString()))
                 } }
                 if(generation==accountGeneration&&next!=null) {
                     publishSnapshot(next)
@@ -1488,7 +1492,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                     val before = initialListings.asSequence().filter { it.relevanceShow != null }.map { it.localSearchRevision }.toSet()
                     val next = try {
                         if (type == "curate") remoteSnapshotLease = app to generation
-                        MarketSnapshot.parse(app.command(JSONObject().put("type", type).put("api_key", key).toString()))
+                        read(app.command(JSONObject().put("type", type).put("api_key", key).toString()))
                     } finally { remoteSnapshotLease = null }
                     if (type == "curate" && requestEpoch == aiIntentEpoch && generation == accountGeneration && context == searchContext() && searchGeneration == next.searchGeneration) {
                         // Planning can reorder the selected twelve: count actual decisions, not a guessed prefix.
@@ -1547,7 +1551,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             planning = LocalSearchPlanInput(current.query, current.searchPlanTags)
                             LocalCurationBatch("", current.query, emptyList())
                         } else {
-                            publishSnapshot(MarketSnapshot.parse(app.command(JSONObject().put("type", "begin_local_curation").toString())))
+                            publishSnapshot(read(app.command(JSONObject().put("type", "begin_local_curation").toString())))
                             state.value.localCuration ?: error("Could not prepare listings")
                         }
                     }
@@ -1566,7 +1570,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                         check(accountGeneration == generation && state.value.searchGeneration == searchGeneration) { "Search changed" }
                         val app = core ?: error("Not ready")
                         app.command(JSONObject().put("type", "apply_search_plan").put("generation", searchGeneration).put("terms", JSONArray(terms)).toString())
-                        publishSnapshot(MarketSnapshot.parse(app.command(JSONObject().put("type", "begin_local_curation").toString())))
+                        publishSnapshot(read(app.command(JSONObject().put("type", "begin_local_curation").toString())))
                         activeBatch = state.value.localCuration ?: error("Could not prepare listings")
                         batchId = activeBatch.id
                         searchContinuation.record(activeBatch.candidates.map { it.listing.localSearchRevision })
@@ -1583,7 +1587,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             })
                         val request = JSONObject().put("type", "apply_local_curation").put("id", activeBatch.id)
                             .put("partial", true).put("decisions", rows)
-                        publishSnapshot(MarketSnapshot.parse((core ?: error("Not ready")).command(request.toString())))
+                        publishSnapshot(read((core ?: error("Not ready")).command(request.toString())))
                     } }
                 }) }
                 ensureActive()
@@ -1759,7 +1763,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         viewModelScope.launch(Dispatchers.IO) {mutex.withLock {
             val app=core ?: return@withLock
             runCatching {app.ingestPushPayload(payload)}
-            val next=MarketSnapshot.parse(app.snapshot());publishSnapshot(next)
+            val next=read(app.snapshot());publishSnapshot(next)
             // Never trust an externally supplied peer/order route. Resolve the message locally.
             next.conversations.firstNotNullOfOrNull {thread->thread.messages.firstOrNull {it.id==messageID}?.let {message->
                 NativePushRoute(thread.id,message.context?.threadId,message.orderId ?: message.context?.orderId)

@@ -508,6 +508,7 @@ struct BrowseView: View {
         )
         let wantsPhotos = derived.wantsPhotos
         let visibleListings = derived.visibleListings
+        let loadingListings = visibleListings.isEmpty && !store.demo && NativePhotoFilter.loading(underway: store.loadingListings, searching: isSearching, browsing: browsing)
         let unfinishedSearch = curationActive && (store.searchPaused || store.snapshot.searchDiscovery?.hasMore == true || derived.hasUnreviewed)
         let summaryText = matchSummary(matchCount: derived.matchCount, unfinishedSearch: unfinishedSearch)
         let activeFilters = [wantsPhotos, requireMatch, !store.demo && networkOnly].filter { $0 }.count
@@ -545,7 +546,7 @@ struct BrowseView: View {
                 }
                 if store.snapshot.settings.ai.enabled {
                     HStack {
-                        if curationActive { Text(store.homeFilterActive ? "For you · \(summaryText)" : summaryText)
+                        if curationActive { Text(store.homeFilterActive ? (loadingListings ? "For you" : "For you · \(summaryText)") : summaryText)
                             .marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
                         Spacer()
                         Button(showAllMatches ? "Show AI selected" : "Show all") {
@@ -586,13 +587,14 @@ struct BrowseView: View {
                         default: break
                         }
                     }
-                    if store.ready { Text("\(visibleListings.count)").marketFont(size: 11).foregroundStyle(MarketTheme.muted) }
+                    if store.ready && !loadingListings { Text("\(visibleListings.count)").marketFont(size: 11).foregroundStyle(MarketTheme.muted) }
                 }.padding(.top, 2)
                 if showMap && !store.demo {
                     let mappedCount = derived.mappedCount
                     let mapFitKey = "\(store.snapshot.query)|\(store.snapshot.side)|\(networkOnly)|\(requireMatch)|\(wantsPhotos)"
                     let mapSummary: String = {
                         if visibleListings.isEmpty && store.snapshot.status.hasPrefix("Offline") { return "You’re offline · only saved listings are available." }
+                        if loadingListings { return "Loading listings…" }
                         if visibleListings.isEmpty && (!curationActive || homeFallback) && !isSearching && networkOnly { return "No listings from people in your network." }
                         if visibleListings.isEmpty { return isSearching ? "" : (browsing ? "No listings yet." : "No matching listings.") }
                         if mappedCount == 0 { return visibleListings.count == 1 ? "This listing doesn’t have a map location." : "None of these \(visibleListings.count) listings have a map location." }
@@ -604,13 +606,16 @@ struct BrowseView: View {
                             HStack {
                                 Text(mapSummary).font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("mapResultSummary")
                                 Spacer(minLength: 8)
-                                if visibleListings.isEmpty && (!curationActive || homeFallback) && !isSearching && networkOnly {
+                                if visibleListings.isEmpty && !loadingListings && (!curationActive || homeFallback) && !isSearching && networkOnly {
                                     Button("Show everyone") { setNetworkOnly(false) }.font(.caption.weight(.semibold))
                                 }
                             }
                         }
                         MarketMapView(listings: visibleListings, fitKey: mapFitKey, onSelect: { searchFocused = false; selected = $0 }).frame(height: 440).clipShape(RoundedRectangle(cornerRadius: 20))
                     }
+                } else if loadingListings {
+                    ProgressView("Loading listings…").tint(MarketTheme.muted).foregroundStyle(MarketTheme.muted)
+                        .frame(maxWidth: .infinity).padding(.vertical, 90).accessibilityIdentifier("loadingListings")
                 } else if visibleListings.isEmpty && wantsPhotos && derived.hasMatching {
                     // The photo filter starts on, so say so instead of claiming there is nothing here.
                     MarketEmptyState(symbol: "photo.fill", title: "No listings with photos", description: "There are listings without photos.", action: "Show them") { photoFilter = false }
@@ -633,7 +638,7 @@ struct BrowseView: View {
                         Button("Show everyone") { setNetworkOnly(false) }.font(.footnote.weight(.semibold)).accessibilityIdentifier("showEveryoneToo")
                     }.frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
-                if !showMap && (store.snapshot.searchDiscovery?.hasMore == true || curationActive && derived.hasUnreviewed) {
+                if !showMap && !loadingListings && (store.snapshot.searchDiscovery?.hasMore == true || curationActive && derived.hasUnreviewed) {
                     Button { store.continueSearch() } label: {
                         HStack(spacing: 8) { if isSearching { ProgressView() }; Text(isSearching ? "Loading…" : "Load more").fontWeight(.semibold) }
                             .frame(maxWidth: .infinity).padding(.vertical, 6)

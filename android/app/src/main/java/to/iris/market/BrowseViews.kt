@@ -183,6 +183,7 @@ private fun BrowseViewModeControl(
     val homeFallback = homeFeed && state.error != null
     val onlyMatches = canCurate && !showAll && !homeFallback
     val hasMatching = if (onlyMatches) listingStats.matchCount > 0 else state.listings.isNotEmpty()
+    val loadingListings = NativePhotoFilter.loading(state.loadingListings, searching, state.query.isBlank()) && !state.demo
     val order = remember { FeedOrder() }
     val orderKey = listOf(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap, state.feedOrder).joinToString("|")
     val visibleListings = remember(state.listings, orderKey, onlyMatches, wantsPhotos) {
@@ -278,7 +279,7 @@ private fun BrowseViewModeControl(
                     Row(Modifier.padding(start = 12.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         if(canCurate) Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp), tint = Forest)
                         Spacer(Modifier.width(8.dp))
-                        if(canCurate) Text(if (state.error != null) "Search paused" else if (matchCount == 0 && (state.searchDiscovery?.hasMore == true || hasUnreviewed)) "No matches yet" else "$matchCount ${if (matchCount == 1) "match" else "matches"}",
+                        if(canCurate) Text(if (state.error != null) "Search paused" else if (loadingListings && visibleListings.isEmpty()) "Loading…" else if (matchCount == 0 && (state.searchDiscovery?.hasMore == true || hasUnreviewed)) "No matches yet" else "$matchCount ${if (matchCount == 1) "match" else "matches"}",
                             Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = Forest)
                         if(!canCurate) Spacer(Modifier.weight(1f))
                         TextButton(onClick={ dismissKeyboard(); if(showAll && !aiSearch) settings() else model.selectResultView(!showAll) }, modifier=Modifier.testTag("resultView")) {
@@ -299,6 +300,7 @@ private fun BrowseViewModeControl(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val mapSummary = when {
                     visibleListings.isEmpty() && state.status.startsWith("Offline") -> "You’re offline · only saved listings are available."
+                    visibleListings.isEmpty() && loadingListings -> "Loading listings…"
                     visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly -> "No listings from people in your network."
                     visibleListings.isEmpty() -> if (searching) "" else if (state.query.isBlank()) "No listings yet." else "No matching listings."
                     mappedCount == 0 -> if (visibleListings.size == 1) "This listing doesn’t have a map location." else "None of these ${visibleListings.size} listings have a map location."
@@ -307,14 +309,19 @@ private fun BrowseViewModeControl(
                 }
                 if (mapSummary.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(mapSummary, color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).testTag("mapResultSummary"))
-                    if (visibleListings.isEmpty() && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly) {
+                    if (visibleListings.isEmpty() && !loadingListings && (!(canCurate && !showAll) || homeFallback) && !searching && state.networkOnly) {
                         TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false, remembered = true) }) { Text("Show everyone") }
                     }
                 }
                 MarketMapView(visibleListings, { dismissKeyboard(); selected(it) }, Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(20.dp)), fitKey = mapFitKey) { cells -> model.command(JSONObject().put("type","set_map_area").put("cells",cells)) }
             }
         }
-        if (!showMap && visibleListings.isEmpty() && wantsPhotos && hasMatching) item(span={GridItemSpan(maxLineSpan)}) {
+        if (!showMap && visibleListings.isEmpty() && loadingListings) item(span={GridItemSpan(maxLineSpan)}) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 90.dp).testTag("loadingListings"), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CircularProgressIndicator(Modifier.size(30.dp), strokeWidth = 3.dp)
+                Text("Loading listings…", color = Muted)
+            }
+        } else if (!showMap && visibleListings.isEmpty() && wantsPhotos && hasMatching) item(span={GridItemSpan(maxLineSpan)}) {
             // The photo filter starts on, so say so instead of claiming there is nothing here.
             EmptyView("No listings with photos", "There are listings without photos.", Icons.Filled.Photo, "Show them") { changePhotoFilter(false) }
         } else if (!showMap && visibleListings.isEmpty() && !state.demo && state.status.startsWith("Offline")) item(span={GridItemSpan(maxLineSpan)}) {
@@ -339,7 +346,7 @@ private fun BrowseViewModeControl(
                 TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false, remembered = true) }, modifier = Modifier.testTag("showEveryoneToo")) { Text("Show everyone") }
             }
         }
-        if(!showMap && (state.searchDiscovery?.hasMore == true || canCurate && hasUnreviewed)) item(span={GridItemSpan(maxLineSpan)}) {
+        if(!showMap && !(loadingListings && visibleListings.isEmpty()) && (state.searchDiscovery?.hasMore == true || canCurate && hasUnreviewed)) item(span={GridItemSpan(maxLineSpan)}) {
             OutlinedButton(onClick=model::continueSearch,enabled=!searching&&!busy,modifier=Modifier.fillMaxWidth().height(52.dp).testTag("loadMoreListings")) { Text(if(searching) "Loading…" else "Load more", fontWeight = FontWeight.SemiBold) }
         }
     }

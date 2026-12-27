@@ -14,6 +14,14 @@
         precondition(NativePhotoFilter.resolved(choice: nil, loading: false, anyPhotos: true) == nil)
         precondition(NativePhotoFilter.resolved(choice: nil, loading: true, anyPhotos: false) == nil)
         precondition(NativePhotoFilter.resolved(choice: true, loading: false, anyPhotos: false) == true)
+        // Something else in the status, such as a saved setting, never ends the loading.
+        var underway = true
+        for (status, expected) in [("Opening your market…", true), ("Connecting", true), ("Settings saved", true), ("Connected", false), ("Profile saved", false),
+                                   ("Refreshing", true), ("Offline · reconnecting", false), ("Connecting", true), ("Could not connect · retrying", false)] {
+            underway = NativePhotoFilter.underway(before: underway, status: status); precondition(underway == expected, status)
+        }
+        precondition(NativePhotoFilter.loading(underway: true, searching: false, browsing: false) && NativePhotoFilter.loading(underway: false, searching: true, browsing: true))
+        precondition(!NativePhotoFilter.loading(underway: true, searching: true, browsing: false) && !NativePhotoFilter.loading(underway: false, searching: false, browsing: true))
         print("Native photo filter: 16 home/search/map/manual checks passed")
     }
 }

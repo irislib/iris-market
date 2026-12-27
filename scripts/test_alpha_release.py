@@ -128,7 +128,8 @@ class AlphaContract(unittest.TestCase):
             self.assertIn(str(source/'ios'/relative),text)
         info = plistlib.loads((stage/'Info.plist').read_bytes())
         self.assertEqual(info['MarketPushConfigured'], 'YES')
-        self.assertEqual(info['UIBackgroundModes'], ['remote-notification'])
+        # Couriers share their way in the background: the app's own modes stay.
+        self.assertEqual(info['UIBackgroundModes'], ['location', 'remote-notification'])
         nse_info = plistlib.loads((stage/'NotificationService-Info.plist').read_bytes())
         self.assertEqual(nse_info['MarketPushConfigured'], 'YES')
         self.assertEqual(nse_info['MarketNotificationFilteringConfigured'], 'NO')
@@ -201,7 +202,7 @@ class AlphaContract(unittest.TestCase):
         self.assertIn('PROVISIONING_PROFILE_SPECIFIER: "fixture-main"', text)
         info = plistlib.loads((stage/'Info.plist').read_bytes())
         self.assertEqual(info['MarketPushConfigured'], 'NO')
-        self.assertNotIn('UIBackgroundModes', info)
+        self.assertEqual(info['UIBackgroundModes'], ['location'])
         self.assertNotIn('MarketNotificationKeychainGroup', info)
         entitlements = plistlib.loads((repository/'ios/NonPush.entitlements').read_bytes())
         self.assertEqual(entitlements, {'keychain-access-groups':['$(AppIdentifierPrefix)$(CFBundleIdentifier)']})

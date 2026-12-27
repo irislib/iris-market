@@ -26,8 +26,8 @@ android {
         applicationId = "to.iris.market"
         minSdk = 29
         targetSdk = 36
-        versionCode = providers.environmentVariable("MARKET_ANDROID_VERSION_CODE").orNull?.toInt() ?: 40
-        versionName = providers.environmentVariable("MARKET_RELEASE_VERSION").orNull ?: "0.1.5-alpha.1"
+        versionCode = providers.environmentVariable("MARKET_ANDROID_VERSION_CODE").orNull?.toInt() ?: 41
+        versionName = providers.environmentVariable("MARKET_RELEASE_VERSION").orNull ?: "0.1.5-alpha.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }

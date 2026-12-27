@@ -151,7 +151,7 @@ def apple_project(stage, platform, environment):
         info = plistlib.loads((source/'Info.plist').read_bytes())
         info['MarketPushConfigured'] = 'YES' if push else 'NO'
         if push:
-            info['UIBackgroundModes'] = ['remote-notification']
+            info['UIBackgroundModes'] = [*info.get('UIBackgroundModes', []), 'remote-notification']
             info['MarketNotificationKeychainGroup'] = '$(AppIdentifierPrefix)to.iris.market.notifications'
             text = text.replace('CODE_SIGN_ENTITLEMENTS: NonPush.entitlements', 'CODE_SIGN_ENTITLEMENTS: Market.entitlements')
             dependency = '      - target: MarketNotificationService\n        embed: true\n'
@@ -168,7 +168,6 @@ def apple_project(stage, platform, environment):
             if filtering:
                 text = text.replace('CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements', 'CODE_SIGN_ENTITLEMENTS: NotificationService/Filtering.entitlements')
         else:
-            info.pop('UIBackgroundModes', None)
             info.pop('MarketNotificationKeychainGroup', None)
             # Retain the push target in source, but keep it out of this release.
             text, count = re.subn(r'^  MarketNotificationService:\n.*?(?=^  [A-Za-z0-9_]+:\n|\Z)', '', text, flags=re.MULTILINE | re.DOTALL)

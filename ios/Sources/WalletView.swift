@@ -26,6 +26,10 @@ private struct WalletPage: View {
     @State private var step: Step
     /// There is no wallet here yet. It is made when money first comes in.
     @State private var untouched = false
+    /// The other device of this person: whether they said what became of it, and whether its money is being looked for.
+    @State private var answeredLost = false
+    @State private var bringing = false
+    @State private var lost = false
     @State private var slow = false
     @State private var checked = false
     /// What was on screen while another page holds the wallet.
@@ -34,6 +38,7 @@ private struct WalletPage: View {
 
     @State private var chosenKeeper: String?
     @ObservedObject private var mints = PaymentMints.shared
+    @State private var wordsCoverMoney = false
     private var keeper: String { chosenKeeper ?? mints.preferred }
     @State private var payFrom: String?
     @State private var invoice = ""
@@ -344,6 +349,7 @@ private struct WalletPage: View {
                 .background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletNotice")
         }
         balance
+        if store.asksForLostDevice && !answeredLost { lostDevice(asking: true) }
         ForEach(mints.notices(money.filter { $0.sats > 0 }.map(\.mint)), id: \.self) { text in
             Text(text).marketFont(size: 14).fixedSize(horizontal: false, vertical: true).padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletClosingNotice")
@@ -356,7 +362,7 @@ private struct WalletPage: View {
                 Button("Send") { go(.send) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("walletSend")
             }
             quiet("Got a payment code? Paste or scan it", symbol: "qrcode.viewfinder") { go(.receive) }.accessibilityIdentifier("walletReceive")
-            if untouched || wallet.opened && wallet.snapshot.unused {
+            if !store.hasRecoveryWords, untouched || wallet.opened && wallet.snapshot.unused {
                 quiet("Have a wallet backup? Restore it first", symbol: "arrow.counterclockwise") { withAnimation { details = true; restoring = true } }
                 small(WalletWords.elsewhere)
             }
@@ -599,6 +605,7 @@ private struct WalletPage: View {
         fold("Backup and details", $details, size: 17, spacing: 22) {
             if !untouched { saveBackup }
             restoreBackup
+            if store.hasRecoveryWords, answeredLost || !store.asksForLostDevice { fold("Lost a device?", $lost) { lostDevice(asking: false) } }
             problem
             places
             if !untouched { quiet("Refresh", symbol: "arrow.clockwise") { wallet.refresh() }.disabled(!ready) }
@@ -616,7 +623,8 @@ private struct WalletPage: View {
     }
     private var saveBackup: some View {
         fold("Save a backup", $saving) {
-            small("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
+            small(WalletWords.whyBackup(words: wordsCoverMoney, outside: snapshot.balances.filter { $0.amount > 0 && $0.testOnly != true && !mints.all.contains($0.mint) }.map { NativeWalletUnits.mintName($0.mint) }))
+                .task { wordsCoverMoney = (try? await store.loadRecoveryWords())??.money == true }
             SecureField("Backup password, at least 12 characters", text: $backupPassword).marketField().accessibilityLabel("Backup password, at least 12 characters")
             SecureField("Repeat password", text: $backupRepeat).marketField().accessibilityLabel("Repeat password")
             if let problem = WalletWords.passwordProblem(backupPassword, backupRepeat) { small(problem) }
@@ -624,7 +632,27 @@ private struct WalletPage: View {
                 .disabled(!ready || backupPassword.utf8.count < 12 || backupPassword != backupRepeat)
             if wallet.busy { small("Working…") }
             small("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
-            small("You can open it in the app or in a browser. The app opens it only for this profile, so keep your profile’s backup key too.")
+            small(WalletWords.backupOpens(words: store.hasRecoveryWords))
+        }
+    }
+    @ViewBuilder private func lostDevice(asking: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if asking { Text("Did you lose your other device?").marketFont(size: 17, weight: .semibold) }
+            small("Your 12 words can bring the money of a lost device here. If you still use that device, leave the money there. A payment that nobody has collected yet comes back too, so pay it again.")
+            Button("Bring my money here") { bringMoney() }.buttonStyle(PrimaryButton(dark: asking)).disabled(wallet.busy || startingWallet).accessibilityIdentifier("walletBringMoney")
+            if asking { quiet("I still use it") { LostDevice.answer(store.snapshot.publicKey); answeredLost = true }.disabled(wallet.busy).accessibilityIdentifier("walletKeepApart") }
+            if bringing && wallet.busy { small("Looking for your money. This can take a minute…") }
+        }
+    }
+    private func bringMoney() {
+        let owner = store.snapshot.publicKey, store = store
+        bringing = true
+        Task {
+            do {
+                guard let found = try await store.loadRecoveryWords(), store.snapshot.publicKey == owner else { return }
+                wallet.collectWords(found.words, relays: NativeTestStorage.localRelay.map { [$0] } ?? store.snapshot.settings.relays) { try await store.loadWalletCredentials() } done: { LostDevice.answer(owner); answeredLost = true }
+                untouched = false
+            } catch { if store.snapshot.publicKey == owner { wallet.error = marketErrorMessage(error) } }
         }
     }
     private var restoreBackup: some View {

@@ -29,10 +29,12 @@ pub mod public_cache;
 mod public_reconcile;
 pub mod ranking;
 pub mod rates;
+pub mod recovery;
 pub mod remote_signer;
 pub mod reviews;
 mod search_discovery;
 mod search_plan;
+pub mod server_copy;
 pub mod service_area;
 pub mod store;
 pub mod uploads;
@@ -90,6 +92,7 @@ pub(crate) struct State {
     proxy_signer: image_proxy::ProxySigner,
     cached_snapshot: Option<CachedSnapshot>,
     messaging: Option<messaging::Messaging>,
+    server_copy: Option<server_copy::Copier>,
     invite: Option<String>,
     profiles: profiles::Profiles,
     public_cache: Option<public_cache::PublicEventCache>,
@@ -889,6 +892,7 @@ impl State {
                     .messaging
                     .as_ref()
                     .and_then(|messaging| messaging.device_history()),
+                server_copy: self.server_copy_view(),
                 needs_chat_device_approval: self.owner_keys.is_some()
                     && !self.profile_name_required
                     && self
@@ -1591,6 +1595,7 @@ impl Market {
             followers_request: 0,
             followers_cancel: None,
             local_curation: None,
+            server_copy: None,
             remote_ai_cancel: None,
             remote_ai_is_check: false,
             buying_request: 0,
@@ -2535,6 +2540,9 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
                 self.notify_private();
             }
+            Command::SetServerCopy { on } => s.set_server_copy(on)?,
+            Command::LookForCopies => s.look_for_copies(),
+            Command::RemoveServerCopy { entry } => s.remove_server_copy(entry)?,
             Command::SetChatTimer { peer_id, seconds } => {
                 anyhow::ensure!(
                     !s.demo && !s.profile_name_required,

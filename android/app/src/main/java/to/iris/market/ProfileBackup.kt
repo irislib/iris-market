@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -32,15 +33,28 @@ internal object ProfileBackupReminder {
 /** Saves the only way back into a profile that no company can reset. */
 @Composable internal fun ProfileBackupView(model: MarketModel, owner: String, close: () -> Unit) = FullPage(close) {
     val context = LocalContext.current
+    val state by model.state.collectAsStateWithLifecycle()
     var copied by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var key by remember { mutableStateOf("") }
+    var words by remember(owner) { mutableStateOf<KeptWords?>(null) }
+    var read by remember(owner) { mutableStateOf(false) }
     LaunchedEffect(owner) {
+        words = withContext(Dispatchers.IO) { runCatching { model.recoveryWords(owner) }.getOrNull() }
+        read = true
         withContext(Dispatchers.IO) { runCatching { model.profileBackupKey(owner) } }
             .onSuccess { if (it == null) error = "This profile’s key is kept by your signer or another device." else key = it }.onFailure { error = "Your key could not be opened. Try again." }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        PageHeader("Back up your profile", "Done", close)
+        val kept = words
+        PageHeader(if (kept == null) "Back up your profile" else "Your 12 words", "Done", close)
+        if (!read) return@Column
+        if (kept != null) {
+            RecoveryWordsPage(kept, ProfileBackupReminder.isSaved(context, owner)) { ProfileBackupReminder.saved(context, owner); close() }
+            state.serverCopy?.let { ServerCopyCard(it, model) }
+            TextButton(onClick = { copySensitive(context, key); copied = true }, modifier = Modifier.testTag("copyProfileBackup"), enabled = key.isNotEmpty(), contentPadding = PaddingValues(0.dp)) { Text(if (copied) "Copied. Copy again" else "Copy a key for other apps") }
+            return@Column
+        }
         Icon(Icons.Filled.Key, null, Modifier.size(34.dp))
         Text("This key is the only way back into your profile on another device. Nobody can reset it for you.", style = MaterialTheme.typography.bodyLarge)
         Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.", color = Muted)
@@ -59,15 +73,16 @@ internal object ProfileBackupReminder {
     val context = LocalContext.current
     var backup by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
+    val words = rememberKeptWords(model, owner) != null
     Icon(Icons.Filled.Key, null, Modifier.size(44.dp), tint = Forest)
-    Text("Save the key to $name first", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
-    Text("The money, orders and messages of $name stay on this device, but only this key opens them again. Nobody can reset it for you.", color = Muted, textAlign = TextAlign.Center)
-    MarketButton("Save the key", Modifier.testTag("leaveBackUp")) { backup = true }
-    TextButton(onClick = { confirming = true }, modifier = Modifier.fillMaxWidth().testTag("leaveWithoutKey")) { Text("Continue without it") }
+    Text(if (words) "Save the 12 words of $name first" else "Save the key to $name first", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+    Text("The money, orders and messages of $name stay on this device, but only ${if (words) "these words open" else "this key opens"} them again. Nobody can reset it for you.", color = Muted, textAlign = TextAlign.Center)
+    MarketButton(if (words) "Show the words" else "Save the key", Modifier.testTag("leaveBackUp")) { backup = true }
+    TextButton(onClick = { confirming = true }, modifier = Modifier.fillMaxWidth().testTag("leaveWithoutKey")) { Text(if (words) "Continue without them" else "Continue without it") }
     if (backup) ProfileBackupView(model, owner) { backup = false; if (ProfileBackupReminder.isSaved(context, owner)) answered(true) }
     if (confirming) AlertDialog(onDismissRequest = { confirming = false }, title = { Text("Leave $name for good?") },
         text = { Text("Once you use another profile, you can’t come back to this one. Any money in its wallet is lost to you.") },
-        confirmButton = { TextButton(onClick = { confirming = false; answered(false) }) { Text("Leave without the key", color = MaterialTheme.colorScheme.error) } },
+        confirmButton = { TextButton(onClick = { confirming = false; answered(false) }) { Text(if (words) "Leave without the words" else "Leave without the key", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } })
 }
 
@@ -79,15 +94,20 @@ internal object ProfileBackupReminder {
 }
 
 /** Shown with the orders of someone who has not saved their key yet. */
-@Composable internal fun ProfileBackupReminderCard(model: MarketModel, owner: String, alone: Boolean, answered: () -> Unit) {
+@Composable internal fun ProfileBackupReminderCard(model: MarketModel, owner: String, alone: Boolean, copied: Boolean, answered: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    val words = rememberKeptWords(model, owner) != null
     Surface(color = White, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Key, null, Modifier.size(20.dp)); Text("Don’t lose your profile", fontWeight = FontWeight.SemiBold) }
-            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${if (alone) "Sign in on a second device to keep a copy of those. " else ""}Money has its own backup in Wallet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text(when {
+                words && copied -> "Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and orders."
+                words -> "Nobody can reset it for you. Your 12 words bring back your name, listings and reviews. You can keep a locked copy of your orders online too."
+                else -> "Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${if (alone) "Sign in on a second device to keep a copy of those. " else ""}Money has its own backup in Wallet."
+            }, color = Muted, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MarketButton("Back up", Modifier.weight(1f).testTag("backUpProfile")) { open = true }
+                MarketButton(if (words) "Save my 12 words" else "Back up", Modifier.weight(1f).testTag("backUpProfile")) { open = true }
                 MarketButton("Later", Modifier.weight(1f), primary = false) { ProfileBackupReminder.later(context, owner); answered() }
             }
         }

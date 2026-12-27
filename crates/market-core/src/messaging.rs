@@ -23,6 +23,7 @@ pub mod mobile_push;
 pub mod private_matches;
 mod trade_steps;
 pub use controls::Reaction;
+pub(crate) use device_sync::CopyRecord;
 pub use device_sync::DeviceHistory;
 pub(crate) use trade_steps::{ProtectedPayment, TradeStepIndex};
 
@@ -369,6 +370,8 @@ struct PrivateState {
     trade_steps: Vec<trade_steps::Record>,
     #[serde(default)]
     device_access: nostr_double_ratchet_sync::DeviceAccess,
+    #[serde(default)]
+    server_copy: crate::server_copy::Saved,
     #[serde(default)]
     pending_invites: BTreeMap<String, Invite>,
     #[serde(default)]

@@ -130,6 +130,33 @@ pub async fn fetch_authorization_complete_with_timeout(
     Ok(heads)
 }
 
+/// Every device that this profile has ever listed, newest lists first. One that was removed since may still hold money.
+pub async fn devices_ever(relays: &[String], owner: &str) -> Result<Vec<String>> {
+    let owner = PublicKey::from_hex(owner).context("Invalid profile")?;
+    let filter = Filter::new()
+        .author(owner)
+        .kind(Kind::from(iris_chat_protocol::APP_KEYS_EVENT_KIND as u16))
+        .limit(1024);
+    let (mut events, complete, _) = fetch_owner_events(relays, filter, false).await?;
+    ensure!(
+        complete > 0,
+        "Your other devices could not be looked up. Check your connection and try again."
+    );
+    let now = crate::listing::now();
+    events.retain(|event| app_keys_event_is_acceptable_for_owner(owner, event, now));
+    events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
+    let mut devices = Vec::new();
+    for event in &events {
+        for device in AppKeys::from_event(event)?.get_all_devices() {
+            let device = device.identity_pubkey.to_hex();
+            if !devices.contains(&device) {
+                devices.push(device);
+            }
+        }
+    }
+    Ok(devices)
+}
+
 fn most_answered(complete: usize, asked: usize) -> bool {
     complete * 2 > asked
 }

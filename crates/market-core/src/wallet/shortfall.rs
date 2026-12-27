@@ -70,7 +70,8 @@ impl Wallet {
         let (balance, coins, fee) = self.coins_at(mint).await?;
         Ok(balance.saturating_sub(coins.saturating_mul(fee).div_ceil(1000)))
     }
-    async fn coins_at(&self, mint: &str) -> Result<(u64, u64, u64)> {
+    /// The whole balance at a mint, in how many coins, and its fee.
+    pub(super) async fn coins_at(&self, mint: &str) -> Result<(u64, u64, u64)> {
         let wallet = cdk::Wallet::new(
             mint,
             CurrencyUnit::Sat,

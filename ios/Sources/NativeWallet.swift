@@ -101,7 +101,7 @@ enum NativeOrderPaymentIdentity {
         (returning ? "order-return:" : "order-payment:") + SHA256.hash(data: Data((orderID + "\n" + mint + "\n" + amount + (round > 0 ? "\n\(round)" : "")).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
-struct NativeWalletCollected: Decodable { let amount: UInt64; let testOnly: Bool; let left: UInt64; let locked: UInt64; let unfinished: Bool }
+struct NativeWalletCollected: Decodable { let amount: UInt64; let testOnly: Bool; let left: UInt64; let locked: UInt64; let unfinished: Bool; let unreached: [String]? }
 enum NativeWalletUnits {
     static func isTest(_ mint: String) -> Bool { ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host) || mint == local }
     /// A developer's own test service, only in development builds.
@@ -150,6 +150,7 @@ private actor NativeWalletSession {
     func payLightning(_ review: NativeWalletLightningReview) throws -> NativeWalletLightningResult { try decode(opened().payLightning(mint: review.mintUrl, quoteId: review.quoteId, maxFee: review.feeSat)) }
     func backup(password: String) throws -> String { try opened().exportBackup(password: password) }
     func collect(backup: String, password: String) throws -> NativeWalletCollected { try decode(opened().collectBrowserBackup(backup: backup, password: password)) }
+    func collect(words: String, relays: [String]) throws -> NativeWalletCollected { try decode(opened().collectFromWords(words: words, relays: relays)) }
     func backupSeed(backup: String, password: String, owner: String) throws -> String { try nativeWalletBackupSeed(backup: backup, password: password, expectedOwner: owner) }
     /// Makes room for a backup. A wallet that turns out to hold something opens again as it was.
     func clearEmpty(_ old: WalletCredentials.Material, finished: [String]) async throws {
@@ -328,6 +329,22 @@ private actor NativeWalletSession {
                 if found.amount == 0, found.left > 0 { throw NativeWalletProblem(message: text) }
                 self.notice = text
             } catch let problem as NativeWalletProblem { throw problem } catch { throw NativeWalletProblem(message: WalletWords.restoreProblem(String(describing: error))) }
+        }
+    }
+    /// Money of the person's lost devices joins the wallet here. Asking again brings only what was left behind.
+    func collectWords(_ words: String, relays: [String], material: @escaping () async throws -> WalletCredentials.Material, done: @escaping () -> Void) {
+        run {
+            let current = self.epoch
+            let opened = try await self.session.open(try await material())
+            guard current == self.epoch else { return }
+            self.snapshot = opened; self.opened = true
+            let found = try await self.session.collect(words: words, relays: relays), snapshot = try await self.session.snapshot(refresh: false)
+            guard current == self.epoch else { return }
+            self.snapshot = snapshot
+            func sats(_ value: UInt64) -> String? { value == 0 ? nil : NativeMoney.sats(value, test: found.testOnly) }
+            let silent = (found.unreached ?? []).map(NativeWalletUnits.mintName)
+            self.notice = WalletWords.fromWords(sats(found.amount), left: sats(found.left), silent: silent)
+            if found.left == 0 && silent.isEmpty { done() }
         }
     }
     /// `replacing` is the wallet of this device, which has to be empty.

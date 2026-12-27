@@ -16,7 +16,7 @@
   const rows = $derived.by(() => { void s.renders; void s.period; void s.statusFilter; return s.visibleOrders() })
   const totals = $derived(orderTotals(rows.filter(order => s.counts(order))))
   const tab = $derived(s.tab)
-  const history = $derived.by(() => { void s.renders; return s.data.deviceHistory })
+  const history = $derived.by(() => { void s.renders; return s.data.deviceHistory }), reading = $derived.by(() => { void s.renders; return !!s.data.serverCopy?.reading })
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGroups() : [] })
   const gone = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGone() : [] })
   // A handful of orders needs no filters or export.
@@ -64,7 +64,7 @@
 </script>
 
 {#if ['purchases', 'sales', 'deliveries'].includes(tab)}
-  <DeviceHistory history={history} share={s.account.shareHistory} />
+  <DeviceHistory {history} {reading} share={s.account.shareHistory} />
   {#if !history?.asking.length}<BackupReminder orders={s} />{/if}
 {/if}
 {#if groups.length || gone.length}

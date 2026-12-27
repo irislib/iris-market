@@ -53,7 +53,7 @@ Order requests accept {\"quantity\":1,\"note\":\"\",\"fulfillment\":\"merchant-d
 Keep private order notes and delivery addresses in stdin or private JSON files.
 Orders are saved locally first. Queued private updates resume when the profile opens.
 Invitation URLs are capabilities: pass them through stdin or a private file.
-Live commands read IRIS_MARKET_SECRET_KEY from secure credential storage.
+Live commands read IRIS_MARKET_SECRET_KEY from secure credential storage. It holds the profile’s backup key or its 12 words.
 Do not put signing keys in arguments or shell history. One writer per profile.
 Preview and help never connect to the network. Use -- before dash-prefixed text.";
 

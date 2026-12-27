@@ -10,6 +10,8 @@ struct MarketSnapshot: Decodable {
     var messagingReady = false
     /// Set while this profile is also signed in on other devices.
     var deviceHistory: DeviceHistory? = nil
+    /// Only for a profile with twelve words.
+    var serverCopy: ServerCopy? = nil
     var needsChatDeviceApproval: Bool?
     var approvingChatDevice: Bool?
     var liveLocationSupported = false

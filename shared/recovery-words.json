@@ -1,0 +1,19 @@
+{
+  "profiles": [
+    {"words":"leader monkey parrot ring guide accident before fence cannon height naive bean","profile":"7f7ff03d123792d6ac594bfa67bf6d0c0ab55b6b1fdb6249303fe861f1ccba9a","firstWallet":"173b9c5f0d165502d08a4d122b2c9bf1e33e27806eac119713600a263c1241101dc55fb7cffb8f48a59b19a5ba65b037904f907bb8d08eb5bff8a17e85c2ee93","device":"17162c921dc4d2518f9a101db33695df1afb56ab82f5ff3e5da6eec3ca5cd917","deviceWallet":"11858c9fd5587a6f11874770d96e09873baea5fa0b8d33dcf969e32236b0069e74f6b77f8163ce826dbcae77d8cf9331dad4d44b12b06d0d273dfe67bd2ed23c","copyName":"d2cfa88f496b7a4c3f7416115134e86626612157a882c0a3fcef082de8dee6be","copyEntry":"7b89c55f5da3a228961b5fd4472e5b7c"},
+    {"words":"what bleak badge arrange retreat wolf trade produce cricket blur garlic valid proud rude strong choose busy staff weather area salt hollow arm fade","profile":"c15d739894c81a2fcfd3a2df85a0d2c0dbc47a280d092799f144d73d7ae78add","firstWallet":"5e2bd11b4d371f25098ed95ded029e2b9268cf188e6b764023bafbbd8fe843244fb72ca8f66c9378085d69fcb4d4224e709ffe071acafa7b7d5eb54b2905d553","device":"d41b22899549e1f3d335a31002cfd382174006e166d3e658e3a5eecdb6463573","deviceWallet":"ae932b93c562760bcc51b6ef10aff1138f42786bf58060e8ebd124233b6d097839e410f7281122b553fe6af59b996eb66ad26cc4cac907954e995cc07da9fe33","copyName":"b8ba819874a5f6fd5138b95f3a2ecdad13c056a0eb31058fa6de15b83848745a","copyEntry":"e0d34f7f610382ba2e782f540b897bd6"},
+    {"words":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about","profile":"5f29af3b9676180290e77a4efad265c4c2ff28a5302461f73597fda26bb25731","firstWallet":"5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4","device":"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798","deviceWallet":"0e1b812dee9c5edd7529df17b19ee8839dcf4c8aa5949ddb7156e62151b3fff500a6304faf9a7bee75f3ca49ab1b272fc8dd5ce71743af0814a4987a082e292b","copyName":"1b8e6975bf6044068ec7ae55468228aa2c09597385431b46c29ceee99459008e","copyEntry":"d7ad4ac67a47ca07b476406ec5185f0a"}
+  ],
+  "typed": [
+    {"text":"leader monkey parrot ring guide accident before fence cannon height naive bean","words":"leader monkey parrot ring guide accident before fence cannon height naive bean"},
+    {"text":"  LEADER MONKEY PARROT RING GUIDE ACCIDENT BEFORE FENCE CANNON HEIGHT NAIVE BEAN\n","words":"leader monkey parrot ring guide accident before fence cannon height naive bean"},
+    {"text":"1. leader\n2. monkey\n3. parrot\n4. ring\n5. guide\n6. accident\n7. before\n8. fence\n9. cannon\n10. height\n11. naive\n12. bean","words":"leader monkey parrot ring guide accident before fence cannon height naive bean"},
+    {"text":"leader, monkey, parrot, ring, guide, accident, before, fence, cannon, height, naive, bean","words":"leader monkey parrot ring guide accident before fence cannon height naive bean"},
+    {"text":"what bleak badge arrange retreat wolf trade produce cricket blur garlic valid proud rude strong choose busy staff weather area salt hollow arm fade","words":"what bleak badge arrange retreat wolf trade produce cricket blur garlic valid proud rude strong choose busy staff weather area salt hollow arm fade"},
+    {"text":"leader monkey parrot ring guide accident before fence cannon height naive","problem":"That’s 11 words. There should be 12."},
+    {"text":"leader","problem":"That’s 1 word. There should be 12."},
+    {"text":"leader monkey parrot ring guide accident before fence cannon height naive beans","problem":"“beans” isn’t a recovery word. Check its spelling."},
+    {"text":"monkey leader parrot ring guide accident before fence cannon height naive bean","problem":"These words don’t fit together. Check each word and their order."},
+    {"text":"","problem":"That’s 0 words. There should be 12."}
+  ]
+}

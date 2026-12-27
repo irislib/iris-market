@@ -41,6 +41,15 @@ pub fn invoice_in(text: String) -> Option<String> {
 pub fn short_payment_code(code: String) -> String {
     wallet::short_token(&code).unwrap_or(code)
 }
+/// The key for a new wallet on this device, made from the profile's words.
+#[uniffi::export]
+pub fn recovery_wallet_seed(
+    words: String,
+    owner_public_key: String,
+    device_public_key: String,
+) -> Result<String, MarketError> {
+    wallet::wallet_seed(&words, &owner_public_key, &device_public_key).map_err(error)
+}
 /// Whether a backup was made in a browser. Its money is collected into the wallet here instead of replacing it.
 #[uniffi::export]
 pub fn is_browser_wallet_backup(backup: String) -> bool {
@@ -242,6 +251,20 @@ impl MarketWallet {
         self.json(
             move |wallet| async move { wallet.collect_browser_backup(&backup, &password).await },
         )
+    }
+    /// Brings the money of this person's other devices here, found with nothing but their words.
+    pub fn collect_from_words(
+        &self,
+        words: String,
+        relays: Vec<String>,
+    ) -> Result<String, MarketError> {
+        let owner = self.owner_public_key.clone();
+        self.json(move |wallet| async move {
+            let devices = iris_market_core::identity::devices_ever(&relays, &owner).await?;
+            wallet
+                .collect_from_words(&words, &devices, &wallet::mints_to_search())
+                .await
+        })
     }
     pub fn pending_token(&self, operation_id: String) -> Result<String, MarketError> {
         self.json(move |wallet| async move { wallet.pending_token(&operation_id).await })

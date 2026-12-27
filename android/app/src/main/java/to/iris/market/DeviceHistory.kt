@@ -35,9 +35,8 @@ internal fun MarketModel.shareHistory(devices: List<String>, share: Boolean) =
     devices.forEach { command(JSONObject().put("type", "share_history").put("device", it).put("share", share)) }
 
 /** Asks whether this person's other devices get what came before they joined. */
-@Composable internal fun DeviceHistoryCard(history: DeviceHistory?, model: MarketModel, busy: Boolean) {
-    if (history == null) return
-    if (history.asking.isNotEmpty()) Surface(color = White, shape = RoundedCornerShape(20.dp)) {
+@Composable internal fun DeviceHistoryCard(history: DeviceHistory?, model: MarketModel, busy: Boolean, reading: Boolean) {
+    if (history != null && history.asking.isNotEmpty()) Surface(color = White, shape = RoundedCornerShape(20.dp)) {
         val one = history.asking.size == 1
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -50,7 +49,7 @@ internal fun MarketModel.shareHistory(devices: List<String>, share: Boolean) =
                 MarketButton("Not now", Modifier.weight(1f).testTag("keepHistory"), primary = false, enabled = !busy) { model.shareHistory(history.asking, false) }
             }
         }
-    } else if (history.receiving) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    } else if (reading || history?.receiving == true) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Text("Getting your earlier orders and messages…", color = Muted, style = MaterialTheme.typography.bodyMedium)
     }

@@ -8,6 +8,8 @@ export const onWholePaste = (whole: (text: string) => boolean, go: (text: string
 }
 
 const decodes = (text: string, types: string[]) => { try { return types.includes(decode(text).type) } catch { return false } }
+/** Whether somebody is writing recovery words, and not a key. */
+export const looksLikeWords = (text: string) => text.trim().split(/\s+/).length > 1 && !/^\s*nsec1/i.test(text)
 export const isKey = (text: string) => /^nsec1/i.test(text) && decodes(text, ['nsec'])
 export const isSignerLink = (text: string) => /^bunker:\/\/[0-9a-f]{64}\?\S*\brelay=\S+$/i.test(text)
 /** An invitation, or the person to write to. */

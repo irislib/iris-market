@@ -1971,6 +1971,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "bip39",
  "cashu",
  "cdk",
  "cdk-sqlite",

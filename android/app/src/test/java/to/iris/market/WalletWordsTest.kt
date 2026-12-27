@@ -1,6 +1,7 @@
 package to.iris.market
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,6 +25,12 @@ class WalletWordsTest {
     @Test fun moneyFromABrowserSaysWhatArrivedAndWhatDidNot() {
         assertEquals("90 sats moved here from your browser wallet.", WalletWords.collected("90 sats", null, false))
         assertEquals(WalletWords.EMPTY_BACKUP, WalletWords.collected(null, null, false))
+        assertEquals("There was no money on your other devices.", WalletWords.fromWords(null, null, emptyList()))
+        assertEquals("50 sats came from your other devices. a.example and b.example didn’t answer, so there may be more. Try again later.", WalletWords.fromWords("50 sats", null, listOf("a.example", "b.example")))
+        assertTrue(WalletWords.whyBackup(true, emptyList()).startsWith("Your 12 words bring this money back."))
+        assertTrue(WalletWords.whyBackup(true, listOf("a.example")).startsWith("Your 12 words don’t find the money kept by a.example."))
+        assertFalse(WalletWords.whyBackup(false, listOf("a.example")).contains("12 words"))
+        assertTrue(WalletWords.backupOpens(true).endsWith("so keep your 12 words too."))
         assertEquals("Your wallet is checked and ready.", WalletWords.checked(null, null))
         assertEquals("Your wallet is checked and ready. 250 sats from the backup had already been used. 60 sats that came in after the backup is here too.", WalletWords.checked("250 sats", "60 sats"))
         assertEquals(WalletWords.UNREACHED_BACKUP, WalletWords.collected(null, "8 sats", false))

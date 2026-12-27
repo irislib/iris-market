@@ -19,7 +19,9 @@ interface WalletOperation {/** Made room for another try because the mint held o
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean;/** A copy of this wallet may be in use somewhere else. */backedUp?:boolean}
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** Set aside for another try. */aside?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
-interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>;backupIterations?:number;maxProofs?:number;maxBytes?:number}
+/** The key for a wallet that does not exist yet, when it comes from the person's words. */
+export interface NewWalletKey {seed:string;/** Protected orders are opened with the same key on every device of theirs. */escrowRoot:string}
+interface WalletOptions {newKey?:()=>Promise<NewWalletKey|undefined>;onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>;backupIterations?:number;maxProofs?:number;maxBytes?:number}
 
 export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
 const MAX_AMOUNT = 2_100_000_000_000_000n;
@@ -93,7 +95,7 @@ function validateData(raw:unknown, developerMint?:string, maxProofs = 8192):Wall
 const oneTabAtATime = <T>(action:() => Promise<T>):Promise<T> => typeof window !== 'undefined' && globalThis.navigator?.locks ? navigator.locks.request('iris-market-cashu', action) as Promise<T> : action();
 
 /** Independent of Nostr identity. Every money mutation journals exact outputs before contacting a mint. */
-export function createCashuWallet({ onChange = () => {}, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint, alone = oneTabAtATime, backupIterations, maxProofs = 8192, maxBytes = 8 * 1024 * 1024 }:WalletOptions = {}) {
+export function createCashuWallet({ onChange = () => {}, newKey, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint, alone = oneTabAtATime, backupIterations, maxProofs = 8192, maxBytes = 8 * 1024 * 1024 }:WalletOptions = {}) {
   let data:WalletData, status = 'disabled', error = '', password = false, busy = false, destroyed = false;
   let queue = Promise.resolve(), activeOperationId;
   const wallets = new Map<string,Wallet>(), seeds = new Set<Uint8Array>();
@@ -577,8 +579,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     restore: () => serial(async () => { const stored = await vault.status(); password = stored.password; if (!stored.exists) { status = 'disabled'; return publicState(); } status = 'locked'; if (!password) { await vault.unlock(); data = validate(await vault.get('wallet')); status = 'ready'; } return publicState(); }),
     enable: ({ mintUrl = DEFAULT_MINT, password: passphrase }:{mintUrl?:string;password?:string} = {}) => serial(async () => {
       if ((await vault.status()).exists) fail('A wallet already exists on this browser. Unlock it instead.');
-      const url = normalize(mintUrl); requireSupported(url); const seed = crypto.getRandomValues(new Uint8Array(64));
-      const initial:WalletData = { schema: 1, seed: hex(seed), selectedMint: url, mints: [{ url, proofs: [], counters: {} }], ops: [], invoices: [], quotes: [] }; seed.fill(0);
+      const url = normalize(mintUrl); requireSupported(url); const own = await newKey?.(), seed = own ? fromHex(own.seed) : crypto.getRandomValues(new Uint8Array(64));
+      const initial:WalletData = { schema: 1, seed: hex(seed), ...(own ? {escrowRoot:own.escrowRoot} : {}), selectedMint: url, mints: [{ url, proofs: [], counters: {} }], ops: [], invoices: [], quotes: [] }; seed.fill(0);
       await vault.create({ wallet: initial }, { password: passphrase }); data = initial; status = 'ready'; password = !!passphrase; emit(); await sdk(url); return publicState();
     }),
     unlock: passphrase => serial(async () => { if (!await vault.unlock(passphrase)) fail('Enable a wallet first.'); data = validate(await vault.get('wallet')); status = 'ready'; password = (await vault.status()).password; return publicState(); }),
@@ -586,6 +588,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     /** Shows what another tab changed, without starting a wallet action. */
     reload: () => { const result = queue.then(async () => { if (destroyed || status !== 'ready') return; await catchUp(); emit(); }); queue = result.catch(() => {}); return result; },
     destroy: async () => { await queue; clear(); destroyed = true; },
+    /** Whether this wallet was made from that key, so that whoever has the key has the money. */
+    isFrom: (seed:string) => status === 'ready' && data?.seed === seed,
     addMint: url => serial(async () => { assertReady(); return add(url); }),
     selectMint: url => serial(async () => { assertReady(); url = normalize(url); mintData(url); await commit(next => { next.selectedMint = url; }); return publicState(); }),
     previewReceive: token => serial(async () => {

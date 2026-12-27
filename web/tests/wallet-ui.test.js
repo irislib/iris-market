@@ -53,7 +53,7 @@ test('a first payment opens the wallet by itself and shows the code for what is 
  await click(field('wallet-order-add'));assert.deepEqual(made,['18'],'the amount is known, so nobody types or confirms it');
  assert(!field('wallet-invoice').hidden);assert(field('wallet-invoice-form').hidden);
  // Once the code has run out, another one can be made.
- client.state().invoices[0].expiresAt=1;ui.followOrder();buttons(field('wallet-adding'))[0].click();await settle();assert(field('wallet-order-short'));
+ client.state().invoices[0].expiresAt=1;ui.accountChanged();buttons(field('wallet-adding'))[0].click();await settle();assert(field('wallet-order-short'));
 });
 test('a wallet the first payment cannot open says so and stays closed',async t=>{
  const {ui,field,calls}=fixture(t,{status:'disabled'});
@@ -93,10 +93,10 @@ test('the payment page follows an amount that the seller corrects, and never pay
  orders.set('one',asks('24'));await click(field('wallet-order-pay'));
  assert.equal(calls.send.length,0);assert.match(field('wallet-order-changed').textContent,/from 60 test sats to 24 test sats/);assert(!field('wallet-order-warning'),'the warning was about the old amount');
  assert.match(field('wallet-order-pay').textContent,/Pay 24 test sats/);
- orders.set('one',asks('20'));ui.followOrder();await settle();assert.match(field('wallet-order-pay').textContent,/Pay 20 test sats/);
+ orders.set('one',asks('20'));ui.accountChanged();await settle();assert.match(field('wallet-order-pay').textContent,/Pay 20 test sats/);
  await click(field('wallet-order-pay'));assert.deepEqual(calls.send.map(call=>call.amount),['20']);assert.equal(done,1);
  // Nobody pays for an order that ended meanwhile.
- orders.set('one',asks('21'));await ui.payOrder(asks('21'),async()=>{},()=>done++);await settle();orders.set('one',asks('21',{status:'cancelled'}));ui.followOrder();await settle();
+ orders.set('one',asks('21'));await ui.payOrder(asks('21'),async()=>{},()=>done++);await settle();orders.set('one',asks('21',{status:'cancelled'}));ui.accountChanged();await settle();
  assert.equal(done,2,'back on the order');assert.equal(calls.send.length,1);
  // Another device of theirs paid while this page was open. The news can arrive at the same moment as the tap.
  orders.set('one',asks('22'));await ui.payOrder(asks('22'),async()=>{},()=>done++);await settle();elsewhere=true;await click(field('wallet-order-pay'));
@@ -281,6 +281,14 @@ test('a top-up paid in another app is collected on return and before saying ther
  assert.deepEqual(await ui.escrow(preview),{fee:1});assert.deepEqual([...new Set(checks)],['old']);assert.deepEqual(asked,['0','50']);
 });
 
+test('a person who signed in with their words is asked once whether the other device is lost, also when the page knows them only later',async t=>{
+ let here;const {ui,field}=fixture(t,{status:'disabled',options:{recovery:()=>here}}),lost=()=>field('wallet-lost-device');
+ await ui.open();await settle();assert.equal(lost(),null);
+ here={words:'one two',madeHere:false,owner:'c'.repeat(64),device:'d'.repeat(64)};ui.accountChanged();await settle();
+ assert.match(lost().textContent,/Did you lose your other device\?/);
+ buttons(lost()).at(-1).click();await settle();assert.equal(lost().tagName,'DETAILS','it stays in the settings');
+ here=undefined;ui.accountChanged();await settle();assert.equal(lost(),null);
+});
 test('a wallet that could not be fetched yet is not called locked',async()=>{
  const page=document.createElement('div');document.body.append(page);
  const ui=setupWallet({page,isPreview:()=>false,loadClient:async()=>{throw new TypeError('Importing a module script failed.');}});

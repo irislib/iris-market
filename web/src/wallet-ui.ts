@@ -27,7 +27,8 @@ export function setupWallet({page,onNavigate=()=>{},onClose=()=>{},...options}: 
     lookFor:(token:string,orderId?:string)=>wallet.lookFor(token,orderId),
     payOrder:(order:OrderView,send:(token:string)=>Promise<void>,onDone:()=>void,options?:{returning?:boolean;round?:number;warning?:(order:OrderView)=>string})=>synced(wallet.payOrder(order,send,onDone,options)),
     escrow:(request:EscrowAction)=>wallet.escrow(request),held:()=>wallet.held(),
-    followOrder:()=>{wallet.followOrder();flushSync();},
+    wordsCoverMoney:()=>wallet.wordsCoverMoney(),
+    accountChanged:()=>{wallet.followPerson();wallet.followOrder();flushSync();},
     refreshDisplay:()=>{wallet.render();flushSync();},
     hide:()=>{dialog.hide();flushSync();},
   };

@@ -477,6 +477,9 @@ pub struct Snapshot {
     /// Whether this person's other devices have, or lack, earlier orders and messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_history: Option<crate::messaging::DeviceHistory>,
+    /// The optional copy of orders and messages on our server. Only for a profile with twelve words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_copy: Option<crate::server_copy::ServerCopy>,
     pub needs_chat_device_approval: bool,
     pub approving_chat_device: bool,
     pub live_location_supported: bool,
@@ -556,6 +559,15 @@ pub enum Command {
     ShareHistory {
         device: String,
         share: bool,
+    },
+    /// Keeps a locked copy of orders and messages on our server, or deletes it.
+    SetServerCopy {
+        on: bool,
+    },
+    /// Finds the copies of the person's other devices.
+    LookForCopies,
+    RemoveServerCopy {
+        entry: String,
     },
     PrivateMatch {
         action: crate::messaging::private_matches::Action,

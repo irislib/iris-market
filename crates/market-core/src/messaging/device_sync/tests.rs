@@ -17,6 +17,10 @@ impl Net {
         self.sign_in_at(owner, now())
     }
     fn sign_in_at(&mut self, owner: &Keys, at: u64) -> usize {
+        self.sign_in_with(owner, at, Default::default())
+    }
+    /// `copy` comes from the servers before the list of the person's devices does.
+    fn sign_in_with(&mut self, owner: &Keys, at: u64, copy: BTreeMap<String, Vec<Value>>) -> usize {
         let device = if self
             .devices
             .iter()
@@ -52,6 +56,9 @@ impl Net {
             Some(&list),
         )
         .unwrap();
+        if !copy.is_empty() {
+            chat.take_copy(copy).unwrap();
+        }
         chat.ingest_authorization(&list).unwrap();
         self.events.push(list);
         self.events
@@ -438,4 +445,34 @@ fn a_message_that_came_before_its_order_belongs_to_it_later() {
         None
     );
     assert_eq!(claimed, None);
+}
+
+#[test]
+fn a_device_that_got_its_history_from_the_copy_online_knows_that_the_others_were_first() {
+    let (bea, sam) = (Keys::generate(), Keys::generate());
+    let mut net = Net::default();
+    let (phone, shop) = (net.sign_in(&bea), net.sign_in(&sam));
+    let invite = net.chat(shop).invite().unwrap();
+    net.chat(phone).accept_invite(&invite).unwrap();
+    net.settle();
+    let sam_id = sam.public_key().to_hex();
+    net.chat(phone).send(&sam_id, "Is it still there?").unwrap();
+    net.settle();
+    net.age(phone);
+    let mut copy = BTreeMap::<String, Vec<Value>>::new();
+    for record in net.chat(phone).copy_records() {
+        copy.entry(record.scope.into())
+            .or_default()
+            .push(record.value);
+    }
+    let laptop = net.sign_in_with(&bea, now(), copy);
+    net.settle();
+    assert_eq!(net.texts(laptop), net.texts(phone));
+    assert!(net.history(laptop).asking.is_empty(), "the phone was first");
+    // Whoever joins after that is a newcomer to both.
+    let tablet = net.sign_in(&bea);
+    net.settle();
+    let key = net.chat(tablet).keys.public_key().to_hex();
+    assert!(net.history(laptop).asking.contains(&key));
+    assert!(net.history(phone).asking.contains(&key));
 }

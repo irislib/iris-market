@@ -83,10 +83,11 @@ export function createDeviceHistory({vault, sources, deliver, changed, check, no
       const saved = await vault.get<{access:DeviceAccessData; listedAt:number}>(KEY); check();
       if (saved) { access = new DeviceAccess(saved.access); listedAt = saved.listedAt; }
     },
-    /** Follows the signed device list. `others` leaves out this device. */
-    async follow(others:string[], signedAt:number) {
+    /** Follows the signed device list. `others` leaves out this device. `empty` says that what is
+     * here already came from elsewhere, so those devices were here first. */
+    async follow(others:string[], signedAt:number, empty = !hasBefore(Number.MAX_SAFE_INTEGER)) {
       if (signedAt < listedAt) return;
-      const news = access.follow(others, !hasBefore(Number.MAX_SAFE_INTEGER), now()) || signedAt !== listedAt;
+      const news = access.follow(others, empty, now()) || signedAt !== listedAt;
       listedAt = signedAt;
       for (const device of greetings.keys()) if (!others.includes(device)) { greetings.delete(device); sync.forget(device); }
       for (const device of others) if (!greetings.has(device)) greetings.set(device, {at:0, wait:0});

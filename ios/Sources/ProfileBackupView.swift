@@ -16,10 +16,21 @@ struct ProfileBackupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
     @State private var error: String?
+    @State private var found: (words: String, money: Bool)?
     var body: some View {
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if store.hasRecoveryWords {
+                        if let found {
+                            RecoveryWordsView(words: found.words.components(separatedBy: " "), money: found.money, saved: ProfileBackupReminder.isSaved(store.snapshot.publicKey)) {
+                                ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss()
+                            }
+                        }
+                        if let error { Text(error).foregroundStyle(.red) }
+                        if let copy = store.snapshot.serverCopy { ServerCopyView(copy: copy) }
+                        Button(copied ? "Copied. Copy again" : "Copy a key for other apps") { copy() }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("copyProfileBackup")
+                    } else {
                     Image(systemName: "key.fill").marketFont(size: 30).foregroundStyle(MarketTheme.green)
                     Text("This key is the only way back into your profile on another device. Nobody can reset it for you.").marketFont(size: 17).fixedSize(horizontal: false, vertical: true)
                     Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -30,9 +41,15 @@ struct ProfileBackupView: View {
                     }
                     if let error { Text(error).foregroundStyle(.red) }
                     Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    }
                 }.padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink)
-                .navigationTitle("Back up your profile").marketInlineTitle()
+                .navigationTitle(store.hasRecoveryWords ? "Your 12 words" : "Back up your profile").marketInlineTitle()
+                .task {
+                    guard store.hasRecoveryWords, found == nil else { return }
+                    do { found = try await store.loadRecoveryWords() } catch { self.error = marketErrorMessage(error) }
+                }
+                .onDisappear { found = nil }
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton { dismiss() } } }
         }
     }
@@ -64,14 +81,14 @@ struct LeaveProfileView: View {
     var body: some View {
         VStack(spacing: 18) {
             Image(systemName: "key.fill").marketFont(size: 36).foregroundStyle(MarketTheme.green)
-            Text("Save the key to \(name) first").marketFont(size: 24, weight: .semibold).multilineTextAlignment(.center)
-            Text("The money, orders and messages of \(name) stay on this device, but only this key opens them again. Nobody can reset it for you.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            Button("Save the key") { backup = true }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("leaveBackUp")
-            Button("Continue without it") { confirming = true }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("leaveWithoutKey")
+            Text(store.hasRecoveryWords ? "Save the 12 words of \(name) first" : "Save the key to \(name) first").marketFont(size: 24, weight: .semibold).multilineTextAlignment(.center)
+            Text("The money, orders and messages of \(name) stay on this device, but only \(store.hasRecoveryWords ? "these words open" : "this key opens") them again. Nobody can reset it for you.").foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Button(store.hasRecoveryWords ? "Show the words" : "Save the key") { backup = true }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("leaveBackUp")
+            Button(store.hasRecoveryWords ? "Continue without them" : "Continue without it") { confirming = true }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("leaveWithoutKey")
         }
         .marketPage(isPresented: $backup, onDismiss: { if ProfileBackupReminder.isSaved(store.snapshot.publicKey) { answered() } }) { ProfileBackupView().marketSheetScope() }
         .alert("Leave \(name) for good?", isPresented: $confirming) {
-            Button("Leave without the key", role: .destructive) { answered() }
+            Button(store.hasRecoveryWords ? "Leave without the words" : "Leave without the key", role: .destructive) { answered() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Once you use another profile, you can’t come back to this one. Any money in its wallet is lost to you.") }
     }
@@ -83,12 +100,19 @@ struct ProfileBackupReminderCard: View {
     /// The person backed up, or put it off.
     let answered: () -> Void
     @State private var open = false
+    private var reminder: String {
+        if store.hasRecoveryWords {
+            return store.snapshot.serverCopy?.on == true ? "Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and orders."
+                : "Nobody can reset it for you. Your 12 words bring back your name, listings and reviews. You can keep a locked copy of your orders online too."
+        }
+        return "Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet."
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Don’t lose your profile", systemImage: "key.fill").marketFont(size: 16, weight: .semibold)
-            Text("Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Text(reminder).marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Button("Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
+                Button(store.hasRecoveryWords ? "Save my 12 words" : "Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
                 Button("Later") { ProfileBackupReminder.later(store.snapshot.publicKey); answered() }.buttonStyle(PrimaryButton(dark: false))
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))

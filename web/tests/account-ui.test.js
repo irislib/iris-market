@@ -81,6 +81,19 @@ test('a pasted backup key signs in, and one that was cut off waits in the field'
   assert.equal(await paste(whole),true);assert.deepEqual(calls.at(-1),['loginWithKey',whole]);assert.equal(key.value,'');assert.equal(page().innerHTML.includes(whole),false);
 });
 
+test('one mistyped recovery word is put right in the field, and pasted words sign in',async()=>{
+  const words='leader monkey parrot ring guide accident before fence cannon height naive bean';
+  const {api,calls}=setup(base);await api.restored;await settle();api.showAccount();const surface=accountSurface();surface.querySelector('#account-existing-toggle').click();
+  const key=surface.querySelector('#account-key'),later=()=>new Promise(resolve=>setTimeout(resolve,30));
+  key.dispatchEvent(new Event('focus'));await later();
+  key.value=words.replace('monkey','monky');key.dispatchEvent(new Event('input',{bubbles:true}));flushSync();
+  assert.equal(key.classList.contains('key-hidden'),false);
+  surface.querySelector('#account-key-form').requestSubmit();await later();await settle();
+  assert.equal(calls.length,0);assert.match(key.value,/monky/);assert.match(surface.textContent,/“monky” isn’t a recovery word/);
+  const event=new Event('paste',{bubbles:true,cancelable:true});event.clipboardData={getData:()=>words.toUpperCase()};key.dispatchEvent(event);await later();await settle();
+  assert.equal(event.defaultPrevented,true);assert.deepEqual(calls.at(-1),['loginWithKey',words]);assert.equal(key.value,'');assert.equal(page().innerHTML.includes(words),false);
+});
+
 test('locked and ready profiles show unlock, devices and receipt settings',async()=>{
   const {api,calls,emit}=setup({...base,status:'locked',password:true,ownerPubkey:owner});await api.restored;await settle();
   api.showAccount();const surface=accountSurface();
@@ -105,6 +118,23 @@ test('locked and ready profiles show unlock, devices and receipt settings',async
   byText(settings,'Offer escrow services').click();assert.equal(offered,1);
 });
 
+test('the copy online is off until somebody turns it on, says how it goes, and can be turned off for another device',async()=>{
+  const ready={...base,status:'ready',mode:'local',ownerPubkey:owner,canSign:true,devices:[{pubkey:owner,current:true}]},copy={on:false,saving:false,failed:false,leaving:false,reading:false,others:[]};
+  const {api,calls,messaging,emit}=setup({...ready,recoveryWords:true,serverCopy:copy});
+  Object.assign(messaging,{setServerCopy:async on=>{calls.push(['copy',on]);},lookForCopies:async()=>{calls.push(['look']);},removeCopy:async entry=>{calls.push(['remove',entry]);throw new Error('offline');}});
+  await api.restored;await settle();api.showAccount();await settle();
+  const part=()=>accountSurface().querySelector('#account-server-copy'),line=()=>part().querySelector('[role=status]').textContent;
+  assert.equal(part().querySelector('input').checked,false);assert.equal(line(),'');assert.deepEqual(calls.filter(([name])=>name==='look'),[['look']]);
+  part().querySelector('input').click();await settle();assert.deepEqual(calls.at(-1),['copy',true]);
+  const show=async change=>{emit({...ready,recoveryWords:true,serverCopy:{...copy,...change}});await settle();};
+  await show({on:true,saving:true});assert.equal(line(),'Saving the copy…');
+  await show({on:true,savedAt:1});assert.match(line(),/^Saved\./);
+  await show({on:true,failed:true});assert.match(line(),/could not be saved yet/);
+  await show({leaving:true});assert.equal(line(),'Turning the copy off…');
+  await show({others:[{entry:'e1',at:1790000000}]});byText(part(),'Turn it off').click();await settle();
+  assert.deepEqual(calls.at(-1),['remove','e1']);assert.match(part().querySelector('[role=alert]').textContent,/could not be turned off/);
+  emit(ready);await settle();assert(!part(),'a profile without words has nothing to lock a copy with');
+});
 test('orders of the same thing from the same person are told apart by when they were made',async()=>{
   const now=Math.floor(Date.now()/1000),order=(id,createdAt,title='Lamp')=>({id,buyer:peer,seller:owner,items:[{title}],status:'accepted',createdAt});
   const messages=['a','b','c'].map((id,n)=>({id:'m'+id,text:'Hello',mine:false,createdAt:now-n,delivery:'received',reactions:[],context:{order_id:id}}));

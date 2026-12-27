@@ -388,7 +388,7 @@ final class MarketUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "mainMenu").firstMatch.waitForExistence(timeout: 10))
         openSettings()
         app.buttons["Use another profile"].tap()
-        let key = app.secureTextFields["accountSecret"]
+        let key = app.descendants(matching: .any).matching(identifier: "accountSecret").firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 5))
         key.tap()
         // Public test constant, never a production account credential.

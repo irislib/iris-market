@@ -818,8 +818,10 @@ fn run_io<R: BufRead, W: Write>(
     let secret = if demo {
         iris_market_core::generate_secret_key()
     } else {
-        env_str("IRIS_MARKET_SECRET_KEY")
-            .context("Set IRIS_MARKET_SECRET_KEY using secure credential storage")?
+        profile_key(
+            env_str("IRIS_MARKET_SECRET_KEY")
+                .context("Set IRIS_MARKET_SECRET_KEY using secure credential storage")?,
+        )?
     };
     let app = if !demo
         && (env.contains_key("IRIS_MARKET_OWNER_PUBKEY")
@@ -946,6 +948,15 @@ fn run_io<R: BufRead, W: Write>(
 }
 
 /// Runs a CLI command with explicit args, environment, stdin, and stdout.
+/// The key of the profile, from its backup key or its twelve words.
+fn profile_key(secret: String) -> Result<String> {
+    use iris_market_core::recovery::{looks_like_words, profile_secret, read};
+    if looks_like_words(&secret) {
+        return profile_secret(&read(&secret)?);
+    }
+    Ok(secret)
+}
+
 pub fn run_with_io<I, S, R, W>(
     args: I,
     env: &HashMap<String, OsString>,
@@ -982,6 +993,16 @@ pub fn run_process() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_profile_opens_with_its_backup_key_or_its_words() {
+        let words =
+            "leader monkey parrot ring guide accident before fence cannon height naive bean";
+        let key = "7f7ff03d123792d6ac594bfa67bf6d0c0ab55b6b1fdb6249303fe861f1ccba9a";
+        assert_eq!(profile_key(words.into()).unwrap(), key);
+        assert_eq!(profile_key(key.into()).unwrap(), key);
+        let wrong = profile_key(words.replace("monkey", "monky")).unwrap_err();
+        assert!(wrong.to_string().contains("monky"), "{wrong}");
+    }
     #[test]
     fn discovery_and_notifications_do_not_require_side_effects() {
         assert_eq!(tools().as_array().unwrap().len(), 9);

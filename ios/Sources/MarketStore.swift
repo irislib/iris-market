@@ -14,6 +14,9 @@ final class MarketStore: ObservableObject {
     private(set) var unreadThreads = 0
     private(set) var waitingForMe = 0
     private(set) var hasBackupKey = false
+    /// The profile was made from twelve words, and they are on this device.
+    private(set) var hasRecoveryWords = false
+    private(set) var wordsMadeHere = false
     private(set) var escrowCards: [EscrowCard] = []
     private(set) var unorderedTrades: [EscrowCard] = []
     private(set) var escrowJobs: [EscrowCard] = []
@@ -347,7 +350,7 @@ final class MarketStore: ObservableObject {
         let previous = app
         pushRoute = nil; activePushPeerID = nil; activePushThreadID = nil
         invalidateAITest()
-        app = nil; ready = false; hasBackupKey = false; activeOrderID = nil; lastSnapshotDigest = nil; lastSnapshotRevision = nil
+        app = nil; ready = false; hasBackupKey = false; hasRecoveryWords = false; wordsMadeHere = false; activeOrderID = nil; lastSnapshotDigest = nil; lastSnapshotRevision = nil
         escrowCards = []; unorderedTrades = []; escrowJobs = []; cachedUnattendedTrades = []; escrowRevision = 0
         dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; setBusy(false); privatePhotos.removeAllObjects()
         if previous != nil { ListingDraftCache.clear() }
@@ -367,7 +370,7 @@ final class MarketStore: ObservableObject {
                 if demo { secret = generateSecretKey() }
                 else if let existing = try SecureStore.read(credential) { secret = existing }
                 else {
-                    secret = generateSecretKey()
+                    secret = try RecoveryWords.newProfile()
                     if !demo { try SecureStore.write(try publicKeyForSecret(secret: secret), account: "identity.bootstrap") }
                     try SecureStore.write(secret, account: credential)
                 }
@@ -425,6 +428,8 @@ final class MarketStore: ObservableObject {
                 if !demo && !NativeTestStorage.enabled && NativePushStorage.configured, let owner = knownOwner {
                     for payload in NativePushPendingFile.drain(owner: owner) { try? app.ingestPushPayload(payload: payload) }
                 }
+                // Without them only the copy online stays away.
+                if !demo, let words = try? RecoveryWords.read(knownOwner ?? publicKeyForSecret(secret: secret)) { try? app.useRecoveryWords(words: words) }
                 let decoder = MarketJSON.decoder()
                 var initial = try app.command(request: #"{"type":"set_filter","query":"","side":"offer","ai_search":false}"#)
                 let header = try decoder.decode(StartupHeader.self, from: Data(initial.utf8))
@@ -443,6 +448,8 @@ final class MarketStore: ObservableObject {
                 let finalSnapshot = try decoder.decode(MarketSnapshot.self, from: initialData)
                 let finalDigest = SHA256.hash(data: initialData)
                 let finalHasBackup = hasBackup
+                let finalHasWords = try !demo && RecoveryWords.read(finalSnapshot.publicKey) != nil
+                let finalWordsMadeHere = try finalHasWords && WalletCredentials.device(of: finalSnapshot.publicKey) == finalSnapshot.publicKey
                 let finalPushEnabled = !demo && !NativeTestStorage.enabled && NativePushStorage.configured && UserDefaults.standard.bool(forKey: "market.notifications.\(finalSnapshot.publicKey)")
                 #if os(iOS)
                 if finalPushEnabled, let shared = NativePushStorage.directory(owner: finalSnapshot.publicKey) {
@@ -454,6 +461,7 @@ final class MarketStore: ObservableObject {
                     self.app = app
                     self.lastSnapshotDigest = finalDigest
                     self.hasBackupKey = finalHasBackup
+                    self.hasRecoveryWords = finalHasWords; self.wordsMadeHere = finalWordsMadeHere
                     #if DEBUG
                     self.applySnapshot(self.messageFixture.project(finalSnapshot))
                     #else
@@ -1207,6 +1215,8 @@ final class MarketStore: ObservableObject {
         pairing = request
         pairingQueue.async { [weak self] in
             do {
+                let words = try secret.flatMap { looksLikeRecoveryWords(text: $0) ? try readRecoveryWords(text: $0) : nil }
+                let secret = try words.map { try profileSecretFromWords(words: $0) } ?? secret
                 let paired: PairedMarketSigner?
                 let owner: String
                 if let request, let signerLink {
@@ -1234,13 +1244,14 @@ final class MarketStore: ObservableObject {
                     guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
                     self.pairingQueue.async { [weak self] in
                         do {
+                            if let words { try RecoveryWords.save(words, owner: owner) }
                             try saved.save()
                             try SecureStore.write(owner, account: "active.account")
                             Task { @MainActor in
                                 guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
                                 // A profile is usable locally before any server replies.
                                 self.pairing = nil; self.signerApprovalURL = nil
-                                // Whoever types the key in has it saved already.
+                                // Whoever types the key or the words in has them saved already.
                                 if secret != nil { ProfileBackupReminder.saved(owner) }
                                 self.setBusy(false); self.open()
                                 let generation = self.accountGeneration
@@ -1505,7 +1516,7 @@ final class MarketStore: ObservableObject {
 }
 
 
-private struct NativeAccountBundle: Codable {
+struct NativeAccountBundle: Codable {
     var ownerPublicKey: String
     var ownerSecret: String?
     var deviceSecret: String
@@ -1577,14 +1588,7 @@ extension MarketStore {
         guard !demo, ready else { throw WalletCredentials.Failure.invalidIdentity }
         let owner = snapshot.publicKey
         return try await Task.detached(priority: .userInitiated) {
-            let device: String
-            if let active = try SecureStore.read("active.account"), active == owner,
-               let bundle = try NativeAccountBundle.load(owner) {
-                device = try publicKeyForSecret(secret: bundle.deviceSecret)
-            } else if let secret = try SecureStore.read("identity"), try publicKeyForSecret(secret: secret) == owner {
-                device = owner
-            } else { throw WalletCredentials.Failure.invalidIdentity }
-            return try WalletCredentials.loadOrCreate(owner: owner, device: device, importedSeed: importedSeed)
+            try WalletCredentials.loadOrCreate(owner: owner, device: WalletCredentials.device(of: owner), importedSeed: importedSeed)
         }.value
     }
     /// Whether this profile already has a wallet on this device. Runs off `@MainActor`.
@@ -1592,12 +1596,7 @@ extension MarketStore {
         guard !demo, ready else { return false }
         let owner = snapshot.publicKey
         return try await Task.detached(priority: .userInitiated) {
-            let device: String
-            if try SecureStore.read("active.account") == owner, let bundle = try NativeAccountBundle.load(owner) {
-                device = try publicKeyForSecret(secret: bundle.deviceSecret)
-            } else if let secret = try SecureStore.read("identity"), try publicKeyForSecret(secret: secret) == owner {
-                device = owner
-            } else { throw WalletCredentials.Failure.invalidIdentity }
+            let device = try WalletCredentials.device(of: owner)
             let base = try NativeTestStorage.applicationSupportDirectory().appendingPathComponent("IrisMarket/wallets", isDirectory: true)
             return try walletHasData(baseDir: base.path, ownerPublicKey: owner, devicePublicKey: device)
         }.value

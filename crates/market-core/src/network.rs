@@ -1239,6 +1239,18 @@ async fn wait_for_any_acceptance(
     }
 }
 
+/// Sends one event that belongs to nobody known, on connections of its own. True once a server took it.
+pub(crate) async fn publish_isolated(relays: Vec<String>, event: &nostr::Event) -> bool {
+    let Ok(sender) = RelayEventBus::new(relays, Duration::from_secs(4)).await else {
+        return false;
+    };
+    let mut responses = sender.client().notifications();
+    let accepted = enqueue_outbound(&sender, event).await
+        && observe_acceptance(&mut responses, event.id, OUTBOUND_LEASE_TTL).await;
+    sender.client().shutdown().await;
+    accepted
+}
+
 async fn enqueue_outbound(sender: &RelayEventBus, event: &nostr::Event) -> bool {
     sender
         .client()

@@ -499,7 +499,8 @@ test('controller delegates create, key login, extension login, and lock sign-out
   assert.equal(fakeClient.calls.some(([name, pk]) => name === 'registerExtensionAccount' && pk === extPk), true);
   assert.deepEqual(extRun.calls.at(-1), ['loginWithShared', extPk, false]);
 
-  // 4. Create profile delegates to sharedLogin.createAccount.
+  // 4. A new profile is made from 12 words here, and its key goes to shared login.
+  const importsBefore = fakeClient.calls.filter(([name]) => name === 'importNsec').length;
   const createRun = setup({ ...base });
   await createRun.api.restored;
   await settle();
@@ -510,7 +511,8 @@ test('controller delegates create, key login, extension login, and lock sign-out
   nameInput.dispatchEvent(new Event('input', { bubbles: true }));
   createSurface.querySelector('#account-create').requestSubmit();
   await settle();
-  assert.equal(fakeClient.calls.some(([name]) => name === 'createAccount'), true);
+  assert.equal(fakeClient.calls.some(([name]) => name === 'createAccount'), false);
+  assert.equal(fakeClient.calls.filter(([name]) => name === 'importNsec').length, importsBefore + 1);
   assert.equal(createRun.calls.some(([name]) => name === 'loginWithShared'), true);
 
   // 5. Bridge unavailable falls back cleanly to local loginWithKey & loginWithExtension.

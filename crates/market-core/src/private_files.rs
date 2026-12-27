@@ -151,6 +151,8 @@ struct Files {
     media: String,
     /// Where locked copies stay, for files worth opening offline.
     kept: Option<PathBuf>,
+    /// Signs what is sent, so a server can keep files of people it knows. Without it the server doesn't learn who sends them.
+    sender: Option<Keys>,
     /// What one file may still load.
     left: AtomicUsize,
 }
@@ -164,20 +166,22 @@ impl Files {
             upload,
             media,
             kept,
+            sender: None,
             left: AtomicUsize::new(MAX_BYTES + 1024 * 1024),
         })
     }
     fn build_send_request(&self, hash: &Hash, data: Vec<u8>) -> Result<reqwest::Request> {
         let name = hashtree_core::to_hex(hash);
         let expiry = (crate::listing::now() + 300).to_string();
-        // A key used only for this block: the server learns neither who sends a photo nor who it is for.
+        // Else a key used only for this block: the server learns neither who sends a photo nor who it is for.
+        let sender = self.sender.clone().unwrap_or_else(Keys::generate);
         let approval = EventBuilder::new(Kind::Custom(24242), format!("upload {name}"))
             .tags([
                 Tag::parse(["t", "upload"])?,
                 Tag::parse(["x", &name])?,
                 Tag::parse(["expiration", &expiry])?,
             ])
-            .sign_with_keys(&Keys::generate())?;
+            .sign_with_keys(&sender)?;
         let approval = base64::engine::general_purpose::STANDARD.encode(approval.as_json());
         Ok(HTTP_CLIENT
             .put(format!("{}/upload", self.upload))
@@ -241,10 +245,7 @@ impl Files {
             }
             data.extend_from_slice(&chunk);
         }
-        ensure!(
-            hashtree_core::sha256(&data) == *hash,
-            "This file is damaged."
-        );
+        ensure!(hashtree_core::sha256(&data) == *hash, "{DAMAGED}");
         if let Some(folder) = self.kept.clone() {
             data = tokio::task::spawn_blocking(move || {
                 let _ = keep_sync(&folder, &name, &data);
@@ -334,6 +335,7 @@ impl Store for Files {
     }
 }
 
+const DAMAGED: &str = "This file is damaged.";
 /// The demo on this computer, which a development build may use in place of the real servers.
 pub(crate) fn demo_server() -> Option<String> {
     let address = cfg!(debug_assertions)
@@ -370,6 +372,44 @@ async fn lock(files: Files, bytes: &[u8]) -> Result<String> {
 /// The same for a photo in a public listing, whose key everybody gets with the listing.
 pub(crate) async fn lock_public(upload: &str, bytes: &[u8]) -> Result<String> {
     lock(Files::at(upload.into(), String::new(), None)?, bytes).await
+}
+/// Files of a person's own copy of their orders and messages, sent with their own key.
+pub(crate) struct OwnFiles {
+    owner: Keys,
+    upload: String,
+    media: String,
+}
+impl OwnFiles {
+    pub(crate) fn new(owner: Keys, at: Option<String>) -> Self {
+        let (upload, media) = at.map_or_else(server, |at| (at.clone(), at));
+        Self {
+            owner,
+            upload,
+            media,
+        }
+    }
+    /// The address returned also opens the file.
+    pub(crate) async fn lock(&self, bytes: &[u8]) -> Result<String> {
+        ensure!(bytes.len() <= MAX_BYTES, "This file is too large.");
+        let mut files = Files::at(self.upload.clone(), String::new(), None)?;
+        files.sender = Some(self.owner.clone());
+        lock(files, bytes).await
+    }
+    /// Nothing when the file is gone or damaged; an error when it may come later.
+    pub(crate) async fn open(&self, nhash: &str) -> Result<Option<Vec<u8>>> {
+        let cid = ensure_locked(nhash)?;
+        let files = Arc::new(Files::at(String::new(), self.media.clone(), None)?);
+        match HashTree::new(HashTreeConfig::new(files))
+            .get(&cid, Some(MAX_BYTES as u64))
+            .await
+        {
+            Ok(bytes) => Ok(bytes),
+            Err(hashtree_core::HashTreeError::Store(error)) if !error.contains(DAMAGED) => {
+                anyhow::bail!(error)
+            }
+            Err(_) => Ok(None),
+        }
+    }
 }
 async fn send(files: Files, bytes: &[u8], number: u32) -> Result<String> {
     ensure!(
@@ -562,6 +602,16 @@ mod tests {
                 line
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_persons_own_copy_is_sent_with_their_own_key() {
+        let senders = Arc::new(Mutex::new(Vec::new()));
+        let server = serve(Blobs::default(), senders.clone()).await;
+        let owner = Keys::generate();
+        let files = OwnFiles::new(owner.clone(), Some(server));
+        files.lock(b"an order").await.unwrap();
+        assert_eq!(*senders.lock().unwrap(), [owner.public_key().to_hex()]);
     }
 
     #[tokio::test]

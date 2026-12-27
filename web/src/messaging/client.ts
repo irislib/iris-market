@@ -1,9 +1,14 @@
+import {looksLikeWords} from '../pasted.ts';
 import {createLateDevices} from './late-devices.ts';
 import {deadline,follow,validRetention,validSeconds,timerFromRumor,type Retention,type Timer} from './retention.ts';
 import {merchantNotices,noticeMessageRow} from './merchant-notice.ts';
 import {createMatchBook,isPrivateMatch,type MatchAction} from '../private-matches.ts';
 import {createMarketTrades, TRADE_TAG} from './market-trades.ts';
 import {createChatCopies} from './chat-copies.ts';
+import type {Copies} from './device-sync.ts';
+import type {OpenCopyFiles,ServerCopies,ServerCopy} from './server-copy.ts';
+import {createLockedFiles} from '../locked-files.ts';
+import {privateServer} from '../media-servers.ts';
 import type {DeviceHistory, DeviceHistorySync} from './device-sync.ts';
 import {schnorr} from '@noble/curves/secp256k1.js';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils.js';
@@ -37,12 +42,12 @@ import { cashuTokens, containsCashu, holdsMoney, MAX_TEXT } from '../cashu-conte
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
-interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
+interface AccountRecord {/** Twelve words that this profile was made from, when it was made from any. */words?:string;/** This is where they were made. */wordsMadeHere?:true;owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
 export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;/** How much of it reached this wallet, after fees. */came?:string;/** Its sender said that they took the money back. */tookBack?:true;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
-export interface MessagingState {/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
+export interface MessagingState {/** This device keeps the twelve words that bring the profile back. */recoveryWords?:boolean;/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;/** The optional locked copy of orders and messages on our server. Only for a profile with twelve words. */serverCopy?:ServerCopy;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
-interface MessagingOptions {turn?:Pick<TabTurn,'acquire'>;developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
+interface MessagingOptions {copyFiles?:OpenCopyFiles;turn?:Pick<TabTurn,'acquire'>;developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
 interface SignerLoginOptions {password?:string;bunkerLink?:string;signal?:AbortSignal;onConnectionLink?:(url:string)=>void;onAuthUrl?:(url:string)=>void;onCommitting?:()=>void}
 type PublicationContext=NostrPublishContext&{recipientDeviceOwnerPubkey?:string;recipientDevicePubkey?:string;wireDeadline?:number};
 
@@ -79,7 +84,7 @@ function secretBytes(value) {
     throw new Error('That key has a typing mistake. Copy it again.');
   }
   if (HEX.test(text)) return Uint8Array.from(text.match(/../g), byte => parseInt(byte, 16));
-  throw new Error('That is not a backup key. It starts with nsec1.');
+  throw new Error('That’s not a backup key or 12 words. A key starts with nsec1.');
 }
 
 /** Bind an outgoing ratchet signer to its device while NDR hands off the envelope.
@@ -137,11 +142,13 @@ export function messageProjection(rumor:Rumor, from:string, meta:OnEventMeta, ow
 
 /** Public account identity and per-device chat key follow the active Iris Chat NDR runtime. */
 export function createMessaging({ turn, developerMint, getRelays=()=>[], getPublicRelays=getRelays, onChange = () => {}, vault = createVault(),
-  transportFactory = () => createPrivateTransport(getRelays), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr,
+  transportFactory = () => createPrivateTransport(getRelays), copyFiles = sign => createLockedFiles(privateServer(), undefined, sign), extension = () => (globalThis.window as Window&{nostr?:BrowserSigner})?.nostr,
   sharedSigner = (pubkey:string) => (isSharedLoginEnabled() ? sharedLogin.createNip07Signer(pubkey) : undefined) }:MessagingOptions = {}) {
   let account:AccountRecord,runtime:NdrRuntime,transport:PrivateTransport,outbox:ReturnType<typeof createPersistentNostrOutbox>,ownerSecret:Uint8Array,signer:AccountSigner,controller:AbortController,postingRemote:RemoteSigner,postingTransport:PrivateTransport,generation = 0;
   let status = 'signed-out', error = '', authorizationChecked = false, savedStatus;
   let chatStatus = 'connecting', activation, syncing, syncingProfile, retryTimer, enrollmentSigner, enrollmentRemote;
+  let devicesFollowed=false;
+  let serverCopy:ServerCopies|undefined,sharedHistory:Record<string,Copies>|undefined;
   const collectionWrites=new Set<string>();
   let publicQueue = new Map<string,VerifiedEvent>(), profilePatch:{name:string;picture?:string};
   let conversations = new Map<string,ChatMessage[]>();
@@ -195,9 +202,9 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     for (const [pubkey, messages] of conversations) projectedConversations.push(projectConversation(pubkey, messages, currentNow, told.get(pubkey)));
     return { retention:{...retention},chatTimers:structuredClone(chatTimers),status, error, password: !!savedStatus?.password,
       ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
-      tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),
+      tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),serverCopy:serverCopy?.view(),
       receiptPreferences:controls?.preferences()??{delivered:true,seen:true},
-      displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
+      recoveryWords:!!account?.words,displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
       profileEvent: account?.profileEvent ? structuredClone(account.profileEvent) : undefined,
       pendingListings: [...publicQueue.values()].filter(event => [30402,38383].includes(event.kind)).map(event => structuredClone(event)),
       pendingCollections: [...publicQueue.values()].filter(event => event.kind === COLLECTION_KIND).map(event => structuredClone(event)),
@@ -216,7 +223,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     return participants.has(account?.owner)&&participants.has(peer);
   };
   let paused:Promise<unknown>|undefined, resuming:Promise<unknown>|undefined, held:MessagingState|undefined;
-  const notify = () => onChange(held ?? state());
+  const notify = () => { serverCopy?.touch(); onChange(held ?? state()); };
   const report = () => { if (status !== 'ready') return; error = 'Some messages are waiting for a connection.'; notify(); };
   const check = attempt => { if (attempt !== generation) throw new Error('Account changed.'); };
   const requireReady = () => { if (!account || status !== 'ready') throw new Error('Sign in to continue.'); };
@@ -374,6 +381,17 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     if(obsolete.length)await vault.delMany(obsolete);
     waitingForgotten=true;
   }
+  /** What a person's devices share with each other, and may keep a copy of. Money codes are never part of it. */
+  const historySources=()=>sharedHistory??={orders:orders.copies,steps:tradeBook.copies,messages:createChatCopies({chats:()=>conversations,change:changeChats,retention:()=>retention,owner:account.owner,
+    settle:(peer,message)=>(controls?.pendingFor(peer,message.id)??[]).reduce((result,control)=>applyChatControl(result,control,account.owner,peer),message)})};
+  async function openServerCopy(attempt:number) {
+    if(!account.words)return;
+    const {createServerCopy}=await import('./server-copy.ts');check(attempt);
+    const opened=createServerCopy({vault,words:account.words,device:getPublicKey(Uint8Array.from(account.deviceSecret)),madeHere:!!account.wordsMadeHere,followed:()=>devicesFollowed,
+      sources:historySources(),transport,openFiles:copyFiles,changed:notify,check:()=>check(attempt)});
+    try{await opened.load();check(attempt);}catch(error){opened.close();throw error;}
+    serverCopy=opened;notify();
+  }
   /** Follows the signed device list. Somebody with one device never loads the rest. */
   function followDevices() {
     const own=otherDevices();
@@ -381,12 +399,11 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     const attempt=generation,me=runtime.getState().currentDevicePubkey,{others}=own;
     openingHistory=(async()=>{
       if(!others.length)await forgetWaitingCopies();
-      if(!history&&!others.length)return;
+      if(!history&&!others.length){devicesFollowed=true;await serverCopy?.forgetCameFirst();return;}
       if(!history) {
         const {createDeviceHistory}=await import('./device-sync.ts');check(attempt);
         const opened=createDeviceHistory({vault,check:()=>check(attempt),changed:notify,
-          sources:{orders:orders.copies,steps:tradeBook.copies,messages:createChatCopies({chats:()=>conversations,change:changeChats,retention:()=>retention,owner:account.owner,
-            settle:(peer,message)=>(controls?.pendingFor(peer,message.id)??[]).reduce((result,control)=>applyChatControl(result,control,account.owner,peer),message)})},
+          sources:historySources(),
           deliver:async(device,content)=>{
             check(attempt);
             const at=lastPacketMs=Math.max(Date.now(),lastPacketMs+1),wire={kind:DEVICE_SYNC_KIND,pubkey:me,created_at:Math.floor(at/1000),content,tags:[['p',account.owner],['ms',String(at)]]};
@@ -397,7 +414,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
           }});
         await opened.load();check(attempt);history=opened;
       }
-      await history.follow(others,own.signedAt);check(attempt);
+      await history.follow(others,own.signedAt,serverCopy?.cameFirst()||undefined);devicesFollowed=true;check(attempt);
+      await serverCopy?.forgetCameFirst();check(attempt);
       await history.tick();
     })().catch(report).finally(()=>{if(attempt===generation)openingHistory=undefined;});
     return openingHistory;
@@ -974,11 +992,12 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     for(const key of await vault.list('market/public/')){const event=verifiedPrivateEvent(await vault.get(key));if(event&&event.pubkey===account.owner&&(publicAccountEvent(event)||(event.kind===37368&&event.id===account.proof?.id)))publicQueue.set(event.id,event);}
     profilePatch=await vault.get<{name:string;picture?:string}>('market/profile-patch');
     check(attempt);status='ready';error='';chatStatus='connecting';held=undefined;notify();scheduleBackground();
+    void openServerCopy(attempt).catch(()=>{});
     if(account.mode==='extension'&&!signer){const nip07=extension();if(nip07)void nip07.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>nip07.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
     if(account.mode==='shared'&&!signer){const shared=sharedSigner(account.owner);if(shared)void shared.getPublicKey().then(owner=>{if(attempt===generation&&owner===account.owner){signer=enrollmentSigner=draft=>shared.signEvent(draft);notify();scheduleBackground();}}).catch(()=>{});}
     return state();
   }
-  const authorize = async ({owner,mode,sign,password,localSecret,remote,freshOwner=false}:{owner:string;mode:AccountMode;sign:AccountSigner;password?:string;localSecret?:Uint8Array;remote?:RemoteSigner;freshOwner?:boolean;signal?:AbortSignal;onCommitting?:()=>void}) => {
+  const authorize = async ({owner,mode,sign,password,localSecret,remote,freshOwner=false,words,wordsMadeHere}:{words?:string;wordsMadeHere?:boolean;owner:string;mode:AccountMode;sign:AccountSigner;password?:string;localSecret?:Uint8Array;remote?:RemoteSigner;freshOwner?:boolean;signal?:AbortSignal;onCommitting?:()=>void}) => {
     const attempt=generation;
     try {
       if(runtime||status==='ready')throw new Error('A profile is already open on this device.');
@@ -990,8 +1009,9 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
         check(attempt);
         if(saved?.owner!==owner){vault.lock();throw new Error('A different profile is saved on this device.');}
         account=saved;
+        if(words&&saved.words!==words){account={...saved,words};await vault.put('market/account',account);check(attempt);}
       } else {
-        account={owner,mode,installed:false,freshOwner,deviceSecret:Array.from(generateSecretKey()),...(localSecret?{ownerSecret:Array.from(localSecret)}:{})};
+        account={owner,mode,installed:false,freshOwner,deviceSecret:Array.from(generateSecretKey()),...(localSecret?{ownerSecret:Array.from(localSecret)}:{}),...(words?{words,...(wordsMadeHere?{wordsMadeHere:true as const}:{})}:{})};
         await vault.create({'market/account':account},{password});
       }
       savedStatus=await vault.status();check(attempt);
@@ -1014,7 +1034,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     // Writes from before another tab took over cannot be saved here; that tab has the newer data.
     await Promise.allSettled([closing, messageWrites, vault.flush(), orders?.flush(), controls?.flush(), late?.flush(), matches?.flush(), tradeBook?.flush()]);
     ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined; messageWrites = Promise.resolve();
-    late=undefined;clearTimeout(lateTimer);lateTimer=undefined;latePeers.clear();history=undefined;openingHistory=undefined;waitingForgotten=false;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
+    late=undefined;clearTimeout(lateTimer);lateTimer=undefined;latePeers.clear();history=undefined;openingHistory=undefined;serverCopy?.close();serverCopy=undefined;devicesFollowed=false;sharedHistory=undefined;waitingForgotten=false;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
     authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;
     if(!keepSigner){postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;}
   }
@@ -1037,6 +1057,10 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     sellerNotices:()=>accountNotices,
     /** Sends another of this person's devices what came before it joined, or does not. */
     async shareHistory(device:string,share:boolean){requireChat();await followDevices();if(!history)throw new Error('That device is not signed in to your profile.');await history.answer(device,share);void followDevices();},
+    /** The person's choice whether this device keeps a locked copy of orders and messages on our server. */
+    async setServerCopy(on:boolean){requireReady();if(!serverCopy)throw Error('This profile has no 12 words.');await serverCopy.set(on);},
+    async lookForCopies(){if(status==='ready')await serverCopy?.look();},
+    async removeCopy(entry:string){requireReady();await serverCopy?.remove(entry);},
     async refreshHistory(){if(status==='ready')await updateRetention();},
     async setRetention(policy:Retention) { requireReady();await updateRetention(policy); },
     async setChatTimer(peer:string,seconds:number|null) {
@@ -1081,18 +1105,23 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       return openLocal();
     },
     async createAccount({ password }:{password?:string} = {}) {
-      let key;
+      let key, words:string|undefined;
       const existing = (await vault.status()).exists;
       if (existing) {
         await vault.unlock(password); const pending = await vault.get<AccountRecord>('market/account');
         if (pending?.installed !== false || pending.mode !== 'local') { vault.lock(); throw new Error('An account already exists on this device.'); }
         key = Uint8Array.from(pending.ownerSecret);
-      } else key = generateSecretKey();
-      return authorize({ owner: getPublicKey(key), mode: 'local', sign: draft => finalizeEvent(draft, key), password, localSecret: key, freshOwner: !existing });
+      } else {
+        // The words come first and the key from them, so that they alone bring this profile back.
+        const recovery = await import('../recovery-words.ts');
+        words = recovery.newWords(); key = recovery.profileSecret(words);
+      }
+      return authorize({ words, wordsMadeHere: true, owner: getPublicKey(key), mode: 'local', sign: draft => finalizeEvent(draft, key), password, localSecret: key, freshOwner: !existing });
     },
     async loginWithKey({ key, password }:{key?:string|Uint8Array;password?:string} = {}) {
-      const bytes = secretBytes(key);
-      return authorize({ owner: getPublicKey(bytes), mode: 'local', sign: draft => finalizeEvent(draft, bytes), password, localSecret: bytes });
+      const recovery = typeof key === 'string' && looksLikeWords(key) ? await import('../recovery-words.ts') : undefined;
+      const words = recovery?.readWords(key as string), bytes = recovery ? recovery.profileSecret(words) : secretBytes(key);
+      return authorize({ words, owner: getPublicKey(bytes), mode: 'local', sign: draft => finalizeEvent(draft, bytes), password, localSecret: bytes });
     },
     async loginWithExtension({ password }:{password?:string} = {}) {
       const attempt = generation;
@@ -1103,7 +1132,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if (!HEX.test(owner)) throw new Error('Invalid account from signer.');
       return authorize({ owner, mode: 'extension', sign: draft => nip07.signEvent(draft), password });
     },
-    async loginWithShared({ pubkey, name, freshOwner = false, password, persistSelection = true }:{pubkey:string;name?:string;freshOwner?:boolean;password?:string;persistSelection?:boolean}) {
+    async loginWithShared({ pubkey, name, freshOwner = false, password, persistSelection = true, words, wordsMadeHere }:{words?:string;wordsMadeHere?:boolean;pubkey:string;name?:string;freshOwner?:boolean;password?:string;persistSelection?:boolean}) {
       const attempt = generation;
       const normalized = pubkey.trim().toLowerCase();
       if (!HEX.test(normalized)) throw new Error('Invalid account from Iris Login.');
@@ -1112,7 +1141,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       const owner = await shared.getPublicKey();
       check(attempt);
       if (owner.toLowerCase() !== normalized) throw new Error('Account changed in Iris Login.');
-      const next = await authorize({ owner: normalized, mode: 'shared', sign: draft => shared.signEvent(draft), password, freshOwner });
+      const next = await authorize({ owner: normalized, mode: 'shared', sign: draft => shared.signEvent(draft), password, freshOwner, words, wordsMadeHere });
       if (persistSelection && isSharedLoginEnabled()) {
         await sharedLogin.selectSharedAccount(normalized, name ? { name } : undefined);
       }
@@ -1323,6 +1352,21 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       const patch={name:name.trim(),...(picture!==undefined?{picture}:{})};
       const attempt=generation;await vault.put('market/profile-patch',patch);check(attempt);profilePatch=patch;notify();scheduleBackground();
       return {delivery:'queued',accepted:[]};
+    },
+    /** The twelve words, for the person themself, their wallet and their own locked copy. */
+    recoveryWords():{words:string;madeHere:boolean}|undefined { requireReady(); return account?.words ? {words:account.words, madeHere:!!account.wordsMadeHere} : undefined; },
+    /** Every device this profile ever listed. One that was removed since may still hold money. */
+    async devicesEver():Promise<string[]> {
+      requireReady();const attempt=generation,owner=account.owner;
+      const own=transportFactory();
+      try {
+        const {events}=await own.query([{kinds:[37368],authors:[owner],limit:1024}],{signal:AbortSignal.timeout(12_000)});check(attempt);
+        const devices=new Set<string>();
+        for(const event of events.filter(event=>event.pubkey===owner).sort((a,b)=>b.created_at-a.created_at)){
+          try{for(const {identityPubkey} of AppKeys.fromEvent(event).getAllDevices())if(HEX.test(identityPubkey))devices.add(identityPubkey);}catch{/* Not a device list. */}
+        }
+        return [...devices];
+      } finally { own.close(); }
     },
     exportKey() { if (!ownerSecret) throw new Error('Your account key is held by your signer.'); return nip19.nsecEncode(ownerSecret); },
     async lock() {

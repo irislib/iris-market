@@ -97,6 +97,20 @@ internal object WalletWords {
         "The browser had not finished a payment. Open this backup in a browser to see it.".takeIf { unfinished },
     ).joinToString(" ")
 
+    /** Why somebody saves a backup file. [outside] names services that the words don't ask, [words] says whether they cover this wallet. */
+    fun whyBackup(words: Boolean, outside: List<String>): String = when {
+        !words -> "A backup file brings your money back if you lose this device. Save a new one after you add or receive money."
+        outside.isEmpty() -> "Your 12 words bring this money back. A backup file is one more way, and also keeps the list of payments."
+        else -> "Your 12 words don’t find the money kept by ${outside.joinToString(" and ")}. A backup file brings it back, so save a new one after you add or receive money."
+    }
+    fun backupOpens(words: Boolean): String = "You can open it in the app or in a browser. The app opens it only for this profile, so keep your ${if (words) "12 words" else "profile’s backup key"} too."
+    /** What the twelve words brought from the person's other devices. */
+    fun fromWords(amount: String?, left: String?, silent: List<String>): String = listOfNotNull(
+        amount?.let { "$it came from your other devices." },
+        left?.let { "$it could not be moved yet. Try again later." },
+        silent.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" and ")} didn’t answer, so there may be more. Try again later." },
+    ).joinToString(" ").ifEmpty { "There was no money on your other devices." }
+
     data class Money(val mint: String, val sats: Long, val test: Boolean)
     data class Totals(val real: Long, val test: Long)
     /** Test money is never part of what somebody has. */

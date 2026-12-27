@@ -31,7 +31,7 @@ struct DeviceHistoryCard: View {
                     Button("Not now") { store.shareHistory(with: history.asking, false) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("keepHistory")
                 }.disabled(store.busy)
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
-        } else if store.snapshot.deviceHistory?.receiving == true {
+        } else if store.snapshot.deviceHistory?.receiving == true || store.snapshot.serverCopy?.reading == true {
             HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Getting your earlier orders and messages…").marketFont(size: 14).foregroundStyle(MarketTheme.muted) }
         }
     }

@@ -20,6 +20,12 @@ import Foundation
         precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
         precondition(entry("token_receive", "something_new") == .init(title: "Payment"))
 
+        precondition(WalletWords.fromWords(nil, left: nil, silent: []) == "There was no money on your other devices.")
+        precondition(WalletWords.fromWords("50 sats", left: nil, silent: ["a.example", "b.example"]) == "50 sats came from your other devices. a.example and b.example didn’t answer, so there may be more. Try again later.")
+        precondition(WalletWords.whyBackup(words: true, outside: []).hasPrefix("Your 12 words bring this money back."))
+        precondition(WalletWords.whyBackup(words: true, outside: ["a.example"]).hasPrefix("Your 12 words don’t find the money kept by a.example."))
+        precondition(!WalletWords.whyBackup(words: false, outside: ["a.example"]).contains("12 words"))
+        precondition(WalletWords.backupOpens(words: true).hasSuffix("so keep your 12 words too."))
         precondition(WalletWords.checked(gone: nil, found: nil) == "Your wallet is checked and ready.")
         precondition(WalletWords.checked(gone: "250 sats", found: "60 sats") == "Your wallet is checked and ready. 250 sats from the backup had already been used. 60 sats that came in after the backup is here too.")
         precondition(WalletWords.gone("Operation(reason: \"This money was already spent\")") != nil && WalletWords.gone("The mint is away") == nil)

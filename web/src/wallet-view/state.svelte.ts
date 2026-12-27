@@ -35,7 +35,19 @@ interface PendingSharedOrderToken {
   createdAt: number
 }
 
+/** The twelve words of the profile that is open here, and what goes with them. */
+export interface WordsHere {
+  words: string
+  owner: string
+  device: string
+  /** This is where the words were made, so the first wallet of them belongs here. */
+  madeHere: boolean
+  /** Every device that ever signed in to this profile. */
+  devices: () => Promise<string[]>
+}
+
 export interface WalletOptions {
+  recovery?: () => WordsHere | undefined
   isPreview: () => boolean
   formatEstimate?: (amount: string) => string
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
@@ -65,6 +77,7 @@ const CODE_LOOK = 10_000, CODE_LOOKS = 30
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
 const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
 const MAX_PENDING_ORDER_TOKENS = 32
+const MONEY_ANSWERED = 'market-words-money:'
 const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
 /** Moving money between the shared wallet and an order costs a little at some mints. */
 const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
@@ -244,6 +257,76 @@ export class WalletView {
     if (this.sharedHelper) {
       this.loadPendingOrderTokens()
     }
+  }
+
+  /** Looking at every payment service for money of other devices. */
+  searching = $state(false)
+  private answers = $state(0)
+
+  private answered?: string
+  private person = ''
+  /** Who is signed in is known only a moment after the page opened. */
+  followPerson() {
+    const here = this.options.recovery?.(), person = here ? `${here.owner} ${here.madeHere}` : ''
+    if (person !== this.person) { this.person = person; this.answers++ }
+  }
+  wordsHere() { void this.answers; return this.options.isPreview() ? undefined : this.options.recovery?.() }
+  /** The person said what became of their other device, or its money is here. */
+  moneyAnswered(owner: string) { void this.answers; if (this.answered === owner) return true; try { return !!localStorage.getItem(MONEY_ANSWERED + owner) } catch { return false } }
+  answerMoney() {
+    const owner = this.options.recovery?.()?.owner
+    this.answered = owner
+    try { if (owner) localStorage.setItem(MONEY_ANSWERED + owner, '1') } catch { /* It asks again next time. */ }
+    this.answers++
+  }
+  private async ownSeed() {
+    const here = this.options.recovery?.()
+    if (!here) return
+    const {firstWalletSeed, deviceWalletSeed} = await import('../recovery-words.ts')
+    return {seed: here.madeHere ? firstWalletSeed(here.words) : deviceWalletSeed(here.words, here.device), first: firstWalletSeed(here.words)}
+  }
+  /** Whether the words alone bring back the money that is here, or will be. */
+  async wordsCoverMoney() {
+    if (this.useShared) return false
+    await this.load()
+    const status = this.client?.state().status, own = await this.ownSeed()
+    return !!own && (status === 'disabled' || !!this.client?.isFrom(own.seed))
+  }
+  /** Brings the money of a lost device into this wallet. Asking again brings only what was left behind. */
+  bringMoney() {
+    const here = this.options.recovery?.()
+    if (!here) return
+    this.searching = true
+    return this.run(async () => {
+      const {findMoney} = await import('../wallet/found.ts'), client = this.client
+      if (!this.useShared) {
+        if (client.state().status === 'disabled') await client.enable({mintUrl: this.enableMint.trim()})
+        if (client.state().status !== 'ready') throw new Error('Unlock your wallet first.')
+      }
+      const own = this.useShared ? undefined : (await this.ownSeed())!.seed
+      let devices: string[]
+      try { devices = await here.devices() } catch { throw new Error('Your other devices could not be looked up. Check your connection and try again.') }
+      const search = {words: here.words, devices, mints: this.developerMint ? [this.developerMint] : PAYMENT_MINTS, own: own && client.isFrom(own) ? own : undefined}
+      const {money, unreached} = await findMoney(search)
+      let left = false
+      const came = new Map<string, number>()
+      for (const {mint, token, sats} of money) {
+        try {
+          let amount = sats
+          if (this.useShared) await this.sharedHelper!.getClient().receiveToken(token, true, this.sharedHelper!.getSelectedWalletId())
+          else {
+            if (!client.state().mints?.some(item => item.url === mint)) await client.addMint(mint)
+            amount = Number((await client.receive(token) as {amount?: string}).amount ?? sats)
+          }
+          came.set(mint, (came.get(mint) ?? 0) + amount)
+        } catch { left = true }
+      }
+      if (this.useShared) void this.refreshSharedSnapshot(); else this.wallet = client.state()
+      const total = [...came].map(([mint, amount]) => this.preferred(String(amount), mint)).join(' and ')
+      const missing = unreached.length ? ` ${unreached.map(mintName).join(' and ')} didn’t answer, so there may be more. Try again later.` : left ? ' Some of it could not be moved yet. Try again later.' : ''
+      if (!missing) this.answerMoney()
+      this.statusNote = (total ? `${total} came from your other devices.` : missing ? '' : 'There was no money on your other devices.') + missing
+    }).finally(() => { this.searching = false; this.render() })
   }
 
   get useShared(): boolean {
@@ -490,7 +573,7 @@ export class WalletView {
       const module = await (this.options.loadClient ?? (() => import('../wallet/client.ts')))()
       this.enableMint = this.paymentOrder?.payment?.mint || this.developerMint || module.DEFAULT_MINT
       this.enableReadOnly = true; this.addMintHidden = true
-      this.client = module.createCashuWallet({allowedMints: this.supportedMints, developerMint: this.developerMint, onChange: value => { this.wallet = value; this.render() }})
+      this.client = module.createCashuWallet({newKey: async () => { const own = await this.ownSeed(); return own && {seed: own.seed, escrowRoot: (await import('../wallet/escrow.ts')).escrowRoot(own.first)} }, allowedMints: this.supportedMints, developerMint: this.developerMint, onChange: value => { this.wallet = value; this.render() }})
       await this.client.restore(); this.wallet = this.client.state(); this.render()
       void this.claimInvoices()
       const returned = () => { if (document.visibilityState === 'visible' && this.client) void (this.client.state().status === 'disabled' ? this.client.restore() : this.client.reload()).then(() => this.claimInvoices()).catch(() => {}) }

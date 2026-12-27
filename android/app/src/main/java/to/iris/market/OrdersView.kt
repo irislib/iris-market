@@ -102,13 +102,13 @@ import org.json.JSONObject
                     OutlinedButton(onClick = { openTransport(CourierSection.SERVICE) }, modifier = Modifier.testTag("offerDeliveries")) { Icon(Icons.Filled.DirectionsBike, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text(if (remember(state.listings) { state.activeListings { it.side == "offer" && it.author == state.publicKey && NativeTransportType.classify(it.tags) != null }.isNotEmpty() }) "My service" else "Offer deliveries") }
                 }
             }
-            if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy) }
+            if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true || state.serverCopy?.reading == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy, state.serverCopy?.reading == true) }
             // What somebody is about to order comes before reminders.
             if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
             val reminders = state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()
             val offered = reminders && offerNotifications && !pushEnabled && !state.demo && !state.profileNameRequired
             if (offered) item(key = "notifications") { NotificationOfferCard(model, state) { offerNotifications = false } }
-            if (!offered && reminders && backupDue && canBackUp) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null) { backupDue = ProfileBackupReminder.due(context, owner) } }
+            if (!offered && reminders && backupDue && canBackUp) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null, state.serverCopy?.on == true) { backupDue = ProfileBackupReminder.due(context, owner) } }
             // A few orders need no history tools.
             if (tab.history && sectionOrders.size > 5) item(key = "history") { OrderHistoryTools(period, { period = it }, orders, tab, state) }
             if (tab == OrderList.ESCROW && showJobs) {

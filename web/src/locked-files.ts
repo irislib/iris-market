@@ -1,16 +1,21 @@
 import {HashTree, nhashDecode, nhashEncode, sha256, toHex, type Hash} from '@hashtree/core'
-import {finalizeEvent, generateSecretKey} from 'nostr-tools'
+import {finalizeEvent, generateSecretKey, type EventTemplate, type VerifiedEvent} from 'nostr-tools'
 
-/** Files that are locked before they leave this device. Their address holds the key, and the server sees neither content nor sender. */
-export function createLockedFiles({upload, media}: {upload: string; media: string}, fetchImpl: typeof fetch = globalThis.fetch) {
+/** A key used only for this block: the server learns neither who sends a photo nor who it is for. */
+function signOnce(draft: EventTemplate) {
+  const once = generateSecretKey()
+  try { return finalizeEvent(draft, once) } finally { once.fill(0) }
+}
+
+/** Files that are locked before they leave this device. Their address holds the key, so the server never sees the content.
+ *  It sees who sends them only where `sign` uses the person's own key, which lets it keep files of people it knows. */
+export function createLockedFiles({upload, media}: {upload: string; media: string}, fetchImpl: typeof fetch = globalThis.fetch, sign: (draft: EventTemplate) => VerifiedEvent = signOnce) {
   const fetching = fetchImpl.bind(globalThis)
   const timed = (milliseconds: number, signal?: AbortSignal) => AbortSignal.any([AbortSignal.timeout(milliseconds), ...(signal ? [signal] : [])])
 
   async function put(hash: Hash, data: Uint8Array, signal?: AbortSignal) {
-    const hex = toHex(hash), now = Math.floor(Date.now() / 1000), once = generateSecretKey()
-    // A key used only for this block: the server learns neither who sends a photo nor who it is for.
-    const approval = finalizeEvent({kind: 24242, created_at: now, content: `upload ${hex}`, tags: [['t', 'upload'], ['x', hex], ['expiration', String(now + 300)]]}, once)
-    once.fill(0)
+    const hex = toHex(hash), now = Math.floor(Date.now() / 1000)
+    const approval = sign({kind: 24242, created_at: now, content: `upload ${hex}`, tags: [['t', 'upload'], ['x', hex], ['expiration', String(now + 300)]]})
     const response = await fetching(`${upload}/upload`, {method: 'PUT', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: timed(60_000, signal),
       headers: {Authorization: `Nostr ${btoa(JSON.stringify(approval))}`, 'Content-Type': 'application/octet-stream', 'X-SHA-256': hex}, body: new Blob([data as Uint8Array<ArrayBuffer>])})
     if (!response.ok) throw new Error('refused')

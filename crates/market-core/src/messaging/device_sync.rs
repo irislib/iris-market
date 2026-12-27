@@ -228,7 +228,70 @@ impl Host for Messaging {
     }
 }
 
+/// A record for the optional copy on our server, named the same way as between devices.
+pub(crate) struct CopyRecord {
+    pub id: String,
+    pub scope: &'static str,
+    pub value: Value,
+}
+
 impl Messaging {
+    pub(crate) fn device_key(&self) -> PublicKey {
+        self.keys.public_key()
+    }
+    /// Changes whenever something private was written.
+    pub(crate) fn written(&self) -> Option<[u8; 32]> {
+        self.last_saved_state_hash
+    }
+    pub(crate) fn saved_copy(&self) -> &crate::server_copy::Saved {
+        &self.state.server_copy
+    }
+    pub(crate) fn save_copy(&mut self, saved: crate::server_copy::Saved) -> MessagingResult<()> {
+        self.transaction(|this| {
+            this.state.server_copy = saved;
+            Ok(())
+        })
+    }
+    /// What the person's devices share with each other. Money codes are never part of it.
+    pub(crate) fn copy_records(&self) -> Vec<CopyRecord> {
+        let all = Window {
+            since: 0,
+            until: u64::MAX,
+        };
+        SCOPES
+            .into_iter()
+            .flat_map(|scope| {
+                let ids: Vec<_> = self
+                    .list("", scope, all)
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect();
+                self.load("", scope, &ids)
+                    .into_iter()
+                    .filter_map(move |value| {
+                        let id = self.identify(scope, &value)?.id;
+                        Some(CopyRecord { id, scope, value })
+                    })
+            })
+            .collect()
+    }
+    /// Orders come first: messages and steps belong to them. All of it is history, so nothing alerts.
+    pub(crate) fn take_copy(
+        &mut self,
+        mut found: BTreeMap<String, Vec<Value>>,
+    ) -> MessagingResult<usize> {
+        self.transaction(|this| {
+            if !this.follows_devices() && !this.has_history_before(u64::MAX) {
+                this.state.server_copy.came_first = true;
+            }
+            Ok(SCOPES
+                .into_iter()
+                .filter_map(|scope| Some((scope, found.remove(scope)?)))
+                .map(|(scope, records)| this.save("", scope, records))
+                .sum())
+        })
+    }
+
     /// Messages another device can use. What is still being sent arrives there by itself, and
     /// an older kind of agreement only works with keys that stay on this device.
     fn shared_messages(&self) -> impl Iterator<Item = (&str, &Message)> {
@@ -348,37 +411,39 @@ impl Messaging {
             .is_some_and(|oldest| oldest < since)
     }
 
-    /// Follows the signed device list. An unclear list, or one without this device, says nothing.
-    /// Returns whether there is something new to save.
-    pub(super) fn follow_devices(&mut self) -> bool {
-        let owner = self.owner.to_hex();
-        let Some([head]) = self
-            .state
-            .authorization_heads
-            .get(&owner)
-            .map(Vec::as_slice)
-        else {
-            return false;
+    fn listed_devices(&self) -> Option<Vec<PublicKey>> {
+        let heads = self.state.authorization_heads.get(&self.owner.to_hex())?;
+        let [head] = heads.as_slice() else {
+            return None;
         };
-        let Ok(list) = iris_chat_protocol::AppKeys::from_event(head) else {
-            return false;
-        };
-        let me = self.keys.public_key();
-        let devices: Vec<_> = list
+        let devices: Vec<_> = iris_chat_protocol::AppKeys::from_event(head)
+            .ok()?
             .get_all_devices()
             .iter()
             .map(|device| device.identity_pubkey)
             .collect();
-        if !devices.contains(&me) {
+        devices.contains(&self.keys.public_key()).then_some(devices)
+    }
+    fn follows_devices(&self) -> bool {
+        self.listed_devices().is_some()
+    }
+
+    /// Follows the signed device list. An unclear list, or one without this device, says nothing.
+    /// Returns whether there is something new to save.
+    pub(super) fn follow_devices(&mut self) -> bool {
+        let Some(devices) = self.listed_devices() else {
             return false;
-        }
+        };
+        let me = self.keys.public_key();
         let others: Vec<_> = devices
             .into_iter()
             .filter(|device| *device != me)
             .map(|device| device.to_hex())
             .collect();
-        let empty = !self.has_history_before(u64::MAX);
-        let changed = self.state.device_access.follow(&others, empty, now());
+        // What came from the copy online says nothing about who was here first.
+        let came_first = std::mem::take(&mut self.state.server_copy.came_first);
+        let empty = came_first || !self.has_history_before(u64::MAX);
+        let changed = self.state.device_access.follow(&others, empty, now()) || came_first;
         let exchange = &mut self.exchange;
         exchange
             .greetings

@@ -342,6 +342,15 @@ fn a_native_device_shares_a_profile_with_a_browser() {
         false,
     )
     .unwrap();
+    if let Ok(words) = env::var("MARKET_SYNTHETIC_WORDS") {
+        market
+            .use_recovery_words_for_test(
+                &words,
+                std::time::Duration::from_secs(1),
+                env::var("MARKET_FILES").expect("local file server"),
+            )
+            .unwrap();
+    }
     for line in std::io::stdin().lines() {
         let line = line.unwrap();
         let result = match line.as_str() {
@@ -354,6 +363,7 @@ fn a_native_device_shares_a_profile_with_a_browser() {
             json!({
                 "error": result.err().map(|error| format!("{error:#}")),
                 "history": state["device_history"],
+                "copy": state["server_copy"],
                 "orders": state["orders"],
                 "conversations": state["conversations"],
             })

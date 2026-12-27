@@ -81,6 +81,8 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 - **A price before the work, and payment before the end:** Nobody is told to set off while a job has no price. An order can still be paid after it arrived, and it is not shown as finished while its seller waits for money. Something that is free skips payment.
 - **Live delivery:** A courier, driver or a seller who delivers can share their location by tapping a button. Sharing is visible the whole time and ends when they stop it, when the job is done or after an hour. No history is kept. The seller's app passes their courier's position on to the buyer, so it needs the seller's app to be online. Arrival times are marked as estimates. The rules in `shared/live-delivery` are the same everywhere.
 - **The profile stays with the person:** Orders and money depend on the profile key. Remind people to back it up when they have something to lose, and copy the key only when they tap to copy it.
+- **Twelve words bring it back:** Every new profile is made from 12 standard recovery words. They open the profile in every app, and nobody has to deal with them at sign-up: the reminder shows them, and typing two of them back finishes it. Each device keeps a wallet of its own whose key comes from the words, so the words also bring back the money of a lost device. That is asked once on a device that signed in with words, never done by itself, because the other device may still be in use; say that a payment nobody has collected yet comes back too, and name every service that didn’t answer. The words stay in secure storage and on screen only while somebody looks at them. `shared/recovery-words.json` holds the shared examples. A profile from before the words, or one signed in with a key or a signer, has none: it keeps its backup key, and its wallet keeps its own backup. The shared wallet at wallet.iris.to has its own 12 words, and the website says so.
+- **A copy online is a choice:** Orders and messages stay on the person's devices. Someone whose profile has 12 words can keep a locked copy online, one per device. It is off until they turn it on, and no device turns it on by itself or for another. Only the words open it. Its files are sent with the person's own key, so that a server can keep those of people it knows longer; the note that lists them is signed by another key from the words and doesn't say whose it is. Say what servers still see: that the person keeps a copy, its size and when it changes. The copy never holds money, payment codes, live locations or messages that will disappear. Signing in with the words brings it back by itself, as history that alerts nobody. Turning it off stops saving and replaces the note that holds the only key with an empty one. The locked files may stay online, because anybody can hold a file that was sent once: never ask a server to delete them or say that they are gone, only that nobody can open them. Any device with the words can turn off the copy of another one the same way. `shared/server-copy.json` holds the shared examples; the format is described in `web/src/messaging/server-copy.ts`.
 - **A person's devices stay level:** Whatever one device missed since it joined comes over from the others by itself. What came before it joined includes addresses, and a place on the device list only proves that somebody had the profile key. So a device that has that history sends it only after a yes given there, and the new device says where it is. History that arrives this way is never news: no alerts and no receipts. Money, payment codes, pickup codes and live locations are not shared. Only the device that joined a protected payment acts on it or can release it, and the others say so.
 
 **Architecture**
@@ -103,7 +105,7 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 - A new release channel or domain is not live until its deployment is verified.
 
 **Known parity gaps:** The CLI has no wallet, photo upload, device linking or
-remote signer; it can save photos from private messages but not send them. Asking a trusted helper to post for you is CLI-only. Changing a
+remote signer; it can save photos from private messages but not send them, and it doesn't keep the copy of orders and messages online. Asking a trusted helper to post for you is CLI-only. Changing a
 listing's photos, area or dates is web-only.
 
 ## Build and test
@@ -156,7 +158,7 @@ built PWA lifecycle.
 ## CLI and MCP
 
 Live CLI and MCP commands return JSON and read `IRIS_MARKET_SECRET_KEY` from the
-environment (never commit keys or pass secrets on the command line).
+environment (the backup key or the 12 words; never commit them or pass them on the command line).
 
 ```sh
 iris-market --help

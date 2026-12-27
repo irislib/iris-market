@@ -145,6 +145,10 @@ test('a yes reaches the other device whatever crosses its path', async () => {
   // A greeting that was overtaken says nothing any more.
   await history.answer('b', true); await hello(0, 1_000_100); sent.length = 0;
   await hello(500, 1_000_050); assert.deepEqual(sent, []);
+  // What is here came from elsewhere, so a device on the first list is no newcomer.
+  await history.follow(['b', 'c'], 2, true);
+  await history.receive('c', JSON.stringify({type:'hello', v:1, since:0, scopes}), 1_000_200);
+  assert(!history.view()?.asking.includes('c'));
 });
 
 test('two devices that both moved an order on end up with the same one', () => {

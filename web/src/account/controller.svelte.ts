@@ -11,6 +11,7 @@ import type {OrderView} from '../order-types.ts'
 import {dateTime} from '../orders-view/format.ts'
 import type {Surface} from '../surface.ts'
 import type {DeviceHistory} from '../messaging/device-sync.ts'
+import type {ServerCopy} from '../messaging/server-copy.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
 import {createUnreadTracker, conversationNotifications, readingSurface} from '../notifications.ts'
 import {createChatDrafts} from '../chat-drafts.ts'
@@ -18,10 +19,11 @@ import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
+import {looksLikeWords} from '../pasted.ts'
 import {cashuParts, cashuTokens, containsCashu, copiedPayment, MAX_TEXT, parsePaymentNote, sentBefore} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
 import {captureInvitation} from '../asset-url.ts'
-import {npubEncode} from 'nostr-tools/nip19'
+import {npubEncode, nsecEncode} from 'nostr-tools/nip19'
 import {createMessaging} from '../messaging/client.ts'
 import {createTabTurn, type TabTurn} from '../messaging/tabs.ts'
 import {personFor, warmProfiles, resetPeople} from '../people.ts'
@@ -31,6 +33,8 @@ import {getSharedLoginBackupUrl, getSharedLoginClient, getSharedLoginOrigin, isS
 
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
 export interface AccountOptions {
+  /** Whether the twelve words also bring back the money in this browser. */
+  wordsCoverMoney?: () => Promise<boolean>
   guestNotices?: ReturnType<typeof merchantNotices>; getMatchListings?: () => Parameters<typeof import('../private-matches.ts').matchCandidates>[2]
   renderEscrowTrades?: (host: HTMLElement, peer?: string, listing?: string) => void | Promise<void>; listingTitle?: (coordinate: string) => string | undefined
   getRelays: () => string[]; getPublicRelays?: () => string[]; isPreview: () => boolean
@@ -51,7 +55,7 @@ type Defaulted = Required<Omit<AccountOptions, 'guestNotices' | 'accountPage' | 
 export type AccountView = {
   heading: string; headingHidden: boolean; existing: boolean; signingOnly: boolean; busy: boolean
   loginHidden: boolean; unlockHidden: boolean; passwordHidden: boolean; readyHidden: boolean; openInviteHidden: boolean
-  backupHidden: boolean; backupUrl?: string; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
+  backupHidden: boolean; backupUrl?: string; words: boolean; serverCopy?: ServerCopy; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
   sharedAccounts: Array<{pubkey: string; label: string; name?: string}>
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
   retentionDisabled: boolean; retentionText: string; receipts: Record<'delivered' | 'seen', boolean>; receiptsDisabled: boolean; history?: DeviceHistory
@@ -61,7 +65,7 @@ export type ChatRowView = {pubkey: string; key: string; context?: MessageContext
 export type InboxView = {
   revision: number; threadMode: boolean; threadKey: string; escrowKey: string; guest: boolean; rows: ChatRowView[]; trades: boolean; escrow: boolean
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
-  messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
+  messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; reading?: boolean; history?: DeviceHistory
 }
 const TOOK_BACK_LINE = 'Took the money back.'
 /** The newest message in one line. Money in a message is named, never shown as a code. */
@@ -80,7 +84,7 @@ const emptyInbox = (): InboxView => ({revision: 0, threadMode: true, threadKey: 
 
 // Matches the markup before the first render point.
 const initialView: AccountView = {heading: 'Your profile', headingHidden: false, existing: false, signingOnly: false, busy: false, loginHidden: false, unlockHidden: true,
-  passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, postingSignerHidden: true, canSign: false, sharedAccounts: [], devices: [],
+  passwordHidden: false, readyHidden: true, openInviteHidden: true, backupHidden: false, words: false, postingSignerHidden: true, canSign: false, sharedAccounts: [], devices: [],
   retentionDisabled: false, retentionText: 'Message history', receipts: {delivered: true, seen: true}, receiptsDisabled: false}
 /** How long an approval on another device may take before people hear what else they can do. */
 const CONNECT_LATE_MS = 60_000
@@ -265,7 +269,7 @@ export class AccountController {
       loginHidden: ready && !this.signingOnly || locked && !state.needsLogin,
       unlockHidden: !locked || !!state.needsLogin, passwordHidden: !state.password,
       readyHidden: !ready || this.signingOnly, openInviteHidden: !this.pendingInvite,
-      backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey), getSharedLoginOrigin()) : undefined, postingSignerHidden: !!state.canSign,
+      words: !!state.recoveryWords, serverCopy: state.serverCopy, backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey), getSharedLoginOrigin()) : undefined, postingSignerHidden: !!state.canSign,
       owner: state.ownerPubkey, displayName: state.displayName, canSign: !!state.canSign,
       sharedAccounts: this.sharedAccounts.map(account => ({pubkey: account.pubkey, name: account.name, label: account.name?.trim() || profileLabel(account.pubkey)})),
       devices: state.devices.map((device, index) => ({pubkey: device.pubkey, label: device.current ? 'This device' : `Linked device ${index + 1}`, revocable: !device.current && !!state.canSign})),
@@ -290,6 +294,9 @@ export class AccountController {
   }
 
   shareHistory = (device: string, share: boolean) => this.messaging.shareHistory(device, share)
+  setServerCopy = (on: boolean) => this.messaging.setServerCopy(on)
+  lookForCopies = () => this.messaging.lookForCopies()
+  removeCopy = (entry: string) => this.messaging.removeCopy(entry)
 
   renderInbox() {
     const revision = ++this.inboxRevision
@@ -335,7 +342,7 @@ export class AccountController {
     const escrow = !guest && !!selected && !context?.order_id
     const escrowKey = !guest ? [String(escrow), selected ?? '', context?.listing ?? '', state.ownerPubkey ?? '', state.tradeSteps?.length ?? 0, state.orders?.length ?? 0].join('|') : ''
     this.inboxView = {revision, threadMode, threadKey: this.selectionKey(), escrowKey, guest, rows, person, messages, nearBottom,
-      trades: !guest, escrow, empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory}
+      trades: !guest, escrow, empty: !selected, sendHidden: !selected || guest, canSend: !!state.canSend, status: '', history: state.deviceHistory, reading: !!state.serverCopy?.reading}
     this.sendHidden = !selected || guest; this.sendDisabled = !state.canSend
     flushNow()
     this.previousProse = new Map()
@@ -464,7 +471,7 @@ export class AccountController {
 
   // Profile dialog actions.
   showExisting() { this.loginView = 'existing'; this.accountError = ''; this.renderAccount() }
-  backToNew(keyInput: HTMLInputElement) { this.controller?.abort(); this.loginView = 'new'; keyInput.value = ''; this.accountError = ''; this.renderAccount() }
+  backToNew(keyInput: HTMLInputElement | HTMLTextAreaElement) { this.controller?.abort(); this.loginView = 'new'; keyInput.value = ''; this.accountError = ''; this.renderAccount() }
   useExtension() {
     return this.login(async () => {
       if (this.signingOnly) {
@@ -490,9 +497,10 @@ export class AccountController {
     return this.login(async () => {
       if (isSharedLoginEnabled()) {
         const trimmed = name.trim()
-        const account = await sharedLogin.createAccount(trimmed ? { name: trimmed } : {})
+        const recovery = await import('../recovery-words.ts'), words = recovery.newWords()
+        const account = await sharedLogin.importNsec(nsecEncode(recovery.profileSecret(words)))
         if (account) {
-          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: trimmed || account.name, freshOwner: true, persistSelection: false })
+          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: trimmed || account.name, freshOwner: true, persistSelection: false, words, wordsMadeHere: true })
           if (trimmed) await this.messaging.updateProfile({ name: trimmed })
           resetPeople(); warmProfiles([this.state.ownerPubkey])
           return
@@ -504,13 +512,19 @@ export class AccountController {
     })
   }
   /** The key goes straight from its field to messaging; it is never kept here. */
-  loginWithKey(input: HTMLInputElement) {
-    const key = input.value; input.value = ''
+  async loginWithKey(input: HTMLInputElement | HTMLTextAreaElement) {
+    let key = input.value, words: string | undefined
+    if (looksLikeWords(key)) {
+      const recovery = await import('../recovery-words.ts')
+      // One mistyped word is put right in its place. Nobody types the other eleven again.
+      try { key = words = recovery.readWords(key) } catch (cause) { this.accountError = cause.message; this.renderAccount(); return }
+    }
+    input.value = ''
     return this.login(async () => {
       if (isSharedLoginEnabled()) {
-        const account = await sharedLogin.importNsec(key)
+        const account = await sharedLogin.importNsec(words ? nsecEncode((await import('../recovery-words.ts')).profileSecret(words)) : key)
         if (account) {
-          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: account.name, persistSelection: false })
+          await this.messaging.loginWithShared({ pubkey: account.pubkey, name: account.name, persistSelection: false, words })
           backupReminder.saved(account.pubkey)
           return
         }
@@ -590,11 +604,22 @@ export class AccountController {
   }
   copyId() { return navigator.clipboard.writeText(npubEncode(this.state.ownerPubkey)).then(() => { this.accountStatus = 'Profile ID copied' }).catch(this.fail) }
   /** How to save the way back into this profile, or null when a signer or an extension keeps its key. */
-  backup():{url:string}|{copy:()=>Promise<void>}|null {
+  backup():{words:()=>Promise<boolean>}|{url:string}|{copy:()=>Promise<void>}|null {
     if (this.preview || this.state.status !== 'ready') return null
+    if (this.state.recoveryWords) return { words: () => this.showWords() }
     if (this.state.mode === 'shared' && this.state.ownerPubkey) return { url: getSharedLoginBackupUrl(npubEncode(this.state.ownerPubkey), getSharedLoginOrigin()) }
     if (this.state.mode !== 'local') return null
     return { copy: async () => navigator.clipboard.writeText(await this.messaging.exportKey()) }
+  }
+  /** Shows the twelve words, and has them checked when nobody did that yet. True once they are written down. */
+  async showWords() {
+    const owner = this.state.ownerPubkey, kept = this.messaging.recoveryWords()
+    if (!kept) throw new Error('This device doesn’t keep any words.')
+    const {showRecoveryWords} = await import('./recovery-words-ui.ts')
+    const saved = await showRecoveryWords({words: kept.words, saved: backupReminder.isSaved(owner), money: await this.options.wordsCoverMoney?.().catch(() => false) ?? false, orders: !!this.state.serverCopy?.on})
+    if (saved) backupReminder.saved(owner)
+    this.renderAccount()
+    return saved
   }
   copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.backupCopied = true }).catch(() => {}) }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */

@@ -38,7 +38,8 @@ pub fn parse(args: &[String]) -> Result<Command> {
 
 pub fn run(command: Command) -> Result<()> {
     let secret = std::env::var("IRIS_MARKET_SECRET_KEY")
-        .context("Set IRIS_MARKET_SECRET_KEY using secure credential storage")?;
+        .context("Set IRIS_MARKET_SECRET_KEY using secure credential storage")
+        .and_then(crate::profile_key)?;
     let value = match command {
         Command::Key { key, trade_id } => json!(authorize_provider_key(&secret, &key, &trade_id)?),
         Command::Agreement {

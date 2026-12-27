@@ -55,3 +55,12 @@
 .chat-photo-draft{display:flex;gap:10px;flex:1 0 100%;margin:0;padding:8px 8px 0 0;list-style:none;overflow-x:auto}.chat-photo-draft li{position:relative;flex:none}.chat-photo-draft img{display:block;width:72px;height:72px;object-fit:cover;border-radius:12px}#chat-send .chat-photo-draft button{position:absolute;top:-8px;right:-8px;width:28px;height:28px;border:1px solid var(--line);border-radius:50%;background:var(--bg);color:var(--ink);line-height:1}
 .chat-photos{display:flex;flex-wrap:wrap;gap:8px}.chat-message>div:not(:empty)+.chat-photos{margin-top:9px}.chat-photo{display:grid;place-items:center;width:220px;max-width:100%;height:165px;padding:12px;border:0;border-radius:12px;background:var(--bg);color:var(--muted);font-size:13px;text-align:center;overflow:hidden}button.chat-photo{cursor:pointer;color:var(--ink);font-weight:600}.chat-photo:has(img){padding:0}.chat-photo img{width:100%;height:100%;object-fit:cover}.chat-file{max-width:100%;overflow-wrap:anywhere}
 .chat-photo-view{max-width:96vw;max-height:94vh;padding:0;border:0;border-radius:16px;background:var(--bg);overflow:hidden}.chat-photo-view[open]{display:grid}.chat-photo-view::backdrop{background:#000000bf}.chat-photo-view img{display:block;max-width:96vw;max-height:94vh;object-fit:contain}.chat-photo-view .dialog-close{position:absolute;top:12px;right:12px;margin:0}
+.account-dialog #account-key{display:block;width:100%;resize:none;line-height:1.5}
+.account-dialog #account-key.key-hidden{-webkit-text-security:disc}
+.recovery-words .word-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:row;gap:8px;margin:18px 0;padding:0;list-style:none;counter-reset:word}
+.recovery-words .word-list li{counter-increment:word;display:flex;gap:8px;align-items:baseline;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-weight:600;overflow-wrap:anywhere;user-select:all}
+.recovery-words .word-list li::before{content:counter(word);min-width:1.4em;color:var(--muted);font-size:13px;font-weight:400;user-select:none}
+.recovery-words h2{margin-bottom:12px}
+.recovery-words label{display:block;margin:0 0 14px}
+@media(max-width:420px){.recovery-words .word-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.server-copy{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}.server-copy label{display:flex;gap:10px;align-items:flex-start;margin:0 0 8px;font-weight:600}.server-copy input{flex:none;width:20px;height:20px;margin:2px 0 0}.server-copy p{margin:0 0 8px}.server-copy p:empty{display:none}

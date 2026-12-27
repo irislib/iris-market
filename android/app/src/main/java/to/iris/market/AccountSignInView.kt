@@ -21,7 +21,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,7 +100,7 @@ import kotlinx.coroutines.withContext
                 // Nothing tells us that nobody is there, so say what else works instead of waiting in silence.
                 var late by remember { mutableStateOf(false) }
                 LaunchedEffect(invitation) { late = false; delay(60_000); late = true }
-                Text(if (late) "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your backup key." else "Waiting for approval on your other device.", color = if (late) LocalContentColor.current else Muted, textAlign = TextAlign.Center)
+                Text(if (late) "No answer yet. Check that Iris Chat is open and online on your other device, or go back and use your 12 words or backup key." else "Waiting for approval on your other device.", color = if (late) LocalContentColor.current else Muted, textAlign = TextAlign.Center)
                 TextButton(onClick = { model.closeDeviceLink() }, modifier = Modifier.fillMaxWidth()) { Text("Back") }
             } else if (leaving) {
                 LeaveProfile(model, initialOwner, current ?: "this profile") { saved ->
@@ -124,18 +127,19 @@ import kotlinx.coroutines.withContext
                 IrisMark(Modifier.size(48.dp))
                 OutlinedTextField(
                     value = secret,
-                    onValueChange = { secret = it },
-                    label = { Text("Backup key") },
-                    placeholder = { Text("nsec1…") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
+                    // Enter on a real keyboard ends the words, because the field has room for several lines.
+                    onValueChange = { if (it == secret + "\n") submitSecret() else { val whole = PastedText.isWords(secret, it); secret = it; if (whole) submitSecret() } },
+                    label = { Text("12 words or backup key") },
+                    visualTransformation = if (PastedText.hides(secret)) PasswordVisualTransformation() else VisualTransformation.None,
+                    maxLines = 4,
                     shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    // No keyboard should learn these words.
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submitSecret() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 current?.let { Text("The wallet and orders of $it stay on this device. Sign in as $it again to open them.", Modifier.testTag("profileStays"), color = Muted, style = MaterialTheme.typography.bodySmall) }
-                Text("On the device you already use, open the menu, then Settings, and choose “Back up your profile”. In a browser, open your profile, choose “Edit profile”, then “Back up your profile”. Other apps call it a secret or private key.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Text("Type the words you wrote down, with spaces between them. A device you still use shows them too: open Settings in the app, or your profile in a browser, then “Back up your profile”. A secret key from another app works as well.", color = Muted, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = ::submitSecret, enabled = secret.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     HorizontalDivider(Modifier.weight(1f), color = Line)

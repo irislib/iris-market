@@ -8,6 +8,7 @@ export const backupReminder = {
     if (!owner) return false;
     try { const until = localStorage.getItem(name(owner)); return until !== 'saved' && now >= Number(until ?? 0); } catch { return false; }
   },
+  isSaved(owner: string) { try { return localStorage.getItem(name(owner)) === 'saved'; } catch { return false; } },
   later: (owner: string, now = Date.now()) => keep(owner, String(now + WEEK)),
   saved: (owner: string) => keep(owner, 'saved'),
 };

@@ -36,7 +36,11 @@ import javax.crypto.spec.GCMParameterSpec
 import to.iris.market.core.MarketApp
 import to.iris.market.core.generateSecretKey
 import to.iris.market.core.MarketDeviceLink
+import to.iris.market.core.looksLikeRecoveryWords
+import to.iris.market.core.profileSecretFromWords
 import to.iris.market.core.publicKeyForSecret
+import to.iris.market.core.readRecoveryWords
+import to.iris.market.core.recoveryWalletSeed
 import to.iris.market.core.seedNewProfileRelays
 import to.iris.market.core.MarketSignerPairing
 import to.iris.market.core.SignerApproval
@@ -312,7 +316,7 @@ internal data class ParsedSettings(
 @Immutable
 data class MarketSnapshot(
     val chatRetention:LocalChatRetention=LocalChatRetention(),
-    val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val deviceHistory: DeviceHistory? = null, val demo: Boolean = false, val status: String = "Opening your market…",
+    val publicKey: String = "", val canSign: Boolean = false, val messagingReady: Boolean = false, val deviceHistory: DeviceHistory? = null, val serverCopy: ServerCopy? = null, val demo: Boolean = false, val status: String = "Opening your market…",
     val error: String? = null, val query: String = "", val side: String = "offer",
     val listings: List<Listing> = emptyList(), val savedCount: Int = 0,
     val settings: String = "{}", val conversations: List<Conversation> = emptyList(),
@@ -439,7 +443,7 @@ data class MarketSnapshot(
                 escrowDefault = o.optJSONObject("escrow_default")?.let(EscrowDefault::parse), used = o.optJSONObject("used")?.let(UsedPlaces::parse) ?: UsedPlaces(),
                 published = o.optJSONObject("published")?.let(Listing::parse),
                 escrowInvites = escrowCards(o), escrowRevision = o.optJSONArray("trade_steps")?.length() ?: 0,
-                publicKey = o.optString("public_key"), canSign = o.optBoolean("can_sign"), messagingReady = o.optBoolean("messaging_ready"), deviceHistory = o.optJSONObject("device_history")?.let(DeviceHistory::parse), demo = o.optBoolean("demo"),
+                publicKey = o.optString("public_key"), canSign = o.optBoolean("can_sign"), messagingReady = o.optBoolean("messaging_ready"), deviceHistory = o.optJSONObject("device_history")?.let(DeviceHistory::parse), serverCopy = o.optJSONObject("server_copy")?.let(ServerCopy::parse), demo = o.optBoolean("demo"),
                 status = o.optString("status", "Ready"), error = o.optional("error"), revision = o.optLong("revision"), aiMessage = o.optional("ai_message"), aiTestResult=o.optJSONObject("ai_test_result")?.let {NativeAITestResult.parse(it)},
                 query = o.optString("query"), side = o.optString("side", "offer"),
                 chatRetention=o.optJSONObject("chat_retention")?.let { LocalChatRetention(it.optString("mode","follow"),if(it.isNull("seconds"))null else it.getLong("seconds")) } ?: LocalChatRetention(),
@@ -822,10 +826,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         core?.shutdown();core?.close();core=null
         val application=getApplication<Application>()
         val name=if(preview) "identity-preview" else "identity"
-        val legacy=secure.get(name).ifBlank {generateSecretKey().also {
-            if(!preview) secure.putAll(mapOf("identity-bootstrap" to publicKeyForSecret(it), name to it))
-            else secure.put(name,it)
-        }}
+        val legacy=secure.get(name).ifBlank {
+            if(preview) generateSecretKey().also {secure.put(name,it)}
+            else RecoveryWords.newProfile().let {(secret,words)->secure.putAll(words+mapOf("identity-bootstrap" to publicKeyForSecret(secret), name to secret));secret}
+        }
         val owner=if(preview) "" else secure.get("active-account")
         val saved=if(owner.isBlank()) "" else secure.get("account-$owner")
         check(owner.isBlank() || saved.isNotBlank()) { "This profile’s sign-in details are unavailable" }
@@ -847,6 +851,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             } else MarketApp(base.absolutePath,legacy,preview)
         }
         val app = core
+        // Without them only the copy online stays away.
+        if (!preview) secure.get(RecoveryWords.name(owner.ifBlank { publicKeyForSecret(legacy) })).takeIf { it.isNotBlank() }?.let { words -> runCatching { app?.useRecoveryWords(words) } }
         var latestRaw = app?.command(JSONObject().put("type", "set_filter").put("query", "").put("side", "offer").put("ai_search", false).toString())
         if (app != null && latestRaw != null) {
             val initialJson = JSONObject(latestRaw)
@@ -918,7 +924,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             }
         }
     }
-    fun signIn(secret: String? = null, signerLink: String? = null, done:()->Unit) {
+    /** [typed] is a backup key, or the twelve words. */
+    fun signIn(typed: String? = null, signerLink: String? = null, done:()->Unit) {
         cancelLocalAI()
         if(preview||working.value)return
         val request = signerLink?.let { MarketSignerPairing() }
@@ -927,6 +934,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         viewModelScope.launch {
             working.value=true;alert.value=null
             try {
+                val words = typed?.takeIf { looksLikeRecoveryWords(it) }?.let { text ->
+                    try { withContext(Dispatchers.IO) { readRecoveryWords(text) } } catch (e: CancellationException) { throw e } catch (e: Exception) { alert.value = marketErrorMessage(e); return@launch }
+                }
+                val secret = if (words == null) typed else withContext(Dispatchers.IO) { profileSecretFromWords(words) }
                 val paired = if (request != null) withContext(Dispatchers.IO) {
                     request.pair(signerLink, signerObserver(generation))
                 } else null
@@ -949,12 +960,12 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             seedNewProfileRelays(File(getApplication<Application>().filesDir,"market/accounts/$owner").absolutePath,chosen)
                         }
                         // Durable local identity and core open do not await relay discovery.
-                        secure.putAll(mapOf("account-$owner" to bundle.toString(), "active-account" to owner))
+                        secure.putAll(mapOf("account-$owner" to bundle.toString(), "active-account" to owner) + (words?.let { mapOf(RecoveryWords.name(owner) to it) } ?: emptyMap()))
                         openSavedAccount()
                         NativeEnrollment(owner,bundle.getString("device"),relays,accountGeneration)
                     }
                 }
-                // Whoever types the key in has it saved already.
+                // Whoever types the key or the words in has them saved already.
                 if (paired == null) ProfileBackupReminder.saved(getApplication(), saved.owner)
                 pairing = null; dismissSignerApproval()
                 done()
@@ -1266,6 +1277,14 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         if (preview || owner.isEmpty() || owner != state.value.publicKey) return null
         if (secure.get("active-account") == owner) return JSONObject(secure.get("account-$owner")).optional("secret")?.let { secretKeyBackup(it) }
         return secure.get("identity").takeIf { it.isNotBlank() && publicKeyForSecret(it) == owner }?.let { secretKeyBackup(it) }
+    }
+    /** The twelve words of the open profile. Null for a profile that was not made from any. */
+    internal fun recoveryWords(owner: String): KeptWords? {
+        if (preview || owner.isEmpty() || owner != state.value.publicKey) return null
+        val words = secure.get(RecoveryWords.name(owner)).ifBlank { return null }
+        val device = publicKeyForSecret(if (secure.get("active-account") == owner) JSONObject(secure.get("account-$owner")).getString("device") else secure.get("identity"))
+        val seed = secure.get(WalletCredentials.name(owner, device))
+        return KeptWords(words, seed.isBlank() || seed == recoveryWalletSeed(words, owner, device), device == owner)
     }
     @Volatile private var locationShareInitialized = false
     internal val locationShare by lazy { locationShareInitialized = true; LocationShare(getApplication(), viewModelScope, this) }

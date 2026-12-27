@@ -120,6 +120,21 @@ enum WalletWords {
         if unfinished { parts.append("The browser had not finished a payment. Open this backup in a browser to see it.") }
         return parts.joined(separator: " ")
     }
+    /// Why somebody saves a backup file. `outside` names services that the words don't ask, `words` whether they cover this wallet.
+    static func whyBackup(words: Bool, outside: [String]) -> String {
+        if !words { return "A backup file brings your money back if you lose this device. Save a new one after you add or receive money." }
+        if outside.isEmpty { return "Your 12 words bring this money back. A backup file is one more way, and also keeps the list of payments." }
+        return "Your 12 words don’t find the money kept by \(outside.joined(separator: " and ")). A backup file brings it back, so save a new one after you add or receive money."
+    }
+    static func backupOpens(words: Bool) -> String { "You can open it in the app or in a browser. The app opens it only for this profile, so keep your \(words ? "12 words" : "profile’s backup key") too." }
+    /// What the twelve words brought from the person's other devices.
+    static func fromWords(_ amount: String?, left: String?, silent: [String]) -> String {
+        var parts: [String] = []
+        if let amount { parts.append(amount + " came from your other devices.") }
+        if let left { parts.append(left + " could not be moved yet. Try again later.") }
+        if !silent.isEmpty { parts.append(silent.joined(separator: " and ") + " didn’t answer, so there may be more. Try again later.") }
+        return parts.isEmpty ? "There was no money on your other devices." : parts.joined(separator: " ")
+    }
     /// The wallet session's messages in the words of this page.
     static func plain(_ message: String) -> String {
         let reclaimed = " reclaimed into this wallet."

@@ -38,6 +38,33 @@ pub fn generate_secret_key() -> String {
     iris_market_core::generate_secret_key()
 }
 
+/// Twelve new words for a profile that does not exist yet. Keep them only in secure storage.
+#[uniffi::export]
+pub fn new_recovery_words() -> Result<String, MarketError> {
+    iris_market_core::recovery::generate().map_err(error)
+}
+/// The words in what somebody typed or pasted, as they are kept. The error says what to look at.
+#[uniffi::export]
+pub fn read_recovery_words(text: String) -> Result<String, MarketError> {
+    iris_market_core::recovery::read(&text).map_err(error)
+}
+/// Whether somebody is writing words, and not a backup key.
+#[uniffi::export]
+pub fn looks_like_recovery_words(text: String) -> bool {
+    iris_market_core::recovery::looks_like_words(&text)
+}
+/// The secret key of the profile that belongs to the words.
+#[uniffi::export]
+pub fn profile_secret_from_words(words: String) -> Result<String, MarketError> {
+    iris_market_core::recovery::profile_secret(&words).map_err(error)
+}
+/// Places of the two words that a person types back, counted from zero.
+#[uniffi::export]
+pub fn recovery_words_to_check() -> Vec<u32> {
+    let (first, second) = iris_market_core::recovery::words_to_check();
+    vec![first, second]
+}
+
 /// Apply message servers to a profile folder before its first open; existing profiles are unchanged.
 #[uniffi::export]
 pub fn seed_new_profile_relays(data_dir: String, relays: Vec<String>) -> Result<bool, MarketError> {
@@ -84,6 +111,11 @@ impl MarketApp {
     }
     pub fn private_match_candidates(&self, entry: String) -> Result<String, MarketError> {
         self.inner.private_match_candidates(&entry).map_err(error)
+    }
+    /// Gives an open profile the twelve words it was made from. The app keeps them; here they only live in memory,
+    /// for the optional copy of orders and messages.
+    pub fn use_recovery_words(&self, words: String) -> Result<(), MarketError> {
+        self.inner.use_recovery_words(&words).map_err(error)
     }
     pub fn trade_steps(&self) -> Result<String, MarketError> {
         self.inner.trade_steps().map_err(error)

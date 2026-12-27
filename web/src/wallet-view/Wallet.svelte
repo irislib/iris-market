@@ -3,6 +3,7 @@
   import {SHARED_WALLET_PROTOCOL} from '@iris/wallet'
   import {formFields} from '../dom.ts'
   import HandoffCode from '../orders-view/HandoffCode.svelte'
+  import LostDevice from './LostDevice.svelte'
   import {paymentCodeImage} from '../wallet/lightning-presentation.ts'
   import {mintName, type WalletView} from './state.svelte.ts'
 
@@ -14,6 +15,8 @@
   let embedFrame = $state<HTMLIFrameElement | null>(null)
   let told = $state<HTMLElement>(), problem = $state<HTMLElement>()
   // What came of a press stands at the top, where somebody who scrolled down to the camera doesn't see it.
+  let covered = $state(false)
+  $effect(() => { if (view.ready && !view.shared) void w.wordsCoverMoney().then(value => { covered = value }) })
   $effect(() => { const news = w.errorText ? problem : w.statusNote ? told : undefined; news?.scrollIntoView?.({block: 'nearest'}) })
 
   const submit = (action: (form: HTMLFormElement) => void) => (event: SubmitEvent) => { event.preventDefault(); action(event.currentTarget as HTMLFormElement) }
@@ -95,6 +98,7 @@
 <p id="wallet-error" class="error" role="alert" bind:this={problem}>{view.order?.short ? '' : w.errorText}</p>
 <p id="wallet-status" class="small muted" role="status" bind:this={told}>{w.statusNote || view.status}</p>
 
+{#if !w.adding && !view.order && !w.previewNotice && !view.locked}<LostDevice {w} disabled={view.disabled} asking />{/if}
 {#if view.shared && !w.previewNotice}
   <div id="wallet-shared">
     {#if w.adding || w.topUpShown}
@@ -229,7 +233,7 @@
     <div id="wallet-history">{#each view.history as row (row.item.id)}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
-    <summary>Wallet settings</summary><p class="small muted">Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.</p>
+    <summary>Wallet settings</summary><p class="small muted">{covered ? 'Your 12 words bring this money back. A backup file is one more way, and also keeps the list of payments.' : 'Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.'}</p>
     <form id="wallet-backup" onsubmit={backup} oninput={() => { differs = false }}><label>Backup password<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Repeat password<input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label>{#if differs}<p class="error" role="alert">The two passwords are not the same.</p>{/if}<button class="button secondary" disabled={view.disabled}>Save backup</button>{#if w.backedUp}<p id="wallet-backed-up" class="small" role="status">Your backup is in your downloads. Keep it and its password in different safe places.</p>{/if}</form>
     <form id="wallet-add-mint" hidden={w.addMintHidden} onsubmit={submit(() => void w.addMint())}><label>Another service to hold your balance<input name="mint" type="url" placeholder="https://…" autocomplete="off" required bind:value={w.addMintUrl}></label><button class="button secondary" disabled={view.disabled}>Add service</button></form>
     <button id="wallet-lock" class="text-button" onclick={() => void w.lock()}>Lock wallet</button>
@@ -237,3 +241,4 @@
   </div>
   </div>
 {/if}
+{#if !w.adding && !view.order && !w.previewNotice && !view.locked}<LostDevice {w} disabled={view.disabled} />{/if}

@@ -5,8 +5,8 @@
 use super::{Wallet, escrow::locking, test_mint};
 use anyhow::{Context, Result, ensure};
 use cashu::{
-    BlindedMessage, CurrencyUnit, MintQuoteState, PreMintSecrets, RestoreRequest, RestoreResponse,
-    State, dhke::construct_proofs,
+    BlindedMessage, CurrencyUnit, Id, Keys, MintQuoteState, PreMintSecrets, Proof, RestoreRequest,
+    RestoreResponse, State, dhke::construct_proofs,
 };
 use cdk::{
     cdk_database::WalletDatabase,
@@ -19,8 +19,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// So many secrets are asked for at once, and a count ends where the mint knows none of so many in a row.
-const AT_ONCE: u32 = 100;
-const UNKNOWN: u32 = 300;
+pub(super) const AT_ONCE: u32 = 100;
+pub(super) const UNKNOWN: u32 = 300;
 /// One short look at whether the count is behind.
 const LOOK: u32 = 25;
 
@@ -232,6 +232,39 @@ impl Wallet {
         );
         Ok(found)
     }
+    /// The coins among these that the mint has signed at some time, used or not.
+    pub(super) async fn signed_coins(
+        &self,
+        mint: &str,
+        keyset: Id,
+        keys: &Keys,
+        seed: &[u8; 64],
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<(Proof, u32)>> {
+        let asked = PreMintSecrets::restore_batch(keyset, seed, from, to)?;
+        let answer = self.signed(mint, asked.blinded_messages()).await?;
+        let mut signatures: HashMap<_, _> = answer
+            .outputs
+            .iter()
+            .map(|output| output.blinded_secret)
+            .zip(answer.signatures)
+            .collect();
+        let (mut signed, mut rs, mut secrets, mut indexes) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for made in asked.iter() {
+            let Some(signature) = signatures.remove(&made.blinded_message.blinded_secret) else {
+                continue;
+            };
+            indexes.push(made.derivation_index.context("Invalid wallet counter")?);
+            signed.push(signature);
+            rs.push(made.r.clone());
+            secrets.push(made.secret.clone());
+        }
+        ensure!(signatures.is_empty(), "The mint answered for other coins");
+        let proofs = construct_proofs(signed, rs, secrets, keys)?;
+        Ok(proofs.into_iter().zip(indexes).collect())
+    }
     /// Moves the count past everything this mint has signed, and adds unused money that turns up.
     pub(super) async fn catch_up(&self, mint: &str, since: &Count<'_>) -> Result<()> {
         let wallet = self.mint_wallet(mint).await?;
@@ -270,40 +303,18 @@ impl Wallet {
                     .checked_add(AT_ONCE)
                     .context("Invalid wallet counter")?;
                 let to = if beyond { to } else { to.min(count) };
-                let asked = PreMintSecrets::restore_batch(keyset.id, &self.seed, from, to)?;
-                let answer = self.signed(mint, asked.blinded_messages()).await?;
+                let signed = self
+                    .signed_coins(mint, keyset.id, &keyset.keys, &self.seed, from, to)
+                    .await?;
                 from = to;
-                if answer.signatures.is_empty() {
+                if signed.is_empty() {
                     unknown += AT_ONCE;
                     continue;
                 }
                 unknown = 0;
-                let mut signatures: HashMap<_, _> = answer
-                    .outputs
-                    .iter()
-                    .map(|output| output.blinded_secret)
-                    .zip(answer.signatures)
-                    .collect();
-                let (mut signed, mut rs, mut secrets, mut indexes) =
-                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-                for made in asked.iter() {
-                    let Some(signature) = signatures.remove(&made.blinded_message.blinded_secret)
-                    else {
-                        continue;
-                    };
-                    let index = made.derivation_index.context("Invalid wallet counter")?;
-                    next = next.max(index + 1);
-                    signed.push(signature);
-                    rs.push(made.r.clone());
-                    secrets.push(made.secret.clone());
-                    indexes.push(index);
-                }
-                ensure!(signatures.is_empty(), "The mint answered for other coins");
                 let mut coins = HashMap::new();
-                for (proof, index) in construct_proofs(signed, rs, secrets, &keyset.keys)?
-                    .into_iter()
-                    .zip(indexes)
-                {
+                for (proof, index) in signed {
+                    next = next.max(index + 1);
                     // What this wallet has set aside or sent stays as it is.
                     if known.insert(proof.y()?) {
                         coins.insert(proof.y()?, (proof, index));

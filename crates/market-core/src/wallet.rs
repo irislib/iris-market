@@ -7,6 +7,7 @@ mod counting;
 mod escrow;
 mod sending;
 mod shortfall;
+mod words;
 use anyhow::{Context, Result, bail, ensure};
 pub use browser::{Collected, is_browser_backup};
 use cashu::{CurrencyUnit, Token};
@@ -25,6 +26,7 @@ use std::{
     str::FromStr,
     sync::Arc,
 };
+pub use words::{mints_to_search, wallet_is_from_words, wallet_seed};
 use zeroize::Zeroizing;
 
 const MAX_TOKEN_BYTES: usize = 2 * 1024 * 1024;

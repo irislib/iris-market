@@ -67,6 +67,9 @@ pub struct Collected {
     pub locked: u64,
     /// The browser had not finished something, which only a browser can finish.
     pub unfinished: bool,
+    /// Mints that did not answer, so nobody knows yet whether there is money.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<String>,
 }
 /// The money of one mint, as a browser reads it.
 #[derive(Serialize, Deserialize)]
@@ -127,7 +130,7 @@ struct Sums {
     left: u64,
     locked: u64,
 }
-fn worth(proofs: &[Proof]) -> u64 {
+pub(super) fn worth(proofs: &[Proof]) -> u64 {
     proofs.iter().map(|proof| proof.amount.to_u64()).sum()
 }
 
@@ -186,6 +189,7 @@ impl Wallet {
             left,
             locked,
             unfinished,
+            unreached: Vec::new(),
         })
     }
     pub(super) async fn mint_wallet(&self, mint: &str) -> Result<CdkWallet> {
@@ -198,7 +202,7 @@ impl Wallet {
         )?)
     }
     /// What nobody has used yet, says the mint.
-    async fn unspent(&self, wallet: &CdkWallet, proofs: &[Proof]) -> Result<Proofs> {
+    pub(super) async fn unspent(&self, wallet: &CdkWallet, proofs: &[Proof]) -> Result<Proofs> {
         let states = wallet.check_proofs_spent(proofs.to_vec()).await?;
         ensure!(
             states.len() == proofs.len(),
@@ -217,7 +221,7 @@ impl Wallet {
         Ok(unspent)
     }
     /// Swaps the money that is still there, so nobody else who has the same backup can use it.
-    async fn collect_proofs(&self, mint: &str, proofs: &[Proof]) -> Result<u64> {
+    pub(super) async fn collect_proofs(&self, mint: &str, proofs: &[Proof]) -> Result<u64> {
         let unspent = {
             let _guard = self.operation.lock().await;
             let wallet = self.mint_wallet(mint).await?;

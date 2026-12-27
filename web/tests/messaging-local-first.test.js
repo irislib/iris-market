@@ -29,7 +29,7 @@ test('a mistyped backup key is never repeated on screen',async t=>{
     assert.equal(error.message,'That key has a typing mistake. Copy it again.');
   }
   const other=await app.loginWithKey({key:nip19.npubEncode(getPublicKey(generateSecretKey()))}).catch(cause=>cause);
-  assert.equal(other.message,'That is not a backup key. It starts with nsec1.');
+  assert.equal(other.message,'That’s not a backup key or 12 words. A key starts with nsec1.');
   assert.equal((await app.loginWithKey({key:` ${key.toUpperCase()} `})).status,'ready','the same key in capitals is the same key');
 });
 

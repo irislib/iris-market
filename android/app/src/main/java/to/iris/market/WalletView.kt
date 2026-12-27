@@ -313,6 +313,17 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
         if(found.optLong("amount")==0L&&found.optLong("left")>0)throw WalletProblem(text)
         state.value=state.value.copy(message=text)
     }
+    /** Money of the person's lost devices joins the wallet here. Asking again brings only what was left behind. True when nothing is left to ask for. */
+    suspend fun collectWords():Boolean {
+        val words=requireNotNull(model.recoveryWords(owner)).words
+        val relays=JSONObject(model.state.value.settings).optJSONArray("relays")?.let {list->(0 until list.length()).map(list::getString)}.orEmpty()
+        if(wallet==null)open()
+        val found=JSONObject(requireNotNull(wallet).collectFromWords(words,relays));refresh(false)
+        fun sats(key:String)=found.optLong(key).takeIf {it>0}?.let {MarketMoney.whole(it,found.optBoolean("test_only"))}
+        val silent=found.optJSONArray("unreached")?.let {list->(0 until list.length()).map {mintLabel(list.getString(it))}}.orEmpty()
+        state.value=state.value.copy(message=WalletWords.fromWords(sats("amount"),sats("left"),silent))
+        return found.optLong("left")==0L&&silent.isEmpty()
+    }
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
     suspend fun reclaim(mint:String,id:String){
         val token=runCatching {JSONObject(requireNotNull(wallet).pendingToken(id)).getString("token")}.getOrDefault("")
@@ -376,6 +387,13 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     var copied by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
+    val words = rememberKeptWords(model, profile.publicKey)
+    var lost by remember { mutableStateOf(false) }
+    var bringing by remember { mutableStateOf(false) }
+    var lostAnswered by remember(profile.publicKey) { mutableStateOf(LostDevice.answered(context, profile.publicKey)) }
+    // This profile was brought here with its words, so another device may still hold its money.
+    val asksLost = words != null && !words.madeHere && !lostAnswered
+    fun answerLost() { LostDevice.answer(context, profile.publicKey); lostAnswered = true }
     var takingBack by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(session, attempt) {
         // Opening reads this device only. Then the services are asked once.
@@ -429,6 +447,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     fun add(needed: MoneyNeeded) { if (wallet.ready) kept = wallet.snapshot; adding = needed }
     fun addAny() = add(MoneyNeeded(walletKeeper(keeper), 0))
     fun refresh() = session.run { refresh(true) }
+    fun bringMoney() { bringing = true; session.run { val all = collectWords(); withContext(Dispatchers.Main) { if (all) answerLost(); details = false; lost = false } } }
     /** Whoever pastes or scans a whole code wants the money, not another button. Each code is tried once by itself. */
     var taken by remember { mutableStateOf("") }
     var code by remember(initialToken) { mutableStateOf<String?>(null) }
@@ -512,6 +531,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 if (wallet.message.isNotBlank()) WalletNotice(wallet.message)
                 WalletBalance(places, money, wallet.busy)
                 PaymentMints.notices(held).forEach { WalletCard { Text(it, Modifier.testTag("walletClosingNotice")) } }
+                if (asksLost) LostDeviceCard(wallet.busy, bringing, true, { answerLost() }) { bringMoney() }
                 if (!details) problem()
                 checkCard()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -520,8 +540,8 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                         MarketButton("Send", Modifier.weight(1f).testTag("walletSend"), primary = false) { go(WalletStep.SEND) }
                     }
                     QuietButton("Got a payment code? Paste or scan it", Modifier.testTag("walletReceive"), Icons.Filled.QrCodeScanner) { go(WalletStep.RECEIVE) }
-                    if (wallet.untouched || wallet.ready && snapshot.isUnused) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
-                    if (wallet.untouched || wallet.ready && snapshot.isUnused) SmallText(WalletWords.ELSEWHERE)
+                    if (words == null && (wallet.untouched || wallet.ready && snapshot.isUnused)) QuietButton("Have a wallet backup? Restore it first", icon = Icons.Filled.Restore) { details = true; restoring = true }
+                    if (words == null && (wallet.untouched || wallet.ready && snapshot.isUnused)) SmallText(WalletWords.ELSEWHERE)
                 }
                 if (snapshot.optInt("warning_count") > 0) Column {
                     SmallText("Some of your money could not be checked just now. It is still saved here.")
@@ -529,8 +549,9 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 }
                 WalletActivity(activity, money, ready, checkFirst, { id -> session.run { pending(id); step = WalletStep.CODE } }) { mint, id -> takingBack = mint to id }
                 Fold("Backup and details", details, { details = !details }, Modifier.testTag("walletDetails"), MaterialTheme.typography.titleMedium) {
-                    if (!wallet.untouched) SaveBackup(session, wallet, ready, profile.people[profile.publicKey]?.displayName.orEmpty())
+                    if (!wallet.untouched) SaveBackup(session, wallet, ready, profile.people[profile.publicKey]?.displayName.orEmpty(), rememberKeptWords(model, profile.publicKey))
                     RestoreBackup(session, wallet, profile.escrowInvites, restoring) { restoring = !restoring }
+                    if (words != null && !asksLost) Fold("Lost a device?", lost, { lost = !lost }) { LostDeviceCard(wallet.busy, bringing, false) { bringMoney() } }
                     problem()
                     WalletPlaces(places, money, keeper) { chosenKeeper = it }
                     if (!wallet.untouched) QuietButton("Refresh", icon = Icons.Filled.Refresh, enabled = ready) { refresh() }
@@ -779,7 +800,7 @@ private fun walletKeeper(choice: String): String = choice.trim().takeIf { it in 
 
 private const val BACKUP_BYTES = 64 * 1024 * 1024
 
-@Composable private fun SaveBackup(session: NativeWalletSession, wallet: NativeWalletState, ready: Boolean, person: String) {
+@Composable private fun SaveBackup(session: NativeWalletSession, wallet: NativeWalletState, ready: Boolean, person: String, words: KeptWords?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
@@ -795,14 +816,15 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
         }
     }
     Fold("Save a backup", open, { open = !open; password = ""; repeated = "" }) {
-        SmallText("A backup file brings your money back if you lose this device. Save a new one after you add or receive money.")
+        val outside = entries(wallet.snapshot, "balances").filter { it.optLong("amount") > 0 }.map { it.optString("mint") }.filter { it !in PaymentMints.all && !isTestMint(it) }.map(::mintLabel)
+        SmallText(WalletWords.whyBackup(words?.money == true, outside))
         WalletField(password, { password = it }, "Backup password", secret = true, enabled = !wallet.busy, hint = "At least 12 characters")
         WalletField(repeated, { repeated = it }, "Repeat password", secret = true, enabled = !wallet.busy)
         WalletWords.passwordProblem(password, repeated)?.let { SmallText(it) }
         MarketButton("Save backup", primary = false, enabled = ready && password.toByteArray().size >= 12 && password == repeated) { val secret = password; password = ""; repeated = ""; problem = ""; session.run { exportBackup(secret); withContext(Dispatchers.Main) { runCatching { file.launch(WalletWords.backupName(person)) } } } }
         if (wallet.busy) SmallText("Working…")
         SmallText("It holds everything in this wallet, locked with your password. Without the password nobody can open it, so keep that somewhere else.")
-        SmallText("You can open it in the app or in a browser. The app opens it only for this profile, so keep your profile’s backup key too.")
+        SmallText(WalletWords.backupOpens(words != null))
         if (wallet.backup.isNotBlank()) {
             Text("Your backup is ready.")
             MarketButton("Save to a file") { file.launch(WalletWords.backupName(person)) }
@@ -810,6 +832,14 @@ private const val BACKUP_BYTES = 64 * 1024 * 1024
         }
         if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
     }
+}
+
+@Composable private fun LostDeviceCard(busy: Boolean, bringing: Boolean, asking: Boolean, keepApart: () -> Unit = {}, bring: () -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (asking) Text("Did you lose your other device?", style = MaterialTheme.typography.titleMedium)
+    SmallText("Your 12 words can bring the money of a lost device here. If you still use that device, leave the money there. A payment that nobody has collected yet comes back too, so pay it again.")
+    MarketButton("Bring my money here", Modifier.testTag("walletBringMoney"), primary = asking, enabled = !busy, onClick = bring)
+    if (asking) QuietButton("I still use it", Modifier.testTag("walletKeepApart"), enabled = !busy, onClick = keepApart)
+    if (bringing && busy) SmallText("Looking for your money. This can take a minute…")
 }
 
 @Composable private fun RestoreBackup(session: NativeWalletSession, wallet: NativeWalletState, orders: List<EscrowInboxCard>, open: Boolean, toggle: () -> Unit) {

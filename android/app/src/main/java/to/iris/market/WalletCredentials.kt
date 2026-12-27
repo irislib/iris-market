@@ -3,16 +3,18 @@ package to.iris.market
 import android.app.Application
 import java.io.File
 import java.security.SecureRandom
+import to.iris.market.core.recoveryWalletSeed
 
-/** Opened only by an explicit wallet action. No seed is derived from a Nostr key. */
+/** Opened only by an explicit wallet action. A new wallet comes from the profile’s twelve words, or from nothing else when it has none. No seed is derived from a Nostr key. */
 object WalletCredentials {
     class Material(val baseDirectory: File, val owner: String, val device: String, val seed: String)
+    fun name(owner: String, device: String) = "cashu.seed.$owner.$device"
     @Synchronized fun loadOrCreate(application: Application, owner: String, device: String, importedSeed:String?=null): Material {
         require(validHex(owner,64) && validHex(device,64)) { "This profile could not open its wallet." }
         val base=File(application.noBackupFilesDir,"market-wallets")
         val directory=File(File(base,owner),device)
         val record=SecureRecord(application)
-        val name="cashu.seed.$owner.$device"
+        val name=name(owner,device)
         require(importedSeed==null||validHex(importedSeed,128)) { "Invalid imported recovery key." }
         val stored=record.get(name)
         val walletFolder=File(directory,"cashu")
@@ -33,13 +35,16 @@ object WalletCredentials {
             check(directory.isDirectory || directory.mkdirs()) { "The wallet could not open." }
             return Material(base,owner,device,importedSeed)
         }
-        val bytes=ByteArray(64).also {SecureRandom().nextBytes(it)}
-        val seed=bytes.joinToString("") {(it.toInt() and 255).toString(16).padStart(2,'0')}
-        bytes.fill(0)
+        val seed=record.get(RecoveryWords.name(owner)).takeIf {it.isNotBlank()}?.let {recoveryWalletSeed(it,owner,device)} ?: randomSeed()
         record.put(name,seed)
         check(record.get(name)==seed) { "The wallet recovery key could not be saved securely." }
         check(directory.isDirectory || directory.mkdirs()) { "The wallet could not open." }
         return Material(base,owner,device,seed)
+    }
+    /** For a profile without words. A backup file is what brings this money back. */
+    private fun randomSeed(): String {
+        val bytes=ByteArray(64).also {SecureRandom().nextBytes(it)}
+        return bytes.joinToString("") {(it.toInt() and 255).toString(16).padStart(2,'0')}.also {bytes.fill(0)}
     }
     private fun validHex(value: String,count: Int)=value.length==count && value.all {it in '0'..'9' || it in 'a'..'f'}
 }

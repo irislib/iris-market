@@ -2,7 +2,7 @@
   import type {DeviceHistory} from '../messaging/device-sync.ts'
 
   /** Asks whether this person's other devices get what came before they joined. */
-  let {history, share}: {history?: DeviceHistory; share: (device: string, share: boolean) => Promise<void>} = $props()
+  let {history, reading = false, share}: {history?: DeviceHistory; /** They are coming in from the copy online. */ reading?: boolean; share: (device: string, share: boolean) => Promise<void>} = $props()
   const count = $derived(history?.asking.length ?? 0)
   let busy = $state(false), error = $state('')
 
@@ -24,6 +24,6 @@
     </div>
     {#if error}<p class="error small" role="alert">{error}</p>{/if}
   </section>
-{:else if history?.receiving}
+{:else if reading || history?.receiving}
   <p class="small muted device-history" role="status">Getting your earlier orders and messages…</p>
 {/if}

@@ -15,6 +15,10 @@ struct AccountSignInView: View {
     /// Approval on the other device has taken a while.
     @State private var late = false
     @FocusState private var fieldFocused: Bool
+    private var hidesSecret: Bool {
+        let text = secret.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return text.hasPrefix("nsec") || text.count > 16 && !text.contains { $0.isWhitespace || $0.isPunctuation }
+    }
     private func submitSecret() {
         let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !store.busy, !store.demo else { return }
@@ -64,16 +68,23 @@ struct AccountSignInView: View {
                     } else {
                         IrisMark().frame(width: 48, height: 48)
                         Text("Existing profile").marketFont(size: 26, weight: .semibold).multilineTextAlignment(.center)
-                        SecureField("Backup key", text: $secret)
-                            .marketNoAutocapitalization().autocorrectionDisabled().textContentType(.password).textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
+                        TextField("12 words or backup key", text: $secret, axis: .vertical).lineLimit(1...4)
+                            .marketNoAutocapitalization().autocorrectionDisabled().textFieldStyle(.plain).submitLabel(.go).focused($fieldFocused)
+                            // A key stays hidden. Words are shown, so that a wrong one can be found.
+                            .foregroundStyle(hidesSecret ? .clear : MarketTheme.ink)
+                            .overlay(alignment: .leading) { if hidesSecret { Text(String(repeating: "•", count: 12)).allowsHitTesting(false).accessibilityHidden(true) } }
                             .onSubmit { submitSecret() }
-                            .onChange(of: secret) { if PastedText.isKey($0) { submitSecret() } }
+                            .onChange(of: secret) { [secret] text in
+                                // Return goes on, also in a field of several lines.
+                                if text.last?.isNewline == true, text.dropLast() == secret { self.secret = secret; submitSecret() }
+                                else if PastedText.isKey(text) || PastedText.isWords(secret, text) { submitSecret() }
+                            }
                             .padding(.horizontal, 16).padding(.vertical, 14)
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
                             .accessibilityIdentifier("accountSecret")
                         if let current { Text("The wallet and orders of \(current) stay on this device. Sign in as \(current) again to open them.").font(.footnote).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("profileStays") }
-                        Text("On the device you already use, open the menu, then Settings, and choose “Back up your profile”. In a browser, open your profile, choose “Edit profile”, then “Back up your profile”. Other apps call it a secret or private key.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        Text("Type the words you wrote down, with spaces between them. A device you still use shows them too: open Settings in the app, or your profile in a browser, then “Back up your profile”. A secret key from another app works as well.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button { submitSecret() } label: {
                             Text("Sign in")
                         }.buttonStyle(PrimaryButton(fullWidth: true)).disabled(secret.isEmpty || store.busy || store.demo).accessibilityIdentifier("accountSignIn")

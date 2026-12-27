@@ -263,7 +263,7 @@ private class InboxContextTitles(
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            if(state.deviceHistory?.asking?.isNotEmpty()==true || state.deviceHistory?.receiving==true)item { DeviceHistoryCard(state.deviceHistory,model,busy) }
+            if(state.deviceHistory?.asking?.isNotEmpty()==true || state.deviceHistory?.receiving==true || state.serverCopy?.reading==true)item { DeviceHistoryCard(state.deviceHistory,model,busy,state.serverCopy?.reading==true) }
             if(state.escrowInvites.isNotEmpty())item { EscrowCardsView(state,model) }
             if(state.conversations.isEmpty())item { EmptyView("No conversations",if(state.deviceHistory?.waiting==true)"New messages appear here. "+DeviceHistory.ELSEWHERE else "Open a listing to send a private enquiry, or connect with an invitation.",Icons.Filled.Forum) }
             items(shownThreads,key={it.id}) { thread ->

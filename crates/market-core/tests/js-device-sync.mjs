@@ -5,7 +5,10 @@ import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {createServer} from 'node:http';
+import {createLockedFiles} from '../../../web/src/locked-files.ts';
 import {createMessaging} from '../../../web/src/messaging/client.ts';
+import {profileSecret} from '../../../web/src/recovery-words.ts';
 import {createVault} from '../../../web/src/messaging/vault.ts';
 const require = createRequire(new URL('../../../web/package.json', import.meta.url));
 const {WebSocketServer} = require('ws');
@@ -34,6 +37,17 @@ server.on('connection', socket => {
 });
 await new Promise(resolve => server.once('listening', resolve));
 const relay = `ws://127.0.0.1:${server.address().port}`;
+/** Keeps files. Nobody can delete one. */
+const files = new Map();
+const fileServer = createServer(async (req, res) => {
+  const name = req.headers['x-sha-256'] ?? req.url.slice(1, 65);
+  if (req.method === 'PUT') { const parts = []; for await (const part of req) parts.push(part); files.set(name, Buffer.concat(parts)); res.end(); return; }
+  const file = files.get(name);
+  if (!file) { res.writeHead(404); res.end(); return; }
+  res.end(file);
+});
+await new Promise(resolve => fileServer.listen(0, '127.0.0.1', resolve));
+const fileURL = `http://127.0.0.1:${fileServer.address().port}`;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(what, predicate, timeout = 30_000) {
   const end = Date.now() + timeout;
@@ -46,7 +60,7 @@ async function until(what, predicate, timeout = 30_000) {
 }
 function browser() {
   let row;
-  return createMessaging({getRelays:() => [relay], vault:createVault({backend:{read:async () => structuredClone(row), write:async (value, expected) => {
+  return createMessaging({copyFiles:() => createLockedFiles({upload:fileURL, media:fileURL}), getRelays:() => [relay], vault:createVault({backend:{read:async () => structuredClone(row), write:async (value, expected) => {
     assert.equal(row?.version ?? 0, expected); row = structuredClone(value);
   }}})});
 }
@@ -58,11 +72,11 @@ async function signIn(key) {
   return client;
 }
 /** The native core of the same person, as a phone runs it after "I already have a profile". */
-async function phone(key) {
+async function phone(key, words) {
   const child = spawn('cargo', ['test', ...(process.env.MARKET_CARGO_CONFIG ? ['--config', process.env.MARKET_CARGO_CONFIG] : ['--locked']), '-q', '-p', 'iris-market-core', '--features', 'cashu-wallet',
     '--test', 'integration', 'js_interop::a_native_device_shares_a_profile_with_a_browser', '--', '--ignored', '--exact', '--nocapture'], {
     cwd:fileURLToPath(new URL('../../../', import.meta.url)), stdio:['pipe', 'pipe', 'inherit'],
-    env:{...process.env, MARKET_NATIVE_RELAY:relay, MARKET_SYNTHETIC_OWNER:Buffer.from(key).toString('hex')}});
+    env:{...process.env, MARKET_NATIVE_RELAY:relay, MARKET_SYNTHETIC_OWNER:Buffer.from(key).toString('hex'), ...(words && {MARKET_SYNTHETIC_WORDS:words, MARKET_FILES:fileURL})}});
   const answers = [];
   createInterface({input:child.stdout}).on('line', line => { if (line.startsWith('@')) answers.shift()?.resolve(JSON.parse(line.slice(1))); });
   const gone = new Promise(resolve => child.once('exit', code => { for (const {reject} of answers.splice(0)) reject(Error('The native device stopped')); resolve(code); }));
@@ -149,6 +163,44 @@ async function phoneFirst() {
   await until('cancelled on the phone', async () => (await mobile.state()).orders[0].status === 'cancelled');
   await until('cancelled at the shop', () => shop.state().orders[0].status === 'cancelled');
 }
+/** No device is left. The words bring orders and chats back from the locked copies, in a browser and on a phone. */
+async function onlyTheWordsAreLeft() {
+  const lost = browser(), shop = await signIn(generateSecretKey()), sam = shop.state().ownerPubkey; open.push(lost);
+  await lost.createAccount(); await until('a new profile', () => lost.state().canSend);
+  const {words} = lost.recoveryWords(), key = profileSecret(words), bea = lost.state().ownerPubkey;
+  await lost.send(sam, 'Is it still there? 🙂');
+  await lost.requestOrder(listing(sam, 'lamp'), {note:'Ring the bell, ääkköset', fulfillment:'pickup'});
+  await until('order', () => shop.state().orders.length === 1);
+  await shop.updateOrder(shop.state().orders[0].id, {status:'accepted'}); await shop.send(bea, 'Yes, come by');
+  await until('answer', () => lost.state().orders[0]?.status === 'accepted' && webTexts(lost, sam).includes('Yes, come by'));
+  assert.equal(files.size, 0, 'nothing is copied before somebody asks for it');
+  await lost.setServerCopy(true); await until('the copy of the browser', () => lost.state().serverCopy.savedAt);
+  const order = plain(lost.state().orders[0]), texts = webTexts(lost, sam);
+  await lost.destroy(); await pause(1_100);
+
+  const mobile = await phone(key, words);
+  const back = await until('orders and chats on the phone', async () => { const s = await mobile.state(); return s.orders.length === 1 && nativeTexts(s, sam).length === texts.length && s; });
+  assert.deepEqual(plain(back.orders[0]), order); assert.deepEqual(nativeTexts(back, sam), texts); assert.equal(unread(back, sam), 0, 'history is not news');
+  assert.equal(back.copy.on, false, 'a device never starts a copy by itself');
+  await mobile.do({type:'set_server_copy', on:true});
+  await until('the copy of the phone', async () => (await mobile.state()).copy.saved_at);
+  const before = [...files.keys()].join(); await mobile.do({type:'send_message', peer_id:sam, text:'Written later'});
+  await until('the newer message in the copy', async () => [...files.keys()].join() !== before && !(await mobile.state()).copy.saving);
+  await pause(1_100);
+
+  const laptop = browser(); open.push(laptop); await laptop.loginWithKey({key:words});
+  await until('orders and chats in a new browser', () => laptop.state().orders.length === 1 && webTexts(laptop, sam).includes('Written later'));
+  assert.deepEqual(plain(laptop.state().orders[0]), order);
+  await laptop.lookForCopies(); const {others} = laptop.state().serverCopy; assert.equal(others.length, 2);
+  for (const {entry} of others) await laptop.removeCopy(entry);
+  const kept = files.size;
+  await mobile.do({type:'send_message', peer_id:sam, text:'After the copy was turned off'});
+  await until('the phone notices', async () => !(await mobile.state()).copy.on);
+  assert.equal(files.size, kept, 'nothing more goes online');
+  await pause(1_100); const late = browser(); open.push(late); await late.loginWithKey({key:words});
+  await until('the words were tried', () => late.state().serverCopy && !late.state().serverCopy.reading); await pause(1_000);
+  assert.deepEqual(late.state().orders, [], 'and the words bring nothing back');
+}
 const tellQuietly = async (mobile, action) => { try { return await mobile.do(action); } catch (error) { return {error}; } };
 
 try {
@@ -156,11 +208,13 @@ try {
   console.log('PASS: a phone gets a browser\'s earlier orders and chats after a yes, and both stay level');
   await phoneFirst();
   console.log('PASS: a browser gets a phone\'s earlier orders and chats after a yes, and both stay level');
+  await onlyTheWordsAreLeft();
+  console.log('PASS: the words alone bring orders and chats back, on a phone and in a browser');
   const secret = JSON.stringify([...events.values()].filter(e => [1059, 1060].includes(e.kind)));
   for (const word of ['Ring the bell', 'Testikatu', 'historyOpen', 'It is packed']) assert(!secret.includes(word));
   assert([...events.values()].filter(e => e.kind === 1060).every(e => e.tags.every(tag => tag[0] !== 'p')));
 } finally {
   await Promise.allSettled(open.map(device => device.destroy()));
   for (const socket of server.clients) socket.terminate();
-  await new Promise(resolve => server.close(resolve));
+  await new Promise(resolve => server.close(resolve)); fileServer.close(); fileServer.closeAllConnections();
 }

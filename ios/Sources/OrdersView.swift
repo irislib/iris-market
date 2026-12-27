@@ -230,7 +230,7 @@ struct BasketCheckoutView: View {
                         if let total = group.total { Text(total.formatted).marketFont(size: 26, weight: .semibold) }
                         UserRow(person: store.snapshot.people[seller] ?? .unnamed(seller), subtitle: "Seller")
                         let delivery = goods && fulfillment == .merchantDelivery ? group.deliveryCharge : nil
-                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: group.deliveryCharge) }
+                        if goods { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: group.deliveryCharge, listing: group.items.first?.listing) }
                         if let delivery, !delivery.free, let total = group.deliveredTotal { TotalWithDelivery(total: total.formatted) }
                         TextField("Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16))
                             .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
@@ -361,6 +361,12 @@ private struct FulfillmentPicker: View {
     /// The buyer tried to order without the address the seller needs.
     let missing: Bool
     let cost: MarketDeliveryCost?
+    /// Without an earlier delivery, an address is probably near what they buy.
+    let listing: MarketListing?
+    private var near: PlaceNear {
+        let used = store.snapshot.used?.delivery?.coordinates
+        return listing.map { PlaceNear(MarketDeliveryPlace(label: "", address: "", coordinates: used), or: $0) } ?? PlaceNear(used)
+    }
     private func title(_ option: MarketFulfillment) -> String {
         guard option == .merchantDelivery, let cost else { return option.checkoutLabel }
         return option.checkoutLabel + " · " + (cost.free ? "free" : cost.label)
@@ -377,7 +383,7 @@ private struct FulfillmentPicker: View {
             // The system cuts off a second line in this button.
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         if selection == .merchantDelivery {
-            PrivateDeliveryPlaceField(place: $deliverTo, near: PlaceNear(store.snapshot.used?.delivery?.coordinates)).onAppear {
+            PrivateDeliveryPlaceField(place: $deliverTo, near: near).onAppear {
                 guard deliverTo.address.isEmpty, let place = store.snapshot.used?.delivery else { return }
                 deliverTo.address = place.address; deliverTo.coordinates = place.coordinates
             }
@@ -465,7 +471,7 @@ struct OrderReviewView: View {
                         }
                         PrivateDeliveryPlaceField(place: $destination, near: PlaceNear(pickup, or: listing))
                     }
-                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: listing.deliveryCharge) }
+                    if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: listing.deliveryCharge, listing: listing) }
                     if let delivery, !delivery.free { TotalWithDelivery(total: delivery.total(MarketOrderItem(id: listing.id, title: listing.title, price: listing.price, currency: listing.currency, quantity: quantity), each: listing.displayPrice.map { MarketOrderDisplayPrice(amount: $0.amount, currency: $0.currency, stale: $0.stale) })) }
                     if let requestError { Text(requestError).foregroundStyle(.red).font(.caption) }
                     if canUseEscrow { OrderPaymentChoiceView(choice: payment, listing: listing, quantity: quantity, delivery: delivery) }

@@ -89,9 +89,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     }
     /// A proxied thumbnail of the ordered item from the core.
     let displayImage: String?
-    private var canBookCourier: Bool {
-        ["accepted", "in-transit"].contains(status) && deliveryRequest == nil && deliveryOrderId == nil && pickupAuthorization == nil && !shipment.stops.contains { $0.courierPubkey != nil }
-    }
+    var courierBooked: Bool { deliveryOrderId != nil || pickupAuthorization != nil || shipment.stops.contains { $0.courierPubkey != nil } }
+    private var canBookCourier: Bool { ["accepted", "in-transit"].contains(status) && deliveryRequest == nil && !courierBooked }
     func canBookMerchantCourier(_ owner: String) -> Bool {
         owner == seller && fulfillment == MarketFulfillment.merchantDelivery.rawValue && canBookCourier
     }

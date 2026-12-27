@@ -92,6 +92,7 @@ class NativeOrderBasketTest {
         assertFalse(sale.copy(status = "requested").canBookCourier("seller"))
         assertFalse(sale.copy(pickupAuthorization = PickupAuthorization("courier", "ref")).canBookCourier("seller"))
         assertFalse(sale.copy(deliveryOrderId = "existing").canBookCourier("seller"))
+        assertTrue(sale.copy(deliveryOrderId = "existing").courierBooked); assertFalse(sale.courierBooked)
         assertFalse(sale.copy(fulfillment = null).canBookCourier("buyer"))
     }
     @Test fun checkoutOffersFulfillmentAndEscrowOnlyForEligibleGoods() {

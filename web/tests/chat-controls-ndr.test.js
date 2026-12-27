@@ -111,8 +111,11 @@ test('a payment code counts once, however often and about whichever order it is 
   await a.send(bob,mine,orders[0]);await wait(()=>got().length===7);assert.equal(sent().money,undefined);
   await a.foundMoney(mine,'kept','10');await wait(()=>sent().tookBack);
   assert.equal(sent().money,'gone');assert(b.state().orders.find(order=>order.id===orders[0].order_id).tookBack.buyer.includes(sent().id));
-  assert.equal(b.state().conversations.find(c=>c.pubkey===alice).messages.filter(m=>m.text==='Took the money back.').length,1);
+  // The chat says it too, a moment after the order does.
+  const said=()=>b.state().conversations.find(c=>c.pubkey===alice).messages.filter(m=>m.text==='Took the money back.').length;
+  await wait(()=>said()>0);
   await a.foundMoney(mine,'kept','10');assert.equal(a.state().orders.find(order=>order.id===orders[0].order_id).tookBack.buyer.length,1,'once is enough');
+  await new Promise(done=>setTimeout(done,200));assert.equal(said(),1);
 });
 
 test('the first order reaches every device of a seller, also when their newest list of devices arrives late',async t=>{

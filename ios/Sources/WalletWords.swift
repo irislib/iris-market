@@ -61,6 +61,8 @@ enum WalletWords {
 
     /// A payment code that was already used, which the wallet only names in its own terms.
     static let goneText = "This money is gone: it was already collected, or the sender took it back. Check your wallet."
+    /// The same for somebody who sent it and wants it back.
+    static let sentGone = "This payment is gone: it was collected, or you took it back on your other device."
     static func gone(_ reason: String) -> String? {
         reason.range(of: "already spent", options: .caseInsensitive) == nil ? nil : goneText
     }

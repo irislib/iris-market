@@ -115,6 +115,7 @@ import Foundation
         ] {
             let allocated = try product(.merchantDelivery, extra: extra)
             check(!allocated.canBookMerchantCourier("seller"), "A service order or an existing courier booking must not be booked again")
+            check(allocated.courierBooked == (allocated.deliveryOrderId != nil || allocated.pickupAuthorization != nil || allocated.shipment.stops.contains { $0.courierPubkey != nil }), "The form says when somebody else has the job")
         }
         check(order.escrowTradeId == nil && order.escrowProvider == nil, "Existing direct orders have no escrow")
         var protected = checkout

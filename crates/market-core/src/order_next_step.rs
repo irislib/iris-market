@@ -160,6 +160,8 @@ pub struct Facts {
     pub twice: Option<Twice>,
     /// A payment for this order used money that had gone to another one.
     pub reused: bool,
+    /// The buyer who cancelled it has ordered the same again, such as with another escrow provider.
+    pub replaced: bool,
     pub trouble: Option<Trouble>,
     /// The seller gave protected money back though nobody had asked for it: they cancelled.
     pub given_back: bool,
@@ -238,6 +240,7 @@ fn plain_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         by_other
     };
     let courier_told = facts.courier_booked && facts.courier == Some(OrderStatus::Cancelled);
+    let replaced = facts.replaced && role == "seller" && goods;
     // A courier who took the job may hold the parcel already.
     let stops = !order.shipment.stops.is_empty();
     let carried = role == "seller" && parcel(order, &facts) && !facts.left && stops;
@@ -269,6 +272,7 @@ fn plain_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         }),
         // The seller hears who cancelled, and that the goods are still out there.
         Some("cancelled-other") if left => Some("cancelled-left"),
+        Some("cancelled-other") if replaced => Some("cancelled-replaced"),
         Some("cancelled-return") if left => Some("cancelled-return-left"),
         Some("cancelled-return") if by_other => Some("cancelled-return-other"),
         Some("cancelled-uncollected") if left => Some("cancelled-uncollected-left"),
@@ -431,8 +435,9 @@ fn unsent_note(step: &str, facts: &Facts) -> Option<&'static str> {
         _ => None,
     }
 }
-/// What the order says when money went out twice, or was money that another order had already.
-fn twice_note(role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
+/// What the order says when money went out twice, or was money that another order had already, and that a trip goes on
+/// once its money is collected.
+fn twice_note(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
     let buyer = role == "buyer";
     if !buyer && role != "seller" {
         return None;
@@ -450,6 +455,13 @@ fn twice_note(role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
         (Some(Twice::ReturnedBoth), true) => "returned-twice-kept",
         (Some(Twice::ReturnedBoth), false) => "returned-twice-gone",
         (None, true) if facts.reused && pays => "paid-other",
+        (None, false)
+            if step == "collect-payment"
+                && order.delivery_request.is_some()
+                && order.status == OrderStatus::Accepted =>
+        {
+            "job-money-first"
+        }
         (None, _) => return None,
     })
 }
@@ -700,7 +712,12 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     } else if courier {
         // Only the person who booked the courier hears whether they accepted.
         if !buyer {
-            "hand-to-courier"
+            // Nobody has asked the buyer for the money yet.
+            if order.payment.is_some() || facts.locked || free {
+                "hand-to-courier"
+            } else {
+                "hand-to-courier-unpaid"
+            }
         } else if facts.courier_booked || facts.courier.is_some() {
             "wait-courier"
         } else {
@@ -813,6 +830,9 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             }
             match (message.money, buyer) {
                 (None, _) => {
+                    let still = |other: &&Message| other.money.is_none() && !other.took_back;
+                    let waiting = sent(!buyer).filter(refund).filter(still);
+                    let message = to_collect(waiting).filter(|_| buyer).unwrap_or(message);
                     return Some(DirectMoney {
                         message: buyer.then(|| message.id.clone()),
                         refunded: refunded(message),
@@ -849,7 +869,13 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     };
     // Once the seller has said that it arrived, another code is not this order's payment.
     let received = due.status == crate::orders::PaymentStatus::Received;
-    if let Some(message) = sent(buyer).find(waiting).filter(|_| !received) {
+    let mut still = sent(buyer).filter(waiting).filter(|_| !received);
+    let waiting = if buyer {
+        still.next()
+    } else {
+        to_collect(still)
+    };
+    if let Some(message) = waiting {
         let amount = message.cashu.as_ref().map(|paid| &paid.amount);
         return Some(DirectMoney {
             message: Some(message.id.clone()),
@@ -926,6 +952,33 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     )
 }
 
+/// Two orders for the same things belong together when the second came this soon after the first ended, in seconds.
+const RIGHT_AWAY: u64 = 600;
+
+/// Orders that their buyer cancelled and sent again right away, such as with another escrow provider.
+pub fn replaced<'a>(orders: impl Iterator<Item = &'a Order> + Clone) -> BTreeSet<String> {
+    let cancelled = |order: &&Order| order.status == OrderStatus::Cancelled;
+    let same = |old: &Order, new: &Order| {
+        let things = |order: &Order| -> BTreeSet<String> {
+            order.items.iter().map(|item| item.id.clone()).collect()
+        };
+        old.id != new.id
+            && old.buyer == new.buyer
+            && old.seller == new.seller
+            && new.created_at >= old.created_at
+            && new.created_at.abs_diff(old.updated_at) <= RIGHT_AWAY
+            && !old.items.is_empty()
+            && things(old) == things(new)
+    };
+    (orders.clone().filter(cancelled))
+        .filter(|old| {
+            let mut later = orders.clone().filter(|order| !cancelled(order));
+            later.any(|new| same(old, new))
+        })
+        .map(|order| order.id.clone())
+        .collect()
+}
+
 /// Whether the money a seller got for this order is what another order was paid with. `received` are the orders whose
 /// money came.
 pub fn paid_another(order: &Order, messages: &[Message], received: &BTreeSet<String>) -> bool {
@@ -950,6 +1003,16 @@ pub fn paid_another(order: &Order, messages: &[Message], received: &BTreeSet<Str
 
 /// Two devices that send at the same moment don't know of each other yet, in seconds.
 const AT_ONCE: u64 = 120;
+
+/// Of payments that went out at once, whoever collects takes the oldest and whoever takes one back the newest, so both
+/// can move at the same time. The messages come newest first.
+fn to_collect<'a>(waiting: impl Iterator<Item = &'a Message>) -> Option<&'a Message> {
+    let mut waiting = waiting.peekable();
+    let newest = waiting.peek()?.created_at;
+    waiting
+        .filter(|message| newest.saturating_sub(message.created_at) <= AT_ONCE)
+        .last()
+}
 
 /// Money that went out more than once for an order.
 #[derive(Default)]
@@ -1230,7 +1293,7 @@ pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option
             (step.yours, step.title, step.detail) = (unsent.yours, unsent.title, unsent.detail);
         }
     }
-    if let Some(twice) = twice_note(role, key, &facts).and_then(|key| words(key, other)) {
+    if let Some(twice) = twice_note(order, role, key, &facts).and_then(|key| words(key, other)) {
         step.detail = format!("{} {}", step.detail, twice.detail);
         step.gone |= twice.gone;
     }
@@ -1432,12 +1495,19 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         add("bring-back", "Take your money back", now, false);
     }
     // Money sent straight to somebody stays the sender's until it is collected.
+    // Nobody has to take money back that is on its way, unless it went out twice: then the step asks for it.
     let cancelled = order.status == OrderStatus::Cancelled;
+    let twice = facts.twice.is_some_and(|twice| twice.is_open_for(buyer));
     if step == "cancelled-take-back"
         || (step == "wait-collect" && facts.money == Some(Money::Sent))
-        || facts.twice.is_some_and(|twice| twice.is_open_for(buyer))
+        || twice
     {
-        add("take-back", "Take the money back", cancelled, !cancelled);
+        add(
+            "take-back",
+            "Take the money back",
+            cancelled,
+            !cancelled && !twice,
+        );
     }
     match step {
         "cancelled-collect" => add("collect", "Collect the money", true, false),
@@ -1629,7 +1699,7 @@ pub fn offer_ask(view: &mut OrderView) {
     }
     // Where to pick it up comes first, and then the price is still one press away.
     let step = view.next_step.as_ref().map_or("", |step| &step.key);
-    let later = step == "pickup-place-ask";
+    let later = matches!(step, "pickup-place-ask" | "hand-to-courier-unpaid");
     let Some(at) = view.actions.iter().position(|action| {
         (action.primary || later) && matches!(action.id.as_str(), "accept" | "request-payment")
     }) else {
@@ -1766,6 +1836,7 @@ mod tests {
                 unsent: serde_json::from_value(given["unsent"].clone()).unwrap(),
                 twice: serde_json::from_value(given["twice"].clone()).unwrap(),
                 reused: given["reused"] == true,
+                replaced: given["replaced"] == true,
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
                 given_back: given["givenBack"] == true,
                 decided_back: given["decidedBack"] == true,
@@ -1812,7 +1883,7 @@ mod tests {
                 .or(sale_over(&order, role, &facts))
                 .or(found.and_then(|key| courier_gone(&order, role, key, &facts)))
                 .or(found.and_then(|key| unsent_note(key, &facts)))
-                .or(found.and_then(|key| twice_note(role, key, &facts)));
+                .or(found.and_then(|key| twice_note(&order, role, key, &facts)));
             assert_eq!(note, case["note"].as_str(), "{}", case["name"]);
             seen.extend(note);
             if let Some(question) = case["cancel"].as_str() {
@@ -1920,6 +1991,102 @@ mod tests {
             cancelled_money(&order, true, Some(found.money), false),
             Some("cancelled-owed")
         );
+    }
+
+    #[test]
+    fn of_two_payments_the_older_is_collected_and_the_newer_taken_back() {
+        let order = |status: &str, due: &str| -> Order {
+            serde_json::from_value(
+                json!({"id":"o","buyer":"b","seller":"s","items":[],"createdAt":1,
+                "updatedAt":1,"shipment":{"stops":[]},"status":status,
+                "payment":{"mint":"m","amount":"24","unit":"sat","status":due}}),
+            )
+            .unwrap()
+        };
+        let message = |id: &str, at: u64, mine: bool, money: Option<&str>| -> Message {
+            serde_json::from_value(
+                json!({"id":id,"text":"","mine":mine,"created_at":at,"delivery":"sent",
+                "context":{"thread_id":"t","order_id":"o"},"money":money,
+                "cashu":{"token":id,"amount":"24","mint":"m","unit":"sat","status":"unverified"}}),
+            )
+            .unwrap()
+        };
+        for (status, buyer) in [("accepted", false), ("cancelled", true)] {
+            let order = order(status, if buyer { "received" } else { "requested" });
+            let collects = |messages: &[Message]| {
+                let found = direct_money(&order, buyer, messages).unwrap();
+                found.message.unwrap()
+            };
+            let two = [message("a", 10, false, None), message("b", 12, false, None)];
+            assert_eq!(collects(&two), "a");
+            let late = [
+                message("a", 10, false, None),
+                message("b", 900, false, None),
+            ];
+            assert_eq!(collects(&late), "b", "sent again long after");
+            let gone = [
+                message("a", 10, false, Some("gone")),
+                message("b", 12, false, None),
+            ];
+            assert_eq!(collects(&gone), "b");
+            let sent = [message("a", 10, true, None), message("b", 12, true, None)];
+            let (_, open) = twice(&order, !buyer, &sent).unwrap();
+            assert_eq!(open[0].id, "b", "both can move at the same time");
+        }
+    }
+
+    #[test]
+    fn one_of_two_payments_is_taken_back_where_the_step_asks_for_it() {
+        let shown = |twice: Option<Twice>, money: Money, due: &str| {
+            let mut view: OrderView = serde_json::from_value(json!({"id":"o","buyer":"b","seller":"s","items":[],
+                "createdAt":1,"updatedAt":1,"shipment":{"stops":[]},"status":"accepted","fulfillment":"merchant-delivery",
+                "payment":{"mint":"m","amount":"24","unit":"sat","status":due},
+                "archived":false,"role":"buyer","sync":"sent","locationFresh":false}))
+            .unwrap();
+            let facts = Facts {
+                twice,
+                money: Some(money),
+                ..Facts::default()
+            };
+            view.next_step = next_step(&view.order, "buyer", facts.clone(), "Sam");
+            let actions = actions(&view, &facts, false);
+            let back = actions.into_iter().find(|a| a.id == "take-back");
+            back.map(|action| action.other)
+        };
+        assert_eq!(shown(None, Money::Sent, "requested"), Some(true));
+        assert_eq!(
+            shown(Some(Twice::Paid), Money::Sent, "requested"),
+            Some(false)
+        );
+        assert_eq!(
+            shown(Some(Twice::Paid), Money::Taken, "received"),
+            Some(false)
+        );
+        assert_eq!(shown(None, Money::Taken, "received"), None);
+    }
+
+    #[test]
+    fn an_order_that_was_sent_again_is_told_from_one_that_ended() {
+        let order = |id: &str, item: &str, status: &str, from: u64, until: u64| -> Order {
+            serde_json::from_value(
+                json!({"id":id,"buyer":"b","seller":"s","createdAt":from,"updatedAt":until,
+                "items":[{"id":item,"title":"Vase","price":"1","currency":"EUR","quantity":1}],
+                "shipment":{"stops":[]},"status":status}),
+            )
+            .unwrap()
+        };
+        let old = order("old", "vase", "cancelled", 1000, 1100);
+        let is = |others: &[Order]| {
+            let all = std::iter::once(&old).chain(others);
+            replaced(all).contains("old")
+        };
+        assert!(!is(&[]));
+        assert!(is(&[order("new", "vase", "requested", 1099, 1099)]));
+        assert!(is(&[order("new", "vase", "accepted", 1105, 9000)]));
+        assert!(!is(&[order("new", "lamp", "requested", 1105, 1105)]));
+        assert!(!is(&[order("new", "vase", "cancelled", 1105, 1105)]));
+        assert!(!is(&[order("new", "vase", "requested", 5000, 5000)]));
+        assert!(!is(&[order("before", "vase", "delivered", 900, 1100)]));
     }
 
     #[test]

@@ -997,9 +997,62 @@ test('a seller who sent the money back from two devices can take one payment bac
     const told=async(owner,...rows)=>{f.setState({ownerPubkey:owner,conversations:[{pubkey:owner===seller?buyer:seller,messages:rows.map(([id,words])=>({id,mine:owner===seller,text:words,context:{order_id:'job'},createdAt:5,money:owner===seller?'kept':'gone',tookBack:true}))}]});f.ui.open('job');await settle();return f.page.querySelector('.order-next h3').textContent;};
     assert.match(await told(seller,['a',other],['b',text]),/^Send .* their money back$/);assert(find(f.page,'Send back 10 test sats'));
     assert.match(await told(buyer,['a',other],['b',text]),/ has your money$/);
-    assert.match(await show(buyer,['a',other],['b',text]),/sent the money twice by mistake/);assert(find(f.page,'Collect 9 test sats'));
+    assert.match(await show(buyer,['a',other],['b',text]),/sent the money twice by mistake/);assert(find(f.page,'Collect 10 test sats'),'the older one, as the newer may be on its way back');
     assert.match(await show(buyer,['a',other,'kept'],['b',text]),/sent the money twice by mistake/);assert(!f.page.textContent.includes('Collect 9'),'one is enough');
     assert.match(await show(buyer,['a',other,'kept'],['b',text,'kept']),/you have both payments/);
+  }finally{f.cleanup();}
+});
+
+test('a seller who has paid the courier sees no empty button, and one press asks the buyer who has not paid',async()=>{
+  const text=token(8),f=fixture({satsFor:line=>Number(line.price)*line.quantity});
+  try{
+    Object.assign(f.job,{fulfillment:'merchant-delivery',deliveryOrderId:'drive',payment:undefined,items:[{id:'item',title:'Vase',price:'30',currency:'TESTSAT',quantity:1}],shipment:{stops:[]}});
+    const drive={...f.job,id:'drive',buyer:seller,seller:courier,fulfillment:undefined,deliveryOrderId:undefined,sourceOrderId:'job',status:'accepted',payment:{amount:'8',mint:'https://testnut.cashu.space',status:'requested'},deliveryRequest:{pickup:{address:'Shop'},destination:{address:'Home'}}};
+    const show=async()=>{f.setState({ownerPubkey:seller,orders:[f.job,drive],conversations:[{pubkey:courier,messages:[{id:'a',mine:true,text,context:{order_id:'drive'}}]}]});f.ui.open('job');await settle();return f.page.querySelector('.order-next');};
+    for(const status of ['requested','received']){
+      drive.payment.status=status;const card=await show();
+      assert.match(card.textContent,status==='received'?/The courier is paid/:/You sent the courier their payment/);
+      assert.deepEqual([...f.page.querySelectorAll('button')].filter(button=>!button.textContent.trim()&&!button.getAttribute('aria-label')).map(button=>button.outerHTML),[]);
+      assert.match(card.textContent,/hasn’t paid yet, so you can also ask for the money first/);assert(find(card,'Ask for 30 test sats'));
+    }
+    f.job.payment={amount:'30',mint:'https://testnut.cashu.space',status:'received'};assert.doesNotMatch((await show()).textContent,/hasn’t paid yet/);
+  }finally{f.cleanup();}
+});
+
+test('a payment that is gone is said once to whoever sent it, while the other one can still come back',async()=>{
+  const {MONEY_GONE,SENT_GONE}=await import('../src/wallet/gone.ts');
+  const text=token(10),other=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:10,secret:'another ten',C:'02'+'11'.repeat(32)}]}),context={order_id:'job'};let gone=false,back=false;
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'received'},onTakeBack:async()=>{gone=true;show();throw Error(MONEY_GONE);}});
+  const show=()=>f.setState({conversations:[{pubkey:seller,messages:[{id:'a',mine:true,text,context},{id:'b',mine:true,text:other,context,...(back?{money:'kept',tookBack:true}:gone?{money:'gone'}:{})}]}]});
+  try{
+    f.job.shipment.stops=[];show();f.ui.open('job');await settle();
+    find(f.page,'Take back 10 test sats').click();await settle();show();await settle();
+    assert(find(f.page,SENT_GONE),'the press is answered');assert(find(f.page,'Take back 10 test sats'));
+    back=true;show();await settle();assert(!find(f.page,SENT_GONE),'their other device said that it took it back');assert(!find(f.page,'Take back 10 test sats'));
+  }finally{f.cleanup();}
+});
+
+test('an order notices that the courier’s refund was collected on another device',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+  const looked=[],paid=token(8),refund=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:8,secret:'back',C:'02'+'11'.repeat(32)}]}),turn=async()=>{for(let i=0;i<6;i++)await new Promise(done=>setImmediate(done));};
+  const f=fixture({payment:{amount:'10',mint:'https://testnut.cashu.space',status:'received'},onCollect:async()=>{},onLookFor:async(code,order)=>{looked.push([code,order]);}});
+  try{
+    Object.assign(f.job,{fulfillment:'merchant-delivery',shipment:{stops:[]}});
+    const drive={...f.job,id:'drive',buyer:seller,seller:courier,fulfillment:undefined,sourceOrderId:'job',status:'cancelled',cancelledBy:courier,payment:{amount:'8',mint:'https://testnut.cashu.space',status:'received'},deliveryRequest:{pickup:{address:'Shop'},destination:{address:'Home'}}};
+    const show=money=>f.setState({ownerPubkey:seller,orders:[f.job,drive],conversations:[{pubkey:courier,messages:[{id:'a',mine:true,text:paid,money:'gone',context:{order_id:'drive'}},{id:'b',mine:false,text:refund,context:{order_id:'drive'},...(money?{money}:{})}]}]});
+    show();f.ui.open('job');await turn();assert(find(f.page,'Collect the courier’s refund'));assert.deepEqual(looked,[[refund,'drive']]);
+    t.mock.timers.tick(31_000);await turn();assert.equal(looked.length,2,'again while the page stays open');
+    show('gone');await turn();assert(!find(f.page,'Collect the courier’s refund'));
+  }finally{f.cleanup();}
+});
+
+test('a seller reads that a cancelled order was sent again',async()=>{
+  const f=fixture();
+  try{
+    Object.assign(f.job,{status:'cancelled',cancelledBy:buyer,escrowTradeId:'t1',shipment:{stops:[]}});
+    const again={...f.job,id:'again',status:'requested',cancelledBy:undefined,escrowTradeId:'t2',createdAt:101,updatedAt:101},title=()=>f.page.querySelector('.order-next h3')?.textContent;
+    f.setState({ownerPubkey:seller,orders:[f.job,again]});f.ui.open('job');await settle();assert.match(title(),/ sent a new request instead$/);
+    f.setState({orders:[f.job,{...again,createdAt:5000,updatedAt:5000}]});await settle();assert.doesNotMatch(f.page.textContent,/sent a new request instead/);
   }finally{f.cleanup();}
 });
 

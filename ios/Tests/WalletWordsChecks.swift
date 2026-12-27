@@ -53,6 +53,7 @@ import Foundation
         precondition(WalletWords.collected("90 sats", left: "8 sats", unfinished: true).contains("8 sats could not be reached yet"))
         precondition(WalletWords.plain("12 sats reclaimed into this wallet.") == "You took back 12 sats.")
         precondition(WalletWords.gone("Proof already spent") == WalletWords.goneText && WalletWords.gone("Offline") == nil)
+        precondition(WalletWords.sentGone.contains("you took it back on your other device") && WalletWords.gone(WalletWords.sentGone) == nil)
         precondition(WalletWords.known("The payment service still holds this money. It isn’t lost. Try again later.") == WalletWords.held && WalletWords.known("Proof already spent") == WalletWords.goneText && WalletWords.known("Offline") == nil)
         precondition(WalletWords.plain("Something else.") == "Something else.")
         print("Wallet wording checks passed.")

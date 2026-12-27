@@ -5,7 +5,7 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}` | `archive-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-twice' | 'courier-gone' | 'courier-dropped' | `paid-twice${string}` | `returned-twice${string}` | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-twice' | 'job-money-first' | 'courier-gone' | 'courier-dropped' | `paid-twice${string}` | `returned-twice${string}` | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
 /** `asked`: the courier waits for payment. The others are about one who cancelled. */
 export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'twice'|'sent'|'paid';
@@ -41,6 +41,8 @@ export interface OrderFacts {
   twice?:Twice;
   /** A payment for this order used money that had gone to another one. */
   reused?:boolean;
+  /** The buyer who cancelled it has ordered the same again, such as with another escrow provider. */
+  replaced?:boolean;
   /** The seller gave protected money back though nobody had asked for it: they cancelled. */
   givenBack?:boolean;
   /** The escrow provider decided that the money goes back. */
@@ -128,7 +130,7 @@ export function unsentNote(order:OrderFacts, step?:NextStepKey):NoteKey|undefine
   const now = order.unsent === 'moving' ? 'moving' : 'finish';
   return /^pay(-|$)/.test(step) ? `pay-${now}` : step.startsWith('cancelled-return') ? `return-${now}` : undefined;
 }
-/** What the order says when money went out twice, or was money that another order had already. */
+/** What the order says when money went out twice, or was money that another order had already, and that a trip goes on once its money is collected. */
 export function twiceNote(order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined {
   const buyer = role === 'buyer';
   if (!buyer && role !== 'seller') return;
@@ -141,6 +143,7 @@ export function twiceNote(order:OrderFacts, role:string, step?:NextStepKey):Note
     case 'returned-both': return buyer ? 'returned-twice-kept' : 'returned-twice-gone';
   }
   if (buyer && order.reused && !order.unsent && (step === 'pay' || step === 'pay-no-place' || step === 'pay-more')) return 'paid-other';
+  if (!buyer && step === 'collect-payment' && order.deliveryRequest && order.status === 'accepted') return 'job-money-first';
 }
 /** What the order says about a courier's money, or one who cancelled, unless its step says it already. */
 export function courierGone(order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined {
@@ -180,6 +183,7 @@ function plainKey(order:OrderFacts, role:string):NextStepKey|undefined {
   if (key === 'returning-seller' && !order.deliveryRequest && (left || order.status === 'in-transit')) return 'returning-left';
   if (role === 'seller' && (key === 'cancelled-return' || key === 'cancelled-uncollected')) return left ? `${key}-left` : order.cancelledByOther ? `${key}-other` : key;
   if (role === 'seller' && left && key === 'cancelled-other') return 'cancelled-left';
+  if (role === 'seller' && order.replaced && key === 'cancelled-other' && !order.deliveryRequest) return 'cancelled-replaced';
   // A courier who took the job may hold the parcel already.
   return role === 'seller' && (key === 'cancelled' || key === 'cancelled-other') && isParcel(order) && !order.left && order.shipment?.stops?.length ? `${key}-job` : key;
 }
@@ -257,12 +261,23 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   if (payment?.status === 'requested') return buyer ? 'pay' : 'wait-payment';
   if (courier && order.courierStatus === 'requested') return 'wait-courier-accept';
   // Only the person who booked the courier hears whether they accepted.
-  if (courier) return buyer ? order.deliveryOrderId || order.courierStatus ? 'wait-courier' : 'wait-courier-asked' : 'hand-to-courier';
+  if (courier) return buyer ? order.deliveryOrderId || order.courierStatus ? 'wait-courier' : 'wait-courier-asked' : payment || order.locked || free ? 'hand-to-courier' : 'hand-to-courier-unpaid';
   if (fulfillment === 'buyer-courier' && !stops) return buyer ? 'wait-pickup-address' : 'add-pickup-address';
   if (!payment && !order.locked && !free) return buyer ? 'wait-payment-request' : 'ask-payment';
   if (fulfillment === 'buyer-courier') return !buyer ? 'wait-courier-booking' : order.courierDeclined ? 'rebook-courier' : 'book-courier';
   if (fulfillment === 'pickup') return buyer ? 'pickup-go' : stops ? 'wait-pickup' : 'pickup-ready';
   return buyer ? free ? 'wait-send-free' : 'wait-send' : fulfillment !== 'merchant-delivery' ? 'send-agreed' : order.courierDeclined ? 'rebook-courier' : 'send';
+}
+
+/** Two orders for the same things belong together when the second came this soon after the first ended, in seconds. */
+const RIGHT_AWAY = 600;
+interface Again {id:string; buyer:string; seller:string; status:string; createdAt:number; updatedAt:number; items?:readonly {id:string}[]}
+/** Whether the buyer cancelled this order and sent it again right away, such as with another escrow provider. */
+export function replacedBy(old:Again, orders:readonly Again[]):boolean {
+  if (old.status !== 'cancelled' || !old.items?.length) return false;
+  const things = (order:Again) => [...new Set(order.items?.map(item => item.id))].sort().join('\n'), wanted = things(old);
+  return orders.some(next => next.id !== old.id && next.status !== 'cancelled' && next.buyer === old.buyer && next.seller === old.seller
+    && next.createdAt >= old.createdAt && Math.abs(next.createdAt - old.updatedAt) <= RIGHT_AWAY && things(next) === wanted);
 }
 
 /** Nothing is left to do or wait for. */

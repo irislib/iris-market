@@ -86,10 +86,11 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     val money = remember(order.moneyMessage, state.conversations, other) { order.money(state.conversations, other) }
     // The buyer may have taken the money back since.
     val uncollectedPayment = order.moneyMessage
-    val watched = uncollectedPayment ?: order.nextStep?.key?.takeIf { it == "refund-sent" }
+    // And what a courier sent back, which another device of theirs may have collected.
+    val watched = uncollectedPayment ?: order.nextStep?.key?.takeIf { it == "refund-sent" } ?: order.courierOwes
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(order.id, watched) {
-        if (watched != null && !state.demo) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { model.checkMoney(order.id); delay(31_000) } }
+        if (watched != null && !state.demo) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { model.checkMoney(order.id); order.courierOwes?.let(model::checkMoney); delay(31_000) } }
     }
     // What went wrong was about the order as it was then.
     val news = remember(peerConversation, order.id) { peerConversation?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id }
@@ -101,6 +102,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
     // What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
     fun received(paid: CashuPayment?) = order.payment?.let { update(JSONObject().put("payment", JSONObject().put("mint", it.mint).put("amount", paid?.amount ?: it.amount).put("unit", it.unit).put("status", "received"))) }
+    fun takeDown() { order.items.firstOrNull()?.let { item -> error = null; model.orderCommand(JSONObject().put("type", "close").put("id", item.id), {}) { error = it } } }
     fun chat(about: MarketOrder = order) { error = null; model.orderCommand(JSONObject().put("type", "contact").put("author", about.other(owner)), { chatAbout = about.id; page = OrderPage.Chat }) { error = it } }
     /** Asks for the agreed price at the usual service, unless that takes no new money now: then the seller chooses. */
     fun ask(sats: Long, accept: Boolean) {
@@ -192,7 +194,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     }
     if (takingDown) AlertDialog(onDismissRequest = { takingDown = false }, title = { Text("Take the listing down?") },
         text = { Text("People can no longer order it. Orders you already have stay open.") },
-        confirmButton = { TextButton(onClick = { takingDown = false; order.items.firstOrNull()?.let { item -> error = null; model.orderCommand(JSONObject().put("type", "close").put("id", item.id), {}) { error = it } } }) { Text("Take it down") } },
+        confirmButton = { TextButton(onClick = { takingDown = false; takeDown() }) { Text("Take it down") } },
         dismissButton = { TextButton(onClick = { takingDown = false }) { Text("Cancel") } })
     if (cancelling) {
         val declining = order.status == "requested" && seller
@@ -241,7 +243,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
                 SelectionContainer { Text(code, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace) }
             }
         }
-        order.actions.filter { !it.other && it.id in KNOWN_ACTIONS }.forEach { action ->
+        order.actions.filter { !it.other && it.id in KNOWN_ACTIONS && !(it.id == "close-listing" && order.status == "delivered") }.forEach { action ->
             MarketButton(label(action), Modifier.testTag("order.${action.id}"), primary = action.primary, enabled = !blocked) { perform(action) }
         }
         if (!state.demo && !order.held && (order.scansPickup || order.currentHandoffs.isNotEmpty())) key(owner, order.id) {
@@ -281,6 +283,12 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
         }
         if (participant && order.escrowTradeId != null && !state.demo) OrderEscrowSection(order, state, model, openOrder)
         if (step == null) StepBody()
+        // Asked once the sale is done, so nobody takes a listing down that has more to sell.
+        if (order.status == "delivered" && order.actions.any { it.id == "close-listing" }) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Is ${order.items.firstOrNull()?.title ?: "it"} still for sale?", style = MaterialTheme.typography.titleMedium)
+            Text("People can order it until you take the listing down. Orders you already have stay open.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            MarketButton("Take the listing down", Modifier.testTag("order.close-listing"), primary = false, enabled = !blocked) { takeDown() }
+        }
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         if (tookBack != null && money == null) Text("What you took back is in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)

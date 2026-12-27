@@ -53,7 +53,7 @@ struct OrderDetailView: View {
                     Button("Keep order", role: .cancel) {}
                 } message: { Text(order?.archiveQuestion?.detail ?? "") }
                 .alert("Take the listing down?", isPresented: $takingDown) {
-                    Button("Take it down", role: .destructive) { if let item = order?.items.first { store.command(["type": "close", "id": item.id]) } }
+                    Button("Take it down", role: .destructive) { takeDown(order) }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("People can no longer order it. Orders you already have stay open.") }
                 .alert(paidQuestion?.title ?? (order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?"), isPresented: $cancelling) {
@@ -66,7 +66,7 @@ struct OrderDetailView: View {
                 // The buyer may have taken the money back since.
                 .task(id: watchedMoney) {
                     guard watchedMoney != nil, !store.demo else { return }
-                    while !Task.isCancelled { store.checkMoney(orderID); try? await Task.sleep(nanoseconds: 31_000_000_000) }
+                    while !Task.isCancelled { store.checkMoney(orderID); if let owes = order?.courierOwes { store.checkMoney(owes) }; try? await Task.sleep(nanoseconds: 31_000_000_000) }
                 }
                 // Paid again, that money is on its way and no longer back.
                 .onChange(of: currentMoney?.token) { token in if let token, token != tookBack { tookBack = nil } }
@@ -91,7 +91,8 @@ struct OrderDetailView: View {
     /// The message with money that this seller has not collected yet.
     private var uncollectedPayment: String? { order?.moneyMessage }
     /// Also a refund that this seller sent: only looking tells that it was collected.
-    private var watchedMoney: String? { uncollectedPayment ?? (order?.nextStep?.key == "refund-sent" ? orderID : nil) }
+    /// And what a courier sent back, which another device of theirs may have collected.
+    private var watchedMoney: String? { uncollectedPayment ?? (order?.nextStep?.key == "refund-sent" ? orderID : order?.courierOwes) }
     /// The order's state, what is asked for it and the newest payment code sent about it.
     private func stage(for order: MarketOrder?) -> [String?] {
         let news = order.flatMap { current in
@@ -209,7 +210,7 @@ struct OrderDetailView: View {
         return action.label
     }
     @ViewBuilder private func buttons(_ order: MarketOrder, other: Bool) -> some View {
-        ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) && ($0.id != "confirm-collected" || uncollected && !wallet.busy) }) { action in
+        ForEach((order.actions ?? []).filter { ($0.other ?? false) == other && Self.known.contains($0.id) && !($0.id == "close-listing" && order.status == "delivered") && ($0.id != "confirm-collected" || uncollected && !wallet.busy) }) { action in
             if other {
                 Button(label(action, order), role: action.id == "cancel" ? .destructive : nil) { run(action, order) }.marketFont(size: 14, weight: .medium).disabled(busy).accessibilityIdentifier("order.\(action.id)")
             } else {
@@ -241,6 +242,7 @@ struct OrderDetailView: View {
             if let step { stepCard(step, order: order) }
             if participant && order.escrowTradeId != nil && !store.demo { OrderEscrowSection(order: order, waiting: self.step(order, held: order.held ?? false) == nil ? order.nextStep : nil) { sentAgain = $0 }.id(order.id) }
             if step == nil { stepBody(order) }
+            if order.status == "delivered", (order.actions ?? []).contains(where: { $0.id == "close-listing" }) { stillForSale(order) }
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
@@ -307,6 +309,15 @@ struct OrderDetailView: View {
         let covered = order.escrowTradeId != nil && order.nextStep?.apart != true && (order.nextStep?.protected == true || held && order.status != "in-transit")
         return covered ? nil : order.nextStep
     }
+    /// Asked once the sale is done, so nobody takes a listing down that has more to sell.
+    private func stillForSale(_ order: MarketOrder) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Is \(order.items.first?.title ?? "it") still for sale?").marketFont(size: 17, weight: .semibold)
+            Text("People can order it until you take the listing down. Orders you already have stay open.").marketFont(size: 14).foregroundStyle(MarketTheme.muted)
+            Button { takeDown(order) } label: { Text("Take the listing down") }.buttonStyle(PrimaryButton(dark: false)).disabled(busy).accessibilityIdentifier("order.close-listing")
+        }
+    }
+    private func takeDown(_ order: MarketOrder?) { if let item = order?.items.first { store.command(["type": "close", "id": item.id]) } }
     /// What happens now, whose turn it is, and the button for it.
     private func stepCard(_ step: MarketNextStep, order: MarketOrder) -> some View {
         VStack(alignment: .leading, spacing: 13) {

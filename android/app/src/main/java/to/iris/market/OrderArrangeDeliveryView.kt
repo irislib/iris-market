@@ -89,6 +89,8 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
         services.forEach { choice -> CourierChoice(choice, state, model, droppedSet, couriersSet, choice.id == selected) { selected = choice.id } }
         Text(if (merchant) "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." else "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        // Booked on another device while this form was open.
+        if (!allowed) Text(if (order.courierBooked) "This order has a courier already." else "This order can’t get a courier now.", Modifier.testTag("courierBooked"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         MarketButton("Review delivery request", Modifier.testTag("reviewCourierRequest"), enabled = !busy && allowed && service != null) {
             error = runCatching { if (merchant) pickup.json(); destination.json() }.exceptionOrNull()?.let { it.message ?: "Check the pickup and destination." }
             confirming = error == null

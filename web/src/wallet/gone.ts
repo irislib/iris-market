@@ -1,6 +1,8 @@
 /** The people of a protected order settled it the other way while this payout was on its way. */
 export const PAYOUT_GONE = 'This money went the other way, so nothing came in here. Open the order to see more.'
 export const MONEY_GONE = 'This money is gone: it was already collected, or the sender took it back. Check your wallet.'
+/** The same for somebody who sent it and wants it back. */
+export const SENT_GONE = 'This payment is gone: it was collected, or you took it back on your other device.'
 /** This person used the same wallet somewhere else, so a payment that was started here can't go out any more. */
 export const MOVED = 'This wallet’s money was used on another device, so this payment didn’t go out.'
 /** The mint took the money in and has not said yet what became of it. A cut-off request can leave it like that for long. */

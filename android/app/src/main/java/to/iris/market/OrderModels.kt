@@ -365,9 +365,9 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** The person on the other side of this order. */
     fun other(owner: String) = if (seller == owner) buyer else seller
     fun handlesDelivery(owner: String) = (seller==owner&&deliveryRequest!=null)||shipment.stops.any { it.courierPubkey == owner || seller == owner }
+    val courierBooked: Boolean get() = deliveryOrderId != null || pickupAuthorization != null || shipment.stops.any { it.courierPubkey != null }
     fun canBookCourier(owner: String): Boolean {
-        if (status !in ACTIVE_STATUSES || deliveryRequest != null || deliveryOrderId != null ||
-            pickupAuthorization != null || shipment.stops.any { it.courierPubkey != null }) return false
+        if (status !in ACTIVE_STATUSES || deliveryRequest != null || courierBooked) return false
         return when (fulfillment) {
             OrderFulfillment.MERCHANT_DELIVERY.wire -> owner == seller
             null, OrderFulfillment.BUYER_COURIER.wire -> owner == buyer && shipment.stops.firstOrNull()?.address?.isNotBlank() == true

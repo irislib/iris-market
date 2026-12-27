@@ -117,6 +117,15 @@ test('money that went out twice is told from money that was taken back and sent 
   assert.equal(back.money,'returned');
 });
 
+test('of two payments sent at once the older is collected and the newer taken back, so both can move at the same time',()=>{
+  const money=(id,createdAt,state,mine=false)=>({id,text:'cashuB'+Buffer.from(id.repeat(20)).toString('base64url'),mine,createdAt,money:state,context:{order_id:'o'}});
+  for(const [status,buyer] of [['accepted',false],['cancelled',true]]){
+    const order={id:'o',status,payment:{status:buyer?'received':'requested'}},collects=(...messages)=>directMoney(order,buyer,messages,()=>true).message?.id;
+    assert.equal(collects(money('a',10),money('b',12)),'a');assert.equal(collects(money('a',10),money('b',900)),'b','sent again long after');
+    assert.equal(collects(money('a',10,'gone'),money('b',12)),'b');
+    assert.equal(sentTwice(order,!buyer,[money('a',10,undefined,true),money('b',12,undefined,true)],()=>true,buyer).open[0].id,'b');
+  }
+});
 test('whoever sent money says that they took it back, so nobody takes it for collected',()=>{
   const buyer='b',seller='s',raw=(id,mine,money)=>({id,text:'cashuB'+Buffer.from(id.repeat(20)).toString('base64url'),mine,money,createdAt:10,context:{order_id:'o'}});
   const at=(owner,tookBack,status,due,...messages)=>{

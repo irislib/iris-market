@@ -68,6 +68,8 @@ struct OrderArrangeDeliveryView: View {
                     Text(merchant ? "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." : "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.").font(.caption).foregroundStyle(MarketTheme.muted)
                     MarketInlineError()
                     if let error { Text(error).foregroundStyle(.red).font(.caption) }
+                    // Booked on another device while this form was open.
+                    if !mayRequest { Text(order.courierBooked ? "This order has a courier already." : "This order can’t get a courier now.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("courierBooked") }
                     Button("Review delivery request") {
                         do {
                             if merchant { _ = try pickup.projection() }

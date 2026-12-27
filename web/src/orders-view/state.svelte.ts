@@ -24,11 +24,11 @@ function preloadTownPoint() {
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
 import { typedOrders, type TypedOrder } from './typed-order.ts';
-import { cancelQuestion, courierGone, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, tookBackBefore, type CourierMoney, type OrderFacts, type Twice } from '../order-next-step.ts';
+import { cancelQuestion, courierGone, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, replacedBy, tookBackBefore, type CourierMoney, type OrderFacts, type Twice } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paidAnother, paysOther, sentTwice, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { messageMilliseconds } from '../message-timestamp.ts';
-import { MONEY_GONE } from '../wallet/gone.ts';
+import { MONEY_GONE, SENT_GONE } from '../wallet/gone.ts';
 import { cashuTokens } from '../cashu-content.ts';
 import { mintUnitLabel } from '../wallet/mints.ts';
 import { openMint } from '../wallet/usual-mint.ts';
@@ -454,7 +454,7 @@ export class OrdersState {
     }
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
     const jobs = snap.jobsBySourceId.get(order.id);
-    const computed: OrderFacts = {...order, twice: this.twice(order).kind, reused: this.usedTwice(order), unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: !!jobs?.some(job => job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    const computed: OrderFacts = {...order, twice: this.twice(order).kind, reused: this.usedTwice(order), replaced: replacedBy(order, this.orders()), unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: !!jobs?.some(job => job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
     if (!unconfirmedPickup) snap.factsCache.set(order.id, computed);
     return computed;
   }
@@ -499,6 +499,11 @@ export class OrdersState {
       if (cause?.message !== MONEY_GONE || !next || next === token) throw cause;
       return await collect(next, from);
     }
+  }
+  /** Brings back money that nobody has collected. What another device of theirs may have done is never done twice. */
+  async takeBack(token:string, order:OrderView) {
+    try { await this.options.onTakeBack!(token, order); }
+    catch (cause) { throw cause?.message === MONEY_GONE ? new Error(SENT_GONE) : cause; }
   }
   update(order, patch, announcement?:string) { void this.perform(async () => { await this.account.messaging.updateOrder(order.id, patch); this.announce(announcement || 'Order updated'); }); }
   dropMap() {
@@ -582,13 +587,13 @@ export class OrdersState {
     return input;
   }
   private usualArea():Coordinates|undefined {
+    const listing = this.listing as {coordinates?:Coordinates|null; serviceAreas?:ServiceAreas|null; location?:string}|null;
+    if (listing && !listing.serviceAreas?.pickup && !listing.coordinates && listing.location) preloadTownPoint();
+    const listed = listing ? listing.serviceAreas?.pickup ? serviceAreaCenter(listing.serviceAreas.pickup) : listing.coordinates ?? townPointFn?.((listing.location ?? '').split(',')[0]) ?? undefined : undefined;
     // A driver goes where they work, which says more than where earlier orders went.
-    const service = this.view === 'review' && this.listing && isTransportService(this.listing) ? this.listing as {coordinates?:Coordinates|null; serviceAreas?:ServiceAreas|null; location?:string} : undefined;
-    if (service && !service.serviceAreas?.pickup && !service.coordinates && service.location) preloadTownPoint();
-    const works = service && (service.serviceAreas?.pickup ? serviceAreaCenter(service.serviceAreas.pickup) : service.coordinates ?? townPointFn?.((service.location ?? '').split(',')[0]));
-    if (works) return works;
+    if (listed && this.view === 'review' && isTransportService(this.listing!)) return listed;
     const places = [...this.orders()].sort((a, b) => b.createdAt - a.createdAt).flatMap(order => [order.deliverTo, ...order.shipment.stops]);
-    const listed = (this.listing as {coordinates?:Coordinates|null}|null)?.coordinates, area = this.courier?.getListings().find(item => item.serviceAreas)?.serviceAreas.pickup;
+    const area = this.courier?.getListings().find(item => item.serviceAreas)?.serviceAreas.pickup;
     return places.find(place => place?.coordinates)?.coordinates ?? listed ?? (area && serviceAreaCenter(area));
   }
   /** This courier already finished a delivery for this person. */
@@ -739,19 +744,24 @@ export class OrdersState {
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
     clearTimeout(this.lookAgain);
-    const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment, twice = order ? this.twice(order).open : [];
-    if (!order || !due || !look || !twice.length && !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|cancelled-take-back|cancelled-collect|refund-sent|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
-    const {message, lost, refund} = this.money(order), texts = new Set([(message ?? lost ?? refund)?.text ?? '', ...twice.map(sent => sent.text)].filter(Boolean));
-    const now = Date.now(), key = this.nextStep(order)?.key ?? '';
-    if (!texts.size) return;
-    // They can take it back, or collect it, while this page stays open.
-    if (twice.length || /^(collect-payment|wait-collect|cancelled-collect|refund-sent)$/.test(key)) this.lookAgain = setTimeout(() => { if (document.visibilityState !== 'hidden') this.lookForMoney(); }, LOOKED_FOR_TTL_MS + 1000);
-    for (const text of texts) {
-      if ((now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) continue;
-      // Money that is gone may have come in here after all, which one look tells.
-      this.setBounded(this.lookedFor, text, key.endsWith('-gone') ? Infinity : now, 64);
-      void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token, order.id); }).catch(() => {});
+    const open = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, now = Date.now();
+    if (!open || !look) return;
+    let again = false;
+    // The courier's money can move on another device, too.
+    for (const order of [open, this.courierMoney(open)?.job]) {
+      const due = order?.payment, key = order && this.nextStep(order)?.key || '', twice = order ? this.twice(order).open : [];
+      if (!order || !due || !twice.length && !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|cancelled-take-back|cancelled-collect|refund-sent|payment-gone|cancelled-gone)$/.test(key)) continue;
+      const {message, lost, refund} = this.money(order), texts = new Set([(message ?? lost ?? refund)?.text ?? '', ...twice.map(sent => sent.text)].filter(Boolean));
+      // They can take it back, or collect it, while this page stays open.
+      again ||= texts.size > 0 && (twice.length > 0 || /^(collect-payment|wait-collect|cancelled-collect|refund-sent)$/.test(key));
+      for (const text of texts) {
+        if ((now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) continue;
+        // Money that is gone may have come in here after all, which one look tells.
+        this.setBounded(this.lookedFor, text, key.endsWith('-gone') ? Infinity : now, 64);
+        void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token, order.id); }).catch(() => {});
+      }
     }
+    if (again) this.lookAgain = setTimeout(() => { if (document.visibilityState !== 'hidden') this.lookForMoney(); }, LOOKED_FOR_TTL_MS + 1000);
   }
   /** What went wrong was about the order as it was then. */
   private forgetOldError() {
@@ -759,9 +769,10 @@ export class OrdersState {
     const news = order && this.messages(order).filter(message => message.context?.order_id === order.id && containsCashu(message.text)).at(-1)?.id;
     const stage = order && JSON.stringify([order.id, order.status, order.payment?.status, order.payment?.amount, news]);
     // The next step says it already.
-    const key = order && this.error === MONEY_GONE ? this.nextStep(order)?.key ?? '' : '';
+    const gone = [MONEY_GONE, SENT_GONE].includes(this.error), key = order && gone ? this.nextStep(order)?.key ?? '' : '', twice = order && gone ? this.twice(order) : undefined;
     // Another device of theirs was a moment quicker when the money is with them all the same.
-    const told = !!order && this.error === MONEY_GONE && (order.payment?.status === 'received' || /^refunded/.test(key) || ['payment-gone', 'payment-other-order', 'wait-confirm', 'pay-again', 'cancelled-unclear'].includes(key) || /-one$/.test(this.twice(order).kind ?? ''));
+    // While another payment can still come back, the page would only look as if nothing had happened.
+    const told = !!order && gone && !(twice?.mine && twice.open.length && !/-one$/.test(twice.kind ?? '')) && (order.payment?.status === 'received' || /^refunded/.test(key) || ['payment-gone', 'payment-other-order', 'wait-confirm', 'pay-again', 'cancelled-unclear'].includes(key) || /-one$/.test(twice?.kind ?? ''));
     if (told || stage && this.errorStage && stage !== this.errorStage) { this.error = ''; this.errorStage = undefined; }
     else this.errorStage = stage;
   }

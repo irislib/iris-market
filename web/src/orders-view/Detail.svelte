@@ -89,21 +89,22 @@
     if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back' || money === 'again') && !s.sending(order)) add(s.cutOff(order) ? 'Finish paying' : 'Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch, ...goesOn}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
-    if (owes) {
+    // Whoever has paid the courier has nothing left to do for it.
+    if (owes && owes.money !== 'sent' && owes.money !== 'paid') {
       const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund', twice: 'Take one payment back'}[owes.money]
-      if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => onTakeBack(back, owes.job), 'The money is back in your wallet'))
+      if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => s.takeBack(back, owes.job), 'The money is back in your wallet'))
       else if (back && onCollect && owes.money === 'sent-back') add(label, move(() => onCollect(back, owes.job), 'The money is in your wallet'))
       // Nothing but the payment is left to do on that delivery's own page.
       else if (onPay && s.nextStep(owes.job)?.key === 'pay') add(label, () => { void onPay(owes.job, {round: s.takenBack(owes.job), warning: s.askedTooMuch}) }, true)
       else add(label, () => s.showDetail(owes.job), owes.money === 'asked')
     }
-    if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
+    if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => s.takeBack(token, source), 'The money is back in your wallet'), true)
     const twice = s.twice(order)
     // Nobody has to take money back that is on its way, unless it went out twice: then the step asks for it.
-    if (token && onTakeBack && next?.key === 'wait-collect') (twice.mine ? add : also)('Take back ' + due, move(() => onTakeBack(token, source), twice.mine ? 'One payment is back in your wallet' : 'The money is back in your wallet'))
+    if (token && onTakeBack && next?.key === 'wait-collect') (twice.mine ? add : also)('Take back ' + due, move(() => s.takeBack(token, source), twice.mine ? 'One payment is back in your wallet' : 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => s.collect(token, source), 'The money is in your wallet'), true)
     const extra = twice.mine && next?.key !== 'wait-collect' ? twice.open[0] : undefined, spare = cashuTokens(extra?.text ?? '')[0]
-    if (extra && spare && onTakeBack) add('Take back ' + inMoney(s.worthOf(order, extra.text, role === 'seller')), move(() => onTakeBack(spare, source), 'One payment is back in your wallet'))
+    if (extra && spare && onTakeBack) add('Take back ' + inMoney(s.worthOf(order, extra.text, role === 'seller')), move(() => s.takeBack(spare, source), 'One payment is back in your wallet'))
     const unsent = s.unsent(order)
     if (unsent.length && onBringBack) {
       // Older versions did not keep the amount.
@@ -116,7 +117,7 @@
       if (now && asking) add('Ask for ' + asking, () => s.ask(order, price!), true)
       // Something free is paid for only when the two of them think again.
       const request = openOrFree(order) === 'free' ? also : add
-      const later = step?.key === 'pickup-place-ask'
+      const later = step?.key === 'pickup-place-ask' || step?.key === 'hand-to-courier-unpaid'
       if (later && asking) add('Ask for ' + asking, () => s.ask(order, price!))
       request((now || later) && asking ? 'Ask for another amount' : 'Request payment', () => { s.changeView('payment'); s.render() }, now && !asking)
     }

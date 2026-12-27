@@ -245,7 +245,10 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     /** Collects a payment sent for one order into this wallet. */
     suspend fun collect(token:String,mint:String,orderID:String)=once {settling(token,orderID){receiving(token,mint)}}
     /** Brings back money this person sent for an order, while nobody has collected it. */
-    suspend fun takeBack(token:String,mint:String)=once {settling(token){requireNotNull(wallet).takeBack(token,mint).toLong()}}
+    suspend fun takeBack(token:String,mint:String)=once {
+        try {settling(token){requireNotNull(wallet).takeBack(token,mint).toLong()}}
+        catch(e:Exception){throw if(WalletWords.gone(marketErrorMessage(e))!=null)WalletProblem(WalletWords.SENT_GONE) else e}
+    }
     private suspend fun once(task:suspend ()->Unit){open();try {task()} finally {release();state.value=state.value.copy(ready=false)}}
     fun reviewSend(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewSend(mint,amount,id)))}
     /** Makes a payment code. A fee is shown first. */

@@ -77,6 +77,13 @@ export function paysOther(messages:readonly (MoneyMessage & {given?:boolean})[],
   return new Set([...codes].filter(([, {code, order}]) => pays.get(code)!.order !== order).map(([id]) => id));
 }
 
+/** Two devices that send at the same moment don't know of each other yet, in seconds. */
+const AT_ONCE = 120;
+/** Of payments that went out at once, whoever collects takes the oldest and whoever takes one back the newest, so both
+ * can move at the same time. The messages come newest first. */
+const toCollect = <T extends MoneyMessage>(waiting:readonly T[]):T|undefined =>
+  waiting.filter(message => (waiting[0].createdAt ?? 0) - (message.createdAt ?? 0) <= AT_ONCE).at(-1);
+
 /** Where a direct payment is now, the message whose money this person can still move, and the one that sent it back.
  * The phones follow the same rules. `whole` tells whether a payment code covers what was asked for, or what is sent back of it. */
 export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string, refund:boolean)=>boolean):{money?:Money; message?:T; refund?:T; came?:string; lost?:T} {
@@ -98,7 +105,11 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
       if (message.tookBack) continue;
       if (copied(message)) { if (!buyer) return {money:'returning'}; elsewhere = true; continue; }
       if (!containsCashu(message.text) || !whole(message.text, true)) continue;
-      if (!message.money) return buyer ? {money:'returning', message, refund:message} : {money:'returning', refund:message};
+      if (!message.money) {
+        if (!buyer) return {money:'returning', refund:message};
+        const one = toCollect(back.filter(other => !other.tookBack && !other.money && containsCashu(other.text) && whole(other.text, true)))!;
+        return {money:'returning', message:one, refund:one};
+      }
       if (message.money === (buyer ? 'kept' : 'gone')) return {money:'returned', refund:message, ...(buyer && message.came ? {came:message.came} : {})};
       // Another device of the buyer's collected it, unless the seller took it back. The seller knows which.
       if (buyer) elsewhere = true;
@@ -107,7 +118,8 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   }
   // Whatever the buyer sent waits to be collected, also when the seller asks for another amount now.
   // Once the seller has said that it arrived, another code is not this order's payment.
-  const payments = sent(buyer).filter(message => open ? !lost(message) : buyer || !message.tookBack), waiting = order.payment.status === 'received' ? undefined : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).find(message => !message.money && !lost(message));
+  const payments = sent(buyer).filter(message => open ? !lost(message) : buyer || !message.tookBack), still = order.payment.status === 'received' ? [] : (buyer ? about.filter(message => message.mine && containsCashu(message.text)) : payments).filter(message => !message.money && !lost(message));
+  const waiting = buyer ? still[0] : toCollect(still);
   if (waiting) return {money:'sent', message:waiting};
   const newest = buyer && open ? about.find(message => message.mine && (containsCashu(message.text) || copied(message))) : undefined;
   if (newest && lost(newest)) return {money:'again'};
@@ -136,8 +148,6 @@ export function paidAnother(order:MoneyOrder, messages:readonly MoneyMessage[], 
   return there.length > 0 && codes(id => id === order.id).some(code => there.some(paid => sameMoney(paid, code)));
 }
 
-/** Two devices that send at the same moment don't know of each other yet, in seconds. */
-const AT_ONCE = 120;
 /** Money that went out more than once for an order: what the buyer paid, or with `back` what the seller sent back.
  * `open` are the payments that nobody has collected yet, newest first, so that both devices offer to take back the same
  * one. `both` when none is left to take back, `one` when another one is gone, and nobody has said why. Empty when it went out once. */

@@ -44,6 +44,8 @@ internal object WalletWords {
 
     /** A payment code that was already used, which the wallet only names in its own terms. */
     const val GONE = "This money is gone: it was already collected, or the sender took it back. Check your wallet."
+    /** The same for somebody who sent it and wants it back. */
+    const val SENT_GONE = "This payment is gone: it was collected, or you took it back on your other device."
     fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) GONE else null
 
     /** What the wallet knows about money that it could not move, in the words of this page. */

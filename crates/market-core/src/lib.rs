@@ -670,6 +670,7 @@ impl State {
             }
         }
         let known = Known {
+            replaced: order_next_step::replaced(orders.iter().map(|view| &view.order)),
             statuses: couriers,
             declined,
             over,
@@ -942,6 +943,8 @@ struct Known {
     declined: BTreeSet<String>,
     /// Sales that ended without the goods being sold.
     over: BTreeSet<String>,
+    /// Cancelled orders whose buyer ordered the same again right away.
+    replaced: BTreeSet<String>,
     /// Orders, each with the cancelled delivery whose courier still has the money.
     owing: BTreeMap<String, (String, order_next_step::CourierMoney)>,
     /// Orders whose seller says that the money came.
@@ -1048,6 +1051,7 @@ impl State {
                 let mut sent = thread.messages.iter();
                 buyer && sent.any(|m| m.mine && m.other_order && m.order_id.as_ref() == id)
             }),
+            replaced: known.replaced.contains(&order.id),
             trouble,
             given_back,
             decided_back,
@@ -2855,6 +2859,8 @@ impl Market {
                     .context("Private orders unavailable")?
                     .found_money(&token, found, came, order_id.as_deref())
                     .map_err(anyhow::Error::msg)?;
+                // Whoever took money back says so at once.
+                self.notify_private();
             }
             Command::UpdateOrder { order_id, patch } => {
                 s.messaging
@@ -3725,6 +3731,33 @@ mod tests {
         assert!(state.receive_private(&both));
         assert!(state.messaging.as_ref().unwrap().has_other_devices());
         drop(state);
+        app.shutdown();
+    }
+
+    #[test]
+    fn whoever_takes_money_back_tells_the_others_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        store::Store::open(&dir.path().join("market.sqlite"))
+            .unwrap()
+            .save_settings(&model::Settings {
+                relays: vec![],
+                ..Default::default()
+            })
+            .unwrap();
+        let app = Market::open_fresh(dir.path(), &generate_secret_key()).unwrap();
+        let call = |value: serde_json::Value| app.command(&value.to_string()).unwrap();
+        call(serde_json::json!({"type":"update_profile","name":"Bea"}));
+        let sender = app.private_notify.clone();
+        let woken = sender.notified();
+        tokio::pin!(woken);
+        assert!(!woken.as_mut().enable());
+        call(
+            serde_json::json!({"type":"found_money","token":"cashuBcode","found":"kept","came":9}),
+        );
+        assert!(
+            woken.enable(),
+            "it goes out now, not when something else does"
+        );
         app.shutdown();
     }
 

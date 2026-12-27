@@ -132,12 +132,22 @@ test('a street that many towns have is found in the towns around, also when the 
   assert.deepEqual(said(await findAddress(parseAddress('Tapiolantie 13'),{streets,readTile,near:helsinki})),['Tapiolantie 13, Espoo']);
 });
 
+test('without another hint, a street near home comes before the same street far away',async()=>{
+  const {readTile}=town({...greater,streets:[...greater.streets,['Tapiolantie',[[27.118,62.62],[27.122,62.62]]]],houses:[...greater.houses,['13',[27.12,62.6201]]]}),helsinki=[24.94,60.17];
+  const distant=[street('Tapiolantie',27.12,62.62,'Suonenjoki')],streets=async query=>query.includes(',')?inTowns(query):distant;
+  assert.deepEqual(said(await findAddress(parseAddress('Tapiolantie 13'),{streets,readTile})),['Tapiolantie 13, Suonenjoki']);
+  assert.deepEqual(said(await findAddress(parseAddress('Tapiolantie 13'),{streets,readTile,guess:helsinki})),['Tapiolantie 13, Espoo','Tapiolantie 13, Suonenjoki']);
+});
+
 test('a small street the catalog misses is suggested too, in the town its neighbours are in',async()=>{
   const {readTile}=town(greater),near=[24.805,60.176];
   // Helsinki is closer than Espoo as the crow flies.
   assert.deepEqual(said(await findAddress(parseAddress('4 pikku'),{streets:inTowns,readTile,near})),['Pikkukuja 4, Espoo']);
   assert.deepEqual(said(await findAddress(parseAddress('Pikkukuja 4'),{streets:inTowns,readTile,near})),['Pikkukuja 4, Espoo']);
   assert.deepEqual(said(await findAddress(parseAddress('4 pikku'),{streets:none,readTile,near})),['Pikkukuja 4'],'an unknown town is left out');
+  // In the middle of a town there is no doubt, also when the catalog knows none of the streets around.
+  const centre=town({streets:[['Aleksanterinkatu',[[24.944,60.169],[24.955,60.169]]]],houses:[['5',[24.9535,60.1691]]]});
+  assert.deepEqual(said(await findAddress(parseAddress('Aleksanterinkatu 5'),{streets:none,readTile:centre.readTile,near:[24.94,60.17]})),['Aleksanterinkatu 5, Helsinki']);
 });
 
 test('addresses are written the way the country does',()=>{

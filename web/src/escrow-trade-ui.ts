@@ -292,9 +292,12 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
   }
   /** The buyer let the money go, even if the seller has not collected it yet. */
   function released(order:OrderView){const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;const t=matchingTrade(order,s);return !!t&&(t.status==='Release receipt'||(s.tradeSteps??[]).some(r=>r.step?.trade_id===t.id&&r.step?.action==='cosign'&&r.step?.direction==='release'&&(r.mine?s.ownerPubkey:r.peer)===t.deal.funder));}
-  /** Someone asked for help, the money goes back or somebody decided who gets it: nothing should be handed over now.
-   * Asking for the money back stops it too, unless the order is already on its way. */
-  function stopped(order:OrderView){const now=trouble(order);return !!now&&(now!=='return'||order.status==='accepted'||order.fulfillment==='pickup');}
+  /** The money goes back, or somebody asked for it or for help: nothing should be handed over now. What is already on its
+   * way can still arrive, and its codes show whether it did. When the seller got the money the order goes on. */
+  function stopped(order:OrderView){
+    const now=trouble(order),left=order.status==='in-transit'&&order.fulfillment!=='pickup';
+    return now==='refunded'||now==='returning'||!!now&&now!=='decided'&&!left;
+  }
   /** What is wrong with a protected payment, as the order list and page say it. */
   function trouble(order:OrderView):OrderFacts['trouble'] {
     const s=account()?.state(), t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;
@@ -399,7 +402,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       // A payment that was cut off before may have gone through.
       t.status==='Declined'&&s.orders?.some(o=>o.id===t.deal.order_id&&o.buyer===s.ownerPubkey&&Date.now()/1000-o.updatedAt<2*86400)||
       // The money has settled it, and the order still has to say so.
-      s.orders?.some(o=>o.id===t.deal.order_id&&!['delivered','cancelled'].includes(o.status)&&['refunded','decided'].includes(trouble(o)??'')))).map(t=>t.id);
+      s.orders?.some(o=>o.id===t.deal.order_id&&!['delivered','cancelled'].includes(o.status)&&trouble(o)==='refunded'))).map(t=>t.id);
   }
   const links=new Map<string,Call>();
   const carry=protocol.tender((method,args)=>{

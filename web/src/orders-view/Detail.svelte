@@ -94,7 +94,7 @@
     // Whoever has paid the courier has nothing left to do for it.
     if (owes && owes.money !== 'sent' && owes.money !== 'paid') {
       const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund', twice: 'Take one payment back'}[owes.money]
-      if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => s.takeBack(back, owes.job), 'The money is back in your wallet'))
+      if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => s.takeBack(back, owes.job), 'The money is back in your wallet'), order.status === 'cancelled')
       else if (back && onCollect && owes.money === 'sent-back') add(label, move(() => onCollect(back, owes.job), 'The money is in your wallet'))
       // Nothing but the payment is left to do on that delivery's own page.
       else if (onPay && s.nextStep(owes.job)?.key === 'pay') add(label, () => { void onPay(owes.job, {round: s.takenBack(owes.job), warning: s.askedTooMuch}) }, true)
@@ -149,7 +149,7 @@
     const wantsAddress = role === 'seller' && !stops.length && ['pickup', 'buyer-courier'].includes(order.fulfillment ?? '') && ['accepted', 'in-transit'].includes(order.status)
     // Asked for once it is the next thing to do; until then it is only possible.
     const addAddress = () => { s.changeView('pickup-place'); s.render() }
-    if (wantsAddress) { if (['pickup-ready', 'pickup-place', 'pickup-place-ask', 'add-pickup-address'].includes(next?.key ?? '')) add('Add pickup address', addAddress, true); else also('Add pickup address', addAddress) }
+    if (wantsAddress) { if (['pickup-ready', 'pickup-place', 'pickup-place-ask', 'add-pickup-address', 'goes-on-seller'].includes(next?.key ?? '')) add('Add pickup address', addAddress, true); else also('Add pickup address', addAddress) }
     if (!held && order.status === 'accepted' && role === 'seller' && order.fulfillment !== 'pickup') {
       const send = () => s.update(order, {status: 'in-transit'}, 'Delivery started')
       if (!driving) { if (lost || ['add-pickup-address', 'wait-courier-booking', 'wait-courier-accept', 'confirm-handover'].includes(step?.key)) also('Mark on the way', send); else add('Mark on the way', send, !next || ['send', 'send-agreed'].includes(next.key)) }
@@ -160,7 +160,9 @@
     // Confirming the handover finishes an order that is collected.
     const confirmsHandover = order.fulfillment === 'pickup' && order.pickupReceiptRole === 'merchant' && order.pickupReceipt?.state === 'awaiting-confirmation'
     const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
-    if (!held && !collecting && !confirmsHandover && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
+    // Releasing the money says that it arrived, unless somebody else decided about the money.
+    const releases = !!order.escrowTradeId && role === 'buyer' && next?.key !== 'goes-on-buyer'
+    if (!held && !collecting && !confirmsHandover && !releases && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
       const pickup = order.fulfillment === 'pickup'
       // A trip is finished; only a parcel is delivered. "Arrived" could be the courier at the door.
       const label = pickup ? 'Mark picked up' : order.deliveryRequest ? rides ? 'Finish the trip' : 'Mark delivered' : role === 'buyer' ? 'Mark received' : 'Mark delivered'
@@ -180,7 +182,7 @@
     else if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && next?.key.startsWith('done-')) add('Book again', () => s.bookAgain(source, rides ? 'ride' : 'courier'), false)
     const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') || s.courierNote(order) === 'courier-dropped' ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
-    if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-unclear', 'cancelled-gone', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['wait-confirm', 'pay-again', 'cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
+    if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-unclear', 'cancelled-gone', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['wait-confirm', 'pay-again', 'cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place', 'goes-on-buyer'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
     // Whoever said they have the goods sorts out the rest with the seller.
     if (!done && !hasIt && cancelling !== order.id && ['buyer', 'seller'].includes(role) && !escrow?.locked?.(order) && !escrow?.elsewhere?.(order)) (order.status === 'requested' && role === 'seller' && !order.escrowTradeId ? add : also)(order.status === 'requested' && role === 'seller' ? 'Decline request' : order.status === 'in-transit' && role === 'seller' && order.deliveryRequest ? rides ? 'I can’t finish this trip' : 'I can’t deliver this' : 'Cancel order', () => { cancelling = order.id })
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
@@ -191,6 +193,8 @@
     if (archivable && !(putAway && archiving === order.id)) also(order.archived ? 'Restore order' : 'Archive order', () => { if (putAway) archiving = order.id; else archive() })
     // A payment of another amount cannot be collected here, but the seller can look at it.
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
+    // Both people at the counter see the same short code, once somebody is coming for it.
+    const code = order.status === 'accepted' && (role === 'seller' || role === 'buyer' && order.deliveryRequest?.collection?.merchant === owner) && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : ''
     return {
       order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, archive, putAway, stops, place, funds, step, held, wantsAddress, driving, rides, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order), ends: s.finishQuestion(order),
       // Whoever decides reads what is asked for before the button that accepts it.
@@ -202,14 +206,14 @@
       // The scan finishes the handover, so an unpaid order says so first.
       unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask', 'payment-gone', 'payment-other-order'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
-      // Both people at the counter see the same short code, once somebody is coming for it.
-      code: order.status === 'accepted' && (role === 'seller' || role === 'buyer' && order.deliveryRequest?.collection?.merchant === owner) && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
+      code,
       courier: job?.seller ?? order.pickupAuthorization?.courierPubkey,
       // Collecting comes before setting off, so it is the one button that stands out.
       actions: actions.filter(item => !item.other).map(item => collects ? {...item, primary: item.label.startsWith('Collect ')} : item).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),
       // A drop-off code means something once the order is on its way to that person.
       handoffs: held ? [] : (order.handoffs ?? []).filter(item => item.kind === 'pickup' ? !(item.action === 'scan' && order.pickupReceiptRole === 'merchant') && !(order.deliveryRequest && order.status !== 'accepted') : order.status === 'in-transit'),
-      codeHint: held ? '' : codeHint(order, owner),
+      // The next step says so while the courier is on the way to the shop, and not while it is about their money.
+      codeHint: held ? '' : codeHint(order, owner) || (code && role === 'buyer' && next?.key !== 'job-wait-collect-here' ? 'Check that they show the same pickup code when they collect it.' : ''),
       next: stop && !driving ? {stop, progress: transportProgress(order), directions: stopDirections(stop)} : null,
       arrival: orderArrival(order),
       routed: order.status !== 'requested' || !!order.shipment?.stops?.length,
@@ -326,7 +330,7 @@
   {#if order.escrowTradeId}{#key order.id}<section class="order-escrow" aria-label="Payment" use:payment={order.id}></section>{/key}{/if}
   {#if !d.step}
     {#if d.receipt}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
-    {@render actions(d.actions)}{@render handoffs()}
+    {@render leg()}{@render actions(d.actions)}{@render handoffs()}
   {/if}
   {#if confirming === order.id && d.paying && d.role === 'seller'}
     {@const from = order.deliveryRequest ? 'the customer' : 'the buyer'}

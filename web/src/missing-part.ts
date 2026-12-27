@@ -10,8 +10,8 @@ function unsaved() {
 interface Options {
   /** Says that a part is missing and offers to load the page again. */
   ask: () => void
-  /** Says that the rest comes once there is a connection again. */
-  wait?: () => void
+  /** Says that the rest comes once there is a connection again, and whether a press led to it. */
+  wait?: (pressed: boolean) => void
   reload: () => void
   target?: EventTarget
   storage?: Pick<Storage, 'getItem' | 'setItem'>
@@ -34,7 +34,7 @@ export function watchMissingParts({ask, wait, reload, target = window, storage, 
   for (const kind of ['pointerdown', 'keydown']) target.addEventListener(kind, () => { touched = true }, {capture: true, once: true})
   const mend = (waited = false) => {
     if (!missing) return
-    if (!online()) return wait?.()
+    if (!online()) return wait?.(touched)
     if (touched && !(waited && !busy())) return ask()
     try {
       const saved = storage ?? sessionStorage

@@ -212,6 +212,8 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
   // still locked when somebody cancels is what has to be settled.
   if (status === 'cancelled' && !(order.trouble && (buyer || role === 'seller'))) return order.cancelledByOther && !(order.escrowTradeId && order.locked) ? buyer && order.declined ? 'declined' : 'cancelled-other' : 'cancelled';
   if (role !== 'buyer' && role !== 'seller') return status === 'accepted' ? 'job-pickup' : status === 'in-transit' ? 'job-deliver' : undefined;
+  // Whoever got the money still owes the order.
+  if (order.trouble === 'decided' && ['accepted', 'in-transit'].includes(status)) return buyer ? 'goes-on-buyer' : 'goes-on-seller';
   if (order.trouble === 'refunded' || order.trouble === 'returning' || order.trouble === 'decided') return `${order.trouble}-${buyer ? 'buyer' : 'seller'}`;
   if (order.trouble === 'return') return buyer ? 'return-wait' : 'return-decide';
   if (order.trouble) return `trouble-${order.trouble}`;
@@ -316,13 +318,16 @@ export function cancelQuestion(order:OrderFacts, role:string, other:string):{tit
 }
 
 /**
- * Whoever booked a courier or a driver can finish the job when the other person never does. Before it has begun, or when
- * somebody else receives the parcel, one wrong press would end it for everyone.
+ * Whoever booked a courier or a driver can finish the job when the other person never does. One wrong press would end it
+ * for everyone, so they are asked, unless the parcel is on its way to them.
  */
 export function finishQuestionKey(order:OrderFacts, role:string):QuestionKey|undefined {
   if (role !== 'buyer' || !order.deliveryRequest) return;
   if (order.status === 'accepted') return isParcel(order) ? 'finish-early' : 'finish-early-trip';
-  if (order.status === 'in-transit' && fromHere(order)) return 'finish-sent';
+  if (order.status !== 'in-transit') return;
+  if (!isParcel(order)) return 'finish-trip';
+  // Whoever booked a courier for something they bought is where it arrives.
+  return order.deliveryRequest.collection && !fromHere(order) ? undefined : 'finish-sent';
 }
 export function finishQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
   const key = finishQuestionKey(order, role);

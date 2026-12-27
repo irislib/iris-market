@@ -1120,7 +1120,9 @@ impl State {
         view.archive_question =
             order_next_step::archive_question(&view.order, view.next_step.as_ref(), &name);
         view.pickup_code = order_next_step::pickup_code(view, held, facts.courier.as_ref());
-        if let Some(hint) = order_next_step::unpaid_scan(view) {
+        if let Some(hint) =
+            order_next_step::unpaid_scan(view).or_else(|| order_next_step::compare_code(view))
+        {
             view.code_hint = Some(hint.into());
         }
         view.actions = order_next_step::actions(view, &facts, held);

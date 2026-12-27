@@ -336,9 +336,13 @@ impl<'a> TradeStepIndex<'a> {
                 && !matches!(outcome, Some("release" | "refund"))
                 && beneficiary_key == Some(self.owner),
             stopped: trouble.is_some_and(|trouble| {
-                trouble != Trouble::Return
-                    || order.status == crate::orders::OrderStatus::Accepted
-                    || order.fulfillment == Some(crate::orders::Fulfillment::Pickup)
+                let left = order.status == crate::orders::OrderStatus::InTransit
+                    && order.fulfillment != Some(crate::orders::Fulfillment::Pickup);
+                match trouble {
+                    Trouble::Decided => false,
+                    Trouble::Refunded | Trouble::Returning => true,
+                    Trouble::Tell | Trouble::Wait | Trouble::Return => !left,
+                }
             }),
             released,
         }

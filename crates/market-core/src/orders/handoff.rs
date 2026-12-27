@@ -337,7 +337,7 @@ impl OrderBook {
         now: u64,
     ) -> Result<()> {
         let p = self.participant(order_id, owner, kind, HandoffAction::Scan)?;
-        let wrong = "This code is for something else. Ask for the code of this order";
+        let wrong = "This code is for something else. Ask for the code of this order.";
         require(pass.len() <= 220, wrong)?;
         let (prefix, signature) = pass.rsplit_once(':').ok_or(wrong)?;
         let (_, timestamp) = prefix.rsplit_once(':').ok_or(wrong)?;
@@ -352,7 +352,7 @@ impl OrderBook {
         )?;
         require(
             at >= now.saturating_sub(120) && at <= now.saturating_add(15),
-            "This code expired. Ask for a fresh one, and check the time on both devices",
+            "This code expired. Ask for a fresh one, and check the time on both devices.",
         )?;
         p.draft(at)?
             .add_signature(signature.parse().map_err(|_| wrong)?)

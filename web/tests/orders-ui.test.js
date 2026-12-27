@@ -388,6 +388,20 @@ test('a delivered order stays in the list until its protected money is released 
   }finally{f.cleanup();}}
 });
 
+test('during a dispute what is under way keeps its codes, and an order goes on when the seller got the money',async()=>{
+  let trouble='wait',stopped=false;const escrow={showJobs:()=>false,locked:()=>true,released:()=>false,trouble:()=>trouble,stopped:()=>stopped,attach:()=>()=>{}};
+  const f=fixture({buyerView:true,escrow}),show=async patch=>{Object.assign(f.job,patch);f.setState({ownerPubkey:patch.as??buyer});f.ui.open('job');await settle();};
+  try{
+    const code={kind:'dropoff',action:'show',id:'job',key:buyer};
+    await show({escrowTradeId:'d'.repeat(64),escrowProvider:courier,fulfillment:'merchant-delivery',status:'in-transit',handoffs:[code]});
+    assert(find(f.page,'Show drop-off code'));
+    trouble='refunded';stopped=true;await show({});assert(!find(f.page,'Show drop-off code'));
+    trouble='decided';stopped=false;await show({status:'accepted',fulfillment:'pickup',handoffs:[],shipment:{stops:[]}});
+    assert.match(f.page.textContent,/You still get the order, unless/);assert(find(f.page,'Mark picked up'));assert(find(f.page.querySelector('.order-next'),'Message seller'));assert(!find(f.page,'Archive order'));
+    await show({as:seller});assert.match(f.page.textContent,/Go on with the order, unless/);assert(find(f.page.querySelector('.order-next'),'Add pickup address'));assert(!find(f.page,'Archive order'));
+  }finally{f.cleanup();}
+});
+
 const token=(sats,mint='https://testnut.cashu.space')=>getEncodedToken({mint,unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:sats,secret:'s'+sats+mint,C:'02'+'11'.repeat(32)}]});
 
 test('the order records what arrived, also when the seller lowered the amount meanwhile',async()=>{
@@ -466,6 +480,9 @@ test('Orders opens where something is waiting, and stays on a tab the person pic
   const f=fixture({buyerView:true,escrow}),selected=()=>f.page.querySelector('.orders-tabs [aria-pressed=true],.orders-tabs [aria-current=page],.orders-tabs [aria-current=true]').textContent;try{
     f.setState({ownerPubkey:seller});f.ui.open(undefined,'purchases');assert.match(selected(),/^Sales/);
     find(f.page,'Purchases').click();f.setState({});assert.match(selected(),/^Purchases/);
+    // A courier they booked is a purchase too. The sale that waits for their answer comes first.
+    const sale={...f.job,id:'sale',status:'requested',deliveryRequest:undefined},booking={...f.job,id:'booking',buyer:seller,seller:courier,status:'in-transit',fulfillment:undefined,deliveryRequest:{pickup:{label:'Pickup',address:'Kaivokatu 1'},destination:{label:'Destination',address:'Mannerheimintie 1'}}};
+    f.setState({orders:[sale,booking]});f.ui.open(undefined,'purchases');assert.match(selected(),/^Purchases/);f.ui.open();assert.match(selected(),/^Sales/);
     f.setState({orders:[]});f.ui.open(undefined,'purchases');assert.match(selected(),/^Purchases/);
     jobs=1;f.setState({orders:[]});assert.match(selected(),/^Escrow jobs/);
   }finally{f.cleanup();}
@@ -790,12 +807,18 @@ test('whoever booked a courier or a driver is asked before a press ends the job 
     await open({status:'in-transit'});assert.deepEqual(first(),[]);
     await press('Mark delivered');assert(find(f.page,'Has it been delivered?'));await press('Yes, it was delivered');
     assert.deepEqual(f.updates.map(({patch})=>patch),[{status:'delivered'}]);
-    // Whoever receives it says so with one press, but not before it was collected.
-    await open({status:'in-transit',deliveryRequest:request});assert.deepEqual(first(),['Mark delivered']);
+    // Whoever ordered it receives it and says so with one press, but not before it was collected.
+    await open({status:'in-transit',deliveryRequest:{...request,collection:{merchant:seller,reference:'ab12cd34-0056'}}});assert.deepEqual(first(),['Mark delivered']);
+    // Who is at the other end of a parcel booked directly is not known.
+    await open({deliveryRequest:request});assert.deepEqual(first(),[]);await press('Mark delivered');assert(find(f.page,'Has it been delivered?'));await press('Not yet');
     await open({status:'accepted'});await press('Mark delivered');assert.equal(f.updates.length,1);await press('Not yet');
     // A driver who has arrived is not a trip that is over.
     await open({deliveryRequest:{...request,passengers:2}});await press('Finish the trip');assert(find(f.page,'Is the trip over already?'));assert.equal(f.updates.length,1);
+    await press('Not yet');await open({status:'in-transit'});assert.deepEqual(first(),[]);await press('Finish the trip');assert(find(f.page,'Is the trip over?'));
     await press('Yes, it’s over');assert.equal(f.updates.length,2);
+    // While the courier's payment waits, the step is about money, so the code says itself what it is for.
+    await open({status:'accepted',deliveryRequest:shop,payment:{amount:'12',mint:'https://testnut.cashu.space',unit:'sat',status:'requested'}});assert.match(f.page.textContent,/AB12CD34/);
+    assert.equal(f.page.textContent.match(/show the same pickup code/g)?.length,1);
   }finally{f.cleanup();}
 });
 test('a courier sees what waits for them first, by customer and not by their own service',async()=>{

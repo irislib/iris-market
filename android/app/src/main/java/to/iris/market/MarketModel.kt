@@ -386,7 +386,7 @@ data class MarketSnapshot(
                     "declined" -> card.orderId?.let(orderById::get)?.let { it.buyer == publicKey && now - it.updatedAt < 2 * 86_400 } == true
                     // The money has settled it, and the order still has to say so.
                     "refund" -> card.orderId?.let(orderById::get)?.let { !it.terminal } == true
-                    "release" -> card.orderId?.let(orderById::get)?.let { !it.terminal && it.isDecided } == true
+                    "release" -> false
                     else -> true
                 }
                 if (keep) card.id else null

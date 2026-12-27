@@ -77,8 +77,8 @@ test('the order page and list see the money go back or be decided on, and carry 
   assert.deepEqual(facts(),['refunded',true]);assert(!cancelled(),'the buyer asked for it');
   ({book,send,facts}=await setup());
   await receive(book,step('cosign',{...terms,direction:'release',swap}),provider);assert.deepEqual(facts(),[undefined,false],'nobody asked for a decision');
-  await receive(book,step('dispute',terms));assert.deepEqual(facts(),['decided',true]);
-  await send(step('settled',{...terms,direction:'release'}));assert.deepEqual(facts(),['decided',true],'still said after the money was collected');
+  await receive(book,step('dispute',terms));assert.deepEqual(facts(),['decided',false],'whoever got the money still owes the order');
+  await send(step('settled',{...terms,direction:'release'}));assert.deepEqual(facts(),['decided',false],'still said after the money was collected');
 });
 
 const {cases}=JSON.parse(readFileSync(new URL('../../shared/escrow/needs.json',import.meta.url),'utf8'));

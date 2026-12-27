@@ -552,6 +552,8 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     assert!(money_when(&t, "in-transit", "pickup").stopped);
     t.receive(t.buyer, 7, &step(&t, "dispute", ""));
     assert_eq!(state(&t), (true, false, true, Some(Trouble::Tell)));
+    // What is on its way can still arrive, and its codes show whether it did.
+    assert!(!money_when(&t, "in-transit", "merchant-delivery").stopped);
     let mut comment = step(&t, "comment", "");
     comment["text"] = "It was fine when it left.".into();
     comment["message_id"] = json!(id(55));
@@ -605,10 +607,11 @@ fn an_order_knows_when_its_money_is_locked_released_argued_over_and_returned() {
     t.receive(t.provider, 6, &step(&t, "cosign", "release"));
     assert_eq!(state(&t), (true, false, false, None));
     t.receive(t.buyer, 7, &step(&t, "dispute", ""));
-    assert_eq!(state(&t), (true, false, true, Some(Trouble::Decided)));
+    // Whoever got the money still owes the order, so it goes on.
+    assert_eq!(state(&t), (true, false, false, Some(Trouble::Decided)));
     let settled = step(&t, "settled", "release");
     t.chat.send_trade_step(everyone, id(8), settled).unwrap();
-    assert_eq!(state(&t), (true, true, true, Some(Trouble::Decided)));
+    assert_eq!(state(&t), (true, true, false, Some(Trouble::Decided)));
 
     // Letting the money go ends an earlier request to get it back.
     let mut t = trade();

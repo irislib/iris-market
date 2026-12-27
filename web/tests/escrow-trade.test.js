@@ -237,14 +237,14 @@ test('an order is over as soon as the seller gives the money back, also while th
   // The buyer still gets the money once they are back.
   await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);
 });
-test('a decision of the escrow provider ends the order for both, whoever is there',async()=>{
-  for(const [direction,winner,status] of [['refund',buyer,'cancelled'],['release',seller,'delivered']]){
+test('money that goes back ends the order for both, and money for the seller leaves it open until it is handed over',async()=>{
+  for(const [direction,winner,status] of [['refund',buyer,'cancelled'],['release',seller,'accepted']]){
     const p=threePeople({refund_at:soon()});await p.agree();await p.pay();
     await E.say(p.api(buyer),buyer,await p.view(buyer),'dispute');
     await p.cosign(provider,direction);await p.settle([seller]);
-    assert.equal(p.order.status,status,direction+' ends it for the seller');
+    assert.equal(p.order.status,status,direction);
     await p.settle();assert.deepEqual(p.spent,[[winner,direction]]);
-    assert.ok(p.ended.some(([who])=>who===buyer));assert.ok(!p.ended.some(([who])=>who===provider));
+    assert.equal(p.order.status,status);assert.equal(p.ended.some(([who])=>who===buyer),direction==='refund');assert.ok(!p.ended.some(([who])=>who===provider));
   }
   // A buyer who releases the money says so themself, and nothing else ends the order.
   const p=threePeople({refund_at:soon()});await p.agree();await p.pay();await p.cosign(buyer,'release');await p.settle();

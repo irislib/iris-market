@@ -270,11 +270,12 @@
   /**
    * How the money ended the order, for this person's own Orders. A seller stops as soon as the money is
    * promised back, whether or not the buyer is there to collect it. Buyers wait until they have it.
+   * Money that goes to the seller ends nothing: the order may still be with them or on its way.
    */
   function ending(t,owner){
     const gaveBack=t.cosigners.refund?.length>0 && !t.cosigners.release?.length;
     if(t.settled.refund || gaveBack && !t.settled.release && owner===t.d.beneficiary)return 'returned';
-    return t.decision?.direction==='release'?'received':'';
+    return '';
   }
   /**
    * Takes the steps that need no decision: confirming agreed terms, checking the locked
@@ -285,10 +286,10 @@
     const {d}=t;
     if(t.elsewhere)return;
     if(d.order_id && owner!==d.provider){
-      const over=ending(t,owner);
+      const over=ending(t,owner), decided=over==='returned'?'refund':t.decision?.direction==='release'?'release':'';
       if(over)await api(over,{id:d.order_id}).catch(()=>{});
       // Nothing is left to do for somebody whose money went the other way.
-      if(over && (t.settled.refund || t.settled.release || owner!==recipient(d,over==='returned'?'refund':'release')))return;
+      if(decided && (t.settled.refund || t.settled.release || owner!==recipient(d,decided)))return;
     }
     if(t.settled.release || t.settled.refund)return;
     const payer=owner===d.funder && !!t.terms && t.approved.size===3 && !t.token;

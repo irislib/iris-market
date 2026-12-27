@@ -57,9 +57,10 @@ class EscrowModelsTest {
         val trades = me.copy(orders = listOf(order("order-refunded", buyer = "me", trade = "refunded"), order("order-settled", buyer = "me", trade = "settled", status = "cancelled")),
             escrowInvites = listOf(card("open", joined = true), card("paid", "release", true), card("refunded", "refund", true), card("settled", "refund", true), card("other", "refund", true), card("new")))
         assertEquals(listOf("open", "refunded"), trades.unattendedTrades)
-        // A seller's order ends too when the money goes back or the provider decides, but not when the buyer simply released it.
+        // A seller's order ends too when the money goes back.
         val sale = { id: String, key: String -> order("order-$id", trade = id, step = OrderNextStep(key, false, "Title", "")) }
-        assertEquals(listOf("refunded", "decided"), me.copy(orders = listOf(sale("refunded", "refunded-seller"), sale("decided", "decided-seller"), sale("paid", "deliver")),
+        // Money that went to the seller leaves the order open, and nothing is left for the payment to do.
+        assertEquals(listOf("refunded"), me.copy(orders = listOf(sale("refunded", "refunded-seller"), sale("decided", "decided-seller"), sale("paid", "deliver")),
             escrowInvites = listOf(card("refunded", "refund", true), card("decided", "release", true), card("paid", "release", true))).unattendedTrades)
         assertEquals(emptyList<String>(), trades.copy(demo = true).unattendedTrades)
         assertEquals(emptyList<String>(), trades.copy(messagingReady = false).unattendedTrades)

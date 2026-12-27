@@ -3,6 +3,7 @@ import SwiftUI
 struct ListingDetailView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var scenePhase
     let listing: MarketListing
     var justPublished = false
@@ -239,13 +240,15 @@ struct ListingDetailView: View {
             }.background(MarketTheme.paper)
                 .safeAreaInset(edge: .bottom) {
                     if !gone && current.externalOrder == nil && !current.mine && current.side == "offer" && !current.isBitcoinOffer {
-                        HStack(spacing: 16) {
+                        // Side by side, very large words would break in the middle.
+                        let large = textSize.isAccessibilitySize
+                        (large ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 16))) {
                             // With a basket button the bar keeps both actions and the page shows the price.
                             if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton(for: current) }
-                            else { Text(current.formattedPrice).marketFont(size: 20, weight: .semibold).lineLimit(1).minimumScaleFactor(0.7) }
-                            Button { checkingOut = true } label: { Label(current.transportType?.requestLabel ?? "Buy", systemImage: current.transportType == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
+                            else if !large { Text(current.formattedPrice).marketFont(size: 20, weight: .semibold).lineLimit(1).minimumScaleFactor(0.7) }
+                            Button { checkingOut = true } label: { Label(current.transportType?.requestLabel ?? "Buy", systemImage: current.transportType == nil ? "bag.fill" : "car.fill").lineLimit(large ? 1 : nil).minimumScaleFactor(large ? 0.7 : 1).frame(maxWidth: .infinity) }
                                 .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyListing")
-                        }.padding(.horizontal, 23).padding(.vertical, 12).frame(maxWidth: .infinity).background(.bar)
+                        }.dynamicTypeSize(...DynamicTypeSize.accessibility1).padding(.horizontal, 23).padding(.vertical, 12).frame(maxWidth: .infinity).background { Rectangle().fill(.bar).ignoresSafeArea(edges: .bottom) }
                     }
                 }
                 #if os(macOS)

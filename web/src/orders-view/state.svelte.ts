@@ -549,8 +549,11 @@ export class OrdersState {
     if (['purchases', 'sales', 'deliveries', 'archived', 'escrow'].includes(section)) this.tab = section;
     this.autoTab = !id && (!section || section === 'purchases');
     this.data = this.account.state();
-    // Opening Orders from its badge shows the unread order rather than an empty tab.
-    if (!section && !id && !this.tabUnread(this.tab)) this.tab = ['purchases', 'sales', 'deliveries', ...(this.escrow?.showJobs() ? ['escrow'] : [])].find(tab => this.tabUnread(tab)) ?? (['purchases', 'sales'].includes(this.tab) ? this.tab : 'purchases');
+    // Opening Orders from its badge shows what waits for this person first, then the unread order, rather than an empty tab.
+    const tabs = ['purchases', 'sales', 'deliveries', ...(this.escrow?.showJobs() ? ['escrow'] : [])], waits = (tab:string) => tab !== 'escrow' && this.filteredOrders(tab).some(order => this.waitsForMe(order));
+    const waiting = section || id || waits(this.tab) ? undefined : tabs.find(waits);
+    if (waiting) this.tab = waiting;
+    else if (!section && !id && !this.tabUnread(this.tab)) this.tab = tabs.find(tab => this.tabUnread(tab)) ?? (['purchases', 'sales'].includes(this.tab) ? this.tab : 'purchases');
     this.leaveEmptyTab();
     const guestBasket = !this.isPreview() && !id && this.tab === 'purchases' && this.data.status === 'signed-out' && this.basket?.count();
     if (!guestBasket && !(this.courierUI && this.tab === 'deliveries' && !id) && !this.requestReady({ type: 'history', id, section })) return;

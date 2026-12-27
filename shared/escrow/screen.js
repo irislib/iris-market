@@ -75,9 +75,9 @@
     let readAt=null;
     function newest(view){const log=view.querySelector('.esc-log');if(!log)return;log.scrollTop=readAt??log.scrollHeight;log.onscroll=()=>{readAt=log.scrollTop+log.clientHeight<log.scrollHeight-40?log.scrollTop:null;};}
     /** Money and refusals always take two taps, with the consequence spelled out in between. */
-    function ask(parent,key,{label,question,confirm,action,secondary=false}){
+    function ask(parent,key,{label,question,confirm,action,secondary=false,back='Go back'}){
       if(prompt!==key){parent.append(button(label,async()=>{prompt=key;},secondary));return;}
-      const box=node('div',null,'esc-confirm');box.append(node('p',question),button(confirm,async()=>{await action();prompt='';}),button('Not yet',async()=>{prompt='';},true));parent.append(box);
+      const box=node('div',null,'esc-confirm');box.append(node('p',question),button(confirm,async()=>{await action();prompt='';}),button(back,async()=>{prompt='';},true));parent.append(box);
     }
     async function state(){
       context=await call('context');locale=supportedLocale(context.locale);if(!context.enabled||!context.owner)throw Error('Sign in to use this trade.');
@@ -264,7 +264,7 @@
       const verdict=way=>{const to=E.recipient(d,way);return t.decision?.direction===way && me!==d.provider?helper+' decided for '+(to===me?'you':person(to)):'';};
       const why=(box,way)=>{if(verdict(way) && t.decision.text)box.append(node('p','“'+t.decision.text+'”'));};
       // A payment that was cut off may still have gone through.
-      const nothing=me===d.funder && !t.elsewhere && t.approved.size===3 && seen.recovered!=='over'?'Checking whether your payment went through…':
+      const nothing=me===d.funder && !t.elsewhere && t.approved.size===3 && seen.recovered!=='over'?'Checking whether your payment went through… Your money isn’t lost, and you don’t need to do anything.':
         // Somebody else’s payment may have been cut off, which only their app knows.
         me!==d.funder && t.approved.size===3?'No locked money has arrived.':'No money was locked.';
       if(t.cancelled){
@@ -382,7 +382,7 @@
           :t.sent==='delivered'?panel(of(t.pickup?seller+' says you picked it up':'Your order is marked delivered',seller+' says it’s done'),of('When you have it, check that it’s right, then release the money.','If everything is fine, release the money.'),'esc-now')
           :panel('Paid and locked',(t.sent?of('Your order is on the way. ','The trip has started. '):'')+of('Release the money when you have your order and it’s right.','Release the money when the job is done.'),'esc-now');
         box.append(row('Locked',total));
-        if(!t.off)ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});
+        if(!t.off)ask(box,'release',{label:d.fiat?'I got paid, release bitcoin':of('I got it, release the money','It’s done, release the money'),question:'Send '+total+' to '+seller+'? You can’t undo this.',confirm:'Release '+total,back:'Not yet',secondary:t.disputed||t.returnAsked||!d.fiat&&t.sent!=='delivered',action:sign('release')});
         if(E.refundDue(t,me))ask(box,'timeout',{label:'Take the money back',question:'The refund date has passed. Only take the money back if you didn’t get what you paid for.',confirm:'Take '+total+' back',action:async()=>{const s=await fresh();if(!s.payouts.refund)await E.claim(call,me,s,'refund',await E.verify(call,s));await E.collect(call,me,await state(),'refund',seen.token||t.token);},secondary:true});
       }else{
         const safe=confirmed(t);
@@ -407,9 +407,9 @@
         :'If '+buyer+' doesn’t release the money, ask '+helper+' for help before '+day(d.refund_at)+'. After that '+buyer+' can take it back.'));
       else if(!d.refund_at)box.append(caption('This older trade has no refund date. Two of the three people must agree to move the money.'));
       if(cancellable(t)){
-        if(me===d.funder)ask(box,'cancel',{label:'Cancel',question:'Ask '+seller+' to cancel? If they agree, you get '+total+' back. If they don’t, '+helper+' can decide.',confirm:'Ask to cancel',secondary:'quiet',action:async()=>{
+        if(me===d.funder)ask(box,'cancel',{label:'Cancel',question:'Ask '+seller+' to cancel? If they agree, you get '+total+' back. If they don’t, '+helper+' can decide.',confirm:'Ask to cancel',back:order_?of('Keep order','Keep booking'):'Go back',secondary:'quiet',action:async()=>{
           const why={message_id:E.uid(),text:'I’d like to cancel this.'};await say('return',why);await say('comment',why);}});
-        else if(!t.elsewhere && t.payouts.refund)ask(box,'cancel',{label:'Cancel and return the money',question:'Cancel this and send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Cancel and return',secondary:'quiet',action:sign('refund')});
+        else if(!t.elsewhere && t.payouts.refund)ask(box,'cancel',{label:'Cancel and return the money',question:'Cancel this and send '+total+' back to '+buyer+'? You can’t undo this.',confirm:'Cancel and return',back:order_?of('Keep order','Keep booking'):'Go back',secondary:'quiet',action:sign('refund')});
         else if(!t.elsewhere)box.append(caption('To cancel and return the money, wait until '+buyer+' opens Market again.'));
       }
       return box;
@@ -423,12 +423,12 @@
       const why=node('textarea');why.rows=2;why.maxLength=1900;why.value=reason;why.placeholder='Write it here first';
       const choices=[], ready=()=>{for(const b of choices)b.disabled=pending||!reason.trim();};why.oninput=()=>{reason=why.value;ready();};
       box.append(field('Your reason, shown to both',why));
-      if(!d.fiat)box.append(caption('If something was handed over, say who keeps it or sends it back.'));
+      if(!d.fiat)box.append(caption('Ask whether anything was handed over, because you can’t see that here. Then say who keeps it or sends it back.'));
       // Both choices look the same, so the screen does not take a side.
       for(const direction of ['release','refund']){
         const to=person(E.recipient(d,direction));
         if(!t.payouts[direction]){box.append(caption(to+' must open Market once before you can send them the money.'));continue;}
-        ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',secondary:true,
+        ask(box,'judge-'+direction,{label:(direction==='release'?'Pay ':'Refund ')+to,question:'Send '+amount(d.sats,d.mint)+' to '+to+'? You can’t undo this.',confirm:'Send it',back:'Not yet',secondary:true,
           action:async()=>{const text=reason.trim();if(!text)throw Error('Write a short reason first.');
             await say('comment',{message_id:await E.hash([t.id,direction,text]),text});await sign(direction)();reason='';}});
         choices.push(...box.lastElementChild.matches('button')?[box.lastElementChild]:box.lastElementChild.querySelectorAll('button'));

@@ -230,8 +230,7 @@ final class MarketStore: ObservableObject {
                     guard let orderID = card.deal.orderId, let order = ordersByID[orderID], !order.terminal else { return nil }
                     return card.id
                 case "Payment released":
-                    guard let orderID = card.deal.orderId, let order = ordersByID[orderID], !order.terminal, order.isDecided else { return nil }
-                    return card.id
+                    return nil
                 default:
                     return card.id
                 }

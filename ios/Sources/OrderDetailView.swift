@@ -440,7 +440,7 @@ struct OrderDetailView: View {
     @ViewBuilder private func stopView(_ stop: MarketShipmentStop, number: Int, order: MarketOrder, seller: Bool) -> some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .top, spacing: 12) {
-                Group { if stop.status == "completed" { Image(systemName: "checkmark.circle.fill") } else { Text("\(number)").fontWeight(.semibold) } }.frame(width: 28, height: 28).background(MarketTheme.mint, in: Circle())
+                Group { if stop.status == "completed" { Image(systemName: "checkmark.circle.fill") } else { Text("\(number)").fontWeight(.semibold).dynamicTypeSize(...DynamicTypeSize.xLarge) } }.frame(width: 28, height: 28).background(MarketTheme.mint, in: Circle())
                 VStack(alignment: .leading, spacing: 5) {
                     Text(stop.label.isEmpty ? "Stop \(number)" : stop.label).marketFont(size: 16, weight: .semibold)
                     if !stop.address.isEmpty { Text(stop.address).marketFont(size: 13).foregroundStyle(MarketTheme.muted) }

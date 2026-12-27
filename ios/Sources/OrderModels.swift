@@ -57,6 +57,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// What to ask before cancelling an order that was paid.
     var cancelQuestion: MarketNextStep? = nil
     var archiveQuestion: MarketNextStep? = nil
+    /// What to ask before ending a job that somebody else carries out.
+    var finishQuestion: MarketNextStep? = nil
     /// Another of this person's devices has taken part in this order.
     let otherDevice: Bool?
     /// Who cancelled the order or turned it down.

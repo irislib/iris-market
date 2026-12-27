@@ -1116,6 +1116,7 @@ impl State {
         view.payment_title =
             order_next_step::payment_title(&view.order, &role, &facts).map(String::from);
         view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
+        view.finish_question = order_next_step::finish_question(&view.order, &role, &facts, &name);
         view.archive_question =
             order_next_step::archive_question(&view.order, view.next_step.as_ref(), &name);
         view.pickup_code = order_next_step::pickup_code(view, held, facts.courier.as_ref());

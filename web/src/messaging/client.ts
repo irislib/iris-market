@@ -1266,7 +1266,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       await orders.followDeliveries();scheduleBackground();
     },
     async requestDelivery(sourceOrderId:string, serviceListing:OrderListing, destination:DeliveryPlace, pickup?:DeliveryPlace, note='') { requireReady();const order=await orders.requestDelivery(sourceOrderId,serviceListing,destination,pickup,note);scheduleBackground();return order; },
-    async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();scheduleBackground();return order; },
+    async updateOrder(id:string, patch:OrderPatch) { requireReady();const order=await orders.update(id,patch);await pruneOrderQueues();followDeliveries();scheduleBackground();return order; },
     /** Remembers what became of a payment code, so that nobody is asked to collect it again. Money comes in once: when somebody
      * sent the same code twice, only the message it was collected from says so, and the others are used up. */
     async foundMoney(token:string,found:MoneyFound,came?:string,orderId?:string) {

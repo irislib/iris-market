@@ -50,7 +50,9 @@ struct OrdersView: View {
     }
     var body: some View {
         let owner = store.snapshot.publicKey
-        let sectionOrders = store.snapshot.orders.filter { section.contains($0, owner: owner) }
+        let listed = store.snapshot.orders.filter { section.contains($0, owner: owner) }
+        // What waits for this person comes first.
+        let sectionOrders = listed.filter(\.waitsForMe) + listed.filter { !$0.waitsForMe }
         let orders = historySection ? sectionOrders.filter { period.includes($0.createdAt) } : sectionOrders
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -117,7 +119,7 @@ struct OrdersView: View {
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(orders) { order in
-                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order, person: store.snapshot.people[order.other(store.snapshot.publicKey)]?.displayName ?? "") }.buttonStyle(.plain)
+                            Button { store.activeOrderID = order.id } label: { OrderRow(order: order, person: store.snapshot.people[order.other(store.snapshot.publicKey)]?.displayName ?? "", mine: order.seller == owner) }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -312,6 +314,10 @@ struct OrderRow: View {
     let order: MarketOrder
     /// Who the order is with, so two orders for the same thing can be told apart.
     let person: String
+    let mine: Bool
+    private var title: String { order.title.isEmpty ? "Order" : order.title }
+    /// Every job has the same service, so the customer comes first.
+    private var customer: Bool { mine && order.deliveryRequest != nil && !person.isEmpty }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 15) {
@@ -322,12 +328,12 @@ struct OrderRow: View {
                         MarketTheme.paper
                     }.frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 12)).accessibilityHidden(true)
                 }
-                Text(order.title.isEmpty ? "Order" : order.title).marketFont(size: 17, weight: .semibold).multilineTextAlignment(.leading)
+                Text(customer ? person : title).marketFont(size: 17, weight: .semibold).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if !order.items.isEmpty { Text(order.headline(NativeWalletUnits.isTest)).marketFont(size: 16, weight: .medium) }
             }
             HStack {
-                Text([person, Date(timeIntervalSince1970: Double(order.createdAt)).formatted(.dateTime.day().month().hour().minute())].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
+                Text([customer ? title : person, Date(timeIntervalSince1970: Double(order.createdAt)).formatted(.dateTime.day().month().hour().minute())].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(MarketTheme.muted).lineLimit(1)
                 Spacer()
                 if order.escrowTradeId != nil { Image(systemName: "lock.shield.fill").foregroundStyle(MarketTheme.muted).accessibilityLabel("Protected payment") }
                 Text(order.statusLabel)

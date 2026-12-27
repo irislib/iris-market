@@ -69,6 +69,26 @@ test('an unknown number is placed between neighbours only when they agree',async
   assert.equal(onStreet.type,'street');assert.equal(onStreet.name,'Main Street');assert.equal(onStreet.approximate,true);
 });
 
+test('a number from a side street is not a house on this street, and a long street is followed to its end',async()=>{
+  // The middle of the street has 90 to 98, and an unnamed lane with its own number 1. The real 1 is three kilometres on.
+  const far=[24.9,60.18],end=[24.955,60.18],{readTile}=town({
+    streets:[['Main Street',[far,[24.93,60.18],end]]],
+    houses:[['94',[24.8992,60.1801]],['96',[24.8996,60.1801]],['1',[24.9,60.1802]],['98',[24.9004,60.1801]],['5',[24.9540,60.1801]],['3',[24.9544,60.1801]],['1',[24.9548,60.1801]]],
+  });
+  const find=async(text,houses=readTile)=>(await findAddress(parseAddress(text),{streets:async()=>[street('Main Street',...far,'Helsinki')],readTile:houses}))[0];
+  const one=await find('Main Street 1, Helsinki');
+  assert.equal(one.type,'house');assert.ok(Math.abs(one.lng-24.9548)<1e-4,`${one.lng}`);
+  const alone=town({streets:[['Main Street',[[24.898,60.18],[24.902,60.18]]]],houses:[['94',[24.8992,60.1801]],['96',[24.8996,60.1801]],['1',[24.9,60.1802]],['98',[24.9004,60.1801]]]});
+  assert.equal((await find('Main Street 1, Helsinki',alone.readTile)).type,'street');
+});
+
+test('the two sides of a street are not in step: only its own side tells where a missing number is',async()=>{
+  const {readTile}=town({streets:[['Main Street',[[24.94,60.18],[24.96,60.18]]]],houses:[['14-20',[24.9410,60.1801]],['24',[24.9420,60.1801]],['15',[24.9500,60.1799]],['19',[24.9508,60.1799]]]});
+  const at=async number=>(await findAddress(parseAddress('Main Street '+number),{streets:none,readTile,near}))[0];
+  assert.ok(Math.abs((await at(17)).lng-24.9504)<2e-4);assert.ok(Math.abs((await at(18)).lng-24.9410)<1e-4);
+  assert.ok(Math.abs((await at(22)).lng-24.9415)<5e-4);
+});
+
 test('a street in several towns gives one result a town, the nearest first, and a named town only itself',async()=>{
   const {readTile}=town({
     streets:[['Station Road',[[25.05,60.40],[25.054,60.40]]],['Station Road',[[24.95,60.18],[24.954,60.18]]]],

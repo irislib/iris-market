@@ -198,6 +198,8 @@ private actor NativeWalletSession {
         guard !busy else { return }; busy = true; error = nil; missing = nil; let current = epoch
         Task {
             do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.usedElsewhere = self.missing != nil && String(describing: error).contains("used on another device"); self.error = (error as? NativeWalletProblem)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.known(String(describing: error)) ?? WalletWords.failed) } }
+            // What moved to another device is not in the balance any more.
+            if current == epoch, usedElsewhere, opened, let value = try? await session.snapshot(refresh: false), current == epoch { snapshot = value }
             if current == epoch { busy = false }
         }
     }

@@ -431,6 +431,10 @@ impl Work {
             .map(|(entry, (_, index))| (entry, index.at))
             .collect();
         others.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        // Turned off meanwhile, so there is nothing to go on with.
+        if others.is_empty() {
+            self.keep(|saved| saved.offer = false)?;
+        }
         self.with(|state| {
             if let Ok(copier) = state.copier()
                 && copier.others != others

@@ -12,8 +12,13 @@ export type TileReader=(tile:Tile)=>Promise<VectorTile|null>;
 type Point=[number,number];
 type Line={points:Point[];mine:boolean;name:string};
 type House={number:string;at:Point};
+type Door={number:string;n:number;/** Even or odd: the side of the street. */side:number;at:Point;street:string;/** Metres to the street. */away:number;/** No other street is closer. */own:boolean};
 
-const ZOOM=14,TOWNS_ZOOM=8,JOIN_METERS=45,BATCH=4,LOCAL_KM=30,NEIGHBOUR_KM=2,
+const ZOOM=14,TOWNS_ZOOM=8,JOIN_METERS=45,BATCH=4,
+  /** A long street goes through this many more tiles. */
+  ALONG_TILES=16,
+  /** A house between two others this close is not far off. */
+  BETWEEN_KM=.3,LOCAL_KM=30,NEIGHBOUR_KM=2,
   /** How far the middle of a town and of a big city goes. */
   CENTRE_KM=1.5,BIG_CENTRE_KM=3;
 
@@ -193,18 +198,25 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
 
   async function readArea({centers,context,tiles:limit,reach,name}:Area):Promise<SearchResult|null> {
     const street=name?normalizeMapSearchText(name):wanted;
-    const lines:Line[]=[],houses:House[]=[],tiles=tilesAround(centers,reach).slice(0,limit);
-    let place:ReturnType<typeof exact>=null;
-    for(let start=0;start<tiles.length&&!place;start+=BATCH) {
-      const batch=tiles.slice(start,start+BATCH),read=await Promise.all(batch.map(readTile));
+    const lines:Line[]=[],houses:House[]=[],around=tilesAround(centers,reach).slice(0,limit),read=new Set<string>();
+    let house:ReturnType<typeof exact>=null;
+    // First where the street is known to be, then along it to both ends, then what lies around.
+    for(let next=around.slice(0,Math.min(BATCH,centers.length));next.length;) {
+      next.forEach(tile=>read.add(tileKey(tile)));
+      const found=await Promise.all(next.map(readTile));
       if(!active())return null;
-      read.forEach((tile,index)=>{if(tile)collect(tile,batch[index],lines,houses,street);});
-      place=exact(lines,houses);
+      found.forEach((tile,index)=>{if(tile)collect(tile,next[index],lines,houses,street);});
+      house=exact(doorsOf(lines,houses));
+      if(house?.sure)break;
+      const unread=(tiles:Tile[])=>tiles.filter(tile=>!read.has(tileKey(tile)));
+      const along=read.size<limit+ALONG_TILES?unread(tilesAlong(lines.filter(line=>line.mine))):[];
+      if(house&&!along.length)break;
+      next=(along.length?along:unread(around)).slice(0,BATCH);
     }
-    const guess=place?null:between(lines,houses),house=place??guess,at=house??middle(lines);
+    const guess=house?null:between(doorsOf(lines,houses)),place=house??guess,at=place??middle(lines);
     if(!at)return null;
     const parts=context??await contextAt(at.at,lines);
-    return {...(house?{name:writtenAddress(at.street,address.number,parts),displayName:'Address',type:'house',class:'building'}:{name:at.street,displayName:'Street',type:'street',class:'highway'}),lat:at.at[1],lng:at.at[0],...(parts.length?{contextParts:parts}:{}),...(place?{}:{approximate:true})};
+    return {...(place?{name:writtenAddress(at.street,address.number,parts),displayName:'Address',type:'house',class:'building'}:{name:at.street,displayName:'Street',type:'street',class:'highway'}),lat:at.at[1],lng:at.at[0],...(parts.length?{contextParts:parts}:{}),...(house?{}:{approximate:true})};
   }
   /** Somewhere on the street, for a number the map cannot place. */
   function middle(lines:Line[]):{street:string;at:Point}|null {
@@ -228,42 +240,51 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
       if(number&&number.length<=32&&first)houses.push({number,at:tilePoint(at,first.x/feature.extent,first.y/feature.extent)});
     }
   }
-  /** How well a house belongs to the street. A corner house stands on two: the right one is closest. */
-  function belongs(house:House,lines:Line[]):{street:string;score:number}|null {
-    let mine=Infinity,other=Infinity,street='';
-    for(const line of lines)if(line.mine){const away=metersToLine(house.at,line.points);if(away<mine){mine=away;street=line.name;}}
-    if(mine>JOIN_METERS)return null;
-    for(const line of lines)if(!line.mine)other=Math.min(other,metersToLine(house.at,line.points));
-    return {street,score:mine+(other<mine?JOIN_METERS:0)};
+  /** The houses beside the street. A corner house stands on two streets, and its number is from the closest one. */
+  function doorsOf(lines:Line[],houses:House[]):Door[] {
+    const doors:Door[]=[];
+    for(const {number,at} of houses) {
+      let mine=Infinity,other=Infinity,street='';
+      for(const line of lines)if(line.mine){const away=metersToLine(at,line.points);if(away<mine){mine=away;street=line.name;}}
+      if(mine>JOIN_METERS)continue;
+      for(const line of lines)if(!line.mine)other=Math.min(other,metersToLine(at,line.points));
+      doors.push({number,n:middleNumber(number),side:parseInt(number,10)%2,at,street,away:mine,own:mine<=other});
+    }
+    return doors;
   }
-  function exact(lines:Line[],houses:House[]) {
-    let best:{street:string;number:string;at:Point;score:number}|null=null;
-    for(const house of houses) {
-      const rank=sameHouse(house.number,address.number),fit=rank?belongs(house,lines):null;
-      if(fit&&(!best||fit.score+rank*JOIN_METERS<best.score))best={street:fit.street,number:address.number,at:house.at,score:fit.score+rank*JOIN_METERS};
+  /**
+   * The house with this number. Side streets have the same numbers, and the map doesn’t say which street a number is
+   * from, so the numbers next to it must fit: a 1 between 96 and 98 is from another street.
+   */
+  function exact(doors:Door[]) {
+    let best:{street:string;at:Point;sure:boolean;score:number}|null=null;
+    for(const door of doors) {
+      const rank=sameHouse(door.number,address.number);
+      if(!rank)continue;
+      const others=doors.filter(other=>other.own&&other.n!==door.n),fits=others.some(other=>(door.own||other.side===door.side)&&Math.abs(other.n-door.n)<=10&&fitsAt(other,door.n,door.at));
+      if(!fits&&(!door.own||others.filter(other=>km(other.at,door.at)<.25).length>2))continue;
+      const score=door.away+rank*JOIN_METERS+(door.own?0:JOIN_METERS)+(fits?0:1000);
+      if(!best||score<best.score)best={street:door.street,at:door.at,sure:fits&&door.own,score};
     }
     return best;
   }
-  /** The map misses many numbers: then it is between its neighbours, or beside a very close one, when they agree. */
-  function between(lines:Line[],houses:House[]) {
-    const number=parseInt(address.number,10),neighbours:{n:number;at:Point;street:string}[]=[];
-    for(const house of houses) {
-      const n=middleNumber(house.number);
-      if(!(Math.abs(n-number)<=30))continue;
-      const fit=belongs(house,lines);
-      if(fit&&fit.score<=JOIN_METERS)neighbours.push({n,at:house.at,street:fit.street});
-    }
-    neighbours.sort((a,b)=>Math.abs(a.n-number)-Math.abs(b.n-number));
-    const low=neighbours.find(house=>house.n<=number),high=neighbours.find(house=>house.n>number);
-    const inside=low&&high&&(neighbours.length>2||high.n-low.n<=10),beside=neighbours[0]&&Math.abs(neighbours[0].n-number)<=4?neighbours[0]:null;
+  /**
+   * The map misses many numbers: then it is between its neighbours, or beside a very close one. The two sides of a
+   * street are not in step, so only the house's own side counts, and only where the numbers are close together.
+   * A house with the very number that `exact` refused is on another street.
+   */
+  function between(doors:Door[]) {
+    const number=parseInt(address.number,10),side=doors.filter(door=>door.own&&door.n!==number&&Math.abs(door.n-number)<=30&&door.side===number%2).sort((a,b)=>Math.abs(a.n-number)-Math.abs(b.n-number));
+    const low=side.find(house=>house.n<=number),high=side.find(house=>house.n>number);
+    const inside=low&&high&&km(low.at,high.at)<=BETWEEN_KM,beside=side[0]&&Math.abs(side[0].n-number)<=4?side[0]:null;
     if(!inside&&!beside)return null;
     const part=inside?(number-low.n)/(high.n-low.n):0;
     const at=inside?[0,1].map(i=>Number((low.at[i]+(high.at[i]-low.at[i])*part).toFixed(6))) as Point:beside!.at;
-    // A city block takes up to some 25 metres a number. A neighbour far off that means the numbers here are not understood.
-    const agree=neighbours.slice(0,6).every(house=>km(house.at,at)*1000<=80+25*Math.abs(house.n-number));
-    return agree?{street:(inside?low:beside!).street,at}:null;
+    return side.slice(0,6).every(house=>fitsAt(house,number,at))?{street:(inside?low:beside!).street,at}:null;
   }
 }
+/** A city block takes up to some 25 metres a number. A neighbour far off that means the numbers here are not understood. */
+const fitsAt=(door:Door,number:number,at:Point)=>km(door.at,at)*1000<=80+25*Math.abs(door.n-number);
 const NUMBER_FIRST=new Set(['United States','Canada','United Kingdom','Ireland','Australia','New Zealand','France','South Africa','India','Singapore','Philippines']);
 /** “Tapiolantie 13” in Espoo, “200 Bedford Avenue” in New York. */
 export function writtenAddress(street:string,number:string,context:string[]=[]):string {
@@ -283,7 +304,9 @@ function sameHouse(candidate:string,wanted:string):number {
   const house=normalizeHouseNumber(candidate),number=normalizeHouseNumber(wanted);
   if(house===number)return 1;
   if(/^\d+[a-z]?$/.test(house)&&/^\d+[a-z]?$/.test(number))return parseInt(house,10)===parseInt(number,10)&&(house.length<number.length||/^\d+$/.test(number))?2:0;
-  return houseNumberMatches(house,number)?3:0;
+  // One side of a street has the even numbers: 17 is not in “14-20”.
+  const [from,to]=house.split('-').map(part=>parseInt(part,10)),odd=(n:number)=>n%2;
+  return houseNumberMatches(house,number)&&(!to||odd(from)!==odd(to)||odd(from)===odd(parseInt(number,10)))?3:0;
 }
 
 const rad=Math.PI/180;
@@ -301,6 +324,19 @@ function metersToLine(at:Point,line:Point[]):number {
 function tilePoint({z,x,y}:Tile,dx:number,dy:number):Point {
   const scale=2**z;
   return [Number(((x+dx)/scale*360-180).toFixed(6)),Number((Math.atan(Math.sinh(Math.PI*(1-2*(y+dy)/scale)))/rad).toFixed(6))];
+}
+const tileKey=({x,y}:Tile)=>`${x}/${y}`;
+/** The tiles a street goes through, with the houses on both sides of it. */
+function tilesAlong(lines:Line[]):Tile[] {
+  const tiles=new Map<string,Tile>();
+  for(const {points} of lines)points.forEach((to,i)=>{
+    const from=points[i-1]??to,steps=Math.max(1,Math.ceil(km(from,to)/.3));
+    for(let step=1;step<=steps;step++) {
+      const lng=from[0]+(to[0]-from[0])*step/steps,lat=from[1]+(to[1]-from[1])*step/steps,dy=JOIN_METERS/111320,dx=dy/Math.cos(lat*rad);
+      for(const at of [[lng-dx,lat-dy],[lng+dx,lat-dy],[lng-dx,lat+dy],[lng+dx,lat+dy]] as Point[]){const [tile]=tilesAround([at],0);if(tile)tiles.set(tileKey(tile),tile);}
+    }
+  });
+  return [...tiles.values()];
 }
 /** The tiles with the points first, then their surroundings. */
 function tilesAround(centers:Point[],reach:number,zoom=ZOOM):Tile[] {

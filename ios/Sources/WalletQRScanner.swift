@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
 import UniformTypeIdentifiers
 
 private final class WalletCamera: NSObject, ObservableObject, AVCaptureMetadataOutputObjectsDelegate {
@@ -83,6 +84,7 @@ struct MarketQRScanner: View {
     @State private var readingImage: Task<Void, Never>?
     @State private var cameraEnabled = false
     @State private var importing = false
+    @State private var chosen: PhotosPickerItem?
     @State private var finished = false
     @State private var feedback: String?
     @State private var failedVerification = false
@@ -113,22 +115,24 @@ struct MarketQRScanner: View {
             }.padding(24).navigationTitle("Scan " + kind.name).marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
+        #if os(iOS)
+        // A picture that was just taken is among the photos.
+        .photosPicker(isPresented: $importing, selection: $chosen, matching: .images)
+        .onChange(of: chosen) { item in
+            guard let item else { return }
+            chosen = nil
+            read { (try? await item.loadTransferable(type: Data.self)).flatMap { try? MarketQRImage.read($0) } }
+        }
+        #else
         .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { result in
             switch result {
-            case .success(let url):
-                readingImage = Task {
-                    let decoded = await Task.detached { try? MarketQRImage.read(url) }.value
-                    guard !Task.isCancelled else { return }
-                    readingImage = nil
-                    if let decoded { accept(decoded) }
-                    else { feedback = "Choose an image with one clear QR code." }
-                    resumeCamera()
-                }
+            case .success(let url): read { try? MarketQRImage.read(url) }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { feedback = "Could not open that image." }
                 resumeCamera()
             }
         }
+        #endif
         .alert("Could not verify this code", isPresented: $failedVerification) {
             Button("Try again") { feedback = nil; finished = false; resumeCamera() }
             Button("Cancel", role: .cancel) { dismiss() }
@@ -153,6 +157,16 @@ struct MarketQRScanner: View {
         #else
         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         #endif
+    }
+    private func read(_ picture: @escaping () async -> String?) {
+        readingImage = Task {
+            let decoded = await Task.detached { await picture() }.value
+            guard !Task.isCancelled else { return }
+            readingImage = nil
+            if let decoded { accept(decoded) }
+            else { feedback = "Choose an image with one clear QR code." }
+            resumeCamera()
+        }
     }
     private func resumeCamera() {
         if cameraEnabled && scenePhase == .active && !finished && !importing && readingImage == nil { camera.start() }

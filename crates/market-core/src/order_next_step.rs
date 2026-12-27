@@ -289,6 +289,12 @@ fn parcel(order: &Order, facts: &Facts) -> bool {
     job.is_some_and(|job| job.passengers.is_none()) && !facts.ride
 }
 
+/// A courier who was booked for this person's own sale collects the parcel from them.
+fn from_here(order: &Order) -> bool {
+    let about = (order.delivery_request.as_ref()).and_then(|job| job.collection.as_ref());
+    about.is_some_and(|about| about.merchant == order.buyer)
+}
+
 /// It is over, and the courier dropped out on the way. Nobody set off with it since.
 fn dropped(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
     let back = matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded));
@@ -639,6 +645,9 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
         } else if buyer {
             match (requested, status) {
                 (true, _) => "pay",
+                (_, Accepted) if parcel(order, &facts) && from_here(order) => {
+                    "job-wait-collect-here"
+                }
                 (_, Accepted) if parcel(order, &facts) => "job-wait-collect",
                 (_, Accepted) => "job-wait-pickup",
                 _ => "job-moving",
@@ -1221,6 +1230,22 @@ pub fn cancel_question(order: &Order, role: &str, facts: &Facts, other: &str) ->
     words(cancel_key(order, buyer, facts)?, other)
 }
 
+fn finish_key(order: &Order, buyer: bool, facts: &Facts) -> Option<&'static str> {
+    order.delivery_request.as_ref().filter(|_| buyer)?;
+    match order.status {
+        OrderStatus::Accepted if parcel(order, facts) => Some("finish-early"),
+        OrderStatus::Accepted => Some("finish-early-trip"),
+        OrderStatus::InTransit if from_here(order) => Some("finish-sent"),
+        _ => None,
+    }
+}
+
+/// Whoever booked a courier or a driver can finish the job when the other person never does. Before it has begun, or
+/// when somebody else receives the parcel, one wrong press would end it for everyone.
+pub fn finish_question(order: &Order, role: &str, facts: &Facts, other: &str) -> Option<NextStep> {
+    words(finish_key(order, role == "buyer", facts)?, other)
+}
+
 fn archive_key(order: &Order, step: &str) -> Option<&'static str> {
     if step.starts_with("cancelled-return") {
         return Some("archive-owing");
@@ -1643,19 +1668,20 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     let collecting = pickup && buyer && collects && !pays;
     if !held && moving && !(escrow && buyer) && !(driving && accepted) && !collecting && !confirming
     {
-        // A driver finishes a trip; only a parcel is delivered.
+        // A trip is finished; only a parcel is delivered. "Arrived" could be the courier at the door.
         let job = order.delivery_request.as_ref();
         let label = match (pickup, buyer, job.is_some()) {
             (true, ..) => "Mark picked up",
-            (_, true, true) => "Confirm arrival",
-            (_, true, _) => "Mark received",
             (.., true) if !parcel(order, facts) => "Finish the trip",
+            (_, true, false) => "Mark received",
             _ => "Mark delivered",
         };
         // Before anything has moved this is only a way out, such as when the other person never updates the order.
         // Whoever collects pays first.
         let unpaid = matches!(step, "payment-gone" | "payment-other-order");
-        let shown = order.status == InTransit || pickup && !(buyer && pays) && !has_it && !unpaid;
+        let asks = finish_key(order, buyer, facts).is_some();
+        let shown =
+            !asks && order.status == InTransit || pickup && !(buyer && pays) && !has_it && !unpaid;
         add(
             "finish",
             label,
@@ -1772,7 +1798,12 @@ pub fn pickup_code(view: &OrderView, held: bool, courier: Option<&OrderStatus>) 
     if held
         || !coming
         || order.status != OrderStatus::Accepted
-        || view.role.as_deref() != Some("seller")
+        || !match view.role.as_deref() {
+            Some("seller") => true,
+            // The courier's job, seen by the shop that booked them.
+            Some("buyer") => from_here(order),
+            _ => false,
+        }
     {
         return None;
     }
@@ -1889,6 +1920,11 @@ mod tests {
             if let Some(question) = case["cancel"].as_str() {
                 let asked = cancel_key(&order, role == "buyer", &facts);
                 assert_eq!(asked, Some(question), "{}", case["name"]);
+                seen.extend(asked);
+            }
+            if let Some(question) = case.get("finish") {
+                let asked = finish_key(&order, role == "buyer", &facts);
+                assert_eq!(asked, question.as_str(), "{}", case["name"]);
                 seen.extend(asked);
             }
             if let Some(question) = case["archive"].as_str() {
@@ -2446,6 +2482,31 @@ mod tests {
         };
         assert_eq!(cancel("seller"), "I can’t deliver this");
         assert_eq!(cancel("buyer"), "Cancel order");
+        // One wrong press by whoever booked them would end it for everyone, so it is asked about and never comes first.
+        let finish = |mut value: Value, status: &str, merchant: Option<&str>| {
+            value["status"] = json!(status);
+            match merchant {
+                Some(id) => value["deliveryRequest"]["collection"]["merchant"] = json!(id),
+                None => {
+                    value["deliveryRequest"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("collection");
+                }
+            }
+            let all = offered("buyer", value, &none).into_iter();
+            all.filter(|a| a.id == "finish")
+                .map(|a| (a.label, a.primary, a.other))
+                .collect::<Vec<_>>()
+        };
+        let last = vec![("Mark delivered".to_string(), false, true)];
+        for shop in [Some("b"), Some("m"), None] {
+            assert_eq!(finish(trip.clone(), "accepted", shop), last, "{shop:?}");
+        }
+        assert_eq!(finish(trip.clone(), "in-transit", Some("b")), last);
+        let first = vec![("Mark delivered".to_string(), true, false)];
+        assert_eq!(finish(trip.clone(), "in-transit", Some("m")), first);
+        assert_eq!(finish(trip.clone(), "in-transit", None), first);
         // The shop's scan of the courier's code says that they have it.
         let mut scanned = trip.clone();
         scanned["pickupReceiptRole"] = json!("collector");

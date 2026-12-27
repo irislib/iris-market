@@ -27,6 +27,7 @@
   let {orders: s}: {orders: OrdersState} = $props()
   const {account, escrow, courier} = s
   /** A short code both the courier and the merchant can read aloud at collection. */
+  const finish = (order: OrderView) => s.update(order, {status: 'delivered'}, order.fulfillment === 'pickup' ? 'Order collected' : !order.deliveryRequest ? 'Order delivered' : s.rides(order) ? 'Trip finished' : 'Parcel delivered')
   const pickupCode = (reference: string) => reference.replace(/[^0-9a-z]/gi, '').slice(0, 8).toUpperCase()
   const {onPay, onReceiveToken, onCollect, onTakeBack, onBringBack} = s.options
   const numberFormat = new Intl.NumberFormat()
@@ -38,6 +39,7 @@
   let cancelling = $state('')
   /** The sale whose listing the seller is about to take down. */
   let closing = $state('')
+  let finishing = $state('')
   /** Asking before an order is put away while money is still owed. */
   let archiving = $state('')
   /** The order whose payment someone is about to confirm by hand, and the one whose money could not be collected. */
@@ -159,13 +161,15 @@
     const confirmsHandover = order.fulfillment === 'pickup' && order.pickupReceiptRole === 'merchant' && order.pickupReceipt?.state === 'awaiting-confirmation'
     const hasIt = role === 'buyer' && order.fulfillment === 'pickup' && !!order.pickupReceipt
     if (!held && !collecting && !confirmsHandover && !(order.escrowTradeId && role === 'buyer') && ['accepted', 'in-transit'].includes(order.status) && ['seller', 'buyer'].includes(role) && !(driving && order.status === 'accepted')) {
-      const pickup = order.fulfillment === 'pickup', finish = () => s.update(order, {status: 'delivered'}, pickup ? 'Order collected' : driving && rides ? 'Trip finished' : driving ? 'Parcel delivered' : 'Order delivered')
-      // A driver finishes a trip; only a parcel is delivered.
-      const label = pickup ? 'Mark picked up' : role === 'buyer' ? (order.deliveryRequest ? 'Confirm arrival' : 'Mark received') : driving && rides ? 'Finish the trip' : 'Mark delivered'
+      const pickup = order.fulfillment === 'pickup'
+      // A trip is finished; only a parcel is delivered. "Arrived" could be the courier at the door.
+      const label = pickup ? 'Mark picked up' : order.deliveryRequest ? rides ? 'Finish the trip' : 'Mark delivered' : role === 'buyer' ? 'Mark received' : 'Mark delivered'
+      const ends = s.finishQuestion(order)
       // Before anything has moved this is only a way out, such as when the other person never updates the order.
       // Whoever collects pays first.
-      if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt && !lost) add(label, finish, !pickup && !pays && (role === 'buyer' || driving))
-      else also(label, finish)
+      if (ends) { if (finishing !== order.id) also(label, () => { finishing = order.id }) }
+      else if (order.status === 'in-transit' || pickup && !(role === 'buyer' && pays) && !hasIt && !lost) add(label, () => finish(order), !pickup && !pays && (role === 'buyer' || driving))
+      else also(label, () => finish(order))
     }
     // Whoever was left standing need not wait until their money is back.
     const leftStanding = !!order.cancelledBy && order.cancelledBy !== s.owner() && ['cancelled-owed', 'cancelled-collect', 'cancelled-take-back', 'cancelled-unsent', 'cancelled-elsewhere', 'cancelled-back-elsewhere', 'cancelled-unclear'].includes(next?.key ?? '')
@@ -188,7 +192,7 @@
     // A payment of another amount cannot be collected here, but the seller can look at it.
     const funds = role === 'seller' && onReceiveToken && order.status !== 'cancelled' ? s.moneyMessages(order).slice(-2) : []
     return {
-      order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, archive, putAway, stops, place, funds, step, held, wantsAddress, driving, rides, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order),
+      order, source, owner, role, done, nextKey: next?.key, due, agreed, whole, asks, before, listed, paying, collects, archivable, archive, putAway, stops, place, funds, step, held, wantsAddress, driving, rides, paymentTitle: s.paymentTitle(order), question: s.cancelQuestion(order), ends: s.finishQuestion(order),
       // Whoever decides reads what is asked for before the button that accepts it.
       deciding: role === 'seller' && order.status === 'requested', route: s.route(order),
       // Without a price the courier asks for one first.
@@ -199,7 +203,7 @@
       unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask', 'payment-gone', 'payment-other-order'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
       // Both people at the counter see the same short code, once somebody is coming for it.
-      code: order.status === 'accepted' && role === 'seller' && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
+      code: order.status === 'accepted' && (role === 'seller' || role === 'buyer' && order.deliveryRequest?.collection?.merchant === owner) && !held && !['requested', 'cancelled'].includes(job?.status ?? '') ? pickupCode(order.deliveryRequest?.collection?.reference ?? order.pickupAuthorization?.reference ?? '') : '',
       courier: job?.seller ?? order.pickupAuthorization?.courierPubkey,
       // Collecting comes before setting off, so it is the one button that stands out.
       actions: actions.filter(item => !item.other).map(item => collects ? {...item, primary: item.label.startsWith('Collect ')} : item).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)), others: actions.filter(item => item.other),
@@ -224,9 +228,8 @@
   })
 
   const live = $derived.by(() => { void s.clock; return d ? s.live(d.order) : null })
-  /** The map leads the page once someone is moving, also while the next position is awaited. */
-  /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
-  const mapFirst = $derived(!!live && (!!live.map.location || ['requested', 'in-transit'].includes(d?.order.status ?? '')))
+  /** The map comes first while someone is on the way, also while the next position is awaited. Whoever decides on a trip has the answer first. */
+  const mapFirst = $derived(!!live && !d?.deciding && (!!live.map.location || ['requested', 'in-transit'].includes(d?.order.status ?? '')))
 
   function translation(anchor: HTMLElement, item: {title: string; description?: string}) {
     return insert(anchor, () => translateListingTitle(item, anchor.parentElement!.querySelector(':scope > h3') as HTMLElement))
@@ -306,7 +309,7 @@
       <span hidden use:shipmentMap={order}></span>
     </section>
   {/if}
-  {#if d.deciding && d.route}<p class="order-note"><strong>{d.route}</strong></p>{/if}
+  {#if d.deciding && d.route}<p class="order-note"><strong>{[live?.title, d.route].filter(Boolean).join(' · ')}</strong></p>{/if}
   {#if d.deciding && order.note}<p class="order-note">{order.note}</p>{/if}
   {#if d.step}
     <section class="order-next" class:yours={d.step.yours} aria-label="What happens next">
@@ -433,6 +436,16 @@
       {@render action('Take the listing down', () => { closing = ''; void s.perform(async () => { await s.options.onTakeDown!(d.listed); s.announce('Nobody can order it anymore') }) })}
     </section>
   {/if}
+  {#if d.ends && finishing === order.id && !d.done}
+    <section class="order-next yours" role="alert">
+      <h3>{d.ends.title}</h3>
+      <p class="small muted">{d.ends.detail}</p>
+      <div class="order-actions">
+        {@render action('Not yet', () => { finishing = '' }, true)}
+        {@render action(d.rides ? 'Yes, it’s over' : 'Yes, it was delivered', () => { finishing = ''; finish(order) })}
+      </div>
+    </section>
+  {/if}
   {#if cancelling === order.id && !d.done}
     {@const declining = !d.question && order.status === 'requested' && d.role === 'seller'}
     {@const other = nameFor(d.role === 'seller' ? order.buyer : order.seller)}
@@ -440,7 +453,7 @@
       <h3>{d.question?.title ?? (declining ? 'Decline this request?' : 'Cancel this order?')}</h3>
       <p class="small muted">{d.question?.detail ?? (declining ? `${other} hears that you can’t take it.` : `${other} hears that you cancelled it.`)}</p>
       <div class="order-actions">
-        {@render action(declining ? 'Keep request' : 'Keep order', () => { cancelling = '' }, true)}
+        {@render action(declining ? 'Keep request' : order.deliveryRequest && d.role === 'seller' ? 'Keep the job' : 'Keep order', () => { cancelling = '' }, true)}
         {@render action(declining ? 'Decline request' : d.question ? 'Cancel anyway' : 'Cancel order', () => { cancelling = ''; s.update(order, {status: 'cancelled'}, declining ? 'Request declined' : 'Order cancelled') })}
       </div>
     </section>

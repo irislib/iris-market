@@ -6,7 +6,7 @@ import { createVault } from '../src/messaging/vault.ts';
 import { createCashuWallet, DEFAULT_MINT, normalizeMint } from '../src/wallet/client.ts';
 import { encryptBackup, decryptBackup } from '../src/wallet/backup.ts';
 import backups from '../../shared/wallet-backups.json' with { type: 'json' };
-import { packPreview, unpackPreview } from '../src/wallet/sdk.ts';
+import { codeLeft, packPreview, unpackPreview } from '../src/wallet/sdk.ts';
 
 const KEYSET = '009a1f293253e41e';
 const POINT = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -517,4 +517,12 @@ test('a backup from the phone app opens in a browser, with the keys of its prote
   assert.deepEqual(await app.wallet.escrow({ op: 'key', trade_id: backups.trade }), { key: backups.trade_key });
   // Its own example stays readable, so the phones can rely on it.
   assert.equal((await decryptBackup(JSON.stringify(backups.browser), backups.password)).seed, backups.seed);
+});
+test('money that another device is collecting at this moment is not called left behind',async t=>{
+  const real=globalThis.fetch,said=[];t.after(()=>{globalThis.fetch=real;});let states;
+  globalThis.fetch=async(url,{body})=>{assert(String(url).endsWith('/v1/checkstate'));const state=states.length>1?states.shift():states[0];said.push(state);return new Response(JSON.stringify({states:JSON.parse(body).Ys.map(Y=>({Y,state,witness:null}))}));};
+  states=['PENDING','PENDING','SPENT'];assert.equal(await codeLeft(token(8),1),false);assert.equal(said.length,3);
+  states=['UNSPENT'];assert.equal(await codeLeft(token(8),1),true);assert.equal(said.length,4);
+  // A service that never lets go must not hold anybody up.
+  states=['PENDING'];assert.equal(await codeLeft(token(8),1),true);assert.equal(said.length,10);
 });

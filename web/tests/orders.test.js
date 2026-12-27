@@ -644,6 +644,17 @@ test('unsolicited order and pending floods are bounded without blocking legitima
   assert.equal(storedAfter.pending.length,0);
 });
 
+test('a shop that ends its courier’s job itself moves the sale on at once, for the buyer too',{timeout:45000},async t=>{
+  const bus=relay(),a=app(bus),m=app(bus),c=app(bus),apps=[a,m,c];t.after(async()=>{for(const x of apps)await x.destroy()});
+  for(const x of apps)await x.createAccount();await waitFor(()=>apps.every(x=>x.state().canSend));
+  const shop=m.state().ownerPubkey,courier=c.state().ownerPubkey,view=(client,id)=>client.state().orders.find(o=>o.id===id);
+  const sale=await a.requestOrder({...listing,side:'offer',author:shop,id:shop+':lamp'},{fulfillment:'merchant-delivery',deliverTo:{label:'Home',address:'Synthetic home'}});
+  await waitFor(()=>view(m,sale.id));await m.updateOrder(sale.id,{status:'accepted'});
+  const job=await m.requestDelivery(sale.id,{...listing,side:'offer',category:'transport',tags:['parcel'],title:'Synthetic delivery',author:courier,id:courier+':delivery'},{label:'Home',address:'Synthetic home'},{label:'Shop',address:'Synthetic shop'});
+  await waitFor(()=>view(c,job.id));await c.updateOrder(job.id,{status:'accepted'});await waitFor(()=>view(m,job.id).status==='accepted');
+  await m.updateOrder(job.id,{status:'delivered'});
+  await waitFor(()=>view(m,sale.id).status==='delivered'&&view(a,sale.id).status==='delivered');
+});
 test('buyer-arranged pickup shares a two-signature receipt over fresh merchant/courier sessions without creating receipt chats',{timeout:45000},async t=>{
   const bus=relay(),a=app(bus),m=app(bus),c=app(bus),apps=[a,m,c];t.after(async()=>{for(const x of apps)await x.destroy()});
   for(const x of apps)await x.createAccount();await waitFor(()=>apps.every(x=>x.state().canSend));

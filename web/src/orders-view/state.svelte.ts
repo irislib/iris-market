@@ -24,7 +24,7 @@ function preloadTownPoint() {
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
 import { typedOrders, type TypedOrder } from './typed-order.ts';
-import { cancelQuestion, courierGone, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, replacedBy, tookBackBefore, type CourierMoney, type OrderFacts, type Twice } from '../order-next-step.ts';
+import { cancelQuestion, courierGone, courierMoney, finishQuestion, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, replacedBy, tookBackBefore, type CourierMoney, type OrderFacts, type Twice } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paidAnother, paysOther, sentTwice, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { messageMilliseconds } from '../message-timestamp.ts';
@@ -378,6 +378,7 @@ export class OrdersState {
   paymentTitle(order:OrderView) { return paymentTitle({...order, money:this.money(order).money, unsent:this.unsent(order).length ? 'other' : undefined}, this.role(order)); }
   /** What to ask before cancelling an order that was paid, or that somebody carries. */
   cancelQuestion(order:OrderView) { return cancelQuestion(this.facts(order), this.role(order), nameFor(this.peer(order))); }
+  finishQuestion(order:OrderView) { return finishQuestion(this.facts(order), this.role(order), nameFor(this.peer(order))); }
   /** The payment code in a message that is money at this mint. */
   private async payment(text:string, mint:string) {
     return (await cashuParts(text)).find(part => part.type === 'cashu' && part.mint === mint.replace(/\/+$/, '') && part.unit === 'sat');
@@ -660,10 +661,12 @@ export class OrdersState {
   }
   filteredOrders(tab = this.tab) {
     const owner = this.owner();
-    if (tab === 'deliveries') return courierJobs(this.orders(), owner);
+    // What waits for this person comes first.
+    const first = (list:OrderView[]) => tab === 'archived' ? list : [...list].sort((a, b) => Number(this.waitsForMe(b)) - Number(this.waitsForMe(a)));
+    if (tab === 'deliveries') return first(courierJobs(this.orders(), owner));
     // A courier's jobs are under Transport, not among the things they sell.
-    return this.orders().filter(order => tab === 'archived' ? order.archived : !order.archived && (tab === 'purchases' ? order.buyer === owner : order.seller === owner && !order.deliveryRequest))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return first(this.orders().filter(order => tab === 'archived' ? order.archived : !order.archived && (tab === 'purchases' ? order.buyer === owner : order.seller === owner && !order.deliveryRequest))
+      .sort((a, b) => b.updatedAt - a.updatedAt));
   }
   /** The delivery while it is under way. A courier I booked for these goods has the route in their own order. */
   trip(order:OrderView):string|undefined {

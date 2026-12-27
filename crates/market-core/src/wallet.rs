@@ -541,7 +541,6 @@ impl Wallet {
         let _guard = self.operation.lock().await;
         ensure!(amount > 0, "Enter an amount");
         let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
-        Box::pin(self.look_first(&mint)).await;
         let payment = Box::pin(self.pay_whole(&mint, amount)).await?;
         Ok(SentToken {
             test_only: test_mint(&payment.mint_url),

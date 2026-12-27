@@ -278,7 +278,7 @@
       if(done){
         // The seller gave it back though nobody had asked them or the provider: the buyer hears why.
         const called=done==='refund' && me===d.funder && !t.disputed && !t.returnAsked && t.cosigners.refund.includes(d.beneficiary);
-        const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':called?person(d.beneficiary)+' cancelled':'Money returned'),payee===me?total+(t.elsewhere?' is in the wallet on your other device.':' is in your wallet.')+(called&&t.trip?' Nobody is coming, so you can book someone else.':''):person(payee)+' has received '+total+'.','esc-now');
+        const payee=E.recipient(d,done), box=panel(verdict(done)||(done==='release'?'Done':called?person(d.beneficiary)+' cancelled':'Money returned'),payee===me?total+(/^1 /.test(total)?' is ':' are ')+(t.elsewhere?'in the wallet on your other device.':'in your wallet.')+(called&&t.trip?' Nobody is coming, so you can book someone else.':''):person(payee)+' has received '+total+'.','esc-now');
         why(box,done);if(called && t.messages.at(-1)?.author===d.beneficiary)quote(box,t.messages.at(-1));
         if(me===d.provider)unpaid(box);
         if(me!==d.provider && t.disputed && !t.rated){

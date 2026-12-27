@@ -418,10 +418,8 @@ impl Wallet {
                 .await?;
             return Ok(found.to_string());
         }
-        if a.op == "preview_fund" {
-            Box::pin(self.look_first(&terms.mint)).await;
-        }
         if a.op == "fund" || a.op == "preview_fund" {
+            Box::pin(self.look_first(&terms.mint)).await;
             ensure!(
                 key != terms.provider.key,
                 "A provider cannot fund on behalf of a trader"

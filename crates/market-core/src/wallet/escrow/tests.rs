@@ -505,6 +505,54 @@ async fn native_wallet_escrow_fund_reopen_release_and_replay() -> Result<()> {
     Ok(())
 }
 
+/// The payment stands open on this device while the money moves to another one with the 12 words.
+#[tokio::test]
+#[ignore = "requires an explicitly selected and freshly started loopback test mint"]
+async fn native_wallet_escrow_never_locks_money_that_moved() -> Result<()> {
+    use super::super::words::wallet_seed;
+    let mint = crate::escrow::local_test_mint().context("Select MARKET_ESCROW_TEST_MINT")?;
+    let words = crate::recovery::generate()?;
+    let [owner, phone] = [(); 2].map(|()| nostr::Keys::generate().public_key().to_hex());
+    let folders = [(); 4].map(|()| tempfile::tempdir().unwrap());
+    let open = async |at: usize, seed: &str| Wallet::open(folders[at].path(), seed).await;
+    let old = open(0, &wallet_seed(&words, &owner, &owner)?).await?;
+    let new = open(1, &wallet_seed(&words, &owner, &phone)?).await?;
+    let provider = open(2, &super::super::generate_seed()).await?;
+    let seller = open(3, &super::super::generate_seed()).await?;
+    old.top_up(&mint, 128).await?;
+    for _ in 0..150 {
+        if old.snapshot(true).await?.test_sats == 128 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let terms = Terms {
+        mint: mint.clone(),
+        sats: 63,
+        buyer_key: public(&old).await?,
+        seller_key: public(&seller).await?,
+        provider: Provider::authorize(
+            &nostr::Keys::generate(),
+            [0xab; 32],
+            public(&provider).await?,
+        ),
+        refund_at: None,
+        refund_key: None,
+    };
+    let review = call(&old, "preview_fund", json!({"terms":terms})).await?;
+    let came = new.collect_from_words(&words, &[owner], &[mint]).await?;
+    ensure!(came.amount > 100, "{came:?}");
+    let args = json!({"terms":terms,"max_fee":review["max_total"]});
+    let refused = call(&old, "fund", args).await.err().context("Locked")?;
+    let refused = format!("{refused:#}");
+    ensure!(refused.contains("used on another device"), "{refused}");
+    ensure!(old.snapshot(false).await?.test_sats == 0);
+    // Nothing was started, so there is nothing to bring back.
+    let left = call(&old, "recover_funding", json!({"terms":terms})).await?;
+    ensure!(left == json!({"token":null}), "{left}");
+    Ok(())
+}
+
 /// A phone that goes offline, or an app that is closed, while the money is being locked.
 #[tokio::test]
 #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]

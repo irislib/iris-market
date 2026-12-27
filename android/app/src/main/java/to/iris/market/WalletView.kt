@@ -185,6 +185,8 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             catch(e:Exception){
                 val missing=missingSats(marketErrorMessage(e))
                 state.value=state.value.copy(missing=missing,usedElsewhere=missing!=null&&marketErrorMessage(e)?.contains("used on another device")==true,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.known(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
+                // What moved to another device is not in the balance any more.
+                if(state.value.usedElsewhere&&state.value.ready)withContext(Dispatchers.IO){mutex.withLock {if(!closing)runCatching {refresh(false)}}}
             }
             finally {state.value=state.value.copy(busy=false)}
         }

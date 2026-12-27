@@ -324,14 +324,16 @@ export class WalletView {
           came.set(mint, (came.get(mint) ?? 0) + amount)
         } catch {
           // Another device of theirs may have asked at the same moment. What it got is not left behind.
-          left ||= await codeLeft(token).catch(() => true)
+          if (await codeLeft(token).catch(() => true)) left = true
+          // Nothing comes any more, so nothing stays open here.
+          else if (!this.useShared) await client.receive(token).catch(() => {})
         }
       }
       if (this.useShared) void this.refreshSharedSnapshot(); else this.wallet = client.state()
       const total = [...came].map(([mint, amount]) => this.preferred(String(amount), mint)).join(' and ')
       const missing = unreached.length ? ` ${unreached.map(mintName).join(' and ')} didn’t answer, so there may be more. Try again later.` : left ? ' Some of it could not be moved yet. Try again later.' : ''
       if (!missing) this.answerMoney()
-      this.statusNote = (total ? `${total} came from your other devices.` : missing ? '' : 'There was no money on your other devices.') + missing
+      this.statusNote = (total ? `${total} came from your other devices.` : missing ? '' : 'There is no money left on your other devices.') + missing
     }).finally(() => { this.searching = false; this.render() })
   }
 

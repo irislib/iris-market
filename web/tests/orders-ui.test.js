@@ -775,6 +775,39 @@ test('somebody who decides on a job reads the way and the note before the button
     assert.deepEqual(all(f.page).filter(e=>e.classList?.contains('order-note')).map(e=>e.textContent),['Two flights of stairs']);
   }finally{f.cleanup();}
 });
+test('whoever booked a courier or a driver is asked before a press ends the job for everyone',async()=>{
+  const stops=[{id:'pickup',label:'Pickup',address:'Shop',status:'pending'},{id:'destination',label:'Destination',address:'Home',status:'pending'}];
+  const f=fixture({buyerView:true}),request={pickup:stops[0],destination:stops[1]},shop={...request,collection:{merchant:buyer,reference:'ab12cd34-0056'}};
+  const press=async label=>{const button=find(f.page,label);assert(button,label);button.click();await settle();},open=async patch=>{Object.assign(f.job,{shipment:{stops},...patch});f.setState({});f.ui.open('job');await settle();};
+  const first=()=>[...f.page.querySelectorAll('.order-next .order-actions button')].map(b=>b.textContent.trim());
+  try{
+    // The courier is at the shop's door. Both can compare the pickup code there.
+    await open({status:'accepted',deliveryRequest:shop});
+    assert.match(f.page.textContent,/Check then that they show the same pickup code/);assert.equal(f.page.querySelector('.order-pickup-code strong').textContent,'AB12CD34');
+    assert.deepEqual(first(),[]);await press('Mark delivered');assert.deepEqual(f.updates,[]);
+    assert(find(f.page,'Has it been delivered already?'));await press('Not yet');assert.deepEqual(f.updates,[]);assert(!find(f.page,'Has it been delivered already?'));
+    // Somebody else receives it, so the shop is asked also while it is on the way.
+    await open({status:'in-transit'});assert.deepEqual(first(),[]);
+    await press('Mark delivered');assert(find(f.page,'Has it been delivered?'));await press('Yes, it was delivered');
+    assert.deepEqual(f.updates.map(({patch})=>patch),[{status:'delivered'}]);
+    // Whoever receives it says so with one press, but not before it was collected.
+    await open({status:'in-transit',deliveryRequest:request});assert.deepEqual(first(),['Mark delivered']);
+    await open({status:'accepted'});await press('Mark delivered');assert.equal(f.updates.length,1);await press('Not yet');
+    // A driver who has arrived is not a trip that is over.
+    await open({deliveryRequest:{...request,passengers:2}});await press('Finish the trip');assert(find(f.page,'Is the trip over already?'));assert.equal(f.updates.length,1);
+    await press('Yes, it’s over');assert.equal(f.updates.length,2);
+  }finally{f.cleanup();}
+});
+test('a courier sees what waits for them first, by customer and not by their own service',async()=>{
+  const f=fixture();try{
+    const stops=[{id:'pickup',label:'Pickup',address:'Shop',status:'pending'},{id:'destination',label:'Destination',address:'Home',status:'pending'}];
+    const job=(id,status,updatedAt)=>({...f.job,id,status,updatedAt,buyer,seller:courier,items:[{id:'s',title:'Cora delivers',price:'4',currency:'EUR',quantity:1}],payment:{mint:'https://testnut.cashu.space',amount:'4',unit:'sat',status:'received'},deliveryRequest:{pickup:stops[0],destination:stops[1]},shipment:{stops}});
+    f.setState({orders:[job('done','delivered',900),job('new','requested',100)]});f.ui.open(undefined,'deliveries');await settle();
+    const cards=[...f.page.querySelectorAll('.order-card')];assert.equal(cards.length,2);
+    assert.match(cards[0].textContent,/Requested|request/i);
+    for(const card of cards){assert.doesNotMatch(card.querySelector('.order-card-title').textContent,/Cora delivers/);assert.match(card.textContent,/Cora delivers · /);}
+  }finally{f.cleanup();}
+});
 test('a pickup code on screen renews itself before it runs out, and a forgotten one stops',async t=>{
   const f=fixture({buyerView:true});let made=0;
   f.account.messaging.showOrderHandoff=async()=>{made++;return `iris-handoff:2:pickup:x:${Math.floor(Date.now()/1000)}:sig`;};

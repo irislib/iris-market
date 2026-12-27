@@ -939,7 +939,7 @@ test('a seller who can’t deliver cancels and returns the locked money in one s
   await sells.press(/^Cancel and return the money$/);assert.match(sells.host.textContent,/send [^ ]+ sats back to Bea Buyer\? You can’t undo this/);
   await sells.press(/^Cancel and return$/);assert.deepEqual(p.log.filter(r=>r.from===seller&&r.step.action==='cosign').map(r=>r.step.direction).filter((d,i,all)=>all.indexOf(d)===i),['refund']);
   await p.settle();assert.deepEqual(p.spent,[[buyer,'refund']]);assert.equal(p.order.status,'cancelled');
-  const back=await screenOf(p,buyer);await back.until(/Sam Seller cancelled/);assert.match(back.host.textContent,/ is in your wallet\./);
+  const back=await screenOf(p,buyer);await back.until(/Sam Seller cancelled/);assert.match(back.host.textContent,/ sats are in your wallet\./);
   const gave=await screenOf(p,seller);await gave.until(/Money returned/);assert.doesNotMatch(gave.host.textContent,/ cancelled/);
   const sent=threePeople({refund_at:soon()});await sent.agree();await sent.pay();sent.order.status='in-transit';
   const late=await screenOf(sent,seller);await late.until(/Something wrong/);assert.ok(!late.buttons().some(b=>/^Cancel/.test(b)));assert.ok(late.buttons().includes('Give the money back'),'still possible under “Something wrong?”');

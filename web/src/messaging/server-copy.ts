@@ -40,6 +40,8 @@ export interface ServerCopy {
   reading: boolean
   /** A copy brought this person's history here, and nobody has said yet whether this device goes on keeping one. */
   offer: boolean
+  /** Orders or messages came from it when somebody signed in here. */
+  came: boolean
   /** Copies of the person's other devices. */
   others: {entry: string; at: number}[]
 }
@@ -50,6 +52,7 @@ interface Saved {
   read?: boolean
   /** Another device had a copy when somebody signed in here. */
   offer?: boolean
+  came?: boolean
   at?: number
   /** When the note was signed. The next one has to be newer. */
   signed?: number
@@ -180,7 +183,7 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
     // Orders come first: messages and steps belong to them. All of it is history, so nothing alerts.
     for (const [scope, copies] of Object.entries(sources)) if (found[scope]) { await copies.take(found[scope], Number.MAX_SAFE_INTEGER); check() }
     if (missing) throw new Error('No answer')
-    await keep({read: true, offer: theirs.some(([, {index}]) => !index.off) && !saved.on || undefined})
+    await keep({read: true, offer: theirs.some(([, {index}]) => !index.off) && !saved.on || undefined, came: Object.keys(found).length > 0 || undefined})
     changed()
   }
 
@@ -230,14 +233,17 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
     },
     /** Looks which copies there are. */
     async look() {
-      others = [...await notes()].filter(([entry, {index}]) => entry !== own && !index.off).map(([entry, {index}]) => ({entry, at: index.at})).sort((a, b) => b.at - a.at); changed()
+      others = [...await notes()].filter(([entry, {index}]) => entry !== own && !index.off).map(([entry, {index}]) => ({entry, at: index.at})).sort((a, b) => b.at - a.at)
+      // Turned off meanwhile, so there is nothing to go on with.
+      if (saved.offer && !others.length) await keep({offer: undefined})
+      changed()
     },
     /** Turns the copy of another device off. That device notices and stops making one. */
     async remove(entry: string) {
       await withdraw(entry)
       others = others.filter(other => other.entry !== entry); changed()
     },
-    view: (): ServerCopy => ({on: saved.on, saving: busy === 'saving' || saved.on && !saved.at && !failed, ...(saved.at ? {savedAt: saved.at} : {}), failed, leaving: !!saved.leaving, reading: busy === 'reading', offer: !!saved.offer && !saved.on, others}),
+    view: (): ServerCopy => ({on: saved.on, saving: busy === 'saving' || saved.on && !saved.at && !failed, ...(saved.at ? {savedAt: saved.at} : {}), failed, leaving: !!saved.leaving, reading: busy === 'reading', offer: !!saved.offer && !saved.on, came: !!saved.came, others}),
     close() { closed = true; clearTimeout(timer); key.fill(0) },
   }
 }

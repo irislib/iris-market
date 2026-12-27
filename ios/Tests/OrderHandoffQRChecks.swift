@@ -30,6 +30,8 @@ import UniformTypeIdentifiers
         precondition(CGImageDestinationFinalize(picture))
         let readBack = try MarketQRImage.read(url)
         precondition(readBack == payment)
+        let fromPhotos = try MarketQRImage.read(try Data(contentsOf: url))
+        precondition(fromPhotos == payment)
         try Data("invalid image".utf8).write(to: url)
         do { _ = try MarketQRImage.read(url); fatalError("Invalid image accepted") } catch MarketQRImage.ReadError.unreadable {}
         print("QR image round trip and invalid image checks passed.")

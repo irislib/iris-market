@@ -94,7 +94,9 @@ test('somebody who had a copy is asked once whether the new device keeps one too
   const first=await signIn();await until(()=>first.view().offer);await first.decline();assert.equal(first.view().offer,false);assert.equal(first.view().on,false);
   const second=await signIn();await until(()=>second.view().offer);await second.set(true);assert.deepEqual([second.view().offer,second.view().on],[false,true]);
   await second.set(false);assert.equal(second.view().offer,false);
+  const third=await signIn();await until(()=>third.view().offer);assert.equal(third.view().came,true);await third.look();assert.equal(third.view().offer,true);
   await lost.set(false);lost.close();
+  await third.look();assert.deepEqual([third.view().offer,third.view().came],[false,true],'nobody keeps one any more');
 });
 test('what waits goes out at once when the page may be gone soon',async t=>{
   const net=servers(),messages=records('hello'),copy=await open(net,newWords(),device(),{messages},{soon:60_000});t.after(()=>copy.close());await copy.set(true);

@@ -86,12 +86,14 @@ function scheduleAfterLoadIdle(task: () => void, timeout = 5000, fallbackMs = 15
   };
 }
 const cancelPwaRegister = scheduleAfterLoadIdle(() => { void registerPwa(); });
-watchMissingParts({reload:()=>location.reload(),ask:()=>{
-  if(document.querySelector('.missing-part'))return;
-  const note=document.createElement('div'),again=document.createElement('button');
-  note.className='toast missing-part';note.setAttribute('role','status');note.append('Part of the page didn’t load.',again);
+function missingPartNote(text,...rest){
+  document.querySelector('.missing-part')?.remove();const note=document.createElement('div');
+  note.className='toast missing-part';note.setAttribute('role','status');note.append(text,...rest);document.body.append(note);
+}
+watchMissingParts({reload:()=>location.reload(),wait:()=>missingPartNote('You’re offline. This page loads when you’re back online.'),ask:()=>{
+  const again=document.createElement('button');
   again.type='button';again.textContent='Reload';again.onclick=()=>{again.disabled=true;void loadNewest();};
-  document.body.append(note);
+  missingPartNote('Part of the page didn’t load.',again);
 }});
 const $=byId;
 const bitcoinOrders=createBitcoinOrderFeed(()=>{scheduleRender();showShared()});

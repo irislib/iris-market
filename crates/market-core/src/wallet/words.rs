@@ -237,6 +237,8 @@ mod tests {
         let second = open(folders[1].path(), &seed(&tablet), &mint).await;
         add(&first, &mint, 60).await;
         add(&second, &mint, 21).await;
+        // A payment is open on the screen, with its fee already reviewed.
+        let review = first.preview_send(&mint, 5, "open").await.unwrap();
         // Something was paid, and somebody collected it.
         let paid = first.send(&mint, 10).await.unwrap().token;
         let shop = open(folders[2].path(), &generate_seed(), &mint).await;
@@ -261,6 +263,11 @@ mod tests {
         // The old device never made a backup. Looking is enough to see that its money moved, and no code is made of it.
         let old = open(folders[0].path(), &seed(&owner), &mint).await;
         assert!(holds(&old).await > 0);
+        let most = review.fee_sat + 10;
+        let refused = old.send_reviewed(&mint, 5, most, "open").await;
+        let refused = format!("{:#}", refused.err().expect("a code of moved coins"));
+        assert!(refused.contains("used on another device"), "{refused}");
+        assert_eq!(holds(&old).await, 0, "what is left shows at once");
         assert!(old.send(&mint, 5).await.is_err());
         let seen = old.snapshot(true).await.unwrap();
         assert_eq!(seen.test_sats, 0);

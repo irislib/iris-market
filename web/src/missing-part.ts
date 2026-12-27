@@ -10,6 +10,8 @@ function unsaved() {
 interface Options {
   /** Says that a part is missing and offers to load the page again. */
   ask: () => void
+  /** Says that the rest comes once there is a connection again. */
+  wait?: () => void
   reload: () => void
   target?: EventTarget
   storage?: Pick<Storage, 'getItem' | 'setItem'>
@@ -27,16 +29,17 @@ interface Options {
  * itself, and so does somebody who waited for the connection with nothing typed. Anybody else is asked, so
  * nothing is lost.
  */
-export function watchMissingParts({ask, reload, target = window, storage, online = () => navigator.onLine !== false, now = Date.now, busy = unsaved, pause = 2_000}: Options) {
+export function watchMissingParts({ask, wait, reload, target = window, storage, online = () => navigator.onLine !== false, now = Date.now, busy = unsaved, pause = 2_000}: Options) {
   let touched = false, missing = false
   for (const kind of ['pointerdown', 'keydown']) target.addEventListener(kind, () => { touched = true }, {capture: true, once: true})
   const mend = (waited = false) => {
-    if (!missing || !online()) return
+    if (!missing) return
+    if (!online()) return wait?.()
     if (touched && !(waited && !busy())) return ask()
     try {
       const saved = storage ?? sessionStorage
-      // Once a minute at most: a part that is gone for good must not reload the page over and over.
-      if (now() - Number(saved.getItem(RELOADED)) < 60_000) return ask()
+      // Once a minute at most: a part that is gone for good must not reload the page over and over. A lost connection explains it.
+      if (!waited && now() - Number(saved.getItem(RELOADED)) < 60_000) return ask()
       saved.setItem(RELOADED, String(now()))
     } catch { return ask() }
     reload()

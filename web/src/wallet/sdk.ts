@@ -32,8 +32,14 @@ export const createSdk = (mintUrl:string, { seed, counterSource }:{seed:Uint8Arr
 
 /** Whether somebody has used any part of an ordinary payment code. Asks only the mint that issued it. */
 export const codeUsed = async (token:string):Promise<boolean> => (await codeStates(token)).some(({state}) => state === 'SPENT');
-/** Whether some of its money is still there. */
-export const codeLeft = async (token:string):Promise<boolean> => (await codeStates(token)).some(({state}) => state !== 'SPENT');
+/** Whether some of its money is still there. Somebody may be collecting it at this moment, so that gets a few seconds to end. */
+export async function codeLeft(token:string, pause = 1_000):Promise<boolean> {
+  for (let looks = 5;; looks--) {
+    const states = await codeStates(token);
+    if (!looks || !states.some(({state}) => state === 'PENDING')) return states.some(({state}) => state !== 'SPENT');
+    await new Promise(done => setTimeout(done, pause));
+  }
+}
 function codeStates(token:string) {
   const {mint, incompleteProofs} = getTokenMetadata(token);
   return new Wallet(mintAt(mint.replace(/\/+$/, '')), {unit: 'sat'}).checkProofsStates(incompleteProofs);

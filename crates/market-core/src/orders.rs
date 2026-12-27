@@ -398,6 +398,9 @@ pub struct OrderView {
     /// What to ask before cancelling an order that was paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_question: Option<crate::order_next_step::NextStep>,
+    /// What to ask before finishing a delivery or a trip that somebody else carries out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_question: Option<crate::order_next_step::NextStep>,
     /// What to ask before archiving an order while money is still owed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_question: Option<crate::order_next_step::NextStep>,
@@ -1844,6 +1847,7 @@ impl OrderBook {
                         refunded: None,
                         payment_title: None,
                         cancel_question: None,
+                        finish_question: None,
                         archive_question: None,
                         actions: vec![],
                         held: false,

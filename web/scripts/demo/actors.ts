@@ -82,7 +82,8 @@ export async function startDemoActors({relay,publicRelays,origin,durationMs=1200
   await publishListings();
   async function speak(client:Client,peer:string,text:string,id:string) {await client.send(peer,text,orderContext(id));}
   async function tick() {
-    if(closing||busy)return;busy=true;
+    // Right after a start the connection may still be on its way.
+    if(closing||busy||clients.some(client=>!client.state().canSend))return;busy=true;
     let processing:{client:Client;id:string}|undefined;
     try {
       if(publicMode&&now()-lastPublished>=DEMO_RENEW_AFTER&&now()>=nextPublicationAttempt){

@@ -66,12 +66,14 @@ struct MarketMapLoading: View {
 
 struct MarketMapUnavailable: View {
     let retry: () -> Void
+    @ObservedObject private var connection = DeviceOnline.shared
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "map.fill").font(.title2).foregroundStyle(MarketTheme.muted)
-            Text("Map unavailable").font(.subheadline).foregroundStyle(MarketTheme.ink)
-            Button("Try again", action: retry).buttonStyle(.bordered).accessibilityIdentifier("mapRetry")
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.surface)
+            Text(connection.offline ? "You’re offline. The map opens once you’re connected again." : "Map unavailable").font(.subheadline).foregroundStyle(MarketTheme.ink).multilineTextAlignment(.center)
+            if !connection.offline { Button("Try again", action: retry).buttonStyle(.bordered).accessibilityIdentifier("mapRetry") }
+        }.padding(.horizontal, 20).frame(maxWidth: .infinity, maxHeight: .infinity).background(MarketTheme.surface)
+            .onChange(of: connection.offline) { if !$0 { retry() } }
     }
 }
 

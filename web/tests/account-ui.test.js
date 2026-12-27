@@ -152,9 +152,10 @@ test('coming back with the words says what came, leads to the money, and asks on
   const there={...ready,wordsFromElsewhere:true};
   emit({...there,serverCopy:copy});await settle();assert.match(back().textContent,/Getting your earlier orders and messages/);
   back().querySelector('#account-back-money').click();assert.equal(wallets,1);
-  emit({...there,serverCopy:{...copy,reading:false,offer:true}});await settle();assert.match(back().textContent,/orders and messages from your online copy/);
+  emit({...there,serverCopy:{...copy,reading:false,offer:true,came:true}});await settle();assert.match(back().textContent,/orders and messages from your online copy/);
   byText(accountSurface(),'Keep a copy').click();await settle();assert.deepEqual(calls.at(-1),['copy',true]);
   byText(accountSurface(),'Not now').click();await settle();assert.deepEqual(calls.at(-1),['decline']);
+  emit({...there,serverCopy:{...copy,reading:false,came:true}});await settle();assert.match(back().textContent,/orders and messages from your online copy/,'they are still here');
   localStorage.setItem('market-words-money:'+owner,'1');emit({...there,serverCopy:{...copy,reading:false}});await settle();assert(!back(),'everything is answered');localStorage.removeItem('market-words-money:'+owner);
 });
 test('orders of the same thing from the same person are told apart by when they were made',async()=>{

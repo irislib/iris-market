@@ -90,7 +90,7 @@ class OrderProjectionTest {
         val value = MarketOrder.parse(order().put("shareTo", "pickup").put("live", JSONObject("""{"title":"About 6 min away","detail":"1.2 km","map":{"stops":[{"id":"pickup","label":"Pickup","status":"pending","coordinates":[24.94,60.17]}],"location":{"coordinates":[24.95,60.18],"at":1700000000}}}""")))
         assertEquals("pickup", value.shareTo)
         assertEquals("About 6 min away", value.live?.title); assertEquals("1.2 km", value.live?.detail)
-        assertTrue(value.mapFirst)
+        assertTrue(value.mapFirst(false)); assertFalse(value.mapFirst(true))
         assertFalse(value.live!!.map.contains("courier")); assertFalse(value.live!!.map.contains("address"))
     }
     @Test fun cashuPaymentUsesStructuredMetadataWithoutShowingBearerText() {

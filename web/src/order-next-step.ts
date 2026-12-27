@@ -3,7 +3,7 @@ import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
 /** What happens next in an order, for one person in it. The native apps use the same texts and test cases. */
 type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
-type QuestionKey = Extract<StepKey, `cancel-${string}` | `archive-${string}`>;
+type QuestionKey = Extract<StepKey, `cancel-${string}` | `archive-${string}` | `finish-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
 type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-twice' | 'job-money-first' | 'courier-gone' | 'courier-dropped' | `paid-twice${string}` | `returned-twice${string}` | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
@@ -64,7 +64,7 @@ export interface OrderFacts {
   /** The seller asks for more than the order comes to. */
   asksMore?:boolean;
   /** `ride`: people are going. The booking says how many; older apps leave it out, so a listing that takes only people says it too. */
-  deliveryRequest?:{collection?:unknown;passengers?:number}; ride?:boolean; deliveryOrderId?:string;
+  buyer?:string; deliveryRequest?:{collection?:{merchant?:string}|null;passengers?:number}; ride?:boolean; deliveryOrderId?:string;
   /** The sale that this delivery was booked for is cancelled, or its money went back. */
   saleOver?:boolean;
   /** The cancelled delivery of this order whose courier still has this person's money. */
@@ -87,6 +87,8 @@ export interface OrderFacts {
   pickupReceipt?:{state:string}; pickupAuthorization?:unknown; shipment?:{stops?:readonly unknown[]; trackingUrl?:string};
 }
 
+/** A courier who was booked for this person's own sale collects the parcel from them. */
+const fromHere = ({buyer, deliveryRequest:job}:OrderFacts) => !!buyer && job?.collection?.merchant === buyer;
 const isParcel = (order:OrderFacts) => !!order.deliveryRequest && !order.ride && !order.deliveryRequest.passengers;
 /** It is over, and the courier dropped out on the way. Nobody set off with it since. */
 function dropped(order:OrderFacts, role:string):NoteKey|undefined {
@@ -240,7 +242,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (collect) return collect;
     // Whoever sets off without a price could ask for anything afterwards.
     if (open && status === 'accepted' && (buyer || stops)) return buyer ? 'job-wait-price' : 'job-ask-price';
-    if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : isParcel(order) ? 'job-wait-collect' : 'job-wait-pickup';
+    if (buyer) return payment?.status === 'requested' ? 'pay' : status !== 'accepted' ? 'job-moving' : isParcel(order) ? fromHere(order) ? 'job-wait-collect-here' : 'job-wait-collect' : 'job-wait-pickup';
     if (status === 'in-transit') return 'job-deliver';
     if (!stops) return 'job-route';
     // Asked for already, so whoever sets off knows that it hasn't come.
@@ -310,6 +312,20 @@ export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|und
 }
 export function cancelQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
   const key = cancelQuestionKey(order, role);
+  return key && words(key, other);
+}
+
+/**
+ * Whoever booked a courier or a driver can finish the job when the other person never does. Before it has begun, or when
+ * somebody else receives the parcel, one wrong press would end it for everyone.
+ */
+export function finishQuestionKey(order:OrderFacts, role:string):QuestionKey|undefined {
+  if (role !== 'buyer' || !order.deliveryRequest) return;
+  if (order.status === 'accepted') return isParcel(order) ? 'finish-early' : 'finish-early-trip';
+  if (order.status === 'in-transit' && fromHere(order)) return 'finish-sent';
+}
+export function finishQuestion(order:OrderFacts, role:string, other:string):{title:string;detail:string}|undefined {
+  const key = finishQuestionKey(order, role);
   return key && words(key, other);
 }
 

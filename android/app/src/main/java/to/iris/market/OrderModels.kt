@@ -245,6 +245,8 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** What to ask before cancelling an order that was paid. */
     val cancelQuestion: OrderNextStep? = null,
     val archiveQuestion: OrderNextStep? = null,
+    /** What to ask before ending a job that somebody else carries out. */
+    val finishQuestion: OrderNextStep? = null,
     /** What the order comes to in sats, when the seller asks for more than that. */
     val agreedSats: Long? = null,
     /** The seller said no before accepting it. */
@@ -284,8 +286,8 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** The courier or driver on their own job, on the route the customer asked for. */
     fun leg(owner: String): DeliveryStop? = if (deliveryRequest == null || seller != owner || !active || shipment.stops.size != 2 || shipment.stops[0].id != LEG_STOP_IDS[0] || shipment.stops[1].id != LEG_STOP_IDS[1]) null
         else shipment.stops[if (status == "accepted") 0 else 1]
-    /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
-    val mapFirst: Boolean get() = live != null && (live.located || status == "requested" || status == "in-transit")
+    /** The map comes first while someone is on the way. Whoever decides on a trip has the answer first. */
+    fun mapFirst(deciding: Boolean): Boolean = live != null && !deciding && (live.located || status == "requested" || status == "in-transit")
     /** The money this person can collect or take back now. */
     fun money(conversations: List<Conversation>, peer: String? = null): CashuPayment? {
         val id = moneyMessage ?: return null
@@ -396,7 +398,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optJSONObject("archiveQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optJSONObject("archiveQuestion")?.let(OrderNextStep::parse), value.optJSONObject("finishQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
                 value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) }, value.textOrNull("courierOwes"), UnsentPayment.parse(value.optJSONArray("unsent")))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }

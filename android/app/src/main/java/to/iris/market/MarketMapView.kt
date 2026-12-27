@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,8 +89,11 @@ private open class MapPageClient(private val failed: MutableState<Boolean>, page
         content()
         if (failed) Surface(Modifier.matchParentSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Map unavailable", style = MaterialTheme.typography.bodyMedium)
-                OutlinedButton(onClick = retry) { Text("Retry") }
+                val offline = rememberOffline()
+                var gone by remember { mutableStateOf(false) }
+                LaunchedEffect(offline) { if (gone && !offline) retry(); gone = offline }
+                Text(if (offline) "You’re offline. The map opens once you’re connected again." else "Map unavailable", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.bodyMedium)
+                if (!offline) OutlinedButton(onClick = retry) { Text("Retry") }
             }
         }
     }

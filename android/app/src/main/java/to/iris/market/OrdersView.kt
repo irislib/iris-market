@@ -63,7 +63,7 @@ import org.json.JSONObject
     // Closing an order, such as one that was just sent, leaves its list behind it.
     LaunchedEffect(opened) { state.orders.firstOrNull { it.id == opened && !tab.contains(it, owner) }?.let { order -> OrderList.holding(order, owner)?.let { tab = it } } }
     var period by remember { mutableStateOf(OrderPeriod.ALL) }
-    val sectionOrders = remember(state.orders, tab, owner) { state.orders.filter { tab.contains(it, owner) }.sortedByDescending { it.updatedAt } }
+    val sectionOrders = remember(state.orders, tab, owner) { state.orders.filter { tab.contains(it, owner) }.sortedWith(compareByDescending<MarketOrder> { it.waitsForMe }.thenByDescending { it.updatedAt }) }
     val orders = remember(sectionOrders, tab, period) { if (tab.history) sectionOrders.filter { period.includes(it.createdAt) } else sectionOrders }
     val context = LocalContext.current
     var backupDue by remember(owner) { mutableStateOf(ProfileBackupReminder.due(context, owner)) }
@@ -134,7 +134,7 @@ import org.json.JSONObject
                     else -> "Finished orders can be kept here."
                 }, Icons.Filled.Inventory2)
             }
-            items(orders, key = { it.id }) { order -> OrderRow(order, state.people[order.other(state.publicKey)]?.displayName.orEmpty()) { openOrder(order.id) } }
+            items(orders, key = { it.id }) { order -> OrderRow(order, state.people[order.other(state.publicKey)]?.displayName.orEmpty(), order.seller == owner) { openOrder(order.id) } }
         }
     }
 }
@@ -167,15 +167,18 @@ import org.json.JSONObject
 }
 
 /** [person] tells two orders for the same thing apart. */
-@Composable internal fun OrderRow(order: MarketOrder, person: String, open: () -> Unit) = Surface(Modifier.fillMaxWidth().clickable(onClick = open), color = White, shape = RoundedCornerShape(20.dp)) {
+@Composable internal fun OrderRow(order: MarketOrder, person: String, mine: Boolean, open: () -> Unit) = Surface(Modifier.fillMaxWidth().clickable(onClick = open), color = White, shape = RoundedCornerShape(20.dp)) {
+    val title = order.title.ifBlank { "Order" }
+    // Every job has the same service, so the customer comes first.
+    val customer = mine && order.deliveryRequest != null && person.isNotBlank()
     Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             order.displayImage?.let { OrderThumb(it) }
-            Text(order.title.ifBlank { "Order" }, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            Text(if (customer) person else title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             if (order.items.isNotEmpty()) Text(order.headline, fontWeight = FontWeight.Medium)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(listOf(person, orderDate(order.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOf(if (customer) title else person, orderDate(order.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (order.escrowTradeId != null) Icon(Icons.Filled.VerifiedUser, "Protected payment", Modifier.padding(end = 4.dp).size(15.dp), tint = Muted)
             Text(order.statusLabel, style = MaterialTheme.typography.labelMedium)
         }

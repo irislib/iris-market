@@ -13,6 +13,7 @@ struct OrderDetailView: View {
     @State private var addingPickup = false
     @State private var cancelling = false
     @State private var takingDown = false
+    @State private var finishing = false
     @State private var archiving = false
     @State private var arrangingDelivery = false
     /// The order somebody pays for: this one, or its courier's job.
@@ -52,13 +53,17 @@ struct OrderDetailView: View {
                     Button("Archive anyway") { if let order { store.archiveOrder(order) { if $0 { dismiss() } } } }
                     Button("Keep order", role: .cancel) {}
                 } message: { Text(order?.archiveQuestion?.detail ?? "") }
+                .alert(order?.finishQuestion?.title ?? "", isPresented: $finishing) {
+                    Button("Yes, it’s done") { if let order { finish(order) } }
+                    Button("Not yet", role: .cancel) {}
+                } message: { Text(order?.finishQuestion?.detail ?? "") }
                 .alert("Take the listing down?", isPresented: $takingDown) {
                     Button("Take it down", role: .destructive) { takeDown(order) }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("People can no longer order it. Orders you already have stay open.") }
                 .alert(paidQuestion?.title ?? (order?.status == "requested" && order?.seller == owner ? "Decline this request?" : "Cancel this order?"), isPresented: $cancelling) {
                     Button(paidQuestion != nil ? "Cancel anyway" : order?.status == "requested" && order?.seller == owner ? "Decline request" : "Cancel order", role: .destructive) { store.updateOrder(orderID, patch: ["status": "cancelled"]) }
-                    Button("Keep order", role: .cancel) { }
+                    Button(order?.deliveryRequest != nil && order?.seller == owner && order?.status != "requested" ? "Keep the job" : "Keep order", role: .cancel) { }
                 } message: {
                     if let paidQuestion { Text(paidQuestion.detail) }
                 }
@@ -152,12 +157,13 @@ struct OrderDetailView: View {
         Button { message(order) } label: { Label("Message", systemImage: "bubble.left.fill") }.marketFont(size: 14, weight: .medium).disabled(busy)
     }
     private func message(_ order: MarketOrder) { store.command(["type": "contact", "author": order.other(owner)]) { if $0 { chatAbout = OrderSelection(id: order.id) } } }
+    private func finish(_ order: MarketOrder) { store.updateOrder(order.id, patch: ["status": "delivered"]) }
     private func run(_ action: MarketOrderAction, _ order: MarketOrder) {
         switch action.id {
         case "accept": store.updateOrder(order.id, patch: ["status": "accepted"])
         case "accept-ask", "ask": if let sats = order.askSats { ask(order, sats, accept: action.id == "accept-ask") }
         case "send": store.updateOrder(order.id, patch: ["status": "in-transit"])
-        case "finish": store.updateOrder(order.id, patch: ["status": "delivered"])
+        case "finish": if order.finishQuestion != nil { finishing = true } else { finish(order) }
         case "cancel": cancelling = true
         case "book-courier": arrangingDelivery = true
         case "pickup-address": addingPickup = true
@@ -229,12 +235,12 @@ struct OrderDetailView: View {
                 HStack { Text(order.statusLabel).fontWeight(.semibold); Spacer(); Text(Date(timeIntervalSince1970: Double(order.createdAt)), format: .dateTime.day().month().hour().minute()).foregroundStyle(MarketTheme.muted) }.marketFont(size: 13)
             }
             prices(order)
-            if mapFirst(order) { live(order) }
             // Whoever decides reads what is asked for before the button that accepts it.
             let deciding = seller && order.status == "requested"
+            if mapFirst(order) { live(order) }
             if deciding && (order.route != nil || !order.note.isEmpty) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let route = order.route { Text(route).marketFont(size: 16, weight: .semibold) }
+                    if let route = order.route { Text([order.live?.title, route].compactMap { $0 }.joined(separator: " · ")).marketFont(size: 16, weight: .semibold) }
                     if !order.note.isEmpty { Text(order.note).marketFont(size: 15).lineSpacing(4) }
                 }.fixedSize(horizontal: false, vertical: true)
             }
@@ -342,9 +348,12 @@ struct OrderDetailView: View {
         if let hint = order.codeHint, !(order.held ?? false) { Text(hint).font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
         if sharesInStep(order) { OrderLocationSharing(order: order, active: !sheetOpen) }
     }
-    /// The map leads the page once someone is moving, also while the next position is awaited.
-    /// The map comes first while someone is on the way, and for a trip someone is asked to take.
-    private func mapFirst(_ order: MarketOrder) -> Bool { order.live != nil && (order.live?.map.location != nil || ["requested", "in-transit"].contains(order.status)) }
+    /// The map comes first while someone is on the way, also while the next position is awaited. Whoever decides on a
+    /// trip has the answer first.
+    private func mapFirst(_ order: MarketOrder) -> Bool {
+        guard order.live != nil, order.seller != owner || order.status != "requested" else { return false }
+        return order.live?.map.location != nil || ["requested", "in-transit"].contains(order.status)
+    }
     @ViewBuilder private func live(_ order: MarketOrder) -> some View {
         if let live = order.live {
             VStack(alignment: .leading, spacing: 12) {

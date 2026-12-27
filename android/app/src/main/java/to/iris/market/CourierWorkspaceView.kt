@@ -138,7 +138,7 @@ private fun LazyListScope.courierJobItems(jobs: List<MarketOrder>, state: Market
     }
     // My own jobs say what to do next. For a stop on somebody else’s order, the address is what matters.
     items(jobs, key = { it.id }) { job ->
-        if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.displayName.orEmpty()) { open(job.id) }
+        if (job.seller == state.publicKey) OrderRow(job, state.people[job.other(state.publicKey)]?.displayName.orEmpty(), true) { open(job.id) }
         else Surface(color = White, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth().clickable { open(job.id) }) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

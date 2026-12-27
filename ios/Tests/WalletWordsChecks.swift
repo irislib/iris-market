@@ -20,7 +20,7 @@ import Foundation
         precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
         precondition(entry("token_receive", "something_new") == .init(title: "Payment"))
 
-        precondition(WalletWords.fromWords(nil, left: nil, silent: []) == "There was no money on your other devices.")
+        precondition(WalletWords.fromWords(nil, left: nil, silent: []) == "There is no money left on your other devices.")
         precondition(WalletWords.fromWords("50 sats", left: nil, silent: ["a.example", "b.example"]) == "50 sats came from your other devices. a.example and b.example didn’t answer, so there may be more. Try again later.")
         precondition(WalletWords.wordsBring(orders: false, money: true) == "Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and money. You can keep a locked copy of your orders online too.")
         precondition(WalletWords.wordsBring(orders: true, money: false).hasSuffix("name, listings, reviews and orders."))

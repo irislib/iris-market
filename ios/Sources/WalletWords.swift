@@ -138,7 +138,7 @@ enum WalletWords {
         if let amount { parts.append(amount + " came from your other devices.") }
         if let left { parts.append(left + " could not be moved yet. Try again later.") }
         if !silent.isEmpty { parts.append(silent.joined(separator: " and ") + " didn’t answer, so there may be more. Try again later.") }
-        return parts.isEmpty ? "There was no money on your other devices." : parts.joined(separator: " ")
+        return parts.isEmpty ? "There is no money left on your other devices." : parts.joined(separator: " ")
     }
     /// The wallet session's messages in the words of this page.
     static func plain(_ message: String) -> String {

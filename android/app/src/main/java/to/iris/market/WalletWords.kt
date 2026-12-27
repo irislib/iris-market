@@ -114,7 +114,7 @@ internal object WalletWords {
         amount?.let { "$it came from your other devices." },
         left?.let { "$it could not be moved yet. Try again later." },
         silent.takeIf { it.isNotEmpty() }?.let { "${it.joinToString(" and ")} didn’t answer, so there may be more. Try again later." },
-    ).joinToString(" ").ifEmpty { "There was no money on your other devices." }
+    ).joinToString(" ").ifEmpty { "There is no money left on your other devices." }
 
     data class Money(val mint: String, val sats: Long, val test: Boolean)
     data class Totals(val real: Long, val test: Long)

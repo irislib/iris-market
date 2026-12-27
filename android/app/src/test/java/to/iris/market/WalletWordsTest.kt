@@ -25,7 +25,7 @@ class WalletWordsTest {
     @Test fun moneyFromABrowserSaysWhatArrivedAndWhatDidNot() {
         assertEquals("90 sats moved here from your browser wallet.", WalletWords.collected("90 sats", null, false))
         assertEquals(WalletWords.EMPTY_BACKUP, WalletWords.collected(null, null, false))
-        assertEquals("There was no money on your other devices.", WalletWords.fromWords(null, null, emptyList()))
+        assertEquals("There is no money left on your other devices.", WalletWords.fromWords(null, null, emptyList()))
         assertEquals("50 sats came from your other devices. a.example and b.example didn’t answer, so there may be more. Try again later.", WalletWords.fromWords("50 sats", null, listOf("a.example", "b.example")))
         assertEquals("Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and money. You can keep a locked copy of your orders online too.", WalletWords.wordsBring(orders = false, money = true))
         assertTrue(WalletWords.wordsBring(orders = true, money = false).endsWith("name, listings, reviews and orders."))

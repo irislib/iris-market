@@ -110,6 +110,8 @@ impl Wallet {
         F: Future<Output = Result<CashuSentPayment>>,
     {
         self.settle(mint, false).await?;
+        // The review may be older than the last use on another device, and coins that fit are never shown to the mint.
+        let _ = self.drop_used(mint).await;
         let pay = || self.counted_on(mint, work());
         let error = match pay().await {
             Err(error) => error,

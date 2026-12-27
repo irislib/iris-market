@@ -62,6 +62,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     var finishes by remember(order.id) { mutableStateOf(false) }
     var cancelling by remember(order.id) { mutableStateOf(false) }
     var takingDown by remember(order.id) { mutableStateOf(false) }
+    var finishing by remember(order.id) { mutableStateOf(false) }
     var archiving by remember(order.id) { mutableStateOf(false) }
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
     // Money that waits is collected, not confirmed by hand, unless collecting it has failed.
@@ -123,7 +124,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
             "accept" -> update(JSONObject().put("status", "accepted"))
             "accept-ask", "ask" -> order.askSats?.let { ask(it, accept = action.id == "accept-ask") }
             "send" -> update(JSONObject().put("status", "in-transit"))
-            "finish" -> update(JSONObject().put("status", "delivered"))
+            "finish" -> if (order.finishQuestion != null) finishing = true else update(JSONObject().put("status", "delivered"))
             "cancel" -> cancelling = true
             "book-courier" -> page = OrderPage.Courier
             "pickup-address" -> page = OrderPage.PickupPlace
@@ -192,6 +193,11 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
             confirmButton = { TextButton(onClick = { archiving = false; archive() }) { Text("Archive anyway") } },
             dismissButton = { TextButton(onClick = { archiving = false }) { Text("Keep order") } })
     }
+    order.finishQuestion?.takeIf { finishing }?.let { question ->
+        AlertDialog(onDismissRequest = { finishing = false }, title = { Text(question.title) }, text = { Text(question.detail) },
+            confirmButton = { TextButton(onClick = { finishing = false; update(JSONObject().put("status", "delivered")) }) { Text("Yes, it’s done") } },
+            dismissButton = { TextButton(onClick = { finishing = false }) { Text("Not yet") } })
+    }
     if (takingDown) AlertDialog(onDismissRequest = { takingDown = false }, title = { Text("Take the listing down?") },
         text = { Text("People can no longer order it. Orders you already have stay open.") },
         confirmButton = { TextButton(onClick = { takingDown = false; takeDown() }) { Text("Take it down") } },
@@ -204,7 +210,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
             title = { Text(paid?.title ?: if (declining) "Decline this request?" else "Cancel this order?") },
             text = paid?.let { { Text(it.detail) } },
             confirmButton = { TextButton(onClick = { cancelling = false; update(JSONObject().put("status", "cancelled")) }) { Text(if (paid != null) "Cancel anyway" else if (declining) "Decline request" else "Cancel order", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { cancelling = false }) { Text("Keep order") } })
+            dismissButton = { TextButton(onClick = { cancelling = false }) { Text(if (seller && order.deliveryRequest != null && !declining) "Keep the job" else "Keep order") } })
     }
 
     val leg = order.leg(owner)
@@ -267,11 +273,12 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
             }
         }
         OrderPrices(order)
-        if (order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
         // Whoever decides reads what is asked for before the button that accepts it.
         val deciding = seller && order.status == "requested"
+        val mapFirst = order.mapFirst(deciding)
+        if (mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
         if (deciding && (order.route != null || order.note.isNotBlank())) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            order.route?.let { Text(it, fontWeight = FontWeight.SemiBold) }
+            order.route?.let { Text(listOfNotNull(order.live?.title, it).joinToString(" · "), fontWeight = FontWeight.SemiBold) }
             if (order.note.isNotBlank()) Text(order.note)
         }
         if (step != null) Surface(Modifier.fillMaxWidth(), color = White, shape = RoundedCornerShape(20.dp), border = BorderStroke(if (step.yours) 2.dp else 1.dp, if (step.yours) Action else Line)) {
@@ -299,7 +306,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
             differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }
         // The time the seller or carrier set. A live position says more.
         if (order.live?.title == null) ArrivalEstimate(order.shipment.eta, order.status)
-        if (!order.mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
+        if (!mapFirst) order.live?.let { LiveDeliverySection(it, order.shipment.eta) }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val transport = order.deliveryRequest != null
             Row(Modifier.fillMaxWidth().clickable { openProfile(other) }.padding(vertical = 2.dp)) {

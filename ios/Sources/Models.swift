@@ -86,8 +86,43 @@ struct EscrowInboxRow: Decodable {
 /// Trades this person has opened since their money was locked.
 enum SeenTurns {
     private static let key = "market.tradeTurns"
-    static var ids: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
-    static func add(_ id: String) { UserDefaults.standard.set(Array((ids.filter { $0 != id } + [id]).suffix(64)), forKey: key) }
+    private static let lock = NSLock()
+    private static var cachedList: [String]?
+    private static var cachedSet: Set<String>?
+
+    private static func loadLocked() -> ([String], Set<String>) {
+        if let list = cachedList, let set = cachedSet { return (list, set) }
+        let list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let set = Set(list)
+        cachedList = list
+        cachedSet = set
+        return (list, set)
+    }
+
+    static var ids: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return loadLocked().0
+    }
+
+    static var idSet: Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return loadLocked().1
+    }
+
+    static func contains(_ id: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return loadLocked().1.contains(id)
+    }
+
+    static func add(_ id: String) {
+        lock.lock()
+        let (existing, _) = loadLocked()
+        let updated = Array((existing.filter { $0 != id } + [id]).suffix(64))
+        cachedList = updated
+        cachedSet = Set(updated)
+        lock.unlock()
+        UserDefaults.standard.set(updated, forKey: key)
+    }
 }
 
 struct EscrowCard: Identifiable {

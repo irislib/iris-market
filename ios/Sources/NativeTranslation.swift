@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import NaturalLanguage
 import Translation
 
@@ -42,8 +43,12 @@ enum MarketLanguages {
     }
 
     static func resolveSource(detectedRaw: String, target: String, reading: Set<String>) -> Locale.Language? {
+        resolveSource(detectedRaw: detectedRaw, targetCode: code(target), reading: reading)
+    }
+
+    static func resolveSource(detectedRaw: String, targetCode: String, reading: Set<String>) -> Locale.Language? {
         let source = code(detectedRaw)
-        guard source != code(target), !reading.contains(source) else { return nil }
+        guard source != targetCode, !reading.contains(source) else { return nil }
         return Locale.Language(identifier: detectedRaw)
     }
 }
@@ -64,8 +69,8 @@ actor MarketLanguageWorker {
     }
 
     private let recognizer = NLLanguageRecognizer()
-    private var detectedCache: [String: CachedDetection] = [:]
-    private var detectedOrder: [String] = []
+    private var detectedCache: [SHA256.Digest: CachedDetection] = [:]
+    private var detectedOrder: [SHA256.Digest] = []
     private let detectedLimit = 512
 
     private var availabilityCache: [AvailabilityKey: Any] = [:]
@@ -79,8 +84,8 @@ actor MarketLanguageWorker {
         availabilityLocaleID = Locale.current.identifier
     }
 
-    private func detectRawTag(for contentKey: String) -> String? {
-        if let cached = detectedCache[contentKey] {
+    private func detectRawTag(for contentKey: String, digest: SHA256.Digest) -> String? {
+        if let cached = detectedCache[digest] {
             if case .language(let tag) = cached { return tag }
             return nil
         }
@@ -97,8 +102,8 @@ actor MarketLanguageWorker {
             }
             detectedOrder.removeFirst(min(removeCount, detectedOrder.count))
         }
-        detectedCache[contentKey] = raw.map(CachedDetection.language) ?? .undetermined
-        detectedOrder.append(contentKey)
+        detectedCache[digest] = raw.map(CachedDetection.language) ?? .undetermined
+        detectedOrder.append(digest)
         return raw
     }
 
@@ -110,9 +115,11 @@ actor MarketLanguageWorker {
     }
 
     @available(iOS 18, macOS 15, *)
-    func detect(contentKey: String, target: String, reading: Set<String>, downloadsAllowed: Bool) async -> (source: Locale.Language, status: LanguageAvailability.Status)? {
-        guard let raw = detectRawTag(for: contentKey),
-              let detected = MarketLanguages.resolveSource(detectedRaw: raw, target: target, reading: reading) else { return nil }
+    func detect(contentKey: String, contentDigest: SHA256.Digest? = nil, target: String, targetCode: String? = nil, reading: Set<String>, downloadsAllowed: Bool) async -> (source: Locale.Language, status: LanguageAvailability.Status)? {
+        let digest = contentDigest ?? SHA256.hash(data: Data(contentKey.utf8))
+        let resolvedTargetCode = targetCode ?? MarketLanguages.code(target)
+        guard let raw = detectRawTag(for: contentKey, digest: digest),
+              let detected = MarketLanguages.resolveSource(detectedRaw: raw, targetCode: resolvedTargetCode, reading: reading) else { return nil }
         let currentLocale = Locale.current.identifier
         if availabilityLocaleID != currentLocale {
             availabilityCache.removeAll(keepingCapacity: true)

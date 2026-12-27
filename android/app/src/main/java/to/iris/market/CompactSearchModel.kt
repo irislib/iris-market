@@ -61,15 +61,17 @@ internal class CompactSearchModel(app: Application, private val scope: Coroutine
     )
 
     init {
-        // Fast cold-start availability probe (file stat/size only); full SHA-256 verification runs in engines.use() on engine load.
-        if (dir.isDirectory) {
-            transfer = scope.launch(Dispatchers.IO) {
-                val ok = runCatching {
-                    CompactSearchFiles.assets.all { asset ->
-                        val stat = Os.stat(File(dir, asset.name).path)
-                        OsConstants.S_ISREG(stat.st_mode) && stat.st_size == asset.bytes
-                    }
-                }.getOrDefault(false)
+        // Fast cold-start availability probe (file stat/size only) off the Main thread;
+        // full SHA-256 verification runs in engines.use() on engine load.
+        scope.launch(Dispatchers.IO) {
+            if (!dir.isDirectory) return@launch
+            val ok = runCatching {
+                CompactSearchFiles.assets.all { asset ->
+                    val stat = Os.stat(File(dir, asset.name).path)
+                    OsConstants.S_ISREG(stat.st_mode) && stat.st_size == asset.bytes
+                }
+            }.getOrDefault(false)
+            if (mutable.value.phase == LocalModelPhase.ABSENT) {
                 mutable.value = if (ok) installed else invalid
             }
         }

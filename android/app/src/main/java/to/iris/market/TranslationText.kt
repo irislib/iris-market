@@ -3,13 +3,51 @@ package to.iris.market
 import java.util.Currency
 import java.util.Locale
 
-private val currencyCodes = (Currency.getAvailableCurrencies().map { it.currencyCode } + listOf("BTC", "SAT", "SATS")).joinToString("|")
+private val currencyCodes: Set<String> = buildSet {
+    for (currency in Currency.getAvailableCurrencies()) add(currency.currencyCode.uppercase(Locale.ROOT))
+    add("BTC")
+    add("SAT")
+    add("SATS")
+}
 
 /** Keep links, payment references, model numbers and paragraph boundaries verbatim. */
 private val protectedTokens = Regex(
-    """!?\[[^\]\n]*\]\(https?://[^\s)]+\)|(?:\w+://|www\.|(?:nostr|bitcoin|lightning|cashu):)\S+|\b(?:cashu[AB]|ln(?:bc|tb|bcrt)|(?:npub|nprofile|nevent|naddr|note|bc)1)[\w-]+|[\w.+-]+@[\w.-]+\.\w+|\b(?:$currencyCodes)\b(?=[ \t]*\d)|\b\d+(?:[.,]\d+)*[ \t]*(?:$currencyCodes)\b|\b[\p{L}\d_-]*\d[\p{L}\d_.,:/-]*|[\r\n]+""",
+    """!?\[[^\]\n]*\]\(https?://[^\s)]+\)|(?:\w+://|www\.|(?:nostr|bitcoin|lightning|cashu):)\S+|\b(?:cashu[AB]|ln(?:bc|tb|bcrt)|(?:npub|nprofile|nevent|naddr|note|bc)1)[\w-]+|[\w.+-]+@[\w.-]+\.\w+|\b([A-Za-z]{3,4})\b(?=[ \t]+\d)|\b[\p{L}\d_-]*\d[\p{L}\d_.,:/-]*|[\r\n]+""",
     RegexOption.IGNORE_CASE
 )
+
+private fun isAsciiWordChar(c: Char): Boolean =
+    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+private fun isPlainAmount(text: String, start: Int, end: Int): Boolean {
+    if (start >= end || text[start] !in '0'..'9') return false
+    var prevSep = false
+    for (i in start until end) {
+        val c = text[i]
+        if (c in '0'..'9') {
+            prevSep = false
+        } else if ((c == '.' || c == ',') && !prevSep) {
+            prevSep = true
+        } else {
+            return false
+        }
+    }
+    return !prevSep
+}
+
+private fun trailingCurrencyEnd(text: String, afterAmount: Int): Int? {
+    var i = afterAmount
+    val n = text.length
+    while (i < n && (text[i] == ' ' || text[i] == '\t')) i++
+    if (i == afterAmount) return null
+    val wordStart = i
+    while (i < n && (text[i] in 'a'..'z' || text[i] in 'A'..'Z')) i++
+    val len = i - wordStart
+    if (len !in 3..4) return null
+    if (i < n && isAsciiWordChar(text[i])) return null
+    val code = text.substring(wordStart, i).uppercase(Locale.ROOT)
+    return if (code in currencyCodes) i else null
+}
 
 internal class TranslationText(val original: String) {
     private val pieces = mutableListOf<Pair<String, Boolean>>()
@@ -26,13 +64,25 @@ internal class TranslationText(val original: String) {
             pieces += value.substring(start, end) to true
             pieces += value.substring(end) to false
         }
-        var offset = 0
-        for (match in protectedTokens.findAll(original)) {
-            prose(original.substring(offset, match.range.first))
-            pieces += match.value to false
-            offset = match.range.last + 1
+        var proseStart = 0
+        var searchFrom = 0
+        while (searchFrom < original.length) {
+            val match = protectedTokens.find(original, searchFrom) ?: break
+            val prefixCode = match.groups[1]?.value
+            if (prefixCode != null && prefixCode.uppercase(Locale.ROOT) !in currencyCodes) {
+                searchFrom = match.range.last + 1
+                continue
+            }
+            var tokenEnd = match.range.last + 1
+            if (prefixCode == null && isPlainAmount(original, match.range.first, tokenEnd)) {
+                trailingCurrencyEnd(original, tokenEnd)?.let { tokenEnd = it }
+            }
+            prose(original.substring(proseStart, match.range.first))
+            pieces += original.substring(match.range.first, tokenEnd) to false
+            proseStart = tokenEnd
+            searchFrom = tokenEnd
         }
-        prose(original.substring(offset))
+        prose(original.substring(proseStart))
     }
 
     val phrases = pieces.filter { it.second }.map { it.first }

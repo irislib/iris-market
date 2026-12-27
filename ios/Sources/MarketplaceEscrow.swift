@@ -10,10 +10,10 @@ struct EscrowInboxCards: View {
     var listing: String? = nil
     private func name(_ key: String?) -> String? { key.map { (store.snapshot.people[$0] ?? .unnamed($0)).name } }
     private var trades: [EscrowCard] {
-        let snapshot = store.snapshot
-        return snapshot.unorderedTrades.filter { card in
+        let publicKey = store.snapshot.publicKey
+        return store.unorderedTrades.filter { card in
             let d = card.deal
-            if peer == nil && d.provider == snapshot.publicKey { return false }
+            if peer == nil && d.provider == publicKey { return false }
             if let peer, ![d.buyer, d.seller, d.provider].contains(peer) { return false }
             if let listing, let id = d.listingId, listing != id && listing != "30402:" + id { return false }
             return true
@@ -37,7 +37,7 @@ struct EscrowJobsList: View {
     @State private var selected: String?
     private func name(_ key: String?) -> String? { key.map { (store.snapshot.people[$0] ?? .unnamed($0)).name } }
     var body: some View {
-        let jobs = store.snapshot.escrowJobs
+        let jobs = store.escrowJobs
         LazyVStack(alignment: .leading, spacing: 12) {
             if jobs.isEmpty {
                 MarketEmptyState(symbol: "lock.shield.fill", title: "No escrow jobs yet", description: "Private invitations to provide escrow appear here. You choose which jobs to accept.")
@@ -176,7 +176,7 @@ struct OrderEscrowSection: View {
     @State private var wallet = false
     @State private var needed: MoneyNeeded?
     var body: some View {
-        let known = store.snapshot.escrowCards.contains { $0.matches(order) }
+        let known = store.escrowCards.contains { $0.matches(order) }
         let buyer = order.buyer == store.snapshot.publicKey
         Group {
             if let trade = order.escrowTradeId, let item = order.items.first, known || buyer && order.status != "cancelled" && order.otherDevice != true {
@@ -265,31 +265,6 @@ struct EscrowBackground: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in appActive = false }
         #endif
-    }
-}
-
-extension MarketStore {
-    /// Changes whenever a trade or its order does.
-    var escrowRevision: UInt64 {
-        var hasher = Hasher()
-        hasher.combine(snapshot.tradeSteps?.count ?? 0)
-        for order in snapshot.orders where order.escrowTradeId != nil { hasher.combine(order.id); hasher.combine(order.status) }
-        return UInt64(bitPattern: Int64(hasher.finalize()))
-    }
-    /// Trades whose automatic steps may still be ahead.
-    var unattendedTrades: [String] {
-        guard ready, !demo, snapshot.messagingReady else { return [] }
-        return snapshot.escrowCards.filter { card in
-            guard card.joined else { return false }
-            switch card.status {
-            // A payment that was cut off before may have gone through.
-            case "Declined": return snapshot.orders.contains { $0.id == card.deal.orderId && $0.buyer == snapshot.publicKey && Date().timeIntervalSince1970 - Double($0.updatedAt) < 2 * 86_400 }
-            // The money has settled it, and the order still has to say so.
-            case "Payment refunded": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal }
-            case "Payment released": return snapshot.orders.contains { $0.id == card.deal.orderId && !$0.terminal && $0.isDecided }
-            default: return true
-            }
-        }.map(\.id)
     }
 }
 
@@ -438,8 +413,17 @@ private struct EscrowWeb {
         func begin() -> WKWebView {
             let config=WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
-            // A payment must not stop halfway because another window covers this one.
-            if #available(iOS 17.0, macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
+            // Keep active in-flight order requests and checkouts unthrottled while letting idle/background panels sleep.
+            if #available(iOS 17.0, macOS 14.0, *) {
+                switch mode {
+                case .request:
+                    config.preferences.inactiveSchedulingPolicy = .none
+                case .page, .inline where checkout != nil:
+                    config.preferences.inactiveSchedulingPolicy = .none
+                default:
+                    break
+                }
+            }
             config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"escrow")
             let view=EscrowPageView(frame:.zero,configuration:config)
             if mode == .inline {
@@ -603,7 +587,7 @@ private struct EscrowWeb {
             case "acceptOrder":
                 guard let trade, trade == id, let order = store.snapshot.orders.first(where: { $0.id == args["id"] as? String && $0.seller == owner }),
                       order.escrowProvider == args["provider"] as? String,
-                      let card = store.snapshot.escrowCards.first(where: { $0.id == trade && $0.matches(order) }),
+                      let card = store.escrowCards.first(where: { $0.id == trade && $0.matches(order) }),
                       card.status != "Declined", ["requested", "accepted", "in-transit"].contains(order.status)
                 else { throw MarketRouteError.message("Review the current order and its provider before accepting.") }
                 if order.status == "requested" {
@@ -635,7 +619,7 @@ private struct EscrowWeb {
                 }.value
             case "contact":
                 guard let peer = args["peer"] as? String, peer != owner, let trade, trade == id,
-                      store.snapshot.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
+                      store.escrowCards.contains(where: { $0.id == trade && [$0.deal.buyer, $0.deal.seller, $0.deal.provider].contains(peer) })
                 else { throw MarketRouteError.message("Choose another participant in this trade.") }
                 let ok = await withCheckedContinuation { c in store.command(["type":"contact","author":peer]) { c.resume(returning: $0) } }
                 guard ok else { throw MarketRouteError.message(store.alert ?? "Could not open this conversation.") }
@@ -653,19 +637,33 @@ private struct EscrowWeb {
                 }
                 // Dates and numbers look like in the app around the page, which ignores a region that is set apart from the language.
                 let locale = Locale.current, pageLocale = [locale.language.languageCode?.identifier, locale.region?.identifier].compactMap { $0 }.joined(separator: "-")
-                var names = store.snapshot.people.mapValues(\.displayName)
-                // Someone whose profile is not here yet keeps the name the rest of the app gives them.
+                let people = store.snapshot.people
                 let seller = listing.flatMap { id in store.snapshot.listings.first { $0.id == id }?.author }
-                let others = store.snapshot.escrowCards.filter { covers($0.id) }.flatMap { [$0.deal.buyer, $0.deal.seller, $0.deal.provider] } + [seller]
-                for case let key? in others where names[key]?.isEmpty ?? true { names[key] = MarketPerson.unnamed(key).name }
-                var contacts: [String: [String: Any]] = [:]
-                for (key, name) in names where !name.isEmpty { contacts[key] = ["id": key, "name": name] }
-                for chat in store.snapshot.conversations {
-                    contacts[chat.id] = ["id": chat.id, "name": names[chat.id] ?? chat.name, "contact": true]
+                let others = store.escrowCards.filter { covers($0.id) }.flatMap { [$0.deal.buyer, $0.deal.seller, $0.deal.provider] } + [seller, owner]
+                var names: [String: String] = [:]
+                names.reserveCapacity(others.count)
+                for case let key? in others {
+                    let display = people[key]?.displayName ?? ""
+                    names[key] = display.isEmpty ? MarketPerson.unnamed(key).name : display
+                }
+                var contactsList: [[String: Any]] = []
+                if trade == nil, mode == .page || mode == .inline {
+                    var contacts: [String: [String: Any]] = [:]
+                    contacts.reserveCapacity(people.count + store.snapshot.conversations.count)
+                    for (key, person) in people {
+                        let name = person.displayName
+                        if !name.isEmpty { contacts[key] = ["id": key, "name": name] }
+                    }
+                    for chat in store.snapshot.conversations {
+                        let display = people[chat.id]?.displayName
+                        let resolved = (display?.isEmpty == false) ? display! : chat.name
+                        contacts[chat.id] = ["id": chat.id, "name": resolved, "contact": true]
+                    }
+                    contactsList = Array(contacts.values)
                 }
                 let suggested = store.snapshot.escrowDefault.map { ["profile": $0.profile, "name": $0.name, "notice": $0.notice] }
                 return ["enabled":true, "defaultProvider":suggested.map { $0 as Any } ?? NSNull(), "canProvide":store.snapshot.canSign, "allowFunding":store.snapshot.settings.escrowUi || linked(trade), "names":names, "owner":owner, "locale":pageLocale,
-                    "contacts":Array(contacts.values), "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed, "held":held] as [String:Any]
+                    "contacts":contactsList, "mints":PaymentMints.shared.all, "closed":PaymentMints.shared.closed, "held":held] as [String:Any]
             case "discoverProviders":
                 guard trade == nil, store.snapshot.settings.escrowUi, let listing, listing == args["listing_id"] as? String else { throw CancellationError() }
                 let ok = await withCheckedContinuation { c in store.command(["type":"discover_escrow_providers"]) { c.resume(returning: $0) } }

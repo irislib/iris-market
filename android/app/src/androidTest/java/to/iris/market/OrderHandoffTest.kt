@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -16,10 +17,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -35,7 +37,7 @@ import org.junit.Test
 import to.iris.market.core.seedNewProfileRelays
 
 class OrderHandoffTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createEmptyComposeRule()
     private val fixture = "iris-handoff:1:" + "x".repeat(200)
 
     private fun scanQR(value: String): String {
@@ -72,6 +74,7 @@ class OrderHandoffTest {
         val app = instrumentation.targetContext.applicationContext as Application
         val root = kotlin.io.path.createTempDirectory(app.cacheDir.toPath(), "handoff-").toFile()
         val stores = mutableListOf<ViewModelStore>()
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java)
         fun actor(name: String): MarketModel {
             val isolated = object : Application() {
                 init { attachBaseContext(app) }
@@ -89,7 +92,7 @@ class OrderHandoffTest {
         }
         fun send(model: MarketModel, request: JSONObject) {
             val result = AtomicReference<String>()
-            compose.runOnUiThread { model.orderCommand(request, { result.set("ok") }, { result.set(it) }) }
+            scenario.onActivity { model.orderCommand(request, { result.set("ok") }, { result.set(it) }) }
             compose.waitUntil(30_000) { result.get() != null }
             assertEquals("ok", result.get())
         }
@@ -117,10 +120,12 @@ class OrderHandoffTest {
                 send(model, command("set_settings").put("settings", JSONObject(model.state.value.settings).put("relays", JSONArray())))
                 assertEquals(0, JSONObject(model.state.value.settings).getJSONArray("relays").length())
             }
-            compose.setContent {
-                val snapshot by seller.state.collectAsState()
-                MarketTheme(false) {
-                    Box(Modifier.fillMaxSize().systemBarsPadding()) { OrderDetail(snapshot.orders.single(), snapshot, seller, false, {}) {} }
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val snapshot by seller.state.collectAsState()
+                    MarketTheme(false) {
+                        Box(Modifier.fillMaxSize().systemBarsPadding()) { OrderDetail(snapshot.orders.single(), snapshot, seller, false, {}) {} }
+                    }
                 }
             }
             fun capture(name: String) {
@@ -185,6 +190,7 @@ class OrderHandoffTest {
                 assertNull(unchanged.payment)
             }
         } finally {
+            scenario.close()
             stores.forEach(ViewModelStore::clear)
             root.deleteRecursively()
         }
@@ -197,59 +203,67 @@ class OrderHandoffTest {
         val original = MarketOrder.parse(fixtureOrder)
         val order = mutableStateOf(original)
         val count = AtomicInteger()
-        compose.setContent {
-            MarketTheme(false) {
-                PickupReceiptSection(order.value, false) { request ->
-                    check(request.getString("type") == "acknowledge_order_pickup")
-                    count.incrementAndGet()
-                    order.value = original.copy(pickupReceipt = PickupReceipt("acknowledged", System.currentTimeMillis() / 1000, null))
-                    null
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    MarketTheme(false) {
+                        PickupReceiptSection(order.value, false) { request ->
+                            check(request.getString("type") == "acknowledge_order_pickup")
+                            count.incrementAndGet()
+                            order.value = original.copy(pickupReceipt = PickupReceipt("acknowledged", System.currentTimeMillis() / 1000, null))
+                            null
+                        }
+                    }
                 }
             }
+            // The order page offers collecting itself; an order with protected payment does it from this record.
+            compose.onNodeWithText("Pickup receipt").performClick()
+            compose.onNodeWithText("Show pickup code").assertIsEnabled()
+            compose.onNodeWithText("I’ve picked it up").performClick()
+            compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
+            compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
+            compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
+            assertEquals(1, count.get())
+            compose.runOnIdle { order.value = original.copy(status = "delivered", pickupReceipt = PickupReceipt("confirmed", 101, 105)) }
+            compose.onNodeWithText("Handed over", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Show receipt QR").assertIsEnabled()
+            compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
+            compose.onNodeWithText("Scan receipt QR").assertDoesNotExist()
+            compose.runOnIdle { order.value = original.copy(pickupReceiptRole = "observer") }
+            compose.onNodeWithText("It appears here after the handover.", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
+            compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
+            compose.onNodeWithText("Show pickup code").assertDoesNotExist()
         }
-        // The order page offers collecting itself; an order with protected payment does it from this record.
-        compose.onNodeWithText("Pickup receipt").performClick()
-        compose.onNodeWithText("Show pickup code").assertIsEnabled()
-        compose.onNodeWithText("I’ve picked it up").performClick()
-        compose.onNodeWithText("Waiting for the handover to be confirmed.").assertIsDisplayed()
-        compose.onNodeWithText("Show pickup receipt").assertIsEnabled()
-        compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
-        assertEquals(1, count.get())
-        compose.runOnIdle { order.value = original.copy(status = "delivered", pickupReceipt = PickupReceipt("confirmed", 101, 105)) }
-        compose.onNodeWithText("Handed over", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Show receipt QR").assertIsEnabled()
-        compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
-        compose.onNodeWithText("Scan receipt QR").assertDoesNotExist()
-        compose.runOnIdle { order.value = original.copy(pickupReceiptRole = "observer") }
-        compose.onNodeWithText("It appears here after the handover.", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Scan receipt QR").assertIsEnabled()
-        compose.onNodeWithText("I’ve picked it up").assertDoesNotExist()
-        compose.onNodeWithText("Show pickup code").assertDoesNotExist()
     }
 
     @Test fun codeIsRequestedOnTapAndNeedsNoRefreshing() {
         val issued = AtomicInteger()
         val handoffs = mutableStateOf(listOf(OrderHandoff("pickup", "show"), OrderHandoff("dropoff", "scan")))
-        compose.setContent {
-            MarketTheme(false) {
-                OrderHandoffActions(handoffs.value, false, show = { kind ->
-                    check(kind == "pickup"); issued.incrementAndGet(); fixture
-                }, verify = { _, _ -> error("No scan expected") })
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    MarketTheme(false) {
+                        OrderHandoffActions(handoffs.value, false, show = { kind ->
+                            check(kind == "pickup"); issued.incrementAndGet(); fixture
+                        }, verify = { _, _ -> error("No scan expected") })
+                    }
+                }
             }
+            compose.onNodeWithText("Scan drop-off code").assertIsEnabled()
+            assertEquals(0, issued.get())
+            compose.onNodeWithText("Show pickup code").performClick()
+            fun awaitCode(count: Int) = compose.waitUntil(10_000) {
+                issued.get() == count && compose.onAllNodesWithContentDescription("Pickup code QR code").fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitCode(1)
+            compose.onNodeWithText("It renews by itself.", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Refresh code").assertDoesNotExist()
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithContentDescription("Pickup code QR code").assertDoesNotExist()
+            compose.runOnIdle { handoffs.value = listOf(OrderHandoff("dropoff", "checked")) }
+            compose.onNodeWithText("Drop-off verified on this device").assertIsDisplayed()
+            compose.onNodeWithText("Scan drop-off code").assertDoesNotExist()
         }
-        compose.onNodeWithText("Scan drop-off code").assertIsEnabled()
-        assertEquals(0, issued.get())
-        compose.onNodeWithText("Show pickup code").performClick()
-        fun awaitCode(count: Int) = compose.waitUntil(10_000) {
-            issued.get() == count && compose.onAllNodesWithContentDescription("Pickup code QR code").fetchSemanticsNodes().isNotEmpty()
-        }
-        awaitCode(1)
-        compose.onNodeWithText("It renews by itself.", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Refresh code").assertDoesNotExist()
-        compose.onNodeWithText("Done").performClick()
-        compose.onNodeWithContentDescription("Pickup code QR code").assertDoesNotExist()
-        compose.runOnIdle { handoffs.value = listOf(OrderHandoff("dropoff", "checked")) }
-        compose.onNodeWithText("Drop-off verified on this device").assertIsDisplayed()
-        compose.onNodeWithText("Scan drop-off code").assertDoesNotExist()
     }
 }

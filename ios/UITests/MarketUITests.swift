@@ -5,6 +5,8 @@ final class MarketUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
+    }
+    private func launchDemo() {
         app.launchArguments = ["--demo"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Listings"].waitForExistence(timeout: 20))
@@ -30,6 +32,7 @@ final class MarketUITests: XCTestCase {
         add(image)
     }
     func testRelativeExpiryPresetsStayOptionalInComposer() {
+        launchDemo()
         app.buttons.matching(identifier: "listingOpen").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["listingExpiryDetail"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["listingExpiryDetail"].label, "No expiry")
@@ -54,6 +57,7 @@ final class MarketUITests: XCTestCase {
     }
 
     func testPreviewBrowsingAndNativeFlows() throws {
+        launchDemo()
         XCTAssertTrue(app.staticTexts["PREVIEW"].exists)
         let firstListing = app.buttons.matching(identifier: "listingOpen").firstMatch
         XCTAssertTrue(firstListing.waitForExistence(timeout: 10))
@@ -136,9 +140,13 @@ final class MarketUITests: XCTestCase {
     }
 
     func testAISandboxInputsStaySeparateFromFeed() throws {
+        launchDemo()
         openSettings(); app.buttons["aiSettingsRow"].tap()
         XCTAssertTrue(app.navigationBars["AI search"].waitForExistence(timeout: 5))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch.tap()
+        XCTAssertFalse(app.buttons["Save settings"].exists)
+        XCTAssertFalse(app.textFields["Interests"].exists)
+        let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 5)); provider.tap()
         app.buttons["Groq · free quota"].tap()
         let query = app.textFields["aiTestQuery"]
         for _ in 0..<3 where !query.isHittable { app.swipeUp() }
@@ -150,13 +158,18 @@ final class MarketUITests: XCTestCase {
         XCTAssertFalse(app.buttons["aiSandboxTest"].isEnabled, "Remote tests must remain offline in preview")
         capture("ai-sandbox-editable-preview")
         app.buttons["Done"].tap(); app.buttons["aiSettingsRow"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groq")).firstMatch.waitForExistence(timeout: 5))
+        capture("09-provider-autosaved")
         for _ in 0..<3 where !app.textFields["aiTestQuery"].isHittable { app.swipeUp() }
         XCTAssertEqual(app.textFields["aiTestQuery"].value as? String, "bicycle", "Test text must not persist with settings")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch.tap()
+        app.buttons["Apple on-device"].tap()
         app.buttons["Done"].tap(); app.buttons["tabExplore"].tap()
         XCTAssertTrue(app.buttons.matching(identifier: "listingOpen").firstMatch.waitForExistence(timeout: 5))
     }
 
     func testAppleSandboxActualDecisionPreservesFeed() throws {
+        launchDemo()
         openSettings(); app.buttons["aiSettingsRow"].tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch.tap()
         app.buttons["Apple on-device"].tap()
@@ -187,25 +200,8 @@ final class MarketUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "listingOpen").firstMatch.waitForExistence(timeout: 5), "The sandbox must not filter the feed")
     }
 
-    func testProviderPreferencesAutosaveWithoutCurationControls() throws {
-        openSettings()
-        app.buttons["aiSettingsRow"].tap()
-        XCTAssertTrue(app.navigationBars["AI search"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Save settings"].exists)
-        XCTAssertFalse(app.textFields["Interests"].exists)
-        let provider = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch
-        XCTAssertTrue(provider.waitForExistence(timeout: 5)); provider.tap()
-        app.buttons["Groq · free quota"].tap()
-        app.buttons["Done"].tap()
-        app.buttons["aiSettingsRow"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Groq")).firstMatch.waitForExistence(timeout: 5))
-        capture("09-provider-autosaved")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch.tap()
-        app.buttons["Apple on-device"].tap()
-        app.buttons["Done"].tap()
-    }
-
     func testPublicProfilePreviewAndSharedSearchControls() throws {
+        launchDemo()
         app.buttons.matching(identifier: "listingOpen").firstMatch.tap()
         let author = app.buttons["listingAuthor"]
         for _ in 0..<3 where !author.isHittable { app.swipeUp() }
@@ -227,24 +223,7 @@ final class MarketUITests: XCTestCase {
         XCTAssertTrue(app.buttons["listingFilters"].exists)
     }
 
-    func testKeyboardSubmitsSearchWithoutAnAIButton() throws {
-        let search = app.textFields["marketSearch"]
-        let query = "zzzx"
-        search.tap(); search.typeText(query)
-        XCTAssertTrue(app.staticTexts["Listings"].exists)
-        XCTAssertFalse(app.staticTexts["No results"].exists)
-        search.typeText("\n")
-        XCTAssertTrue(app.staticTexts["No results"].waitForExistence(timeout: 5))
-        search.tap()
-        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: query.count))
-        XCTAssertTrue(app.buttons.matching(identifier: "listingOpen").firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Listings"].exists)
-        XCTAssertFalse(app.buttons["aiSearchToggle"].exists)
-        capture("search-without-ai-button")
-    }
-
     func testServiceWorkspacesWithAnOfflineProfile() {
-        app.terminate()
         app.launchArguments = ["--ui-test-mode", "--test-storage", "iris-market-ui-roles-\(UUID().uuidString.prefix(8))"]
         app.launchEnvironment["MARKET_ESCROW_TEST_RELAY"] = "ws://127.0.0.1:1"
         app.launch()
@@ -292,6 +271,7 @@ final class MarketUITests: XCTestCase {
     }
 
     func testAllResultsKeepsTheQueryWithAnUnavailableModel() throws {
+        launchDemo()
         openSettings()
         app.buttons["aiSettingsRow"].tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Provider")).firstMatch.tap()
@@ -317,6 +297,7 @@ final class MarketUITests: XCTestCase {
     }
 
     func testHomePhotosDefaultDoesNotHideSearchOrSavedListings() throws {
+        launchDemo()
         // The photo filter narrows search, but never hides a saved listing.
         let search = app.textFields["marketSearch"]
         search.tap(); search.typeText("green\n")
@@ -339,7 +320,6 @@ final class MarketUITests: XCTestCase {
     /// The release owner seeds this dedicated simulator's store before enabling the test.
     func testLocalRelayOrderJourney() throws {
         guard ProcessInfo.processInfo.environment["MARKET_LOCAL_ORDER_UI_TEST"] == "1" else { throw XCTSkip("Needs the isolated localhost order fixture") }
-        app.terminate()
         app.launchArguments = []
         app.launch()
         XCTAssertTrue(app.staticTexts["Same-day parcel delivery"].waitForExistence(timeout: 30))
@@ -381,7 +361,7 @@ final class MarketUITests: XCTestCase {
         // The dedicated simulator is seeded with an empty store and loopback relays.
         guard let link = ProcessInfo.processInfo.environment["MARKET_LOCAL_SIGNER_FIXTURE"],
               link.contains("127.0.0.1") else { throw XCTSkip("Requires the isolated signer fixture") }
-        app.terminate(); app.launchArguments = []; app.launch()
+        app.launchArguments = []; app.launch()
         let create = app.buttons["createListing"]
         XCTAssertTrue(create.waitForExistence(timeout: 15)); create.tap()
         let existing = app.buttons["I already have a profile"]
@@ -404,7 +384,7 @@ final class MarketUITests: XCTestCase {
     }
     func testLocalSignInDoesNotWaitForRelay() throws {
         guard ProcessInfo.processInfo.environment["MARKET_LOCAL_SIGNIN_UI_TEST"] == "1" else { throw XCTSkip("Needs the isolated silent local relay") }
-        app.terminate(); app.launchArguments = []; app.launch()
+        app.launchArguments = []; app.launch()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "mainMenu").firstMatch.waitForExistence(timeout: 10))
         openSettings()
         app.buttons["Use another profile"].tap()
@@ -425,7 +405,7 @@ final class MarketUITests: XCTestCase {
     /// Opt-in localhost inventory fixture provides one Browse item and sixty author listings.
     func testLocalDatabaseSurvivesRestart() throws {
         guard ProcessInfo.processInfo.environment["MARKET_LOCAL_DATABASE_UI_TEST"] == "1" else { throw XCTSkip("Needs the isolated cached local inventory") }
-        app.terminate(); app.launchArguments = []; app.launch()
+        app.launchArguments = []; app.launch()
         XCTAssertTrue(app.staticTexts["Studio collection 00"].waitForExistence(timeout: 20))
         let save = app.buttons.matching(NSPredicate(format: "label == %@", "Save Studio collection 00")).firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 5)); save.tap()
@@ -446,7 +426,7 @@ final class MarketUITests: XCTestCase {
     /// Opt-in localhost inventory fixture provides one Browse item and sixty author listings.
     func testLocalAuthorInventoryAndLoadMore() throws {
         guard ProcessInfo.processInfo.environment["MARKET_LOCAL_PROFILE_UI_TEST"] == "1" else { throw XCTSkip("Needs isolated localhost author inventory") }
-        app.terminate(); app.launchArguments = []; app.launch()
+        app.launchArguments = []; app.launch()
         XCTAssertTrue(app.staticTexts["Studio collection 00"].waitForExistence(timeout: 20))
         let search = app.textFields["marketSearch"]
         search.tap(); search.typeText("collection 00\n")
@@ -476,8 +456,22 @@ final class MarketUITests: XCTestCase {
     }
 
     func testSearchAndRequestFilter() throws {
+        launchDemo()
         let search = app.textFields["marketSearch"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let shortQuery = "zzzx"
+        search.tap()
+        search.typeText(shortQuery)
+        XCTAssertTrue(app.staticTexts["Listings"].exists)
+        XCTAssertFalse(app.staticTexts["No results"].exists)
+        search.typeText("\n")
+        XCTAssertTrue(app.staticTexts["No results"].waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: shortQuery.count))
+        XCTAssertTrue(app.buttons.matching(identifier: "listingOpen").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Listings"].exists)
+        XCTAssertFalse(app.buttons["aiSearchToggle"].exists)
+        capture("search-without-ai-button")
         search.tap()
         search.typeText("no-such-preview-listing-783")
         XCTAssertFalse(app.staticTexts["No results"].exists)
@@ -503,7 +497,7 @@ final class MarketUITests: XCTestCase {
     /// Release owner supplies an empty isolated store and a silent local relay.
     func testFreshProfileNameEntryIsLocalFirst() throws {
         guard ProcessInfo.processInfo.environment["MARKET_FRESH_PROFILE_UI_TEST"] == "1" else { throw XCTSkip("Needs an isolated fresh-profile store") }
-        app.terminate(); app.launchArguments = []; app.launch()
+        app.launchArguments = []; app.launch()
         XCTAssertTrue(app.textFields["profileName"].waitForExistence(timeout: 10))
         app.textFields["profileName"].tap(); app.textFields["profileName"].typeText("Kind Lantern")
         app.buttons["completeProfileName"].tap()
@@ -532,7 +526,6 @@ final class MarketUITests: XCTestCase {
             app.navigationBars["Escrow trade"].buttons["Done"].tap()
             XCTAssertTrue(app.navigationBars["Review order"].waitForExistence(timeout: 5))
         }
-        app.terminate()
         app.launchArguments = ["--ui-test-mode", "--test-storage", "iris-market-ui-basket-\(UUID().uuidString.prefix(8))"]
         app.launchEnvironment["MARKET_ESCROW_TEST_RELAY"] = relay
         app.launch()

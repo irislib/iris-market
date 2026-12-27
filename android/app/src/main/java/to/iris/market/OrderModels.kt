@@ -151,6 +151,27 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
     }
 }
 
+private val HANDOFF_KINDS = setOf("pickup", "dropoff")
+private val HANDOFF_ACTIONS = setOf("show", "scan", "checked")
+private val OPEN_STEP_EXCLUDED = setOf(
+    "done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid",
+    "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job"
+)
+private val MONEY_WAITS_KEYS = setOf(
+    "check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release",
+    "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer",
+    "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect"
+)
+private val PICKUP_FULFILLMENTS = setOf(OrderFulfillment.PICKUP.wire, OrderFulfillment.BUYER_COURIER.wire)
+private val SAT_CURRENCIES = setOf("SAT", "SATS", "TESTSAT", "TESTSATS")
+private val TEST_SAT_CURRENCIES = setOf("TESTSAT", "TESTSATS")
+private val TERMINAL_STATUSES = setOf("delivered", "cancelled")
+private val ACTIVE_STATUSES = setOf("accepted", "in-transit")
+private val CLOSED_JOB_PREFIXES = listOf("cancelled", "refund", "decided", "declined")
+private val ORDER_SUMMARY_EXCLUDED = setOf("requested", "cancelled")
+private val ORDER_FIRST_TABS = listOf(OrderList.PURCHASES, OrderList.SALES, OrderList.TRANSPORT)
+private val LEG_STOP_IDS = listOf("pickup", "destination")
+
 @Immutable data class OrderHandoff(val kind: String, val action: String) {
     val codeName: String get() = if (kind == "pickup") "pickup code" else "drop-off code"
     val buttonLabel: String get() = when (action) {
@@ -165,7 +186,7 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
                 val row = rows.optJSONObject(i) ?: continue
                 val kind = row.optString("kind")
                 val action = row.optString("action")
-                if (kind in setOf("pickup", "dropoff") && action in setOf("show", "scan", "checked") && none { it.kind == kind }) {
+                if (kind in HANDOFF_KINDS && action in HANDOFF_ACTIONS && none { it.kind == kind }) {
                     add(OrderHandoff(kind, action))
                 }
             }
@@ -238,9 +259,9 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
-    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
+    val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in OPEN_STEP_EXCLUDED }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect")
+    val moneyWaits: Boolean get() = nextStep?.key in MONEY_WAITS_KEYS
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
@@ -256,15 +277,21 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     val showsPickupReceipt: Boolean get() = pickupReceipt != null || pickupReceiptRole != null && pickupReceiptRole != "merchant" && active || previousPickupReceipts.isNotEmpty()
     /** Where the buyer or their courier comes to: an address, not a stop on anyone's route. */
     val pickupAddress: DeliveryStop? get() = shipment.stops.singleOrNull()?.takeIf {
-        fulfillment in setOf(OrderFulfillment.PICKUP.wire, OrderFulfillment.BUYER_COURIER.wire) && it.courierPubkey == null && shipment.trackingUrl == null
+        fulfillment in PICKUP_FULFILLMENTS && it.courierPubkey == null && shipment.trackingUrl == null
     }
     /** The courier or driver on their own job, on the route the customer asked for. */
-    fun leg(owner: String): DeliveryStop? = if (deliveryRequest == null || seller != owner || !active || shipment.stops.map { it.id } != listOf("pickup", "destination")) null
+    fun leg(owner: String): DeliveryStop? = if (deliveryRequest == null || seller != owner || !active || shipment.stops.size != 2 || shipment.stops[0].id != LEG_STOP_IDS[0] || shipment.stops[1].id != LEG_STOP_IDS[1]) null
         else shipment.stops[if (status == "accepted") 0 else 1]
     /** The map comes first while someone is on the way, and for a trip someone is asked to take. */
     val mapFirst: Boolean get() = live != null && (live.located || status == "requested" || status == "in-transit")
     /** The money this person can collect or take back now. */
-    fun money(conversations: List<Conversation>): CashuPayment? = moneyMessage?.let { id -> conversations.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { it.id == id }?.cashu } }
+    fun money(conversations: List<Conversation>, peer: String? = null): CashuPayment? {
+        val id = moneyMessage ?: return null
+        if (peer != null) {
+            conversations.firstOrNull { it.id == peer }?.messages?.firstOrNull { it.id == id }?.cashu?.let { return it }
+        }
+        return conversations.firstNotNullOfOrNull { chat -> chat.messages.firstOrNull { it.id == id }?.cashu }
+    }
     /** The seller of a cancelled order has the buyer's money and can send it back. */
     fun returnsMoney(owner: String): Boolean = seller == owner && status == "cancelled" && nextStep?.key?.startsWith("cancelled-return") == true
     /** What this person pays or sends back now, if anything. An order can be paid after it has arrived too. */
@@ -294,7 +321,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
         val agreed = askSats ?: return false
         return sats < agreed - askingRoom
     }
-    private val askingRoom: Long get() = if (items.all { it.currency.uppercase() in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") }) 0 else ((askSats ?: 0) + 9) / 10
+    private val askingRoom: Long get() = if (items.all { it.currency.uppercase() in SAT_CURRENCIES }) 0 else ((askSats ?: 0) + 9) / 10
     /** What is asked for now, when the money was sent before the seller changed that. */
     val changedAsk: Long? get() = payment?.takeIf { status != "cancelled" && it.status == "requested" && refunded != null && moneyMessage != null }?.amount?.toLongOrNull()
     /** Why the amount is not what the order comes to, or not what was sent. */
@@ -305,14 +332,14 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
         return "The order comes to $whole. " + if (buyer == owner) "You are asked for less, and won’t owe the rest." else "You asked for less, so they won’t owe you the rest."
     }
     /** What the asked sats are in the money the order names, when that is another one. */
-    val askWorth: String? get() = lines.takeIf { all -> all.any { it.currency.uppercase() !in setOf("SAT", "SATS", "TESTSAT", "TESTSATS") } }?.let(::linesTotal)
-    val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in setOf("TESTSAT", "TESTSATS") }
+    val askWorth: String? get() = lines.takeIf { all -> all.any { it.currency.uppercase() !in SAT_CURRENCIES } }?.let(::linesTotal)
+    val testPriced: Boolean get() = items.isNotEmpty() && items.all { it.currency.uppercase() in TEST_SAT_CURRENCIES }
     /** What several lines come to, a sum for each currency, when all prices are numbers. */
     val itemsTotal: String? get() = if (lines.size < 2) null else linesTotal(lines)
-    val terminal: Boolean get() = status in listOf("delivered", "cancelled")
+    val terminal: Boolean get() = status in TERMINAL_STATUSES
     /** A job that was cancelled or paid back is history, unless this person still has something to do. */
     val isOpenJob: Boolean get() = openStep.let { step ->
-        step?.yours == true || (!terminal || step != null) && listOf("cancelled", "refund", "decided", "declined").none { step?.key?.startsWith(it) == true }
+        step?.yours == true || (!terminal || step != null) && CLOSED_JOB_PREFIXES.none { step?.key?.startsWith(it) == true }
     }
     val title: String get() = items.joinToString { it.title }.ifBlank { "Order" }
     /** The money went back, or is on its way. */
@@ -337,7 +364,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     fun other(owner: String) = if (seller == owner) buyer else seller
     fun handlesDelivery(owner: String) = (seller==owner&&deliveryRequest!=null)||shipment.stops.any { it.courierPubkey == owner || seller == owner }
     fun canBookCourier(owner: String): Boolean {
-        if (status !in setOf("accepted", "in-transit") || deliveryRequest != null || deliveryOrderId != null ||
+        if (status !in ACTIVE_STATUSES || deliveryRequest != null || deliveryOrderId != null ||
             pickupAuthorization != null || shipment.stops.any { it.courierPubkey != null }) return false
         return when (fulfillment) {
             OrderFulfillment.MERCHANT_DELIVERY.wire -> owner == seller
@@ -410,7 +437,7 @@ enum class OrderList(val label: String) {
         /** What waits for this person, or else the latest activity. */
         fun first(orders: List<MarketOrder>, owner: String): OrderList {
             val latest = orders.filter { !it.archived }.maxWithOrNull(compareBy({ it.waitsForMe }, { it.updatedAt })) ?: return PURCHASES
-            return listOf(PURCHASES, SALES, TRANSPORT).firstOrNull { it.contains(latest, owner) } ?: PURCHASES
+            return ORDER_FIRST_TABS.firstOrNull { it.contains(latest, owner) } ?: PURCHASES
         }
     }
 }
@@ -428,7 +455,7 @@ object OrderHistory {
     /** Totals in each listing's own currency; refunded orders, those nobody accepted and negotiable prices are left out. */
     fun summary(orders: List<MarketOrder>): String {
         val totals = sortedMapOf<String, Double>()
-        orders.filter { it.status !in setOf("requested", "cancelled") && !it.isRefunded }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
+        orders.filter { it.status !in ORDER_SUMMARY_EXCLUDED && !it.isRefunded }.flatMap { it.lines }.forEach { item -> item.price.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { totals[item.currency] = (totals[item.currency] ?: 0.0) + it * item.quantity } }
         return (listOf("${orders.size} ${if (orders.size == 1) "order" else "orders"}") + totals.map { (currency, amount) -> MarketMoney.decimal(amount, 2) + " " + if (!MarketMoney.inSats(currency)) currency else if (currency.uppercase().startsWith("TEST")) "test sats" else "sats" }).joinToString(" · ")
     }
     /** A spreadsheet-safe CSV, one row per item; formula-like text stays text. */

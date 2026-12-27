@@ -178,15 +178,36 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
                 if (trade == null) PaymentMints.check()
                 // A payment is locked where this person already has the money.
                 val held = if (trade == null) runCatching { held() }.getOrDefault(JSONObject()) else JSONObject()
-                val names = s.people.mapValues { it.value.displayName }.toMutableMap()
-                // Everyone in this trade has a name, also before their profile is known.
                 val seller = s.listings.firstOrNull { it.id == listing }?.author ?: listing?.substringBefore(':')
-                (s.escrowCards.filter { covers(it.id) }.flatMap { it.participants } + listOfNotNull(seller)).filter { it.isNotBlank() && names[it].isNullOrBlank() }.forEach { names[it] = s.person(it).displayName }
-                val candidates = names.filterValues { it.isNotBlank() }.mapValues { (key, name) -> JSONObject().put("id", key).put("name", name) }.toMutableMap()
-                s.conversations.forEach { candidates[it.id] = JSONObject().put("id", it.id).put("name", names[it.id] ?: it.name).put("contact", true) }
+                val needsContacts = trade == null && (mode == EscrowMode.Page || mode == EscrowMode.Inline)
+                val names = LinkedHashMap<String, String>()
+                if (needsContacts) {
+                    for ((key, person) in s.people) names[key] = person.displayName
+                } else {
+                    if (owner.isNotBlank()) names[owner] = s.person(owner).displayName
+                    s.escrowDefault?.profile?.takeIf(String::isNotBlank)?.let { names[it] = s.person(it).displayName }
+                }
+                // Everyone in this trade has a name, also before their profile is known.
+                for (card in s.escrowCards) {
+                    if (!covers(card.id)) continue
+                    for (participant in card.participants) {
+                        if (participant.isNotBlank() && names[participant].isNullOrBlank()) names[participant] = s.person(participant).displayName
+                    }
+                }
+                if (!seller.isNullOrBlank() && names[seller].isNullOrBlank()) names[seller] = s.person(seller).displayName
+                val contacts = if (needsContacts) {
+                    val candidates = LinkedHashMap<String, JSONObject>(names.size + s.conversations.size)
+                    for ((key, name) in names) {
+                        if (name.isNotBlank()) candidates[key] = JSONObject().put("id", key).put("name", name)
+                    }
+                    for (c in s.conversations) {
+                        candidates[c.id] = JSONObject().put("id", c.id).put("name", names[c.id] ?: c.name).put("contact", true)
+                    }
+                    JSONArray(candidates.values.toList())
+                } else JSONArray()
                 JSONObject().put("owner", owner).put("locale", Locale.getDefault().toLanguageTag()).put("enabled", true).put("canProvide", s.canSign).put("allowFunding", s.escrowUi || linked(trade)).put("names", JSONObject(names))
                     .put("defaultProvider", s.escrowDefault?.let { JSONObject().put("profile", it.profile).put("name", it.name).put("notice", it.notice) } ?: JSONObject.NULL)
-                    .put("contacts", JSONArray(candidates.values.toList())).put("mints", JSONArray(PaymentMints.all)).put("closed", JSONArray(PaymentMints.closed)).put("held", held)
+                    .put("contacts", contacts).put("mints", JSONArray(PaymentMints.all)).put("closed", JSONArray(PaymentMints.closed)).put("held", held)
             }
             "discoverProviders" -> {
                 check(s.escrowUi && trade == null && listing != null && args.getString("listing_id") == listing)
@@ -264,8 +285,9 @@ private class TradeBridge(val model: MarketModel, val owner: String, val listing
 @Composable private fun EscrowWeb(model: MarketModel, listing: String?, trade: String?, checkout: EscrowCheckout?, mode: EscrowMode, events: EscrowEvents, revision: Int, modifier: Modifier) {
     val scope = rememberCoroutineScope()
     val dark = MaterialTheme.colorScheme.background.luminance() < .5f
+    val themeKey = if (mode == EscrowMode.Background || mode is EscrowMode.Request) false else dark
     val pages = remember { WebPages() }
-    key(dark, pages.current) {
+    key(themeKey, pages.current) {
         val bridge = remember { TradeBridge(model, model.state.value.publicKey, listing, trade, checkout, mode, scope) }
         SideEffect { bridge.events = events }
         val choosePhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { bridge.photos?.onReceiveValue(it.toTypedArray()); bridge.photos = null }
@@ -366,7 +388,11 @@ private class EscrowDestinations {
 }
 
 /** Heights the panel had before, so opening an order again does not make the page jump. */
-private val panelHeights = mutableMapOf<String, Double>()
+private val panelHeights = BoundedLruMap<String, Double>(64)
+
+internal fun clearEscrowPanelHeights() {
+    panelHeights.clear()
+}
 
 /** The protected payment of an order, on the order page itself. */
 @Composable internal fun OrderEscrowSection(order: MarketOrder, state: MarketSnapshot, model: MarketModel, openOrder: (String) -> Unit = {}) {
@@ -381,14 +407,14 @@ private val panelHeights = mutableMapOf<String, Double>()
         val reveal = remember { BringIntoViewRequester() }; val scope = rememberCoroutineScope(); val density = LocalDensity.current
         Box(Modifier.fillMaxWidth()) {
             EscrowWeb(model, if (known) null else item.id, order.escrowTradeId, if (known) null else EscrowCheckout(item.quantity, order.note, order.deliveryRequest, order), EscrowMode.Inline,
-                EscrowEvents(contact = { pages.chat = it }, wallet = { pages.wallet = true }, addMoney = { pages.needed = it }, height = { height = it; panelHeights[order.id] = it },
+                EscrowEvents(contact = { pages.chat = it }, wallet = { pages.wallet = true }, addMoney = { pages.needed = it }, height = { height = it; panelHeights.put(order.id, it) },
                     // The page has just grown around it.
                     show = { top, bottom -> scope.launch { delay(150); with(density) { reveal.bringIntoView(Rect(0f, (top - 16).dp.toPx(), 1f, (bottom + 16).dp.toPx())) } } },
                     chooseProvider = {
                         sentAgain = null
                         again = EscrowCheckout(item.quantity, order.note, order.deliveryRequest, null, OrderFulfillment.entries.firstOrNull { it.wire == order.fulfillment }, order.deliverTo, choosesProvider = true, without = order.escrowProvider)
                     }),
-                pages.revision(state), Modifier.fillMaxWidth().height((height ?: panelHeights[order.id] ?: 250.0).dp).bringIntoViewRequester(reveal))
+                pages.revision(state), Modifier.fillMaxWidth().height((height ?: panelHeights.get(order.id) ?: 250.0).dp).bringIntoViewRequester(reveal))
             // The panel takes a moment to load. Until then this shows the step the app already knows, unless the page around it does.
             val step = order.nextStep.takeIf { order.pageStep == null }
             if (height == null) Surface(Modifier.fillMaxWidth(), color = Cream, shape = RoundedCornerShape(16.dp), border = BorderStroke(2.dp, Line)) {

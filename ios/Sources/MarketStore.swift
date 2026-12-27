@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftUI
 #if os(iOS)
 import UIKit
@@ -13,6 +14,12 @@ final class MarketStore: ObservableObject {
     private(set) var unreadThreads = 0
     private(set) var waitingForMe = 0
     private(set) var hasBackupKey = false
+    private(set) var escrowCards: [EscrowCard] = []
+    private(set) var unorderedTrades: [EscrowCard] = []
+    private(set) var escrowJobs: [EscrowCard] = []
+    private var cachedUnattendedTrades: [String] = []
+    var unattendedTrades: [String] { ready ? cachedUnattendedTrades : [] }
+    private(set) var escrowRevision: UInt64 = 0
     @Published private(set) var ready = false
     @Published private(set) var busy = false
     var messageDrafts = NativeMessageDrafts()
@@ -62,7 +69,7 @@ final class MarketStore: ObservableObject {
         pairing.cancel()
         self.pairing = nil
         signerApprovalURL = nil
-        busy = false
+        setBusy(false)
     }
     private var accountGeneration = 0
     private let aiIntentGate = NativeAIIntentGate()
@@ -84,7 +91,7 @@ final class MarketStore: ObservableObject {
     private var aiAvailabilityChecked = Date.distantPast
     private var snapshotRefreshInFlight = false
     // Updated on MainActor to skip FFI copies, decoding, and SwiftUI re-renders when 2s polls are unchanged.
-    private var lastSnapshotJSON: String?
+    private var lastSnapshotDigest: SHA256.Digest?
     private var lastSnapshotRevision: UInt64?
     @Published private(set) var pushEnabled = false
     @Published var pushRoute: NativePushRoute?
@@ -94,6 +101,19 @@ final class MarketStore: ObservableObject {
     private var pushIntent = 0
     private var pushSyncSequence: UInt64 = 0
     private var pushDeviceSecret: String?
+    private struct PushSyncFingerprint: Equatable {
+        let owner: String
+        let enabled: Bool
+        let messagingReady: Bool
+        let profileNameRequired: Bool
+        let token: String?
+        let invite: String?
+        let conversationCount: Int
+        let conversationSummaryHash: Int
+        let orderCount: Int
+    }
+    private var lastPushFingerprint: PushSyncFingerprint?
+    private var pushSyncTask: Task<Void, Never>?
     #if os(iOS)
     private let pushRuntime = NativePushRuntime()
     #endif
@@ -133,13 +153,12 @@ final class MarketStore: ObservableObject {
     var aiPreferencesEditing = false
     private var initializingLocalAI = false
     private var localAIDefault = NativeLocalAIDefault()
-    private let appleAvailability: () -> String?
+    private let appleAvailability: @Sendable () -> String?
     @Published private(set) var appleAIUnavailableReason: String?
     let demo: Bool
 
-    init(demo: Bool, appleAvailability: @escaping () -> String? = { OnDeviceAI.unavailableReason }) {
+    init(demo: Bool, appleAvailability: @escaping @Sendable () -> String? = { OnDeviceAI.unavailableReason }) {
         self.demo = demo; self.appleAvailability = appleAvailability
-        self.appleAIUnavailableReason = appleAvailability()
         #if os(iOS)
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -152,6 +171,7 @@ final class MarketStore: ObservableObject {
             }
         }
         #endif
+        refreshAIAvailability()
         open()
     }
     deinit {
@@ -159,35 +179,100 @@ final class MarketStore: ObservableObject {
         if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
         #endif
     }
+    private func setBusy(_ value: Bool) {
+        if busy != value { busy = value }
+    }
+    private func setAlert(_ value: String?) {
+        if alert != value { alert = value }
+    }
+    private func setProfileSetupRequested(_ value: Bool) {
+        if profileSetupRequested != value { profileSetupRequested = value }
+    }
     private func applySnapshot(_ next: MarketSnapshot) {
-        unreadThreads = next.unreadThreads + next.tradesWaiting
-        waitingForMe = next.waitingForMe
+        let cards = next.escrowCards
+        let orderedTradeIDs = Set(next.orders.compactMap(\.escrowTradeId))
+        let unordered = cards.filter { !orderedTradeIDs.contains($0.id) }
+        let providerCards = cards.filter { $0.deal.provider == next.publicKey }
+        let jobs = providerCards.filter(\.needsProvider) + providerCards.filter { !$0.needsProvider }
+        let seenTurns = SeenTurns.idSet
+        let tradesWaitingCount = unordered.reduce(0) { count, card in
+            let waits = card.unanswered || (card.needs != nil && !(card.needs == "deliver" && seenTurns.contains(card.id)))
+            return count + ((card.deal.provider != next.publicKey && waits) ? 1 : 0)
+        }
+        var revHasher = Hasher()
+        revHasher.combine(next.tradeSteps?.count ?? 0)
+        for order in next.orders where order.escrowTradeId != nil {
+            revHasher.combine(order.id)
+            revHasher.combine(order.status)
+        }
+        let nextEscrowRevision = UInt64(bitPattern: Int64(revHasher.finalize()))
+        let nextUnattended: [String]
+        if !demo && next.messagingReady {
+            let now = Date().timeIntervalSince1970
+            var ordersByID: [String: MarketOrder] = [:]
+            ordersByID.reserveCapacity(next.orders.count)
+            for order in next.orders { ordersByID[order.id] = order }
+            nextUnattended = cards.compactMap { card in
+                guard card.joined else { return nil }
+                switch card.status {
+                case "Declined":
+                    guard let orderID = card.deal.orderId, let order = ordersByID[orderID],
+                          order.buyer == next.publicKey, now - Double(order.updatedAt) < 2 * 86_400 else { return nil }
+                    return card.id
+                case "Payment refunded":
+                    guard let orderID = card.deal.orderId, let order = ordersByID[orderID], !order.terminal else { return nil }
+                    return card.id
+                case "Payment released":
+                    guard let orderID = card.deal.orderId, let order = ordersByID[orderID], !order.terminal, order.isDecided else { return nil }
+                    return card.id
+                default:
+                    return card.id
+                }
+            }
+        } else {
+            nextUnattended = []
+        }
+
+        escrowCards = cards
+        unorderedTrades = unordered
+        escrowJobs = jobs
+        escrowRevision = nextEscrowRevision
+        cachedUnattendedTrades = nextUnattended
+        unreadThreads = next.unreadThreads + tradesWaitingCount
+        waitingForMe = next.orders.filter(\.waitsForMe).count + jobs.filter(\.needsProvider).count
         lastSnapshotRevision = next.revision
         snapshot = next
     }
     /// Whoever opens a trade has seen that the money is locked.
     func sawTrade(_ id: String) {
-        guard snapshot.unorderedTrades.contains(where: { $0.id == id && $0.needs == "deliver" }), !SeenTurns.ids.contains(id) else { return }
-        SeenTurns.add(id); objectWillChange.send(); unreadThreads = snapshot.unreadThreads + snapshot.tradesWaiting
+        guard unorderedTrades.contains(where: { $0.id == id && $0.needs == "deliver" }), !SeenTurns.contains(id) else { return }
+        SeenTurns.add(id)
+        let seenTurns = SeenTurns.idSet
+        let tradesWaitingCount = unorderedTrades.reduce(0) { count, card in
+            let waits = card.unanswered || (card.needs != nil && !(card.needs == "deliver" && seenTurns.contains(card.id)))
+            return count + ((card.deal.provider != snapshot.publicKey && waits) ? 1 : 0)
+        }
+        objectWillChange.send()
+        unreadThreads = snapshot.unreadThreads + tradesWaitingCount
     }
     var aiSearchEnabled: Bool {
         let ai = snapshot.settings.ai
         return NativeAIReadiness.isOn(enabled: ai.enabled, provider: ai.provider, model: ai.model, endpoint: ai.baseUrl, localAvailable: appleAIUnavailableReason == nil, preview: demo)
     }
-    private func acceptSnapshot(_ next: MarketSnapshot, raw: String? = nil) {
+    private func acceptSnapshot(_ next: MarketSnapshot, digest: SHA256.Digest? = nil) {
         #if DEBUG
         let next = messageFixture.project(next)
         #endif
         if next.revision >= snapshot.revision {
             if next.settings.ai != snapshot.settings.ai { invalidateAITest() }
             if snapshot.approvingChatDevice == true, next.approvingChatDevice != true, let issue = next.error {
-                alert = issue
+                setAlert(issue)
             }
-            lastSnapshotJSON = raw
+            lastSnapshotDigest = digest
             applySnapshot(next)
             syncPush()
             if next.profileNameRequired != true || demo {
-                profileSetupRequested = false
+                setProfileSetupRequested(false)
                 if let held = heldForName {
                     heldForName = nil
                     if held.owner == next.publicKey { held.run() } else { held.cancel() }
@@ -196,10 +281,10 @@ final class MarketStore: ObservableObject {
         }
     }
     func requestProfileSetup() {
-        if ready && !demo && snapshot.profileNameRequired == true { profileSetupRequested = true }
+        if ready && !demo && snapshot.profileNameRequired == true { setProfileSetupRequested(true) }
     }
     func dismissProfileSetup() {
-        profileSetupRequested = false
+        setProfileSetupRequested(false)
         let held = heldForName; heldForName = nil
         held?.cancel()
     }
@@ -222,8 +307,26 @@ final class MarketStore: ObservableObject {
     }
     func refreshAIAvailability() {
         aiAvailabilityChecked = Date()
-        appleAIUnavailableReason = appleAvailability()
-        offerLocalAIDefault()
+        let check = appleAvailability
+        let generation = accountGeneration
+        Task.detached(priority: .utility) { [weak self] in
+            let reason = check()
+            await MainActor.run {
+                guard let self, self.accountGeneration == generation else { return }
+                if self.appleAIUnavailableReason != reason {
+                    self.appleAIUnavailableReason = reason
+                }
+                self.offerLocalAIDefault()
+            }
+        }
+    }
+    private struct StartupHeader: Decodable {
+        struct SettingsHeader: Decodable {
+            var currencyInitialized: Bool?
+        }
+        let publicKey: String
+        let settings: SettingsHeader?
+        let supportedCurrencies: [String]?
     }
     private func open() {
         let demo = self.demo
@@ -233,14 +336,16 @@ final class MarketStore: ObservableObject {
             pushSyncSequence += 1; let sequence = pushSyncSequence
             Task { await pushRuntime.sync(owner:previousOwner,filtersJSON:"{}",enabled:false,token:nil,sequence:sequence) }
         }
-        if !demo && !NativeTestStorage.enabled { NativePushCredentials.remove() }
         #endif
+        pushSyncTask?.cancel(); pushSyncTask = nil; lastPushFingerprint = nil
         localAIRequest = UUID(); localAITask?.cancel(); localAITask = nil; localAIProgress = nil; localAIStatus = nil
         listingOffers = NativeListingOffers()
         let previous = app
         pushRoute = nil; activePushPeerID = nil; activePushThreadID = nil
         invalidateAITest()
-        app = nil; ready = false; hasBackupKey = false; activeOrderID = nil; lastSnapshotJSON = nil; lastSnapshotRevision = nil; dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; busy = false; privatePhotos.removeAllObjects()
+        app = nil; ready = false; hasBackupKey = false; activeOrderID = nil; lastSnapshotDigest = nil; lastSnapshotRevision = nil
+        escrowCards = []; unorderedTrades = []; escrowJobs = []; cachedUnattendedTrades = []; escrowRevision = 0
+        dismissProfileSetup(); stopPolling(); accountGeneration += 1; operationCount = 0; setBusy(false); privatePhotos.removeAllObjects()
         if previous != nil { ListingDraftCache.clear() }
         Task { await EscrowWalletRegistry.shared.closeAll() }
         _ = aiIntentGate.advance()
@@ -249,6 +354,9 @@ final class MarketStore: ObservableObject {
         signerApprovalURL = nil
         queue.async { [weak self] in
             do {
+                #if os(iOS)
+                if !demo && !NativeTestStorage.enabled { NativePushCredentials.remove() }
+                #endif
                 previous?.shutdown()
                 let credential = "identity"
                 let secret: String
@@ -315,27 +423,32 @@ final class MarketStore: ObservableObject {
                 }
                 let decoder = MarketJSON.decoder()
                 var initial = try app.command(request: #"{"type":"set_filter","query":"","side":"offer","ai_search":false}"#)
-                var snapshot = try decoder.decode(MarketSnapshot.self, from: Data(initial.utf8))
-                if !snapshot.settings.currencyInitialized {
-                    let supported = snapshot.supportedCurrencies ?? nativeCurrencyOptions
+                let header = try decoder.decode(StartupHeader.self, from: Data(initial.utf8))
+                if header.settings?.currencyInitialized != true {
+                    let supported = header.supportedCurrencies ?? nativeCurrencyOptions
                     let regional = Locale.current.currency?.identifier.uppercased() ?? "USD"
                     let currency = supported.contains(regional) ? regional : "USD"
                     let request = String(decoding: try JSONSerialization.data(withJSONObject: ["type": "initialize_currency", "currency": currency]), as: UTF8.self)
                     initial = try app.command(request: request)
-                    snapshot = try decoder.decode(MarketSnapshot.self, from: Data(initial.utf8))
                 }
+                let pushDesired = !demo && !NativeTestStorage.enabled && NativePushStorage.configured && UserDefaults.standard.bool(forKey: "market.notifications.\(header.publicKey)")
                 if !demo && !NativeTestStorage.enabled && NativePushStorage.configured {
-                    let pushDesired = UserDefaults.standard.bool(forKey: "market.notifications.\(snapshot.publicKey)")
                     initial = try app.command(request: "{\"type\":\"set_push_enabled\",\"enabled\":\(pushDesired)}")
-                    snapshot = try decoder.decode(MarketSnapshot.self, from: Data(initial.utf8))
                 }
-                let finalInitial = initial
-                let finalSnapshot = snapshot
+                let initialData = Data(initial.utf8)
+                let finalSnapshot = try decoder.decode(MarketSnapshot.self, from: initialData)
+                let finalDigest = SHA256.hash(data: initialData)
                 let finalHasBackup = hasBackup
+                let finalPushEnabled = !demo && !NativeTestStorage.enabled && NativePushStorage.configured && UserDefaults.standard.bool(forKey: "market.notifications.\(finalSnapshot.publicKey)")
+                #if os(iOS)
+                if finalPushEnabled, let shared = NativePushStorage.directory(owner: finalSnapshot.publicKey) {
+                    try? NativePushCredentials(owner: finalSnapshot.publicKey, deviceSecret: notificationDeviceSecret, directory: shared.path).save()
+                }
+                #endif
                 Task { @MainActor in
                     guard let self, self.accountGeneration == generation else { app.shutdown(); return }
                     self.app = app
-                    self.lastSnapshotJSON = finalInitial
+                    self.lastSnapshotDigest = finalDigest
                     self.hasBackupKey = finalHasBackup
                     #if DEBUG
                     self.applySnapshot(self.messageFixture.project(finalSnapshot))
@@ -344,11 +457,10 @@ final class MarketStore: ObservableObject {
                     #endif
                     self.ready = true
                     self.pushPublicDirectory = publicDirectory; self.pushDeviceSecret = notificationDeviceSecret
-                    self.pushEnabled = !demo && !NativeTestStorage.enabled && NativePushStorage.configured && UserDefaults.standard.bool(forKey:"market.notifications.\(finalSnapshot.publicKey)")
+                    if self.pushEnabled != finalPushEnabled { self.pushEnabled = finalPushEnabled }
                     #if os(iOS)
                     if !demo && !NativeTestStorage.enabled { MarketPushDelegate.store = self }
-                    if self.pushEnabled, let shared = NativePushStorage.directory(owner:finalSnapshot.publicKey) {
-                        try? NativePushCredentials(owner:finalSnapshot.publicKey,deviceSecret:notificationDeviceSecret,directory:shared.path).save()
+                    if self.pushEnabled {
                         UIApplication.shared.registerForRemoteNotifications()
                     }
                     #endif
@@ -357,7 +469,7 @@ final class MarketStore: ObservableObject {
                     if let pending = MarketPushDelegate.pendingTap { MarketPushDelegate.pendingTap = nil; Task { await self.receivePush(pending,tapped:true) } }
                     #endif
                 }
-            } catch { Task { @MainActor in self?.alert = marketErrorMessage(error) } }
+            } catch { Task { @MainActor in self?.setAlert(marketErrorMessage(error)) } }
         }
     }
     func startPolling(refreshImmediately: Bool = true) {
@@ -415,9 +527,9 @@ final class MarketStore: ObservableObject {
         snapshotRefreshInFlight = true
         let generation = accountGeneration
         let hadProblem = refreshProblem != nil
-        let forceFull = onOpen || hadProblem
+        let forceFull = hadProblem || lastSnapshotRevision == nil
         let sinceRevision = forceFull ? nil : lastSnapshotRevision
-        let previousJSON = forceFull ? nil : lastSnapshotJSON
+        let previousDigest = forceFull ? nil : lastSnapshotDigest
         queue.async { [weak self] in
             do {
                 let rawOptional: String?
@@ -426,7 +538,7 @@ final class MarketStore: ObservableObject {
                 } else {
                     rawOptional = try app.snapshot()
                 }
-                guard let raw = rawOptional, previousJSON == nil || raw != previousJSON else {
+                guard let raw = rawOptional else {
                     Task { @MainActor in
                         self?.snapshotRefreshInFlight = false
                         if let self, self.accountGeneration == generation, self.timer != nil {
@@ -435,12 +547,23 @@ final class MarketStore: ObservableObject {
                     }
                     return
                 }
-                let next = try MarketJSON.decoder().decode(MarketSnapshot.self, from: Data(raw.utf8))
+                let data = Data(raw.utf8)
+                let digest = SHA256.hash(data: data)
+                guard previousDigest == nil || digest != previousDigest else {
+                    Task { @MainActor in
+                        self?.snapshotRefreshInFlight = false
+                        if let self, self.accountGeneration == generation, self.timer != nil {
+                            self.continueForegroundWork()
+                        }
+                    }
+                    return
+                }
+                let next = try MarketJSON.decoder().decode(MarketSnapshot.self, from: data)
                 Task { @MainActor in
                     self?.snapshotRefreshInFlight = false
                     if let self, self.accountGeneration == generation, (onOpen || self.timer != nil) {
                         if self.refreshProblem != nil { self.refreshProblem = nil }
-                        self.acceptSnapshot(next, raw: raw); self.continueForegroundWork()
+                        self.acceptSnapshot(next, digest: digest); self.continueForegroundWork()
                     }
                 }
             } catch { Task { @MainActor in
@@ -492,7 +615,21 @@ final class MarketStore: ObservableObject {
     func showOrderHandoff(_ request: [String: Any], onPass: @escaping (String) -> Void, completion: @escaping (Bool) -> Void) {
         runCommand(request, onHandoffPass: onPass, completion: completion)
     }
-    private func runCommand(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, onHandoffPass: ((String) -> Void)? = nil, onPublished: ((MarketListing) -> Void)? = nil, completion: ((Bool) -> Void)?) {
+    private static let backgroundReviewCommands: Set<String> = [
+        "begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation",
+        "curate", "record_listing_view", "load_variations", "close_variations",
+        "found_money", "collecting_money", "check_money", "check_sent",
+        "payment_started", "payment_stopped", "mark_messages_read", "mark_notifications_presented",
+        "set_map_area", "close_profile", "load_context"
+    ]
+    private static let quietBusyCommands: Set<String> = [
+        "save", "send_trade_step", "record_listing_view", "load_variations", "close_variations",
+        "found_money", "collecting_money", "check_money", "check_sent",
+        "payment_started", "payment_stopped", "mark_messages_read", "mark_notifications_presented",
+        "set_map_area", "begin_local_curation", "apply_search_plan", "apply_local_curation",
+        "cancel_local_curation", "load_profile", "close_profile", "load_context", "open_collection"
+    ]
+    private func runCommand(_ value: [String: Any], expectedAIIntent: Int? = nil, urgentPreference: Bool = false, publishExpiry: NativeListingExpiry? = nil, aiKeyUpdate: (account: String, key: String)? = nil, aiKeyAccount: String? = nil, onHandoffPass: ((String) -> Void)? = nil, onPublished: ((MarketListing) -> Void)? = nil, completion: ((Bool) -> Void)?) {
         #if DEBUG
         if NativeMessageFixture.enabled && messageFixture.apply(value) {
             applySnapshot(messageFixture.project(snapshot)); completion?(true); return
@@ -501,33 +638,44 @@ final class MarketStore: ObservableObject {
         guard let app else { completion?(false); return }
         if NativeProfileSetupGate.requiresSetup(command: value["type"] as? String ?? "", nameRequired: snapshot.profileNameRequired == true, demo: demo) {
             holdForName(cancel: { completion?(false) }) { [weak self] in
-                self?.runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, onHandoffPass: onHandoffPass, onPublished: onPublished, completion: completion)
+                self?.runCommand(value, expectedAIIntent: expectedAIIntent, urgentPreference: urgentPreference, publishExpiry: publishExpiry, aiKeyUpdate: aiKeyUpdate, aiKeyAccount: aiKeyAccount, onHandoffPass: onHandoffPass, onPublished: onPublished, completion: completion)
             }
             return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped"].contains(cmdType)
+        let backgroundReview = Self.backgroundReviewCommands.contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
-            if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
-            if showsBusy { operationCount += 1; busy = true }
+            if !backgroundReview { setAlert(nil) }
+            let showsBusy = !Self.quietBusyCommands.contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
+            if showsBusy { operationCount += 1; setBusy(true) }
             let generation = accountGeneration
             let gate = aiIntentGate
-            let epoch = value["type"] as? String == "set_settings" ? (expectedAIIntent ?? gate.current) : nil
-            let inferenceEpoch = ["curate", "check_ai"].contains(value["type"] as? String ?? "") ? gate.current : nil
+            let epoch = cmdType == "set_settings" ? (expectedAIIntent ?? gate.current) : nil
+            let inferenceEpoch = ["curate", "check_ai"].contains(cmdType) ? gate.current : nil
             let commandQueue = urgentPreference ? aiPreferenceQueue : (["curate", "check_ai"].contains(cmdType) ? inferenceQueue : queue)
             commandQueue.async { [weak self] in
                 do {
-                    let request: String = try {
+                    var request: String = try {
                         guard let publishExpiry, var publish = try JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any], publish["type"] as? String == "publish", var draft = publish["draft"] as? [String: Any] else { return request }
                         draft["expires_at"] = publishExpiry.deadline(publishedAt: Int64(Date().timeIntervalSince1970)).map { $0 as Any } ?? NSNull()
                         publish["draft"] = draft
                         return String(decoding: try JSONSerialization.data(withJSONObject: publish), as: UTF8.self)
                     }()
+                    if let aiKeyAccount {
+                        let key = try SecureStore.read(aiKeyAccount) ?? ""
+                        if var payload = try JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any] {
+                            payload["api_key"] = key
+                            request = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+                        }
+                    }
                     let response: String
                     if let epoch {
                         guard let result = try gate.perform(at: epoch, { () throws -> String in
+                            if let aiKeyUpdate {
+                                if aiKeyUpdate.key.isEmpty { try SecureStore.remove(aiKeyUpdate.account) }
+                                else { try SecureStore.write(aiKeyUpdate.key, account: aiKeyUpdate.account) }
+                            }
                             if var merged = try JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any], var preferences = merged["settings"] as? [String: Any] {
                                 let fresh = try MarketJSON.decoder().decode(MarketSnapshot.self, from: Data(try app.snapshot().utf8))
                                 if expectedAIIntent == nil {
@@ -543,38 +691,39 @@ final class MarketStore: ObservableObject {
                         }) else {
                             Task { @MainActor in
                                 guard let self, self.accountGeneration == generation else { completion?(false); return }
-                                if showsBusy { self.operationCount -= 1; self.busy = self.operationCount > 0 }; completion?(false)
+                                if showsBusy { self.operationCount -= 1; self.setBusy(self.operationCount > 0) }; completion?(false)
                             }; return
                         }
                         response = result
                     } else { response = try app.command(request: request) }
                     let data = Data(response.utf8)
+                    let digest = onHandoffPass == nil ? SHA256.hash(data: data) : nil
                     let next = try MarketJSON.decoder().decode(MarketSnapshot.self, from: data)
                     // A handoff pass belongs only to the open code screen, never the observable snapshot.
                     let pass = try onHandoffPass == nil ? nil : MarketJSON.decoder().decode(HandoffReply.self, from: data).handoffPass
                     let published = try onPublished == nil ? nil : MarketJSON.decoder().decode(PublishReply.self, from: data).published
                     Task { @MainActor in
-                        guard self?.accountGeneration == generation else { completion?(false); return }
-                        self?.acceptSnapshot(next, raw: onHandoffPass == nil ? response : nil)
+                        guard let self, self.accountGeneration == generation else { completion?(false); return }
+                        self.acceptSnapshot(next, digest: digest)
                         if let published { onPublished?(published) }
-                        if showsBusy { self?.operationCount -= 1; self?.busy = (self?.operationCount ?? 0) > 0 }
-                        if let error = next.error, !error.isEmpty { if !backgroundReview { self?.alert = error }; completion?(false) }
+                        if showsBusy { self.operationCount -= 1; self.setBusy(self.operationCount > 0) }
+                        if let error = next.error, !error.isEmpty { if !backgroundReview { self.setAlert(error) }; completion?(false) }
                         else if let onHandoffPass {
                             let validate = (value["type"] as? String == "show_pickup_receipt") ? MarketOrderHandoff.receiptInput : MarketOrderHandoff.passInput
                             guard let pass, let valid = validate(pass) else {
-                                self?.alert = "Could not prepare the code."; completion?(false); return
+                                self.setAlert("Could not prepare the code."); completion?(false); return
                             }
                             onHandoffPass(valid); completion?(true)
                         } else { completion?(true) }
                     }
                 } catch { Task { @MainActor in
                     guard let self, self.accountGeneration == generation else { completion?(false); return }
-                    if showsBusy { self.operationCount -= 1; self.busy = self.operationCount > 0 }
-                    if !backgroundReview && (inferenceEpoch == nil || inferenceEpoch == self.aiIntentEpoch) { self.alert = marketErrorMessage(error); self.refreshSnapshot() }
+                    if showsBusy { self.operationCount -= 1; self.setBusy(self.operationCount > 0) }
+                    if !backgroundReview && (inferenceEpoch == nil || inferenceEpoch == self.aiIntentEpoch) { self.setAlert(marketErrorMessage(error)); self.refreshSnapshot() }
                     completion?(false)
                 } }
             }
-        } catch { if !backgroundReview { alert = marketErrorMessage(error) }; completion?(false) }
+        } catch { if !backgroundReview { setAlert(marketErrorMessage(error)) }; completion?(false) }
     }
     func filter(query: String, side: String, aiSearch: Bool = false, showAllResults: Bool? = nil, networkOnly: Bool? = nil, remembered: Bool = false, completion: ((Bool) -> Void)? = nil) {
         searchContinuation.stop()
@@ -763,19 +912,13 @@ final class MarketStore: ObservableObject {
         if localAIProgress != nil { cancelLocalAI() }
         do {
             if let expectedAIIntent, expectedAIIntent != aiIntentEpoch { completion?(false); return nil }
-            if !demo && replaceKey {
-                guard try aiIntentGate.perform(at: expectedAIIntent ?? aiIntentEpoch, { () throws -> Bool in
-                    if key.isEmpty { try SecureStore.remove(SecureStore.aiAccount(settings.ai)) }
-                    else { try SecureStore.write(key, account: SecureStore.aiAccount(settings.ai)) }
-                    return true
-                }) != nil else { completion?(false); return nil }
-            }
-            if let expectedAIIntent, expectedAIIntent != aiIntentEpoch { completion?(false); return nil }
             let turningOff = snapshot.settings.ai.enabled && !settings.ai.enabled
             let epoch = turningOff ? aiIntentGate.advance() : expectedAIIntent
-            command(["type": "set_settings", "settings": try MarketJSON.object(settings)], expectedAIIntent: epoch, urgentPreference: turningOff, completion: completion)
+            let encoded = try MarketJSON.object(settings)
+            let keyUpdate: (account: String, key: String)? = (!demo && replaceKey) ? (SecureStore.aiAccount(settings.ai), key) : nil
+            runCommand(["type": "set_settings", "settings": encoded], expectedAIIntent: epoch, urgentPreference: turningOff, aiKeyUpdate: keyUpdate, completion: completion)
             return epoch
-        } catch { alert = marketErrorMessage(error); completion?(false); return nil }
+        } catch { setAlert(marketErrorMessage(error)); completion?(false); return nil }
     }
     private func offerLocalAIDefault() {
         guard !busy, !initializingLocalAI,
@@ -792,7 +935,9 @@ final class MarketStore: ObservableObject {
     @discardableResult private func invalidateAITest() -> Int {
         let revision = aiTestSession.invalidate()
         aiTestTask?.cancel(); aiTestTask = nil
-        aiTestBusy = false; aiTestResult = nil; aiTestError = nil
+        if aiTestBusy { aiTestBusy = false }
+        if aiTestResult != nil { aiTestResult = nil }
+        if aiTestError != nil { aiTestError = nil }
         return revision
     }
     func clearAITest() {
@@ -832,34 +977,40 @@ final class MarketStore: ObservableObject {
         guard !demo else { aiTestError = "Preview stays offline. Leave preview to test this provider."; return }
         guard NativeAIReadiness.canEnable(provider: context.provider, model: context.model, endpoint: context.endpoint, localAvailable: false) else { aiTestError = "Choose a model and provider URL before testing."; return }
         guard let app else { aiTestError = "Your profile is not ready."; return }
-        do {
-            let key = try SecureStore.read(SecureStore.aiAccount(snapshot.settings.ai)) ?? ""
-            let request = String(decoding: try JSONSerialization.data(withJSONObject: ["type": "check_ai", "api_key": key, "test": ["query": sample.query, "listing": sample.listing], "token": String(revision), "expected": ["provider": context.provider, "model": context.model, "base_url": context.endpoint, "enabled": context.enabled]]), as: UTF8.self)
-            aiTestBusy = true
-            let session = aiTestSession, preferenceQueue = aiPreferenceQueue
-            inferenceQueue.async { [weak self] in
-                guard session.revision == revision else { return }
-                let result: Result<MarketSnapshot, Error> = Result {
-                    try preferenceQueue.sync {
-                        guard session.revision == revision else { throw CancellationError() }
-                        _ = try app.command(request: "{\"type\":\"check_ai\",\"clear\":true,\"token\":\"\(revision)\"}")
-                    }
-                    return try MarketJSON.decoder().decode(MarketSnapshot.self, from: Data(try app.command(request: request).utf8))
+        let aiAccount = SecureStore.aiAccount(snapshot.settings.ai)
+        aiTestBusy = true
+        let session = aiTestSession, preferenceQueue = aiPreferenceQueue
+        inferenceQueue.async { [weak self] in
+            guard session.revision == revision else { return }
+            let result: Result<MarketSnapshot, Error> = Result {
+                let key: String
+                do { key = try SecureStore.read(aiAccount) ?? "" }
+                catch { throw SecureStore.StorageError.status(-25293) }
+                let request = String(decoding: try JSONSerialization.data(withJSONObject: ["type": "check_ai", "api_key": key, "test": ["query": sample.query, "listing": sample.listing], "token": String(revision), "expected": ["provider": context.provider, "model": context.model, "base_url": context.endpoint, "enabled": context.enabled]]), as: UTF8.self)
+                try preferenceQueue.sync {
+                    guard session.revision == revision else { throw CancellationError() }
+                    _ = try app.command(request: "{\"type\":\"check_ai\",\"clear\":true,\"token\":\"\(revision)\"}")
                 }
-                Task { @MainActor in
-                    guard let self, self.aiTestSession.accepts(revision, context: context, current: self.aiTestContext) else { return }
-                    self.aiTestBusy = false
-                    switch result {
-                    case .success(let next):
-                        self.acceptSnapshot(next)
-                        guard self.aiTestSession.accepts(revision, context: context, current: self.aiTestContext) else { return }
-                        self.aiTestResult = next.aiTestResult
-                        if next.aiTestResult == nil { self.aiTestError = "Test cancelled. Try again when ready." }
-                    case .failure(let error): self.aiTestError = marketErrorMessage(error).contains("Stop the current search before testing.") ? "Stop the current search before testing." : "Could not test this provider. Check its settings and try again."
+                return try MarketJSON.decoder().decode(MarketSnapshot.self, from: Data(try app.command(request: request).utf8))
+            }
+            Task { @MainActor in
+                guard let self, self.aiTestSession.accepts(revision, context: context, current: self.aiTestContext) else { return }
+                self.aiTestBusy = false
+                switch result {
+                case .success(let next):
+                    self.acceptSnapshot(next)
+                    guard self.aiTestSession.accepts(revision, context: context, current: self.aiTestContext) else { return }
+                    self.aiTestResult = next.aiTestResult
+                    if next.aiTestResult == nil { self.aiTestError = "Test cancelled. Try again when ready." }
+                case .failure(let error):
+                    if error is SecureStore.StorageError {
+                        self.aiTestError = "Could not read the provider key securely."
+                    } else {
+                        self.aiTestError = marketErrorMessage(error).contains("Stop the current search before testing.") ? "Stop the current search before testing." : "Could not test this provider. Check its settings and try again."
                     }
                 }
             }
-        } catch { aiTestError = "Could not read the provider key securely." }
+        }
     }
     private var searchContext: String {
         [String(accountGeneration), String(snapshot.searchGeneration ?? 0), snapshot.publicKey, snapshot.query, snapshot.side, snapshot.settings.ai.provider, snapshot.settings.ai.model, snapshot.settings.ai.baseUrl, String(snapshot.settings.ai.curateFeed), snapshot.settings.ai.interests].joined(separator: "\n")
@@ -895,27 +1046,23 @@ final class MarketStore: ObservableObject {
         let context = searchContext
         let alreadyReviewed = Set(snapshot.listings.filter { $0.relevance != nil }.map(\.localSearchRevision))
         let hadCandidates = snapshot.listings.contains { $0.externalOrder == nil && $0.relevance == nil }
-        do {
-            let key = demo ? "" : try SecureStore.read(SecureStore.aiAccount(snapshot.settings.ai)) ?? ""
-            let request = UUID()
-            if type == "curate" { remoteReviewRequest = request }
-            command(["type": type, "api_key": key]) { [weak self] success in
-                guard let self, type == "curate", self.remoteReviewRequest == request else { return }
-                self.remoteReviewRequest = nil
-                guard self.searchContext == context else { return }
-                let reviewed = self.snapshot.listings.filter { $0.relevance != nil && !alreadyReviewed.contains($0.localSearchRevision) }.map(\.localSearchRevision)
-                self.searchContinuation.record(reviewed)
-                if !success {
-                    self.searchContinuation.stop(); self.searchPaused = true
-                    self.localAIStatus = "Review paused. Use Load more to retry, or Show all to browse."
-                } else if !reviewed.isEmpty {
-                    self.continueLocalSearch()
-                } else if hadCandidates {
-                    self.searchContinuation.stop(); self.searchPaused = true
-                }
+        let keyAccount = demo ? nil : SecureStore.aiAccount(snapshot.settings.ai)
+        let request = UUID()
+        if type == "curate" { remoteReviewRequest = request }
+        runCommand(["type": type, "api_key": ""], aiKeyAccount: keyAccount) { [weak self] success in
+            guard let self, type == "curate", self.remoteReviewRequest == request else { return }
+            self.remoteReviewRequest = nil
+            guard self.searchContext == context else { return }
+            let reviewed = self.snapshot.listings.filter { $0.relevance != nil && !alreadyReviewed.contains($0.localSearchRevision) }.map(\.localSearchRevision)
+            self.searchContinuation.record(reviewed)
+            if !success {
+                self.searchContinuation.stop(); self.searchPaused = true
+                self.localAIStatus = "Review paused. Use Load more to retry, or Show all to browse."
+            } else if !reviewed.isEmpty {
+                self.continueLocalSearch()
+            } else if hadCandidates {
+                self.searchContinuation.stop(); self.searchPaused = true
             }
-        } catch {
-            searchContinuation.stop(); searchPaused = true; localAIStatus = "Review paused. Check the AI settings to retry."
         }
     }
     func continueSearch() {
@@ -941,24 +1088,31 @@ final class MarketStore: ObservableObject {
         guard !aiTestBusy else { return }
         guard snapshot.settings.ai.enabled else { return }
         guard localAITask == nil, localAIProgress == nil else { return }
-        if let reason = OnDeviceAI.unavailableReason {
+        if let reason = appleAIUnavailableReason {
             searchContinuation.stop(); searchPaused = true; localAIStatus = reason
             return
         }
         localAIStatus = nil
         let request = UUID(); localAIRequest = request
+        let availabilityCheck = appleAvailability
         if check {
             let started = Date()
             localAIProgress = "Testing on-device model…"
             localAITask = Task { [weak self] in
                 defer { if self?.localAIRequest == request { self?.localAIProgress = nil; self?.localAITask = nil } }
+                if let reason = await Task.detached(priority: .utility, operation: { availabilityCheck() }).value {
+                    guard let self, !Task.isCancelled, self.localAIRequest == request else { return }
+                    if self.appleAIUnavailableReason != reason { self.appleAIUnavailableReason = reason }
+                    self.searchContinuation.stop(); self.searchPaused = true; self.localAIStatus = reason
+                    return
+                }
                 do {
                     let matched = try await OnDeviceAI.matches(interests: "A bicycle", listing: ["title": "City bicycle", "description": "A working bicycle for sale"])
                     let mismatched = try await OnDeviceAI.matches(interests: "A bicycle", listing: ["title": "Office desk", "description": "Wooden desk for a home office"])
                     guard let self, !Task.isCancelled, self.localAIRequest == request else { return }
                     if matched && !mismatched { self.localAIStatus = String(format: "On-device model ready · %.1f s", Date().timeIntervalSince(started)) }
-                    else { self.alert = "The model ran, but did not pass the relevance check." }
-                } catch { if !Task.isCancelled && self?.localAIRequest == request { self?.alert = OnDeviceAI.failureMessage(error) + " All listings remain available in Show all." } }
+                    else { self.setAlert("The model ran, but did not pass the relevance check.") }
+                } catch { if !Task.isCancelled && self?.localAIRequest == request { self?.setAlert(OnDeviceAI.failureMessage(error) + " All listings remain available in Show all.") } }
             }
             return
         }
@@ -971,6 +1125,12 @@ final class MarketStore: ObservableObject {
         localAITask = Task { [weak self] in
             defer { if self?.localAIRequest == request { self?.localAIProgress = nil; self?.localAITask = nil } }
             guard let self else { return }
+            if let reason = await Task.detached(priority: .utility, operation: { availabilityCheck() }).value {
+                guard !Task.isCancelled, self.localAIRequest == request else { return }
+                if self.appleAIUnavailableReason != reason { self.appleAIUnavailableReason = reason }
+                self.searchContinuation.stop(); self.searchPaused = true; self.localAIStatus = reason
+                return
+            }
             var batchID: String?
             do {
                 let terms = needsPlan ? await OnDeviceAI.plan(query: originalQuery, observedTags: observedTags) : []
@@ -1034,7 +1194,7 @@ final class MarketStore: ObservableObject {
     func signIn(secret: String? = nil, signerLink: String? = nil, completion: @escaping (Bool) -> Void) {
         let testRelay = NativeTestStorage.localRelay
         guard !NativeTestStorage.enabled || (testRelay != nil && secret != nil), !demo, !busy else { return }
-        busy = true; alert = nil
+        setBusy(true); setAlert(nil)
         let relays = testRelay.map { [$0] } ?? snapshot.settings.relays
         let attempt = accountGeneration
         let observer = signerObserver()
@@ -1067,58 +1227,78 @@ final class MarketStore: ObservableObject {
                 let servers = String(decoding: try JSONEncoder().encode(relays), as: UTF8.self)
                 Task { @MainActor in
                     guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
-                    do {
-                        // A profile is usable locally before any server replies.
-                        self.pairing = nil; self.signerApprovalURL = nil
-                        try saved.save(); try SecureStore.write(owner, account: "active.account")
-                        // Whoever types the key in has it saved already.
-                        if secret != nil { ProfileBackupReminder.saved(owner) }
-                        self.busy = false; self.open()
-                        let generation = self.accountGeneration
-                        completion(true)
-                        let enrollmentObserver = self.signerObserver()
-                        self.enrollmentQueue.async { [weak self] in
-                            do {
-                                let proof: String
-                                if let credential = saved.remoteSigner {
-                                    proof = try registerRemoteIdentityDevice(credential: credential, deviceSecret: saved.deviceSecret, relaysJson: servers, observer: enrollmentObserver)
-                                } else if let secret {
-                                    proof = try registerIdentityDevice(ownerSecret: secret, deviceSecret: saved.deviceSecret, relaysJson: servers)
-                                } else { return }
-                                Task { @MainActor in
-                                    guard let self, self.accountGeneration == generation else { return }
+                    self.pairingQueue.async { [weak self] in
+                        do {
+                            try saved.save()
+                            try SecureStore.write(owner, account: "active.account")
+                            Task { @MainActor in
+                                guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
+                                // A profile is usable locally before any server replies.
+                                self.pairing = nil; self.signerApprovalURL = nil
+                                // Whoever types the key in has it saved already.
+                                if secret != nil { ProfileBackupReminder.saved(owner) }
+                                self.setBusy(false); self.open()
+                                let generation = self.accountGeneration
+                                completion(true)
+                                let enrollmentObserver = self.signerObserver()
+                                self.enrollmentQueue.async { [weak self] in
                                     do {
-                                        guard try SecureStore.read("active.account") == owner,
-                                              var current = try NativeAccountBundle.load(owner),
-                                              current.deviceSecret == saved.deviceSecret else { return }
-                                        self.signerApprovalURL = nil
-                                        current.authorization = proof; try current.save()
-                                        // The core's isolated owner-roster stream verifies the
-                                        // published proof. Never force messagingReady in the UI.
-                                        self.refreshSnapshot()
-                                    } catch { self.alert = "Your profile is ready, but device approval could not be saved. Sign in again to retry." }
-                                }
-                            } catch {
-                                Task { @MainActor in
-                                    guard let self, self.accountGeneration == generation,
-                                          (try? SecureStore.read("active.account")) == owner else { return }
-                                    self.alert = "Your profile is ready. Private messaging is waiting for device approval; sign in again to retry."
+                                        let proof: String
+                                        if let credential = saved.remoteSigner {
+                                            proof = try registerRemoteIdentityDevice(credential: credential, deviceSecret: saved.deviceSecret, relaysJson: servers, observer: enrollmentObserver)
+                                        } else if let secret {
+                                            proof = try registerIdentityDevice(ownerSecret: secret, deviceSecret: saved.deviceSecret, relaysJson: servers)
+                                        } else { return }
+                                        let updated: Bool
+                                        do {
+                                            guard try SecureStore.read("active.account") == owner,
+                                                  var current = try NativeAccountBundle.load(owner),
+                                                  current.deviceSecret == saved.deviceSecret else { return }
+                                            current.authorization = proof
+                                            try current.save()
+                                            updated = true
+                                        } catch {
+                                            updated = false
+                                        }
+                                        Task { @MainActor in
+                                            guard let self, self.accountGeneration == generation else { return }
+                                            if updated {
+                                                self.signerApprovalURL = nil
+                                                // The core's isolated owner-roster stream verifies the
+                                                // published proof. Never force messagingReady in the UI.
+                                                self.refreshSnapshot()
+                                            } else {
+                                                self.setAlert("Your profile is ready, but device approval could not be saved. Sign in again to retry.")
+                                            }
+                                        }
+                                    } catch {
+                                        let isActive = (try? SecureStore.read("active.account")) == owner
+                                        Task { @MainActor in
+                                            guard let self, self.accountGeneration == generation, isActive else { return }
+                                            self.setAlert("Your profile is ready. Private messaging is waiting for device approval; sign in again to retry.")
+                                        }
+                                    }
                                 }
                             }
+                        } catch {
+                            Task { @MainActor in
+                                guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
+                                self.pairing = nil; self.signerApprovalURL = nil; self.setBusy(false); self.setAlert(marketErrorMessage(error)); completion(false)
+                            }
                         }
-                    } catch { self.pairing = nil; self.signerApprovalURL = nil; self.busy = false; self.alert = marketErrorMessage(error); completion(false) }
+                    }
                 }
             } catch {
                 Task { @MainActor in
                     guard let self, self.accountGeneration == attempt, request == nil || self.pairing === request else { completion(false); return }
-                    self.pairing = nil; self.signerApprovalURL = nil; self.busy = false; self.alert = marketErrorMessage(error); completion(false)
+                    self.pairing = nil; self.signerApprovalURL = nil; self.setBusy(false); self.setAlert(marketErrorMessage(error)); completion(false)
                 }
             }
         }
     }
     func beginDeviceLink() {
         guard !NativeTestStorage.enabled, !demo, !busy else { return }
-        busy = true; alert = nil
+        setBusy(true); setAlert(nil)
         deviceLinkQueue.async { [weak self] in
             do {
                 let secret = try SecureStore.read("device-link.secret") ?? generateSecretKey()
@@ -1126,8 +1306,8 @@ final class MarketStore: ObservableObject {
                 try SecureStore.write(secret, account: "device-link.secret")
                 try SecureStore.write(link.bootstrap(), account: "device-link.bootstrap")
                 let url = try link.invitation()
-                Task { @MainActor in self?.deviceLink = link; self?.linkingSecret = secret; self?.deviceLinkURL = url; self?.busy = false }
-            } catch { Task { @MainActor in self?.busy = false; self?.alert = marketErrorMessage(error) } }
+                Task { @MainActor in self?.deviceLink = link; self?.linkingSecret = secret; self?.deviceLinkURL = url; self?.setBusy(false) }
+            } catch { Task { @MainActor in self?.setBusy(false); self?.setAlert(marketErrorMessage(error)) } }
         }
     }
     func pollDeviceLink() {
@@ -1142,16 +1322,31 @@ final class MarketStore: ObservableObject {
                     let authorization = String(decoding: try JSONSerialization.data(withJSONObject: proof), as: UTF8.self)
                     let bundle = NativeAccountBundle(ownerPublicKey: owner, ownerSecret: nil, deviceSecret: secret, authorization: authorization, legacy: false)
                     Task { @MainActor in
-                        guard let self else { return }; self.linkPolling = false
-                        guard self.deviceLink === link, self.deviceLinkURL != nil else { return }
-                        do {
-                            try bundle.save(); try SecureStore.write(owner, account: "active.account")
-                            try SecureStore.remove("device-link.secret"); try SecureStore.remove("device-link.bootstrap")
-                            self.deviceLinkURL = nil; self.deviceLink = nil; self.linkingSecret = nil; self.open()
-                        } catch { self.alert = marketErrorMessage(error) }
+                        guard let self else { return }
+                        guard self.deviceLink === link, self.deviceLinkURL != nil else { self.linkPolling = false; return }
+                        self.deviceLinkQueue.async { [weak self] in
+                            do {
+                                try bundle.save()
+                                try SecureStore.write(owner, account: "active.account")
+                                try SecureStore.remove("device-link.secret")
+                                try SecureStore.remove("device-link.bootstrap")
+                                Task { @MainActor in
+                                    guard let self else { return }
+                                    self.linkPolling = false
+                                    guard self.deviceLink === link, self.deviceLinkURL != nil else { return }
+                                    self.deviceLinkURL = nil; self.deviceLink = nil; self.linkingSecret = nil; self.open()
+                                }
+                            } catch {
+                                Task { @MainActor in
+                                    guard let self else { return }
+                                    self.linkPolling = false
+                                    self.setAlert(marketErrorMessage(error))
+                                }
+                            }
+                        }
                     }
                 } else { Task { @MainActor in self?.linkPolling = false } }
-            } catch { Task { @MainActor in self?.linkPolling = false; self?.alert = marketErrorMessage(error) } }
+            } catch { Task { @MainActor in self?.linkPolling = false; self?.setAlert(marketErrorMessage(error)) } }
         }
     }
     func closeDeviceLink() { deviceLinkURL = nil; deviceLink = nil; linkingSecret = nil }
@@ -1160,17 +1355,58 @@ final class MarketStore: ObservableObject {
     /// Shows who else offers this, after the one they booked cancelled.
     func findOther(_ words: String) { activeOrderID = nil; lookFor = words }
     func setActivePushContext(peerID:String?,threadID:String?) { activePushPeerID = peerID; activePushThreadID = threadID }
-    func syncPush() {
+    #if os(iOS)
+    private func pushFingerprint() -> PushSyncFingerprint {
+        var hasher = Hasher()
+        for conv in snapshot.conversations {
+            hasher.combine(conv.id)
+            hasher.combine(conv.messages.count)
+        }
+        return PushSyncFingerprint(
+            owner: snapshot.publicKey,
+            enabled: pushEnabled,
+            messagingReady: snapshot.messagingReady,
+            profileNameRequired: snapshot.profileNameRequired == true,
+            token: MarketPushDelegate.token,
+            invite: snapshot.invite,
+            conversationCount: snapshot.conversations.count,
+            conversationSummaryHash: hasher.finalize(),
+            orderCount: snapshot.orders.count
+        )
+    }
+    #endif
+    func syncPush(force: Bool = false) {
         guard !NativeTestStorage.enabled else { return }
         #if os(iOS)
         guard NativePushStorage.configured, !demo, ready, let app, !snapshot.publicKey.isEmpty else { return }
         let owner = snapshot.publicKey, generation = accountGeneration, intent = pushIntent
-        queue.async { [weak self] in
-            guard let filters = try? app.pushSnapshot() else { return }
-            Task { @MainActor in
-                guard let self,self.accountGeneration == generation,self.pushIntent == intent,self.snapshot.publicKey == owner,self.app === app else { return }
-                self.pushSyncSequence += 1
-                await self.pushRuntime.sync(owner:owner,filtersJSON:filters,enabled:self.pushEnabled,token:MarketPushDelegate.token,sequence:self.pushSyncSequence)
+        let fingerprint = pushFingerprint()
+        guard force || fingerprint != lastPushFingerprint else { return }
+        let immediate = force || lastPushFingerprint?.token != fingerprint.token || lastPushFingerprint?.enabled != fingerprint.enabled
+        lastPushFingerprint = fingerprint
+        pushSyncTask?.cancel()
+        pushSyncTask = nil
+        if !pushEnabled {
+            pushSyncSequence += 1
+            let sequence = pushSyncSequence
+            Task { await pushRuntime.sync(owner: owner, filtersJSON: "{}", enabled: false, token: nil, sequence: sequence) }
+            return
+        }
+        pushSyncTask = Task { @MainActor [weak self] in
+            if !immediate {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            }
+            guard let self, !Task.isCancelled, self.accountGeneration == generation, self.pushIntent == intent,
+                  self.snapshot.publicKey == owner, self.app === app, self.pushEnabled else { return }
+            self.pushSyncTask = nil
+            self.queue.async { [weak self] in
+                guard let filters = try? app.pushSnapshot() else { return }
+                Task { @MainActor in
+                    guard let self, self.accountGeneration == generation, self.pushIntent == intent,
+                          self.snapshot.publicKey == owner, self.app === app else { return }
+                    self.pushSyncSequence += 1
+                    await self.pushRuntime.sync(owner: owner, filtersJSON: filters, enabled: self.pushEnabled, token: MarketPushDelegate.token, sequence: self.pushSyncSequence)
+                }
             }
         }
         #endif
@@ -1182,28 +1418,32 @@ final class MarketStore: ObservableObject {
         let intent = pushIntent, owner = snapshot.publicKey, generation = accountGeneration
         let source = pushPublicDirectory, device = pushDeviceSecret
         if !enabled {
-            pushEnabled = false; UserDefaults.standard.set(false,forKey:"market.notifications.\(snapshot.publicKey)")
-            NativePushCredentials.remove(); command(["type":"set_push_enabled","enabled":false]); syncPush(); return
+            if pushEnabled { pushEnabled = false }
+            UserDefaults.standard.set(false, forKey: "market.notifications.\(snapshot.publicKey)")
+            queue.async { NativePushCredentials.remove() }
+            command(["type": "set_push_enabled", "enabled": false])
+            syncPush(force: true)
+            return
         }
         Task {
             let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.badge,.sound])) == true
             guard self.pushIntent == intent, self.accountGeneration == generation, self.snapshot.publicKey == owner, self.app === app else { return }
-            guard allowed else { self.alert = "Allow notifications in system settings to receive private updates."; return }
+            guard allowed else { self.setAlert("Allow notifications in system settings to receive private updates."); return }
             guard let source, let device else { return }
-            busy = true
+            setBusy(true)
             queue.async { [weak self = self] in
                 do {
                     app.shutdown()
                     let shared = try NativePushStorage.migrate(from:source,owner:owner)
+                    try NativePushCredentials(owner:owner,deviceSecret:device,directory:shared.path).save()
                     Task { @MainActor in
                         guard let self, self.accountGeneration == generation, self.pushIntent == intent else { return }
-                        do { try NativePushCredentials(owner:owner,deviceSecret:device,directory:shared.path).save() }
-                        catch { self.open(); self.alert = "Notifications could not be enabled. Your messages were preserved."; return }
                         UserDefaults.standard.set(true,forKey:"market.notifications.\(owner)")
-                        self.pushEnabled = false; self.open()
+                        if self.pushEnabled { self.pushEnabled = false }
+                        self.open()
                     }
                 } catch {
-                    Task { @MainActor in guard let self, self.accountGeneration == generation else { return }; self.open(); self.alert = "Notifications could not be enabled. Your messages were preserved." }
+                    Task { @MainActor in guard let self, self.accountGeneration == generation else { return }; self.open(); self.setAlert("Notifications could not be enabled. Your messages were preserved.") }
                 }
             }
         }
@@ -1265,9 +1505,20 @@ extension MarketStore {
     /// An open order shows its updates, so they are no longer new in Messages either.
     func readOrderUpdates(_ orderID: String) {
         guard ready, !demo else { return }
-        let messages: [MarketMessage] = snapshot.conversations.flatMap { $0.messages }
-        let updates = messages.filter { $0.orderId == orderID && $0.update == true && $0.unread == true }
-        let ids: [String] = Array(updates.map { $0.id }.filter { !orderUpdatesRead.contains($0) }.prefix(256))
+        let messages: [MarketMessage]
+        if let order = snapshot.orders.first(where: { $0.id == orderID }) {
+            let peer = order.other(snapshot.publicKey)
+            messages = snapshot.conversations.first(where: { $0.id == peer })?.messages ?? []
+        } else {
+            messages = snapshot.conversations.flatMap(\.messages)
+        }
+        var ids: [String] = []
+        for message in messages where message.orderId == orderID && message.update == true && message.unread == true {
+            if !orderUpdatesRead.contains(message.id) {
+                ids.append(message.id)
+                if ids.count == 256 { break }
+            }
+        }
         guard !ids.isEmpty else { return }
         orderUpdatesRead.formUnion(ids)
         command(["type": "mark_messages_read", "message_ids": ids]) { [weak self] success in if !success { self?.orderUpdatesRead.subtract(ids) } }

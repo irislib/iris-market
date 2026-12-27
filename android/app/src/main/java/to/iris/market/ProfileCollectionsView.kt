@@ -24,8 +24,22 @@ internal class ProfileCollectionsState {
     var original by mutableStateOf<ProfileCollection?>(null)
     var editTitle by mutableStateOf("")
     var editSelected by mutableStateOf<List<String>>(emptyList())
+    val editSelectedSet by derivedStateOf { editSelected.toHashSet() }
     var editSubmitting by mutableStateOf(false)
     var editError by mutableStateOf<String?>(null)
+    private var cachedCandidatesKey: List<Any?>? = null
+    private var cachedCandidates: List<ProfileCollection.Member> = emptyList()
+
+    fun candidatesFor(feed: ProfileListings?, savedListings: List<Listing>?): List<ProfileCollection.Member> {
+        val key = listOf(original?.eventId, feed?.listings, feed?.collections, savedListings)
+        if (cachedCandidatesKey == key) return cachedCandidates
+        val eligible = (feed?.listings.orEmpty() + savedListings.orEmpty()).filter { it.status == "active" && it.id.startsWith(it.author + ":") }
+        val current = feed?.collections?.firstOrNull { it.eventId == original?.eventId } ?: original
+        val resolved = (current?.members.orEmpty() + eligible.map { ProfileCollection.Member(it.id, it) }).distinctBy { it.id }
+        cachedCandidatesKey = key
+        cachedCandidates = resolved
+        return resolved
+    }
 
     fun startEdit(collection: ProfileCollection?) {
         original = collection
@@ -138,9 +152,8 @@ private fun LazyGridScope.collectionEditorItems(
     author: String,
 ) {
     val original = ui.original
-    val eligible = (feed?.listings.orEmpty() + state.savedListings.orEmpty()).filter { it.status == "active" && it.id.startsWith(it.author + ":") }
-    val current = feed?.collections?.firstOrNull { it.eventId == original?.eventId } ?: original
-    val candidates = (current?.members.orEmpty() + eligible.map { ProfileCollection.Member(it.id, it) }).distinctBy { it.id }
+    val candidates = ui.candidatesFor(feed, state.savedListings)
+    val selectedSet = ui.editSelectedSet
     val name = ui.editTitle.trim()
     val tooLong = name.codePointCount(0, name.length) > 160
 
@@ -158,7 +171,7 @@ private fun LazyGridScope.collectionEditorItems(
         }
     }
     items(candidates, key = { "collection-candidate-${it.id}" }, span = { GridItemSpan(maxLineSpan) }) { member ->
-        val checked = member.id in ui.editSelected
+        val checked = member.id in selectedSet
         Row(
             Modifier.fillMaxWidth().toggleable(
                 value = checked,

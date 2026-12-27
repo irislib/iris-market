@@ -34,14 +34,18 @@ struct OrderDetailView: View {
     private var busy: Bool { store.busy || store.demo || wallet.busy || asking }
     private var sheetOpen: Bool { editingRoute || addingPickup || arrangingDelivery || paying != nil || requestingPayment || confirmingPayment || chatAbout != nil || profile != nil || relatedOrder != nil }
     var body: some View {
+        let order = self.order
+        let currentMoney = order.flatMap(money)
+        let waiting = currentMoney != nil
+        let paidQuestion = order?.cancelQuestion
         MarketNavigationContainer {
             ScrollView {
                 if let order { detail(order) }
                 else { MarketEmptyState(symbol: "shippingbox.fill", title: "Order unavailable", description: "This order is not available for this profile.") }
             }.background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Order").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { MarketDoneButton { dismiss() } } }
-                .modifier(pages)
-                .alert(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment) { Button("Yes, I have it") { if let order { received(order, money(order)) } }; Button("Not yet", role: .cancel) {} } message: {
+                .modifier(pages(for: order))
+                .alert(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment) { Button("Yes, I have it") { if let order { received(order, currentMoney) } }; Button("Not yet", role: .cancel) {} } message: {
                     Text(waiting ? "It could not be collected here. Check your wallet first: until you collect it, \(order?.deliveryRequest == nil ? "the buyer" : "the customer") can take it back." : "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.")
                 }
                 .alert(order?.archiveQuestion?.title ?? "Archive order?", isPresented: $archiving) {
@@ -60,33 +64,36 @@ struct OrderDetailView: View {
                 }
                 .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
                 // The buyer may have taken the money back since.
-                .task(id: uncollectedPayment) { if uncollectedPayment != nil, !store.demo { store.checkMoney(orderID) } }
+                .task(id: uncollectedPayment(for: order)) { if uncollectedPayment(for: order) != nil, !store.demo { store.checkMoney(orderID) } }
                 // Paid again, that money is on its way and no longer back.
-                .onChange(of: order.flatMap(money)?.token) { token in if let token, token != tookBack { tookBack = nil } }
+                .onChange(of: currentMoney?.token) { token in if let token, token != tookBack { tookBack = nil } }
                 // What went wrong was about the order as it was then.
-                .onChange(of: stage) { _ in if !wallet.busy { wallet.error = nil } }
+                .onChange(of: stage(for: order)) { _ in if !wallet.busy { wallet.error = nil } }
                 .onAppear { store.readOrderUpdates(orderID) }
                 .onChange(of: store.snapshot.revision) { _ in store.readOrderUpdates(orderID) }
         }
     }
-    private var pages: OrderDetailPages {
+    private func pages(for order: MarketOrder?) -> OrderDetailPages {
         OrderDetailPages(orderID: orderID, order: order, editingRoute: $editingRoute, addingPickup: $addingPickup, arrangingDelivery: $arrangingDelivery,
                          paying: $paying, requestingPayment: $requestingPayment, chatAbout: $chatAbout, relatedOrder: $relatedOrder, profile: $profile)
     }
     /// Money on the way that is this person's to collect or to take back.
     private func money(_ order: MarketOrder) -> CashuPayment? {
-        order.money(in: store.snapshot.conversations.first { $0.id == order.other(owner) }?.messages.map { ($0.id, $0.cashu) } ?? [])
+        guard let messageID = order.moneyMessage else { return nil }
+        let peer = order.other(owner)
+        return store.snapshot.conversations.first { $0.id == peer }?.messages.first { $0.id == messageID }?.cashu
     }
-    private var waiting: Bool { order.flatMap(money) != nil }
     /// The message with money that this seller has not collected yet.
-    private var uncollectedPayment: String? { order.flatMap { $0.payment?.status == "received" || ["collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
+    private func uncollectedPayment(for order: MarketOrder?) -> String? {
+        order.flatMap { $0.payment?.status == "received" || ["collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left"].contains($0.nextStep?.key) ? $0.moneyMessage : nil }
+    }
     /// The order's state, what is asked for it and the newest payment code sent about it.
-    private var stage: [String?] {
-        let news = store.snapshot.conversations.first { $0.id == order?.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }
+    private func stage(for order: MarketOrder?) -> [String?] {
+        let news = order.flatMap { current in
+            store.snapshot.conversations.first { $0.id == current.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }
+        }
         return [order?.status, order?.payment?.status, order?.payment?.amount, news?.id]
     }
-    /// An order that was paid asks what happens to the money.
-    private var paidQuestion: MarketNextStep? { order?.cancelQuestion }
     /// What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
     private func received(_ order: MarketOrder, _ paid: CashuPayment?) {
         guard let payment = order.payment else { return }

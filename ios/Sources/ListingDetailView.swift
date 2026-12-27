@@ -21,9 +21,9 @@ struct ListingDetailView: View {
     @State private var showEscrow = false
     @State private var openedOffer: String?
     /// Whoever has already sent an offer comes back to that one instead of a new form.
-    private var sentOffer: String? {
+    private func sentOffer(for current: MarketListing) -> String? {
         let id = current.id
-        return store.snapshot.unorderedTrades.first { !$0.past && $0.deal.provider != store.snapshot.publicKey && [id, "30402:" + id].contains($0.deal.listingId) }?.id
+        return store.unorderedTrades.first { !$0.past && $0.deal.provider != store.snapshot.publicKey && [id, "30402:" + id].contains($0.deal.listingId) }?.id
     }
     @State private var closing = false
     @State private var editing = false
@@ -46,12 +46,12 @@ struct ListingDetailView: View {
             ?? store.snapshot.profileListings?.listings.first { $0.id == activeID }
             ?? store.snapshot.profileListings?.collections?.lazy.flatMap(\.members).compactMap(\.listing).first { $0.id == activeID }
     }
-    private var current: MarketListing { latest ?? selectedVariation ?? listing }
-    private var link: URL? { store.demo || current.externalOrder != nil ? nil : listingLink(id: current.id).flatMap(URL.init(string:)) }
-    /// Whoever posts it does not claim more than the servers have confirmed.
-    private var waiting: Bool { current.delivery == "queued" }
-    private var liveNotice: some View {
-        HStack(alignment: .top, spacing: 12) {
+    private func link(for current: MarketListing) -> URL? {
+        store.demo || current.externalOrder != nil ? nil : listingLink(id: current.id).flatMap(URL.init(string:))
+    }
+    private func liveNotice(for current: MarketListing) -> some View {
+        let waiting = current.delivery == "queued"
+        return HStack(alignment: .top, spacing: 12) {
             Image(systemName: waiting ? "paperplane.circle.fill" : "checkmark.circle.fill").marketFont(size: 22).foregroundStyle(MarketTheme.green)
             VStack(alignment: .leading, spacing: 4) {
                 Text(waiting ? "Sending your listing…" : "Your listing is live").marketFont(size: 16, weight: .semibold)
@@ -59,15 +59,15 @@ struct ListingDetailView: View {
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingIsLive")
     }
-    private var activeVariations: MarketListingVariations? {
+    private func activeVariations(for current: MarketListing) -> MarketListingVariations? {
         guard let group = current.variationGroupID,
               let variations = store.snapshot.listingVariations,
               variations.groupId == group,
               !variations.choices.isEmpty else { return nil }
         return variations
     }
-    private func selectVariation(_ target: MarketListing) {
-        guard target.id != current.id else { return }
+    private func selectVariation(_ target: MarketListing, currentID: String) {
+        guard target.id != currentID else { return }
         selectedVariation = target
         store.loadVariations(target.id)
     }
@@ -85,14 +85,14 @@ struct ListingDetailView: View {
         }
         return parsed
     }
-    private var formattedDescription: AttributedString {
+    private func formattedDescription(for current: MarketListing) -> AttributedString {
         let isExternal = current.externalOrder != nil
         if cachedDescriptionSource == current.description && cachedDescriptionExternal == isExternal {
             return cachedDescription
         }
         return Self.formatDescription(current.description, isExternal: isExternal)
     }
-    private func updateFormattedDescription() {
+    private func updateFormattedDescription(for current: MarketListing) {
         let raw = current.description
         let isExternal = current.externalOrder != nil
         guard cachedDescriptionSource != raw || cachedDescriptionExternal != isExternal else { return }
@@ -101,26 +101,25 @@ struct ListingDetailView: View {
         cachedDescription = Self.formatDescription(raw, isExternal: isExternal)
     }
     /// Its seller closed it, or its time ran out, while this page was open.
-    private var gone: Bool { !current.mine && store.snapshot.gone?.contains { $0.id == current.id } == true }
-    private var goneNotice: some View {
+    private func isGone(_ current: MarketListing) -> Bool { !current.mine && store.snapshot.gone?.contains { $0.id == current.id } == true }
+    private func goneNotice(for current: MarketListing) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("No longer available").marketFont(size: 16, weight: .semibold)
             Text("You can still message \((store.snapshot.people[current.author] ?? .unnamed(current.author)).displayName).").marketFont(size: 14).foregroundStyle(MarketTheme.muted)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 18)).accessibilityElement(children: .combine).accessibilityIdentifier("listingGone")
     }
-    private var quoteAvailable: Bool { listing.externalOrder == nil || latest != nil }
     private func pauseReadTimer() {
         guard let started = readResumedAt else { return }
         readAccumulatedMs = min(45_000, readAccumulatedMs + max(0, Date().timeIntervalSince(started) * 1_000))
         readResumedAt = nil
     }
-    private func beginRead(for id: String) {
+    private func beginRead(for current: MarketListing) {
         finishRead()
-        guard !id.isEmpty, !current.mine else { return }
-        readListingID = id
+        guard !current.id.isEmpty, !current.mine else { return }
+        readListingID = current.id
         readAccumulatedMs = 0
         readResumedAt = scenePhase == .active ? Date() : nil
-        store.recordListingView(id)
+        store.recordListingView(current.id)
     }
     private func finishRead() {
         pauseReadTimer()
@@ -140,7 +139,7 @@ struct ListingDetailView: View {
     }
     /// A basket orders several listings from one seller together; once added, it opens the basket.
     /// Opens a private conversation with the person who posted this.
-    private func messageButton(_ label: String, dark: Bool = true) -> some View {
+    private func messageButton(_ label: String, for current: MarketListing, dark: Bool = true) -> some View {
         Button {
             store.command(["type": "contact", "author": current.author, "listing_id": current.id]) { success in
                 if success { chat = .about(current, snapshot: store.snapshot) }
@@ -148,7 +147,7 @@ struct ListingDetailView: View {
         } label: { Label(label, systemImage: "bubble.left.fill") }
             .buttonStyle(PrimaryButton(dark: dark)).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("privateEnquiry")
     }
-    @ViewBuilder private var basketButton: some View {
+    @ViewBuilder private func basketButton(for current: MarketListing) -> some View {
         if store.inBasket(current) {
             Button { closeListing(); toOrders?.wrappedValue = true } label: { Label(toOrders == nil ? "In basket" : "View basket", systemImage: "basket.fill").lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
                 .buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(toOrders == nil).accessibilityIdentifier("viewBasket")
@@ -158,23 +157,31 @@ struct ListingDetailView: View {
         }
     }
     var body: some View {
+        let resolvedLatest = self.latest
+        let current = resolvedLatest ?? selectedVariation ?? listing
+        let link = self.link(for: current)
+        let gone = self.isGone(current)
+        let quoteAvailable = listing.externalOrder == nil || resolvedLatest != nil
+        let descriptionText = self.formattedDescription(for: current)
+        let variations = self.activeVariations(for: current)
+        let offer = (!gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo) ? self.sentOffer(for: current) : nil
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 23) {
                     #if os(macOS)
                     HStack(spacing: 12) { MarketPageBackButton(action: onDesktopBack); desktopSearch }
                     #endif
-                    if justPublished && !edited && current.mine { liveNotice }
-                    if gone { goneNotice }
+                    if justPublished && !edited && current.mine { liveNotice(for: current) }
+                    if gone { goneNotice(for: current) }
                     if current.externalOrder == nil { ListingPhotosView(listing: current).id(current.id) }
                     HStack { Text(current.isBitcoinOffer ? (current.side == "request" ? "BUYING BITCOIN" : "SELLING BITCOIN") : (current.side == "request" ? "BUYING" : current.kindLabel.uppercased())).marketFont(size: 10, weight: .bold).tracking(1.5).foregroundStyle(MarketTheme.green); Spacer(); Text(current.delivery == "queued" ? "Waiting to send" : current.delivery == "failed" ? "Not sent" : "").font(.caption).foregroundStyle(MarketTheme.muted) }
-                    MarketTranslation(fields: [AttributedString(current.title), formattedDescription]) { fields in
+                    MarketTranslation(fields: [AttributedString(current.title), descriptionText]) { fields in
                         VStack(alignment: .leading, spacing: 23) {
                             Text(fields[0]).marketFont(size: 32, weight: .medium).tracking(-0.7).foregroundStyle(MarketTheme.ink)
                             HStack { Text(current.formattedPrice).marketFont(size: 28, weight: .semibold); Spacer(); Label(current.placeLabel, systemImage: "mappin.circle.fill").marketFont(size: 13).foregroundStyle(MarketTheme.muted) }.foregroundStyle(MarketTheme.ink)
                             if let delivery = current.deliveryCharge { Text(delivery.sentence).marketFont(size: 15).foregroundStyle(MarketTheme.muted).padding(.top, -15).accessibilityIdentifier("listingDeliveryCost") }
-                            if let variations = activeVariations {
-                                ListingVariationsView(variations: variations, current: current, onSelect: selectVariation)
+                            if let variations {
+                                ListingVariationsView(variations: variations, current: current) { selectVariation($0, currentID: current.id) }
                             }
                             if !store.demo && !gone, let protection = current.protection {
                                 Label { Text("**\(current.mine ? "You offer protected payment" : "Protected payment available").** \(protection)") } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(MarketTheme.green) }
@@ -200,7 +207,7 @@ struct ListingDetailView: View {
                     if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
                     if !gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {
-                        Button { openedOffer = sentOffer; showEscrow = true } label: { Label(sentOffer == nil ? "Arrange protected payment" : "See your protected payment", systemImage:"lock.shield.fill") }
+                        Button { openedOffer = offer; showEscrow = true } label: { Label(offer == nil ? "Arrange protected payment" : "See your protected payment", systemImage:"lock.shield.fill") }
                             .disabled(!store.snapshot.messagingReady)
                     }
                     if let quote = current.externalOrder {
@@ -218,9 +225,9 @@ struct ListingDetailView: View {
                     } else if current.side == "offer" && !current.isBitcoinOffer {
                         // Buy is pinned at the bottom with the price (below), as on Android and shop apps.
                         if store.demo { Text("Ordering is unavailable in preview mode.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
-                        else { messageButton(current.isTransportService ? "Message" : "Message seller", dark: false) }
+                        else { messageButton(current.isTransportService ? "Message" : "Message seller", for: current, dark: false) }
                     } else {
-                        messageButton(!current.isBitcoinOffer ? "Respond" : current.side == "offer" ? "Message seller" : "Message buyer")
+                        messageButton(!current.isBitcoinOffer ? "Respond" : current.side == "offer" ? "Message seller" : "Message buyer", for: current)
                         Text(store.demo ? "Messages are unavailable in preview mode." : "Your conversation stays private.").marketFont(size: 12).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                         Button("Connect with an invitation instead") { invitation = true }.marketFont(size: 12).frame(maxWidth: .infinity)
                     }
@@ -234,7 +241,7 @@ struct ListingDetailView: View {
                     if !gone && current.externalOrder == nil && !current.mine && current.side == "offer" && !current.isBitcoinOffer {
                         HStack(spacing: 16) {
                             // With a basket button the bar keeps both actions and the page shows the price.
-                            if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton }
+                            if !store.demo && !current.price.isEmpty && !current.isTransportService { basketButton(for: current) }
                             else { Text(current.formattedPrice).marketFont(size: 20, weight: .semibold).lineLimit(1).minimumScaleFactor(0.7) }
                             Button { checkingOut = true } label: { Label(current.transportType?.requestLabel ?? "Buy", systemImage: current.transportType == nil ? "bag.fill" : "car.fill").frame(maxWidth: .infinity) }
                                 .buttonStyle(PrimaryButton()).disabled(store.demo || store.busy || !store.snapshot.messagingReady).accessibilityIdentifier("buyListing")
@@ -247,12 +254,12 @@ struct ListingDetailView: View {
                 #endif
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
                 .onAppear {
-                    updateFormattedDescription()
-                    beginRead(for: current.id)
+                    updateFormattedDescription(for: current)
+                    beginRead(for: current)
                     if current.variationGroupID != nil { store.loadVariations(current.id) }
                 }
-                .onChange(of: current.description) { _ in updateFormattedDescription() }
-                .onChange(of: current.externalOrder != nil) { _ in updateFormattedDescription() }
+                .onChange(of: current.description) { _ in updateFormattedDescription(for: current) }
+                .onChange(of: current.externalOrder != nil) { _ in updateFormattedDescription(for: current) }
                 .onChange(of: listing.id) { nextID in
                     selectedVariation = nil
                     if listing.variationGroupID != nil {
@@ -261,7 +268,7 @@ struct ListingDetailView: View {
                         store.closeVariations(groupID)
                     }
                 }
-                .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(for: nextID) } }
+                .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(for: current) } }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         if !readListingID.isEmpty && readResumedAt == nil { readResumedAt = Date() }

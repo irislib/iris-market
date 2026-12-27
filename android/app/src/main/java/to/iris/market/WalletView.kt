@@ -51,7 +51,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.common.BitMatrix
@@ -90,8 +93,10 @@ internal fun displayWalletAmount(sats:String,mint:String,profile:MarketSnapshot,
 val LocalWalletOpener = compositionLocalOf<(String?) -> Unit> { {} }
 internal fun walletServiceName(mint:String)=if(isTestMint(mint))"Testnut · test money" else mintLabel(mint)
 private const val TOKEN_REVIEW_ERROR = "This payment code could not be read. Check that you copied all of it."
+private val TEST_MINT_HOSTS = setOf("testnut.cashu.space", "nofees.testnut.cashu.space")
+private val PENDING_LOOK_KINDS = setOf("top_up", "token_send")
 internal fun mintLabel(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull()?:"Mint"
-internal fun isTestMint(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull() in setOf("testnut.cashu.space","nofees.testnut.cashu.space")||BuildConfig.DEBUG&&mint==System.getenv("MARKET_ESCROW_TEST_MINT")
+internal fun isTestMint(mint:String)=runCatching {java.net.URI(mint).host}.getOrNull() in TEST_MINT_HOSTS||BuildConfig.DEBUG&&mint==System.getenv("MARKET_ESCROW_TEST_MINT")
 private fun entries(value:JSONObject,key:String):List<JSONObject> = value.optJSONArray(key)?.let { list -> (0 until list.length()).map {list.getJSONObject(it)} }?:emptyList()
 internal data class NativeWalletState(val ready:Boolean=false,val busy:Boolean=false,val error:String="",val message:String="",val snapshot:JSONObject=JSONObject(),val preview:JSONObject?=null,val invoice:JSONObject?=null,val token:JSONObject?=null,val qr:JSONObject?=null,val sendReview:JSONObject?=null,val lightningReview:JSONObject?=null,val backup:String="",
     /** What the wallet still needs for the payment that was asked for. */
@@ -378,14 +383,30 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             if (!receiving && state.value.ready && !state.value.snapshot.optBoolean("review_required")) refresh(true)
         }
     }
-    fun open(kinds: Set<String>, only: String? = null) = wallet.ready && !wallet.snapshot.optBoolean("review_required") && entries(wallet.snapshot, "activity").any { it.optString("kind") in kinds && it.optString("status") == "pending" && (only == null || it.optString("operation_id") == only) }
-    val coming = step == WalletStep.HOME && open(setOf("top_up", "token_send"))
-    LaunchedEffect(session, coming) { if (coming) repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); session.look() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val snapshot = if (wallet.ready) wallet.snapshot else kept ?: JSONObject()
+    val money = remember(profile.currency, profile.satsDisplayPrice) { WalletMoneyText(profile) }
+    val places = remember(snapshot) { entries(snapshot, "balances").map { WalletWords.Money(it.optString("mint"), it.optLong("amount"), it.isTestMoney) } }
+    val activity = remember(snapshot) { entries(snapshot, "activity") }
+    val held = remember(places) { places.filter { it.sats > 0 }.map { it.mint } }
+    val coming = remember(step, wallet.ready, wallet.snapshot, activity) {
+        step == WalletStep.HOME && wallet.ready && !wallet.snapshot.optBoolean("review_required") &&
+            activity.any { it.optString("kind") in PENDING_LOOK_KINDS && it.optString("status") == "pending" }
+    }
+    LaunchedEffect(lifecycle, session, coming) {
+        if (coming) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); session.look() }
+        }
+    }
     // Somebody scans the code from this screen, so it notices soon.
     val shownCode = wallet.token?.optString("operation_id").takeIf { step == WalletStep.CODE }
-    val collected = shownCode != null && wallet.ready && entries(wallet.snapshot, "activity").any { it.optString("operation_id") == shownCode && it.optString("kind") == "token_send" && it.optString("status") == "complete" }
-    LaunchedEffect(session, shownCode, collected) {
-        if (shownCode != null && !collected) repeat(WalletWords.CODE_LOOKS) { delay(WalletWords.CODE_LOOK_AGAIN); session.look() }
+    val collected = remember(shownCode, wallet.ready, activity) {
+        shownCode != null && wallet.ready && activity.any { it.optString("operation_id") == shownCode && it.optString("kind") == "token_send" && it.optString("status") == "complete" }
+    }
+    LaunchedEffect(lifecycle, session, shownCode, collected) {
+        if (shownCode != null && !collected) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeat(WalletWords.CODE_LOOKS) { delay(WalletWords.CODE_LOOK_AGAIN); session.look() }
+        }
     }
     // Nothing is left in a code that was already used.
     LaunchedEffect(wallet.error) { if (wallet.error == WalletWords.GONE) incoming = "" }
@@ -395,14 +416,9 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     // Something was finished, so the wallet shows what it changed.
     LaunchedEffect(wallet.message) { if (wallet.message.isNotBlank()) { details = false; restoring = false; scroll.animateScrollTo(0) } }
 
-    val snapshot = if (wallet.ready) wallet.snapshot else kept ?: JSONObject()
-    val money = WalletMoneyText(profile)
-    val places = entries(snapshot, "balances").map { WalletWords.Money(it.optString("mint"), it.optLong("amount"), it.isTestMoney) }
-    val activity = entries(snapshot, "activity")
-    val held = places.filter { it.sats > 0 }.map { it.mint }
     LaunchedEffect(held) { PaymentMints.check(held) }
-    val sources = WalletWords.sources(places, test = step == WalletStep.CODE)
-    val payer = WalletWords.payer(sources, payFrom ?: walletKeeper(keeper))
+    val sources = remember(places, step) { WalletWords.sources(places, test = step == WalletStep.CODE) }
+    val payer = remember(sources, payFrom, keeper) { WalletWords.payer(sources, payFrom ?: walletKeeper(keeper)) }
     val ready = wallet.ready && !wallet.busy
     val checkFirst = snapshot.optBoolean("review_required")
 

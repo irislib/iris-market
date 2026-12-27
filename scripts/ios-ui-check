@@ -14,7 +14,9 @@ if [[ -n "${MARKET_IOS_TEST_ONLY:-}" ]]; then
 else
   "$TASK_ROOT/scripts/ios-core" test
 fi
-(cd "$TASK_ROOT/ios" && xcodegen generate --spec project.yml)
+if [[ ! -f "$TASK_ROOT/ios/IrisMarket.xcodeproj/project.pbxproj" || "$TASK_ROOT/ios/project.yml" -nt "$TASK_ROOT/ios/IrisMarket.xcodeproj/project.pbxproj" ]]; then
+  (cd "$TASK_ROOT/ios" && xcodegen generate --spec project.yml)
+fi
 xcodebuild -project "$TASK_ROOT/ios/IrisMarket.xcodeproj" -scheme IrisMarket -configuration Debug \
   -sdk iphonesimulator -destination "platform=iOS Simulator,id=$MARKET_IOS_SIMULATOR_ID" \
   -derivedDataPath "$TASK_DERIVED" -resultBundlePath "$TASK_RESULT" \

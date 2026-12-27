@@ -33,6 +33,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -143,8 +146,10 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
 
 @Composable internal fun LocalQRScannerDialog(title: String, invalid: String, cameraHint: String,
     normalize: (String) -> String?, onValue: (String) -> Unit, close: () -> Unit) {
+    val latestNormalize by rememberUpdatedState(normalize)
     val handleValue by rememberUpdatedState(onValue)
     val dismiss by rememberUpdatedState(close)
+    val scope = rememberCoroutineScope()
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -160,9 +165,13 @@ private class LocalCameraQR(private val context:Context,private val result:(Stri
             Text(title,style=MaterialTheme.typography.titleLarge)
             if(allowed&&resumed&&error.isBlank()){
                 val camera = remember(title) { LocalCameraQR(context, { raw ->
-                    val value = normalize(raw)
-                    if (value == null) error = invalid
-                    else { handleValue(value); dismiss() }
+                    scope.launch(Dispatchers.Default) {
+                        val value = latestNormalize(raw)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (value == null) error = invalid
+                            else { handleValue(value); dismiss() }
+                        }
+                    }
                 }, { error = "Camera unavailable. $cameraHint" }) }
                 DisposableEffect(camera){onDispose{camera.close()}}
                 AndroidView(factory={TextureView(it).apply{surfaceTextureListener=camera}},modifier=Modifier.fillMaxWidth().height(320.dp))

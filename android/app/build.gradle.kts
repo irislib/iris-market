@@ -14,7 +14,9 @@ val prepareCompactSearch by tasks.registering(Exec::class) {
     outputs.dir(compactAssets)
     commandLine("node", source.resolve("build.mjs"), compactAssets.get().asFile.resolve("compact-search"))
 }
-tasks.named("preBuild") { dependsOn(prepareCompactSearch) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(prepareCompactSearch)
+}
 
 android {
     namespace = "to.iris.market"
@@ -61,6 +63,9 @@ android {
         assets.srcDir(compactAssets.get().asFile)
         jniLibs.srcDir(providers.environmentVariable("MARKET_ANDROID_JNI_DIR").orNull ?: layout.buildDirectory.dir("generated/jniLibs").get().asFile)
     }
+    androidResources {
+        noCompress += listOf("wasm.bin")
+    }
     packaging {
         resources.excludes += setOf(
             "/META-INF/{AL2.0,LGPL2.1}",
@@ -92,7 +97,6 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.13.0")
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("net.java.dev.jna:jna:5.12.0@aar")

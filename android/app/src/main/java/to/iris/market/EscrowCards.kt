@@ -18,6 +18,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+private val PAST_ESCROW_OUTCOMES = setOf("release", "refund", "declined")
+private val JOINED_ESCROW_ACTIONS = setOf("join", "invite")
+private val ESCROW_ROLE_ORDER = listOf("buyer", "seller", "provider")
+
 /** A protected payment this person takes part in. Participants are the buyer, the seller and the provider. */
 @Immutable data class EscrowInboxCard(val id: String, val title: String, val participants: List<String>, val listing: String, val sats: Long?, val outcome: String, val orderId: String?, val joined: Boolean = false, val testMoney: Boolean = false,
     /** What it waits for this person to do: "pay", "deliver" or answer a "return". */
@@ -27,7 +31,7 @@ import org.json.JSONObject
     fun matches(order: MarketOrder) = id == order.escrowTradeId && orderId == order.id && listing == order.items.firstOrNull()?.id &&
         participants == listOf(order.buyer, order.seller, order.escrowProvider)
     val status: String get() = when (outcome) { "release" -> "Payment released"; "refund" -> "Payment refunded"; "declined" -> "Declined"; "disputed" -> "Help requested"; else -> if (joined) "In progress" else "Invitation" }
-    val past: Boolean get() = outcome in setOf("release", "refund", "declined")
+    val past: Boolean get() = outcome in PAST_ESCROW_OUTCOMES
     /** A job this provider has to answer or settle. */
     val needsProvider: Boolean get() = outcome == "disputed" || unanswered
     val unanswered: Boolean get() = !joined && !past
@@ -39,7 +43,7 @@ import org.json.JSONObject
     fun progress(me: String, name: (String) -> String): String = when (awaits) {
         "locked" -> if (participants[0] == me) "Money locked until you release it" else "Money locked"
         "settling" -> "Money on its way"
-        "buyer", "seller", "provider" -> "Waiting for " + name(participants[listOf("buyer", "seller", "provider").indexOf(awaits)])
+        "buyer", "seller", "provider" -> "Waiting for " + name(participants[ESCROW_ROLE_ORDER.indexOf(awaits)])
         else -> status
     }
     /** It waits for this buyer or seller. Handing something over leaves no trace here, so that turn counts only until it has been [seen]. */
@@ -56,10 +60,10 @@ internal fun escrowCards(snapshot: JSONObject): List<EscrowInboxCard> {
         val r = rows.optJSONObject(i) ?: continue
         val s = r.optJSONObject("step") ?: continue
         // Whoever sent the invitation is in, also while the rest of it still has to go out.
-        if (r.optBoolean("mine") && s.optString("action") in setOf("join", "invite")) joined += s.optString("trade_id")
+        if (r.optBoolean("mine") && s.optString("action") in JOINED_ESCROW_ACTIONS) joined += s.optString("trade_id")
         val d = s.optJSONObject("deal") ?: continue
         val actor = if (r.optBoolean("mine")) owner else r.optString("peer")
-        val participants = listOf("buyer", "seller", "provider").map { d.optString(it) }
+        val participants = listOf(d.optString("buyer"), d.optString("seller"), d.optString("provider"))
         if (s.optString("action") != "invite" || d.optString("taker") != actor || owner !in participants) continue
         val id = s.optString("trade_id")
         cards[id] = EscrowInboxCard(id, d.optString("title", "Trade"), participants, d.optString("listing_id"), d.optLong("sats").takeIf { it > 0 }, s.optString("outcome"), d.textOrNull("order_id"), testMoney = d.textOrNull("mint")?.let(::isTestMint) == true, needs = s.textOrNull("needs"), awaits = s.textOrNull("awaits"))
@@ -81,20 +85,6 @@ internal object SeenTurns {
         store(context).edit().putString(IDS, (seen + card.id).takeLast(64).joinToString(" ")).apply(); changes++
     }
 }
-
-/** Trades whose automatic steps may still be ahead. */
-internal val MarketSnapshot.unattendedTrades: List<String> get() = if (demo || !messagingReady) emptyList() else escrowCards.filter { card ->
-    card.joined && when (card.outcome) {
-        // A payment that was cut off before may have gone through.
-        "declined" -> orders.any { it.id == card.orderId && it.buyer == publicKey && System.currentTimeMillis() / 1000 - it.updatedAt < 2 * 86_400 }
-        // The money has settled it, and the order still has to say so.
-        "refund" -> orders.any { it.id == card.orderId && !it.terminal }
-        "release" -> orders.any { it.id == card.orderId && !it.terminal && it.isDecided }
-        else -> true
-    }
-}.map { it.id }
-/** Changes whenever a trade or its order does. */
-internal val MarketSnapshot.escrowPageRevision: Int get() = 31 * escrowRevision + orders.filter { it.escrowTradeId != null }.map { it.id to it.status }.hashCode()
 
 /** Protected payments that are not part of an order, in the inbox or a chat. */
 @Composable internal fun EscrowCardsView(state: MarketSnapshot, model: MarketModel, peer: String? = null, listing: String? = null) {

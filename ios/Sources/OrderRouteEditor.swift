@@ -1,5 +1,24 @@
 import SwiftUI
 
+private final class SortedCourierCache {
+    private var revision: UInt64 = .max
+    private var owner = ""
+    private var couriers: [MarketPerson] = []
+
+    func resolve(snapshot: MarketSnapshot) -> [MarketPerson] {
+        if revision == snapshot.revision && owner == snapshot.publicKey { return couriers }
+        revision = snapshot.revision
+        owner = snapshot.publicKey
+        couriers = Array(
+            snapshot.people.values
+                .filter { $0.author != snapshot.publicKey }
+                .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+                .prefix(80)
+        )
+        return couriers
+    }
+}
+
 struct OrderRouteEditor: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
@@ -9,6 +28,7 @@ struct OrderRouteEditor: View {
     @State private var hasETA: Bool
     @State private var eta: Date
     @State private var error: String?
+    @State private var courierCache = SortedCourierCache()
     init(order: MarketOrder) {
         self.order = order
         var stops = order.shipment.stops.map { MarketStopDraft(stop: $0) }
@@ -23,11 +43,12 @@ struct OrderRouteEditor: View {
         _eta = State(initialValue: order.shipment.eta.map { Date(timeIntervalSince1970: Double($0)) } ?? Date())
     }
     var body: some View {
+        let sortedCouriers = courierCache.resolve(snapshot: store.snapshot)
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach($stops) { $stop in
-                        StopEditor(stop: $stop, number: (stops.firstIndex { $0.id == stop.id } ?? 0) + 1, people: store.snapshot.people, owner: store.snapshot.publicKey,
+                        StopEditor(stop: $stop, number: (stops.firstIndex { $0.id == stop.id } ?? 0) + 1, people: store.snapshot.people, couriers: sortedCouriers, owner: store.snapshot.publicKey,
                                    remove: { stops.removeAll { $0.id == stop.id } }, moveUp: { moveUp(stop.id) })
                     }
                     if stops.count < 12 { Button { stops.append(MarketStopDraft()) } label: { Label("Add stop", systemImage: "plus") }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("addDeliveryStop") }
@@ -59,6 +80,7 @@ private struct StopEditor: View {
     @Binding var stop: MarketStopDraft
     let number: Int
     let people: [String: MarketPerson]
+    let couriers: [MarketPerson]
     let owner: String
     let remove: () -> Void
     let moveUp: () -> Void
@@ -92,7 +114,7 @@ private struct StopEditor: View {
             Menu {
                 Button("No courier") { stop.courier = "" }
                 Button("I'll handle this stop") { stop.courier = owner }
-                ForEach(people.values.filter { $0.author != owner }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }.prefix(80)) { person in
+                ForEach(couriers) { person in
                     Button { stop.courier = person.author } label: { Text(person.displayName) }
                 }
             } label: { Label(stop.courier.isEmpty ? "Assign courier" : "Change courier", systemImage: "person.crop.circle") }.marketFont(size: 13, weight: .medium)

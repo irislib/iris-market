@@ -42,7 +42,7 @@ private struct PrivateMatchesView: View {
     }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 HStack { Text("Private matches").font(.title2); Spacer(); Button("Done") { dismiss() } }
                 Picker("Private matches view", selection: $helping) {
                     Text("My matches").tag(false); Text("Helping").tag(true)

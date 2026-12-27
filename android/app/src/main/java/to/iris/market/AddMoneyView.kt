@@ -64,15 +64,17 @@ import org.json.JSONObject
     LaunchedEffect(arrived) { if (arrived) { delay(1_200); close() } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val invoiceCode = invoice?.optString("invoice")
-    LaunchedEffect(invoiceCode, arrived, lifecycle) {
+    val invoiceExpiresAt = invoice?.optLong("expires_at")?.takeIf { it > 0L }
+    LaunchedEffect(invoiceCode, invoiceExpiresAt, arrived, lifecycle) {
         if (invoiceCode == null || arrived) return@LaunchedEffect
         var resuming = false
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var waitMs = 3_000L
             if (resuming) session.run { refresh(true) }
             resuming = true
-            while (true) {
+            while (invoiceExpiresAt == null || System.currentTimeMillis() / 1000 < invoiceExpiresAt) {
                 delay(waitMs)
+                if (invoiceExpiresAt != null && System.currentTimeMillis() / 1000 >= invoiceExpiresAt) break
                 session.run { refresh(true) }
                 waitMs = if (waitMs == 3_000L) 5_000L else 10_000L
             }

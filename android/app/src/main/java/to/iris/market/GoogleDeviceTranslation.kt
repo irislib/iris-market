@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -79,10 +80,36 @@ internal class RefCountedLruPool<K : Any, V>(
     }
 }
 
+internal data class GoogleLanguageCatalog(
+    val supported: Set<String>,
+    val installed: Set<String>,
+    val scriptVariants: List<String>,
+) {
+    fun pair(source: String, target: String): ReaderLanguagePair? {
+        if (source == target || source !in supported || target !in supported) return null
+        return ReaderLanguagePair(source, target, source in installed && target in installed)
+    }
+
+    fun toPairs(): List<ReaderLanguagePair> = buildList(supported.size * (supported.size - 1).coerceAtLeast(0)) {
+        for (source in supported) {
+            val sourceInstalled = source in installed
+            for (target in supported) {
+                if (target != source) {
+                    add(ReaderLanguagePair(source, target, sourceInstalled && target in installed))
+                }
+            }
+        }
+    }
+}
+
 /** ML Kit performs inference on the device. Only a reader's explicit download action requests models. */
 internal class GoogleDeviceTranslation {
     private val languages: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         TranslateLanguage.getAllLanguages().associateBy { translationTag(ULocale.forLanguageTag(it)) }
+    }
+
+    private val cachedScriptVariants: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        languages.keys.groupBy { Locale.forLanguageTag(it).language }.values.filter { it.size > 1 }.flatten()
     }
 
     private val translatorPool = RefCountedLruPool<Pair<String, String>, Translator>(
@@ -98,26 +125,23 @@ internal class GoogleDeviceTranslation {
         close = { it.close() },
     )
 
-    suspend fun pairs(): List<ReaderLanguagePair> = withContext(Dispatchers.Default) {
+    suspend fun catalog(): GoogleLanguageCatalog = withContext(Dispatchers.Default) {
         val models = try {
             RemoteModelManager.getInstance().getDownloadedModels(TranslateRemoteModel::class.java).resultAsync()
                 .map { it.language }.toSet()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { emptySet() }
         // ML Kit uses English as its pivot; only non-English languages have downloadable models.
-        val installed = models + TranslateLanguage.ENGLISH
+        val installedCodes = models + TranslateLanguage.ENGLISH
         val all = languages
-        buildList(all.size * (all.size - 1)) {
-            for ((source, sourceCode) in all) {
-                val sourceInstalled = sourceCode in installed
-                for ((target, targetCode) in all) {
-                    if (target != source) {
-                        add(ReaderLanguagePair(source, target, sourceInstalled && targetCode in installed))
-                    }
-                }
-            }
+        val installedTags = HashSet<String>(installedCodes.size * 2)
+        for ((tag, code) in all) {
+            if (code in installedCodes) installedTags.add(tag)
         }
+        GoogleLanguageCatalog(all.keys, installedTags, cachedScriptVariants)
     }
+
+    suspend fun pairs(): List<ReaderLanguagePair> = catalog().toPairs()
 
     suspend fun download(pair: ReaderLanguagePair) {
         translatorPool.use(pair.source to pair.target) { translator ->

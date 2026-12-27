@@ -54,13 +54,32 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 import to.iris.market.core.listingLink
 
+private val LOCAL_INFERENCE_PHASES = setOf(LocalModelPhase.VERIFYING, LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)
+
+private data class BrowseListingStats(
+    val matchCount: Int,
+    val anyPhotos: Boolean,
+    val unavailableCount: Int,
+    val hasUnreviewed: Boolean,
+)
+
 @Composable
 private fun rememberListLayout(): MutableState<Boolean> {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("market-browse", android.content.Context.MODE_PRIVATE) }
-    val choice = remember(prefs) { mutableStateOf(prefs.getBoolean("listLayout", false)) }
-    LaunchedEffect(choice.value) { prefs.edit().putBoolean("listLayout", choice.value).apply() }
-    return choice
+    return remember(prefs) {
+        val backing = mutableStateOf(prefs.getBoolean("listLayout", false))
+        object : MutableState<Boolean> by backing {
+            override var value: Boolean
+                get() = backing.value
+                set(next) {
+                    if (backing.value != next) {
+                        backing.value = next
+                        prefs.edit().putBoolean("listLayout", next).apply()
+                    }
+                }
+        }
+    }
 }
 
 @Composable
@@ -135,19 +154,35 @@ private fun BrowseViewModeControl(
     DisposableEffect(Unit) { model.setBrowseVisible(true); onDispose { model.setBrowseVisible(false) } }
     val parsed = state.parsedSettings
     val localModel by model.localModelState.collectAsStateWithLifecycle()
-    val localInference = NativeAIReadiness.isLocal(parsed.aiProvider) && localModel.phase in setOf(LocalModelPhase.VERIFYING, LocalModelPhase.LOADING, LocalModelPhase.REVIEWING)
+    val localInference = NativeAIReadiness.isLocal(parsed.aiProvider) && localModel.phase in LOCAL_INFERENCE_PHASES
     val localReady = NativeAIReadiness.localReady(localModel.phase)
     val aiSearch = NativeAIReadiness.isOn(parsed.aiEnabled, parsed.aiProvider, parsed.aiModel, parsed.aiBaseUrl, localReady, state.demo)
     val homeFeed = state.homeFilterActive(localReady)
     val canCurate = homeFeed || parsed.aiEnabled && state.aiSearch && state.query.isNotBlank()
     val searching = localInference || state.searchDiscovery?.loading == true || canCurate && busy
-    val matchCount = if (canCurate) remember(state.listings) { state.listings.count { it.matchesSearch } } else 0
-    val anyPhotos = remember(state.listings) { state.listings.any { !it.imageUrl.isNullOrEmpty() } }
+    val listingStats = remember(state.listings) {
+        var matches = 0
+        var photos = false
+        var unavailable = 0
+        var unreviewed = false
+        for (listing in state.listings) {
+            if (listing.matchesSearch) matches++
+            if (!photos && !listing.imageUrl.isNullOrEmpty()) photos = true
+            if (listing.relevanceUnavailable) unavailable++
+            if (!unreviewed && listing.externalOrder == null && listing.relevanceShow == null) unreviewed = true
+        }
+        BrowseListingStats(matches, photos, unavailable, unreviewed)
+    }
+    val matchCount = if (canCurate) listingStats.matchCount else 0
+    val anyPhotos = listingStats.anyPhotos
+    val hasUnreviewed = listingStats.hasUnreviewed
+    val unavailableCount = listingStats.unavailableCount
     val photoChoice = NativePhotoFilter.resolved(photoFilter, searching || state.status == "Connecting") { anyPhotos }
     val wantsPhotos = NativePhotoFilter.wantsPhotos(photoChoice,state.query,state.side,showMap)
     // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
     val homeFallback = homeFeed && state.error != null
     val onlyMatches = canCurate && !showAll && !homeFallback
+    val hasMatching = if (onlyMatches) listingStats.matchCount > 0 else state.listings.isNotEmpty()
     val order = remember { FeedOrder() }
     val orderKey = listOf(state.query, state.side, state.sort, showAll, state.networkOnly, photoFilter, showMap, state.feedOrder).joinToString("|")
     val visibleListings = remember(state.listings, orderKey, onlyMatches, wantsPhotos) {
@@ -243,7 +278,7 @@ private fun BrowseViewModeControl(
                     Row(Modifier.padding(start = 12.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         if(canCurate) Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp), tint = Forest)
                         Spacer(Modifier.width(8.dp))
-                        if(canCurate) Text(if (state.error != null) "Search paused" else if (matchCount == 0 && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "No matches yet" else "$matchCount ${if (matchCount == 1) "match" else "matches"}",
+                        if(canCurate) Text(if (state.error != null) "Search paused" else if (matchCount == 0 && (state.searchDiscovery?.hasMore == true || hasUnreviewed)) "No matches yet" else "$matchCount ${if (matchCount == 1) "match" else "matches"}",
                             Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = Forest)
                         if(!canCurate) Spacer(Modifier.weight(1f))
                         TextButton(onClick={ dismissKeyboard(); if(showAll && !aiSearch) settings() else model.selectResultView(!showAll) }, modifier=Modifier.testTag("resultView")) {
@@ -251,8 +286,8 @@ private fun BrowseViewModeControl(
                         }
                     }
                 }
-                if (canCurate && state.listings.any { it.relevanceUnavailable }) {
-                    Text("AI couldn’t review ${state.listings.count { it.relevanceUnavailable }} listings. Choose Show all to search by text.", style=MaterialTheme.typography.bodySmall,color=Muted)
+                if (canCurate && unavailableCount > 0) {
+                    Text("AI couldn’t review $unavailableCount listings. Choose Show all to search by text.", style=MaterialTheme.typography.bodySmall,color=Muted)
                 }
                 if (state.error != null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Text("Couldn’t complete that action.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
@@ -279,7 +314,7 @@ private fun BrowseViewModeControl(
                 MarketMapView(visibleListings, { dismissKeyboard(); selected(it) }, Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(20.dp)), fitKey = mapFitKey) { cells -> model.command(JSONObject().put("type","set_map_area").put("cells",cells)) }
             }
         }
-        if (!showMap && visibleListings.isEmpty() && wantsPhotos && state.listings.any { !onlyMatches || it.matchesSearch }) item(span={GridItemSpan(maxLineSpan)}) {
+        if (!showMap && visibleListings.isEmpty() && wantsPhotos && hasMatching) item(span={GridItemSpan(maxLineSpan)}) {
             // The photo filter starts on, so say so instead of claiming there is nothing here.
             EmptyView("No listings with photos", "There are listings without photos.", Icons.Filled.Photo, "Show them") { changePhotoFilter(false) }
         } else if (!showMap && visibleListings.isEmpty() && !state.demo && state.status.startsWith("Offline")) item(span={GridItemSpan(maxLineSpan)}) {
@@ -289,8 +324,8 @@ private fun BrowseViewModeControl(
                 model.filter(state.query, state.side, state.aiSearch, networkOnly=false, remembered = true)
             }
         } else if (!showMap && visibleListings.isEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
-            EmptyView(if(canCurate && !showAll && state.error != null) "Search paused" else if(searching || canCurate && !showAll && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "No matches yet" else if(canCurate && !showAll) "No matching listings" else if(state.query.isBlank()) "No listings yet" else "No matches",
-                if(canCurate && !showAll && state.error != null) "Check your AI settings, then try again." else if(searching) "New matches appear here as they arrive." else if(canCurate && !showAll && (state.searchDiscovery?.hasMore == true || state.listings.any { it.externalOrder == null && it.relevanceShow == null })) "Load more to keep searching, or choose Show all." else if(canCurate && !showAll) "Choose Show all or change your AI settings." else if(state.query.isBlank()) "Sell something or post what you want to buy." else "Try a different search or clear the filters.",
+            EmptyView(if(canCurate && !showAll && state.error != null) "Search paused" else if(searching || canCurate && !showAll && (state.searchDiscovery?.hasMore == true || hasUnreviewed)) "No matches yet" else if(canCurate && !showAll) "No matching listings" else if(state.query.isBlank()) "No listings yet" else "No matches",
+                if(canCurate && !showAll && state.error != null) "Check your AI settings, then try again." else if(searching) "New matches appear here as they arrive." else if(canCurate && !showAll && (state.searchDiscovery?.hasMore == true || hasUnreviewed)) "Load more to keep searching, or choose Show all." else if(canCurate && !showAll) "Choose Show all or change your AI settings." else if(state.query.isBlank()) "Sell something or post what you want to buy." else "Try a different search or clear the filters.",
                 Icons.Filled.Storefront)
         }
         if(!showMap) items(visibleListings, key={it.id}) { listing ->
@@ -304,7 +339,7 @@ private fun BrowseViewModeControl(
                 TextButton(onClick = { model.filter(state.query, state.side, state.aiSearch, networkOnly = false, remembered = true) }, modifier = Modifier.testTag("showEveryoneToo")) { Text("Show everyone") }
             }
         }
-        if(!showMap && (state.searchDiscovery?.hasMore == true || canCurate && state.listings.any { it.externalOrder == null && it.relevanceShow == null })) item(span={GridItemSpan(maxLineSpan)}) {
+        if(!showMap && (state.searchDiscovery?.hasMore == true || canCurate && hasUnreviewed)) item(span={GridItemSpan(maxLineSpan)}) {
             OutlinedButton(onClick=model::continueSearch,enabled=!searching&&!busy,modifier=Modifier.fillMaxWidth().height(52.dp).testTag("loadMoreListings")) { Text(if(searching) "Loading…" else "Load more", fontWeight = FontWeight.SemiBold) }
         }
     }
@@ -471,15 +506,15 @@ private fun BrowseViewModeControl(
     }
     var showEscrow by remember(listing.id) { mutableStateOf(false) }
     // Whoever has already sent an offer comes back to that one instead of a new form.
-    val market=model.state.collectAsStateWithLifecycle()
-    val sentOffer by remember(listing.id) { derivedStateOf { market.value.run { unorderedTrades.firstOrNull { !it.past && it.listing.removePrefix("30402:")==listing.id && it.participants[2]!=publicKey }?.id } } }
+    val snapshotState = model.state.collectAsStateWithLifecycle()
+    val snapshot = snapshotState.value
+    val sentOffer by remember(listing.id) { derivedStateOf { snapshotState.value.run { unorderedTrades.firstOrNull { !it.past && it.listing.removePrefix("30402:")==listing.id && it.participants[2]!=publicKey }?.id } } }
     var openedOffer by remember(listing.id) { mutableStateOf<String?>(null) }
     if(showEscrow) EscrowDialog(model,listing.id.takeIf { openedOffer==null },openedOffer){showEscrow=false}
     var editing by remember(listing.id) { mutableStateOf(false) }
     // News about posting it is old once its owner changed it.
     var edited by remember(listing.id) { mutableStateOf(false) }
     if(editing) ListingEditView(listing,model,busy,saved={ editing=false;edited=true }) { editing=false }
-    val snapshot by model.state.collectAsStateWithLifecycle()
     val gone=!listing.mine&&snapshot.isGone(listing.id)
     val buyable=!listing.mine&&!gone&&listing.side=="offer"&&!listing.isBitcoinOffer&&listing.externalOrder==null
     Column(Modifier.fillMaxWidth()) {

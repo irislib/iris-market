@@ -328,6 +328,117 @@ struct DesktopMarketSearchBar: View {
 }
 #endif
 
+private final class BrowseListingCache {
+    struct Key: Equatable {
+        let revision: UInt64
+        let publicKey: String
+        let orderKey: String
+        let requireMatch: Bool
+        let browsing: Bool
+        let photoFilter: Bool?
+        let showMap: Bool
+        let loadingPhotos: Bool
+        let query: String
+        let side: String
+    }
+    struct Result {
+        let matchCount: Int
+        let unavailableCount: Int
+        let hasUnreviewed: Bool
+        let hasMatching: Bool
+        let wantsPhotos: Bool
+        let visibleListings: [MarketListing]
+        let orderedListings: [MarketListing]
+        let mappedCount: Int
+    }
+    private var lastKey: Key?
+    private var lastResult: Result?
+
+    func resolve(
+        snapshot: MarketSnapshot,
+        order: FeedOrder,
+        orderKey: String,
+        requireMatch: Bool,
+        browsing: Bool,
+        photoFilter: Bool?,
+        showMap: Bool,
+        loadingPhotos: Bool
+    ) -> Result {
+        let key = Key(
+            revision: snapshot.revision,
+            publicKey: snapshot.publicKey,
+            orderKey: orderKey,
+            requireMatch: requireMatch,
+            browsing: browsing,
+            photoFilter: photoFilter,
+            showMap: showMap,
+            loadingPhotos: loadingPhotos,
+            query: snapshot.query,
+            side: snapshot.side
+        )
+        if let lastResult, lastKey == key { return lastResult }
+
+        var matchCount = 0
+        var unavailableCount = 0
+        var hasUnreviewed = false
+        var anyPhotos = false
+        var hasMatching = false
+        var candidates: [MarketListing] = []
+        candidates.reserveCapacity(snapshot.listings.count)
+
+        for listing in snapshot.listings {
+            if listing.matchesSearch { matchCount += 1 }
+            if listing.relevance?.unavailable == true { unavailableCount += 1 }
+            if !hasUnreviewed && listing.externalOrder == nil && listing.relevance == nil { hasUnreviewed = true }
+            if !anyPhotos && !(listing.imageUrl ?? "").isEmpty { anyPhotos = true }
+            if !requireMatch || listing.matchesSearch {
+                hasMatching = true
+                candidates.append(listing)
+            }
+        }
+
+        let photoChoice = NativePhotoFilter.resolved(choice: photoFilter, loading: loadingPhotos, anyPhotos: anyPhotos)
+        let wantsPhotos = NativePhotoFilter.wantsPhotos(choice: photoChoice, query: snapshot.query, side: snapshot.side, map: showMap)
+
+        let visibleListings: [MarketListing]
+        var mappedCount = 0
+        if wantsPhotos {
+            var filtered: [MarketListing] = []
+            filtered.reserveCapacity(candidates.count)
+            for listing in candidates {
+                if NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: snapshot.query, side: snapshot.side, map: showMap, photoless: listing.isBitcoinOffer || listing.isTransportService || listing.mine) {
+                    filtered.append(listing)
+                    if showMap && listing.hasMapLocation { mappedCount += 1 }
+                }
+            }
+            visibleListings = filtered
+        } else {
+            visibleListings = candidates
+            if showMap {
+                for listing in candidates where listing.hasMapLocation { mappedCount += 1 }
+            }
+        }
+
+        let orderedListings = (!showMap && !visibleListings.isEmpty)
+            ? order.arrange(visibleListings, key: orderKey) { browsing && $0.justPosted }
+            : []
+
+        let result = Result(
+            matchCount: matchCount,
+            unavailableCount: unavailableCount,
+            hasUnreviewed: hasUnreviewed,
+            hasMatching: hasMatching,
+            wantsPhotos: wantsPhotos,
+            visibleListings: visibleListings,
+            orderedListings: orderedListings,
+            mappedCount: mappedCount
+        )
+        lastKey = key
+        lastResult = result
+        return result
+    }
+}
+
 struct BrowseView: View {
     @EnvironmentObject private var store: MarketStore
     @Binding var selected: MarketListing?
@@ -346,10 +457,7 @@ struct BrowseView: View {
     #endif
     private var curationActive: Bool { store.curationActive }
     private var searching: Bool { store.localAIProgress != nil || store.snapshot.searchDiscovery?.loading == true || curationActive && store.busy }
-    private var matchCount: Int { store.snapshot.listings.filter { $0.matchesSearch }.count }
-    private var unavailableCount: Int { store.snapshot.listings.filter { $0.relevance?.unavailable == true }.count }
-    private var unfinishedSearch: Bool { curationActive && (store.searchPaused || store.snapshot.searchDiscovery?.hasMore == true || store.snapshot.listings.contains { $0.externalOrder == nil && $0.relevance == nil }) }
-    private var matchSummary: String {
+    private func matchSummary(matchCount: Int, unfinishedSearch: Bool) -> String {
         if showAllMatches { return "All listings" }
         if matchCount > 0 { return "\(matchCount) \(matchCount == 1 ? "match" : "matches")" }
         if store.searchPaused { return "Search paused" }
@@ -360,21 +468,29 @@ struct BrowseView: View {
     }
     private var networkOnly: Bool { store.snapshot.networkOnly ?? true }
     @State private var order = FeedOrder()
+    @State private var browseCache = BrowseListingCache()
     private var orderKey: String { [store.snapshot.query, store.snapshot.side, store.snapshot.sort, String(describing: store.snapshot.showAllResults), String(networkOnly), String(describing: photoFilter), String(showMap), String(store.snapshot.feedOrder ?? 0)].joined(separator: "|") }
-    private var photoChoice: Bool? {
-        NativePhotoFilter.resolved(choice: photoFilter, loading: searching || store.snapshot.status == "Connecting", anyPhotos: store.snapshot.listings.contains { !($0.imageUrl ?? "").isEmpty })
-    }
-    private var wantsPhotos: Bool { NativePhotoFilter.wantsPhotos(choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap) }
     var body: some View {
         // A failed Home review never leaves the feed empty: fall back to every listing, as Show all would.
         let homeFallback = store.homeFilterActive && store.searchPaused
         let browsing = store.snapshot.query.isEmpty
         let requireMatch = curationActive && !showAllMatches && !homeFallback
+        let isSearching = searching
+        let derived = browseCache.resolve(
+            snapshot: store.snapshot,
+            order: order,
+            orderKey: orderKey,
+            requireMatch: requireMatch,
+            browsing: browsing,
+            photoFilter: photoFilter,
+            showMap: showMap && !store.demo,
+            loadingPhotos: isSearching || store.snapshot.status == "Connecting"
+        )
+        let wantsPhotos = derived.wantsPhotos
+        let visibleListings = derived.visibleListings
+        let unfinishedSearch = curationActive && (store.searchPaused || store.snapshot.searchDiscovery?.hasMore == true || derived.hasUnreviewed)
+        let summaryText = matchSummary(matchCount: derived.matchCount, unfinishedSearch: unfinishedSearch)
         let activeFilters = [wantsPhotos, requireMatch, !store.demo && networkOnly].filter { $0 }.count
-        let photoChoice = photoChoice
-        let visibleListings = store.snapshot.listings.filter { listing in
-            (!requireMatch || listing.matchesSearch) && NativePhotoFilter.includes(imageURL: listing.imageUrl, choice: photoChoice, query: store.snapshot.query, side: store.snapshot.side, map: showMap, photoless: listing.isBitcoinOffer || listing.isTransportService || listing.mine)
-        }
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 #if os(macOS)
@@ -400,7 +516,7 @@ struct BrowseView: View {
                     Button(activeFilters == 0 ? "Filters" : "Filters (\(activeFilters))") { searchFocused = false; filtersPresented = true }
                         .font(.subheadline).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("listingFilters")
                 }
-                if searching {
+                if isSearching {
                     HStack {
                         Text(store.homeFilterActive ? "Choosing listings…" : "Searching…").font(.caption).foregroundStyle(MarketTheme.muted)
                         Spacer()
@@ -409,7 +525,7 @@ struct BrowseView: View {
                 }
                 if store.snapshot.settings.ai.enabled {
                     HStack {
-                        if curationActive { Text(store.homeFilterActive ? "For you · \(matchSummary)" : matchSummary)
+                        if curationActive { Text(store.homeFilterActive ? "For you · \(summaryText)" : summaryText)
                             .marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
                         Spacer()
                         Button(showAllMatches ? "Show AI selected" : "Show all") {
@@ -423,8 +539,8 @@ struct BrowseView: View {
                     } else if store.searchPaused, let status = store.localAIStatus {
                         Text(status).font(.caption).foregroundStyle(MarketTheme.muted)
                     }
-                    if unavailableCount > 0 {
-                        Text("AI couldn’t review \(unavailableCount) \(unavailableCount == 1 ? "listing" : "listings"). Choose Show all to search by text.")
+                    if derived.unavailableCount > 0 {
+                        Text("AI couldn’t review \(derived.unavailableCount) \(derived.unavailableCount == 1 ? "listing" : "listings"). Choose Show all to search by text.")
                             .font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("unreviewedListings")
                     }
                 }
@@ -453,12 +569,12 @@ struct BrowseView: View {
                     if store.ready { Text("\(visibleListings.count)").marketFont(size: 11).foregroundStyle(MarketTheme.muted) }
                 }.padding(.top, 2)
                 if showMap && !store.demo {
-                    let mappedCount = visibleListings.filter(\.hasMapLocation).count
+                    let mappedCount = derived.mappedCount
                     let mapFitKey = "\(store.snapshot.query)|\(store.snapshot.side)|\(networkOnly)|\(requireMatch)|\(wantsPhotos)"
                     let mapSummary: String = {
                         if visibleListings.isEmpty && store.snapshot.status.hasPrefix("Offline") { return "You’re offline · only saved listings are available." }
-                        if visibleListings.isEmpty && (!curationActive || homeFallback) && !searching && networkOnly { return "No listings from people in your network." }
-                        if visibleListings.isEmpty { return searching ? "" : (browsing ? "No listings yet." : "No matching listings.") }
+                        if visibleListings.isEmpty && (!curationActive || homeFallback) && !isSearching && networkOnly { return "No listings from people in your network." }
+                        if visibleListings.isEmpty { return isSearching ? "" : (browsing ? "No listings yet." : "No matching listings.") }
                         if mappedCount == 0 { return visibleListings.count == 1 ? "This listing doesn’t have a map location." : "None of these \(visibleListings.count) listings have a map location." }
                         if mappedCount < visibleListings.count { return "\(mappedCount) of \(visibleListings.count) listings have a map location." }
                         return "\(mappedCount) \(mappedCount == 1 ? "listing" : "listings") on map."
@@ -468,14 +584,14 @@ struct BrowseView: View {
                             HStack {
                                 Text(mapSummary).font(.caption).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("mapResultSummary")
                                 Spacer(minLength: 8)
-                                if visibleListings.isEmpty && (!curationActive || homeFallback) && !searching && networkOnly {
+                                if visibleListings.isEmpty && (!curationActive || homeFallback) && !isSearching && networkOnly {
                                     Button("Show everyone") { setNetworkOnly(false) }.font(.caption.weight(.semibold))
                                 }
                             }
                         }
                         MarketMapView(listings: visibleListings, fitKey: mapFitKey, onSelect: { searchFocused = false; selected = $0 }).frame(height: 440).clipShape(RoundedRectangle(cornerRadius: 20))
                     }
-                } else if visibleListings.isEmpty && wantsPhotos && store.snapshot.listings.contains(where: { !requireMatch || $0.matchesSearch }) {
+                } else if visibleListings.isEmpty && wantsPhotos && derived.hasMatching {
                     // The photo filter starts on, so say so instead of claiming there is nothing here.
                     MarketEmptyState(symbol: "photo.fill", title: "No listings with photos", description: "There are listings without photos.", action: "Show them") { photoFilter = false }
                 } else if visibleListings.isEmpty && !store.demo && store.snapshot.status.hasPrefix("Offline") {
@@ -483,28 +599,27 @@ struct BrowseView: View {
                 } else if visibleListings.isEmpty && (!curationActive || homeFallback) && !store.demo && networkOnly {
                     MarketEmptyState(symbol: browsing ? "square.grid.2x2" : "magnifyingglass", title: browsing ? "No listings yet" : "No results", description: "Only showing listings from people in your network.", action: "Show everyone") { setNetworkOnly(false) }
                 } else if visibleListings.isEmpty {
-                    MarketEmptyState(symbol: browsing ? "square.grid.2x2" : "magnifyingglass", title: curationActive ? (store.searchPaused ? "Review paused" : searching || unfinishedSearch ? "No matches yet" : "No matches") : browsing ? "No listings yet" : "No results", description: curationActive ? "New matches appear as they are reviewed. Choose Show all to search by text." : browsing ? "Sell something or post what you want to buy." : "Try another search or post what you want to buy.")
+                    MarketEmptyState(symbol: browsing ? "square.grid.2x2" : "magnifyingglass", title: curationActive ? (store.searchPaused ? "Review paused" : isSearching || unfinishedSearch ? "No matches yet" : "No matches") : browsing ? "No listings yet" : "No results", description: curationActive ? "New matches appear as they are reviewed. Choose Show all to search by text." : browsing ? "Sell something or post what you want to buy." : "Try another search or post what you want to buy.")
                 } else {
-                    let ordered = order.arrange(visibleListings, key: orderKey) { browsing && $0.justPosted }
                     LazyVGrid(columns: listLayout ? [GridItem(.flexible())] : marketListingColumns, alignment: .leading, spacing: listLayout ? 12 : 21) {
-                        ForEach(ordered) { listing in ListingCard(listing: listing, compact: listLayout, open: { selected = listing }, save: { store.save(listing) })
+                        ForEach(derived.orderedListings) { listing in ListingCard(listing: listing, compact: listLayout, open: { selected = listing }, save: { store.save(listing) })
                             .onAppear { order.appeared(listing.id) }.onDisappear { order.disappeared(listing.id) } }
                     }
                 }
-                if !showMap && !visibleListings.isEmpty && visibleListings.count < 8 && (!curationActive || homeFallback) && !searching && !store.demo && networkOnly {
+                if !showMap && !visibleListings.isEmpty && visibleListings.count < 8 && (!curationActive || homeFallback) && !isSearching && !store.demo && networkOnly {
                     // A list this short says what it leaves out.
                     VStack(spacing: 6) {
                         Text("Only showing listings from people in your network.").font(.footnote).foregroundStyle(MarketTheme.muted)
                         Button("Show everyone") { setNetworkOnly(false) }.font(.footnote.weight(.semibold)).accessibilityIdentifier("showEveryoneToo")
                     }.frame(maxWidth: .infinity).padding(.vertical, 10)
                 }
-                if !showMap && (store.snapshot.searchDiscovery?.hasMore == true || curationActive && store.snapshot.listings.contains { $0.externalOrder == nil && $0.relevance == nil }) {
+                if !showMap && (store.snapshot.searchDiscovery?.hasMore == true || curationActive && derived.hasUnreviewed) {
                     Button { store.continueSearch() } label: {
-                        HStack(spacing: 8) { if searching { ProgressView() }; Text(searching ? "Loading…" : "Load more").fontWeight(.semibold) }
+                        HStack(spacing: 8) { if isSearching { ProgressView() }; Text(isSearching ? "Loading…" : "Load more").fontWeight(.semibold) }
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                         .buttonStyle(.bordered).controlSize(.large)
-                        .disabled(searching || store.busy)
+                        .disabled(isSearching || store.busy)
                         .accessibilityIdentifier("loadMoreListings")
                 }
                 if store.demo { Text("Sample listings · nothing here will be published").marketFont(size: 10).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity).padding(.top, 8).padding(.bottom, 20) }

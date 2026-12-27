@@ -4,7 +4,9 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {finalizeEvent,getPublicKey} from 'nostr-tools/pure';
 import {validateProfileBootstrap,seedProfileMetadata} from '../src/profile-bootstrap.ts';
+import {warmupEventVerifier} from '../src/verified-event.ts';
 import {cacheProfileMetadata,readProfileMetadata,clearProfileCache} from '../src/profiles.ts';
+await warmupEventVerifier();
 const secret=new Uint8Array(32).fill(61),key=getPublicKey(secret);
 const record=(content,at=1700000000)=>finalizeEvent({kind:0,created_at:at,tags:[],content},secret);
 

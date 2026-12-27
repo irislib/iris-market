@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateSecretKey,matchFilters,verifyEvent} from 'nostr-tools';
+import {generateSecretKey,matchFilters} from 'nostr-tools';
+import {verifyCleanEvent,warmupEventVerifier} from '../src/verified-event.ts';
 import {createMessaging} from '../src/messaging/client.ts';
 import {createVault} from '../src/messaging/vault.ts';
 import {conversationNotifications,orderNotifications} from '../src/notifications.ts';
 import {createDeviceHistory} from '../src/messaging/device-sync.ts';
 import {createChatCopies} from '../src/messaging/chat-copies.ts';
 import {mergeOrderCopy,orderKey,readOrderCopy,shareOrder} from '../src/order-copies.ts';
+await warmupEventVerifier();
 
 function memory() {
   let row;
@@ -30,7 +32,7 @@ function relay() {
       },
       async query(filters) { return {events:[...events.values()].filter(event => matchFilters(filters, event)), complete:true, sources:[]}; },
       async publish(event) {
-        assert(verifyEvent(event)); frames.push(event); events.set(event.id, structuredClone(event));
+        assert(verifyCleanEvent(event)); frames.push(event); events.set(event.id, structuredClone(event));
         for (const sub of subscriptions) if (matchFilters(sub.filters, event)) queueMicrotask(() => sub.onEvent(structuredClone(event)));
         return {remoteAccepted:true};
       },
@@ -39,17 +41,19 @@ function relay() {
   };
   return {frames, factory};
 }
+const realNow = Date.now;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(what, predicate, timeout = 15_000) {
-  const end = Date.now() + timeout;
-  while (!predicate()) { if (Date.now() > end) throw Error('Timed out: ' + what); await pause(20); }
+  const end = realNow() + timeout;
+  while (!predicate()) { if (realNow() > end) throw Error('Timed out: ' + what); await pause(5); }
 }
 const chatWith = (client, peer) => client.state().conversations.find(c => c.pubkey === peer)?.messages ?? [];
 const texts = (client, peer) => chatWith(client, peer).map(m => m.text);
 
 test('earlier orders, payment steps and chats reach a new device only after a yes, and never as news', async t => {
   const bus = relay(), open = [];
-  t.after(async () => { for (const client of open) await client.destroy(); });
+  let skewMs = 0; Date.now = () => realNow() + skewMs;
+  t.after(async () => { Date.now = realNow; for (const client of open) await client.destroy(); });
   const device = async key => {
     const client = createMessaging({vault:createVault({backend:memory()}), getRelays:() => ['wss://fixture.invalid'], transportFactory:bus.factory});
     open.push(client);
@@ -68,18 +72,18 @@ test('earlier orders, payment steps and chats reach a new device only after a ye
   await until('accepted', () => phone.state().orders[0]?.status === 'accepted' && texts(phone, sam).includes('Yes, come by'));
   assert.equal(phone.state().deviceHistory, undefined, 'one device: nothing to decide');
 
-  await pause(2_100);
+  skewMs += 5_000;
   const laptop = await device(beaKey), laptopKey = laptop.state().devicePubkey;
   await until('the question', () => phone.state().deviceHistory?.asking[0] === laptopKey);
   await until('waiting', () => laptop.state().deviceHistory?.waiting);
-  await pause(1_500);
+  await pause(150);
   assert.deepEqual(laptop.state().orders, [], 'nobody has said yes');
   assert.deepEqual(texts(laptop, sam), []);
   assert.deepEqual(laptop.state().deviceHistory.asking, [], 'it has nothing the phone lacks');
 
   await phone.shareHistory(laptopKey, false);
   assert.deepEqual(phone.state().deviceHistory.declined, [laptopKey]);
-  await pause(300);
+  await pause(60);
   assert.deepEqual(laptop.state().orders, []);
 
   await phone.shareHistory(laptopKey, true);

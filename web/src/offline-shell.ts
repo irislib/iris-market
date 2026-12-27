@@ -55,21 +55,19 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
   return {
     name,handles,
     async install(){
-      // Verify the entire core shell release before creating a usable cache. Arbitrary
-      // responses, redirects and partially deployed bundles cannot become shell.
+      // Verify the entire core shell release before finishing install. Write each verified
+      // asset incrementally so peak RAM stays bounded, and delete the cache atomically on error.
       const entries=[...files.entries()]
-      const loaded:Array<[string,Response]>=new Array(entries.length)
+      const cache=await caches.open(name)
       let cursor=0
       const worker=async()=>{
         while(cursor<entries.length){
-          const slot=cursor++
-          const [url,asset]=entries[slot]
-          loaded[slot]=[url,await fetchVerified(url,asset)]
+          const [url,asset]=entries[cursor++]
+          await cache.put(url,await fetchVerified(url,asset))
         }
       }
-      await Promise.all(Array.from({length:Math.min(INSTALL_CONCURRENCY,entries.length)},worker))
-      const cache=await caches.open(name)
-      try{for(const [url,response] of loaded)await cache.put(url,response)}catch(error){await caches.delete(name);throw error}
+      try{await Promise.all(Array.from({length:Math.min(INSTALL_CONCURRENCY,entries.length)},worker))}
+      catch(error){await caches.delete(name);throw error}
     },
     async activate(){for(const key of await caches.keys())if(key.startsWith(prefix)&&key!==name)await caches.delete(key)},
     async respond(request:Request){

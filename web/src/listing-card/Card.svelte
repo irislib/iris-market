@@ -6,7 +6,7 @@
   import Price from './Price.svelte'
   import type {CardContext} from './card.ts'
 
-  let {listing: l, ctx}: {listing: any; ctx: CardContext} = $props()
+  let {listing: l, ctx, priority = false}: {listing: any; ctx: CardContext; priority?: boolean} = $props()
   const saved = $derived(ctx.saved(l.id))
   const hidden = $derived(ctx.hidden(l.id))
   const priceInfo = $derived(ctx.price(l))
@@ -35,7 +35,7 @@
       {:else if l.escrow?.trade === 'bitcoin_fiat' && !l.imageUrl}
         <div class="bitcoin-card-quote"><strong>{l.escrow.sats.toLocaleString() + ' sats'}</strong><span>{fiatMethodLabel(l.escrow.method)}</span></div>
       {:else}
-        <span hidden use:place={() => ctx.photo(l)}></span>
+        <span hidden use:place={() => ctx.photo(l, priority)}></span>
       {/if}
     </a>
     <button class="save-button" aria-label="{saved ? 'Unsave' : 'Save'} {title}" aria-pressed={saved} onclick={() => ctx.save(l)}>

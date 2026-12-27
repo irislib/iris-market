@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "npm run check && node scripts/run-parallel.mjs build",
-    "test": "node --import ./tests/support/svelte.mjs --test tests/*.test.js",
+    "test": "node scripts/run-tests.mjs",
     "test:built-graph": "node --test scripts/check-built-graph.mjs",
     "dev": "vite",
     "demo:transport": "node scripts/demo/server.ts",

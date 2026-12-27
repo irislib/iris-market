@@ -1,3 +1,4 @@
+import '../wallet.css';
 import { flushSync, mount } from 'svelte';
 import { createSurface } from './surface.ts';
 import type { OrderView } from './orders.ts';

@@ -1,12 +1,12 @@
 import type { Event as NostrEvent } from 'nostr-tools/pure'
 import type { Filter } from 'nostr-tools/filter'
-import { createPrivateTransport } from './messaging/transport.ts'
+import type { PrivateTransport } from './messaging/transport.ts'
 import { verifyCleanEvent } from './verified-event.ts'
 
 export interface ExchangeRate { value: number; source: string; updatedAt: number; eventId?: string }
 export interface RateSnapshot { rates: Readonly<Record<string, ExchangeRate>>; status?: string; error?: string | null }
 export interface RateFetchOptions { fetchImpl?: typeof fetch; signal?: AbortSignal; now?: () => number }
-export interface RateQueryOptions { relays?: string[]; sources?: string[]; cache?: string; localEcho?: boolean; signal?: AbortSignal; deadline?: number }
+export interface RateQueryOptions { relays?: string[]; sources?: string[]; cache?: 'cache-first' | 'cache-only' | 'network-only'; localEcho?: boolean; signal?: AbortSignal; deadline?: number }
 export type RateQuery = (filters: Filter[], options: RateQueryOptions) => Promise<{events: NostrEvent[]}>
 type RateStorage = Pick<Storage, 'getItem' | 'setItem'>
 export interface RatesOptions extends RateFetchOptions { getRelays?: () => string[]; onChange?: (state: RateSnapshot) => void; query?: RateQuery; WebSocketImpl?: typeof WebSocket; currencies?: readonly string[]; storage?: RateStorage }
@@ -164,8 +164,18 @@ export async function fetchCoinbaseRates({ fetchImpl = globalThis.fetch, signal,
 
 /** Restore public display quotes before starting the background refresh. */
 export function setupRates({ getRelays = () => [], onChange = () => {}, fetchImpl = globalThis.fetch, query, WebSocketImpl = globalThis.WebSocket, now = seconds, currencies = CURRENCIES, storage = browserRateStorage() }: RatesOptions = {}) {
-  const ownedTransport = query ? null : createPrivateTransport(getRelays, { WebSocketImpl })
-  const queryEvents: RateQuery = query || ((filters, options) => ownedTransport.query(filters, options))
+  let ownedTransport: PrivateTransport | null = null
+  let ownedTransportPromise: Promise<PrivateTransport> | null = null
+  const ensureTransport = () => {
+    if (ownedTransport) return Promise.resolve(ownedTransport)
+    return ownedTransportPromise ??= import('./messaging/transport.ts').then(({ createPrivateTransport }) => {
+      const transport = createPrivateTransport(getRelays, { WebSocketImpl })
+      if (closed) { transport.close(); throw new Error('Rates closed.') }
+      ownedTransport = transport
+      return transport
+    })
+  }
+  const queryEvents: RateQuery = query || (async (filters, options) => (await ensureTransport()).query(filters, options))
   const requested = [...new Set(currencies.map(normalizeCurrency).filter(code => /^[A-Z]{3}$/.test(code) && code !== 'BTC'))].slice(0, 32)
   const values = loadRates(storage, now())
   let inflight = null, active = null, closed = false, error = null
@@ -255,6 +265,15 @@ export function setupRates({ getRelays = () => [], onChange = () => {}, fetchImp
     scheduleNext(RATE_POLICY.refreshMs)
   }
   return { ready, refresh, snapshot, close() { closed = true; clearTimeout(timer); active?.abort(); ownedTransport?.close() } }
+}
+
+let freshRateTimeFormat: Intl.DateTimeFormat | undefined
+let staleRateTimeFormat: Intl.DateTimeFormat | undefined
+export function formatRateTime(updatedAt: number, stale: boolean): string {
+  const formatter = stale
+    ? (staleRateTimeFormat ??= new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }))
+    : (freshRateTimeFormat ??= new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }))
+  return formatter.format(updatedAt * 1000)
 }
 
 function shiftDecimal(value, places) {

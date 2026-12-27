@@ -171,14 +171,14 @@
     {#if w.adding}<p id="wallet-adding">You need {w.reviewedAmount(String(w.adding.sats), w.adding.mint)} more, payment fees included. Once it arrives, you go straight on with your payment. <button class="text-button" onclick={() => w.finishAdding()}>Back</button></p>{/if}
     <div hidden={!!view.order && !w.adding}>
     <p id="wallet-test-money" class="small muted" hidden={!view.testMoney}>Test money · no bitcoin value</p>
-    <label class="sr-only" for="wallet-mint">Service that holds your balance</label><select id="wallet-mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint}<option value={mint.url}>{mint.label}</option>{/each}</select>
+    <label class="sr-only" for="wallet-mint">Service that holds your balance</label><select id="wallet-mint" value={view.selectedMint} onchange={event => void w.selectMint(event.currentTarget.value)}>{#each view.mints as mint (mint.url)}<option value={mint.url}>{mint.label}</option>{/each}</select>
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
-    {#each view.notices as notice}<p class="wallet-notice">{notice}</p>{/each}
+    {#each view.notices as notice, idx (idx + ':' + notice)}<p class="wallet-notice">{notice}</p>{/each}
     <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Add money</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
-    <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Take back</button>{/if}</div>{/each}{#if view.aside}<p id="wallet-aside" class="small muted">{view.aside}</p>{/if}</div>
+    <div id="wallet-pending">{#each view.pending as row (row.item.id)}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Take back</button>{/if}</div>{/each}{#if view.aside}<p id="wallet-aside" class="small muted">{view.aside}</p>{/if}</div>
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>
     <h3 hidden={!!w.adding}>Add money</h3>
-    <div class="segments">{#each [['lightning', 'From a bitcoin wallet'], ['cashu', 'With a payment code']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
+    <div class="segments">{#each [['lightning', 'From a bitcoin wallet'], ['cashu', 'With a payment code']] as [mode, label] (mode)}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
     <form id="wallet-invoice-form" hidden={w.invoiceFormHidden || view.invoiceMade} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get an invoice to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p></form>
     <div id="wallet-invoice" hidden={!w.invoiceShown}>
       <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Invoice" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
@@ -187,7 +187,7 @@
       <p id="wallet-invoice-state" class="small muted" role="status">{view.invoiceLabel}</p>
       {#if !view.testMoney}<p class="small muted">No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>{/if}
     </div>
-    <div id="wallet-saved-invoices">{#each view.invoices as row}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
+    <div id="wallet-saved-invoices">{#each view.invoices as row (row.item.id)}<button class="text-button" onclick={() => w.openSavedInvoice(row.item.id)}>{row.label}</button>{/each}</div>
     <form id="wallet-receive-form" hidden={w.receiveFormHidden} oninput={() => void w.receiveEdited()} onsubmit={submit(() => void w.receiveEdited())}>
       {#if !w.receiveToken}
         <label>Payment code<textarea name="token" rows="2" autocomplete="off" spellcheck="false" placeholder="Paste it here" bind:value={w.receiveText}></textarea></label>
@@ -200,7 +200,7 @@
   </section>
   <section id="wallet-send" class="wallet-flow" hidden={!w.sendShown}>
     <h3>Send</h3>
-    <div class="segments">{#each [['cashu', 'As a payment code'], ['lightning', 'Pay an invoice']] as [mode, label]}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
+    <div class="segments">{#each [['cashu', 'As a payment code'], ['lightning', 'Pay an invoice']] as [mode, label] (mode)}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
     <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.amountEdited()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label>{#if w.sendProblem}<p id="wallet-send-problem" class="small muted" role="alert">{w.sendProblem}</p>{/if}{#if !w.sendPreviewShown}<button class="button primary" disabled={view.disabled || !!w.sendProblem}>Create code</button>{/if}</form>
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.invoiceEdited()} onsubmit={submit(() => w.invoiceEdited())}>
       {#if !w.payingInvoice}
@@ -226,7 +226,7 @@
   </section>
   <div class="wallet-history" hidden={!!w.adding}>
     <div class="wallet-history-head"><h3>Activity</h3><button id="wallet-refresh" class="text-button" disabled={view.disabled} onclick={() => void w.refresh()}>Refresh</button></div>
-    <div id="wallet-history">{#each view.history as row}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
+    <div id="wallet-history">{#each view.history as row (row.item.id)}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>
   <details class="wallet-settings" hidden={!!w.adding}>
     <summary>Wallet settings</summary><p class="small muted">Save a backup after you add or receive money. Your profile key doesn’t bring this money back. The backup opens in a browser and in the apps.</p>

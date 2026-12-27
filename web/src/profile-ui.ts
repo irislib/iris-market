@@ -1,3 +1,4 @@
+import '../profiles.css'
 import { flushSync, mount, unmount } from 'svelte'
 import { element } from './dom.ts'
 import Page from './profile/Page.svelte'

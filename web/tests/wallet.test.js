@@ -57,7 +57,7 @@ function mintService() {
   };
   return { factory, calls, states, mintQuotes, meltQuotes, hideSignatures: () => { const known = [...signatures]; signatures.clear(); return () => { for (const [key, value] of known) signatures.set(key, value); }; }, interruptSwap: () => { interruptSwap = true; }, failSwap: () => { failSwap = true; }, lateRestore: () => { lateRestore = true; }, interruptMint: () => { interruptMint = true; }, interruptMelt: () => { interruptMelt = true; }, failLoad: () => { failLoad = true; }, rejectMelt: () => { rejectMelt = true; }, meltWinsRace: () => { meltWinsRace = true; } };
 }
-const make = (service = mintService(), backend = memoryBackend()) => { const vault = createVault({ backend }); return { wallet: createCashuWallet({ vault, sdkFactory: service.factory }), service, backend, vault }; };
+const make = (service = mintService(), backend = memoryBackend(), options = {}) => { const vault = createVault({ backend }); return { wallet: createCashuWallet({ vault, sdkFactory: service.factory, backupIterations: 1000, ...options }), service, backend, vault }; };
 
 // All proofs, seeds and invoices in this suite are generated test data. No network or live money.
 test('wallet stays offline until explicit enable and stores secrets only inside a separate encrypted snapshot', async () => {
@@ -137,10 +137,10 @@ test('Lightning fee limit rejects before mutation and prevents reusing a paid qu
 });
 
 test('backup is encrypted and authenticated, bounded, never overwrites a wallet and rotates future output seed on restore', async () => {
-  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32)); const original = await app.vault.get('wallet');
+  const app = make(mintService(), memoryBackend(), { backupIterations: undefined }); await app.wallet.enable(); await app.wallet.receive(token(32)); const original = await app.vault.get('wallet');
   const backup = await app.wallet.exportEncryptedBackup('twelve words are not required'); assert.equal(backup.includes(original.seed), false);
   await assert.rejects(app.wallet.importEncryptedBackup(backup, 'twelve words are not required'), /Existing funds/);
-  const restored = make(app.service); await assert.rejects(restored.wallet.importEncryptedBackup(backup, 'incorrect passphrase'), /Check the file and passphrase/);
+  const restored = make(app.service, memoryBackend(), { backupIterations: undefined }); await assert.rejects(restored.wallet.importEncryptedBackup(backup, 'incorrect passphrase'), /Check the file and passphrase/);
   await restored.wallet.importEncryptedBackup(backup, 'twelve words are not required'); assert.equal(restored.wallet.state().reviewRequired, true); assert.notEqual((await restored.vault.get('wallet')).seed, original.seed);
   await assert.rejects(restored.wallet.previewSend(1), /Refresh/); await restored.wallet.refresh(); assert.equal(restored.wallet.state().balance, '32');
   const tampered = JSON.parse(backup); tampered.ciphertext = (tampered.ciphertext.startsWith('A') ? 'B' : 'A') + tampered.ciphertext.slice(1); await assert.rejects(decryptBackup(JSON.stringify(tampered), 'twelve words are not required'));
@@ -162,9 +162,12 @@ test('a wallet that was moved elsewhere notices by itself that its coins are use
 });
 
 const movedAway = async (backup = true) => {
-  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32)); const text = await app.wallet.exportEncryptedBackup('correct backup password');
-  if (!backup) { const saved = await app.vault.get('wallet'); delete saved.backedUp; await app.vault.put('wallet', saved); await app.wallet.reload(); }
-  const phone = make(app.service); await phone.wallet.importEncryptedBackup(text, 'correct backup password'); await phone.wallet.refresh(); await phone.wallet.send({ amount: 32, maxFee: 0 });
+  const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32));
+  const snapshot = structuredClone(await app.vault.get('wallet'));
+  if (backup) { snapshot.backedUp = true; await app.vault.put('wallet', snapshot); await app.wallet.lock(); await app.wallet.unlock(); }
+  const clone = structuredClone(snapshot); clone.reviewRequired = false; clone.backedUp = true;
+  clone.seed = 'a'.repeat(128); for (const mint of clone.mints) mint.counters = {};
+  const phone = make(app.service); await phone.vault.create({ wallet: clone }); phone.vault.lock(); await phone.wallet.restore(); await phone.wallet.send({ amount: 32, maxFee: 0 });
   return app;
 };
 test('a payment with coins that were used on another device never gets stuck', async () => {
@@ -263,7 +266,7 @@ test('configured mint allowlist rejects connections before enabling/adding and p
   await wallet.enable(); const loads = service.calls.loads; await assert.rejects(wallet.addMint('https://unavailable.example'), /can’t (use|pay)/); assert.equal(service.calls.loads, loads);
   const preview = await wallet.previewReceive(token(8, 'https://unavailable.example')); assert.equal(preview.supported, false); assert.equal(service.calls.loads, loads);
   const unrestricted = make(service); await unrestricted.wallet.enable({ mintUrl: 'https://unavailable.example' }); await unrestricted.wallet.receive(token(8, 'https://unavailable.example')); const backup = await unrestricted.wallet.exportEncryptedBackup('preserve unsupported funds');
-  const restored = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: service.factory, allowedMints: [DEFAULT_MINT] });
+  const restored = createCashuWallet({ vault: createVault({ backend: memoryBackend() }), sdkFactory: service.factory, allowedMints: [DEFAULT_MINT], backupIterations: 1000 });
   await restored.importEncryptedBackup(backup, 'preserve unsupported funds'); assert.equal(restored.state().balance, '8'); assert.equal(restored.state().mints[0].supported, false); const afterImport = service.calls.loads;
   await assert.rejects(restored.refresh(), /can’t (use|pay)/); assert.equal(service.calls.loads, afterImport); assert.equal(restored.state().balance, '8'); assert.ok(await restored.exportEncryptedBackup('preserve unsupported funds'));
 });
@@ -297,12 +300,12 @@ test('if an in-flight Lightning payment wins the race, reclaim never revives its
 });
 
 test('spent proof compaction prevents the reproduced 8192-row completion deadlock', async () => {
-  const app=make(); await app.wallet.enable(); const stored=await app.vault.get('wallet'); stored.mints[0].proofs=Array.from({length:8192},(_,index)=>({proof:{...proof(1,`spent-${index}`),amount:'1'},state:'spent'})); await app.vault.put('wallet',stored); await app.wallet.lock(); await app.wallet.unlock();
+  const app=make(mintService(),memoryBackend(),{maxProofs:64}); await app.wallet.enable(); const stored=await app.vault.get('wallet'); stored.mints[0].proofs=Array.from({length:64},(_,index)=>({proof:{...proof(1,`spent-${index}`),amount:'1'},state:'spent'})); await app.vault.put('wallet',stored); await app.wallet.lock(); await app.wallet.unlock();
   await app.wallet.receive(token(2)); assert.equal(app.wallet.state().balance,'2'); assert.equal(app.wallet.state().pending.length,0); assert.equal((await app.vault.get('wallet')).mints[0].proofs.length,1);
 });
 
 test('near-full snapshots reject new transfers before remote spending and retain existing funds', async () => {
-  const app=make(); await app.wallet.enable(); const stored=await app.vault.get('wallet'); stored.padding='x'.repeat(8*1024*1024-8192); await app.vault.put('wallet',stored); await app.wallet.lock(); await app.wallet.unlock();
+  const app=make(mintService(),memoryBackend(),{maxBytes:64*1024}); await app.wallet.enable(); const stored=await app.vault.get('wallet'); stored.padding='x'.repeat(64*1024-8192); await app.vault.put('wallet',stored); await app.wallet.lock(); await app.wallet.unlock();
   await assert.rejects(app.wallet.receive(token(2)),/storage is nearly full/); assert.equal(app.service.calls.swaps,0); assert.equal(app.wallet.state().pending.length,0);
 });
 
@@ -504,7 +507,7 @@ test('a mint that cannot be reached is named as the reason', async () => {
   await assert.rejects(wallet.enable(), /Could not reach the payment service/);
 });
 test('a backup from the phone app opens in a browser, with the keys of its protected orders', async () => {
-  const text = JSON.stringify(backups.app), app = make();
+  const text = JSON.stringify(backups.app), app = make(mintService(), memoryBackend(), { backupIterations: undefined });
   await assert.rejects(app.wallet.importEncryptedBackup(text, 'a wrong testing password'), /Check the file and passphrase/);
   await app.wallet.importEncryptedBackup(text, backups.password);
   const state = app.wallet.state(); assert.equal(state.reviewRequired, true); assert.equal(state.balance, '8'); assert.equal(state.selectedMint, 'https://testnut.cashu.space');

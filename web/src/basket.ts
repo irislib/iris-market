@@ -1,4 +1,4 @@
-import {MAX_ITEMS, type OrderListing} from './orders.ts';
+import {MAX_ITEMS, type OrderListing} from './order-types.ts';
 
 /** A listing as kept in the basket: enough to show it and to request it later, even offline. */
 export interface BasketItem {listing: OrderListing; quantity: number; addedAt: number}

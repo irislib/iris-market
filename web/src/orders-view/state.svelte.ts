@@ -13,8 +13,14 @@ import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
 import type { DeliveryPlaceInputOptions } from '../service-area-view/place-state.svelte.ts';
 import { peopleLabel, type Coordinates, type DeliveryPlace, type OrderListing, type OrderView } from '../orders.ts';
 import { serviceAreaCenter, type ServiceAreas } from '../service-area.ts';
-import { townPoint } from '../places/address.ts';
 import { orderArrival } from '../order-arrival.ts';
+
+let townPointFn: ((name: string) => Coordinates | null) | undefined;
+let townPointPromise: Promise<void> | undefined;
+function preloadTownPoint() {
+  if (townPointFn || townPointPromise) return;
+  townPointPromise = import('../places/address.ts').then(mod => { townPointFn = mod.townPoint; }).catch(() => { townPointPromise = undefined; });
+}
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
 import { typedOrders, type TypedOrder } from './typed-order.ts';
@@ -138,6 +144,65 @@ export class OrdersState {
   editors:ReturnType<typeof createDeliveryPlaceInput>[] = [];
   private arrivalTimer: ReturnType<typeof setInterval> | undefined;
   #cleanup:(()=>void)[] = [];
+  #snap?: {
+    data: any;
+    orders: OrderView[];
+    ordersLen: number;
+    convs: any;
+    convsLen: number;
+    owner: string;
+    ordersById: Map<string, OrderView>;
+    receivedOrderIds: Set<string>;
+    jobsBySourceId: Map<string, OrderView[]>;
+    messagesByPeer: Map<string, any[]>;
+    myCashuSorted: Array<{ msg: any; peer: string }> | null;
+    reusedBySeller: Map<string, Set<string>>;
+    moneyCache: Map<string, ReturnType<typeof directMoney> & { money?: any }>;
+    factsCache: Map<string, OrderFacts>;
+    nextStepCache: Map<string, ReturnType<typeof orderNextStep>>;
+  };
+
+  private invalidateSnapshot() { this.#snap = undefined; }
+
+  private snapshot() {
+    const data = this.data;
+    const orders: OrderView[] = Array.isArray(data?.orders) ? data.orders : [];
+    const convs = data?.conversations;
+    const convsLen = Array.isArray(convs) ? convs.length : 0;
+    const owner = data?.ownerPubkey ?? '';
+    const prev = this.#snap;
+    if (prev && prev.data === data && prev.orders === orders && prev.ordersLen === orders.length && prev.convs === convs && prev.convsLen === convsLen && prev.owner === owner) {
+      return prev;
+    }
+    const ordersById = new Map<string, OrderView>();
+    const receivedOrderIds = new Set<string>();
+    const jobsBySourceId = new Map<string, OrderView[]>();
+    for (const order of orders) {
+      ordersById.set(order.id, order);
+      if (order.payment?.status === 'received') receivedOrderIds.add(order.id);
+      if (order.sourceOrderId) {
+        let list = jobsBySourceId.get(order.sourceOrderId);
+        if (!list) { list = []; jobsBySourceId.set(order.sourceOrderId, list); }
+        list.push(order);
+      }
+    }
+    const messagesByPeer = new Map<string, any[]>();
+    if (Array.isArray(convs)) {
+      for (const thread of convs) {
+        if (thread?.pubkey && Array.isArray(thread.messages)) messagesByPeer.set(thread.pubkey, thread.messages);
+      }
+    }
+    this.#snap = {
+      data, orders, ordersLen: orders.length, convs, convsLen, owner,
+      ordersById, receivedOrderIds, jobsBySourceId, messagesByPeer,
+      myCashuSorted: null,
+      reusedBySeller: new Map(),
+      moneyCache: new Map(),
+      factsCache: new Map(),
+      nextStepCache: new Map(),
+    };
+    return this.#snap;
+  }
 
   constructor(options:OrdersOptions) {
     const {account, page, onClose = () => {}} = options;
@@ -165,8 +230,8 @@ export class OrdersState {
     this.#listen();
   }
 
-  orders():OrderView[] { return Array.isArray(this.data.orders) ? this.data.orders : []; }
-  current():OrderView|undefined { return this.orders().find(order => order.id === this.selected); }
+  orders():OrderView[] { return this.snapshot().orders; }
+  current():OrderView|undefined { return this.selected ? this.snapshot().ordersById.get(this.selected) : undefined; }
   owner():string { return this.data.ownerPubkey; }
   role(order) { return order.buyer === this.owner() ? 'buyer' : order.seller === this.owner() ? 'seller' : 'courier'; }
   ownStop(order) { return nextTransportStop(order, this.owner()); }
@@ -178,22 +243,32 @@ export class OrdersState {
     return order.escrowTradeId ? this.escrow?.amount?.(order) ?? '' : this.price(item);
   }
   /** The job of the courier who dropped out last. */
-  formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
+  formerCourier(order:OrderView) {
+    const jobs = this.snapshot().jobsBySourceId.get(order.id);
+    if (!jobs) return undefined;
+    let latest: OrderView | undefined;
+    for (const job of jobs) if (job.status === 'cancelled' && (!latest || job.createdAt > latest.createdAt)) latest = job;
+    return latest;
+  }
   /** The courier who still has the goods of an order that is over. */
   carrying(order:OrderView) { const out = goodsOut(this.facts(order), this.role(order)); return out === 'goods-out-seller-courier' ? this.courierJob(order) : out?.endsWith('-dropped') ? this.formerCourier(order) : undefined; }
   courierNote(order:OrderView) { return courierGone(this.facts(order), this.role(order), this.nextStep(order)?.key); }
-  courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
+  courierJob(order:OrderView) { return order.deliveryOrderId ? this.snapshot().ordersById.get(order.deliveryOrderId) : undefined; }
   /** Whether each payment code read so far covers what was asked for. */
   private whole = new Map<string, boolean>();
   private worth = new Map<string, string>();
   private peer(order:OrderView) { return this.role(order) === 'buyer' ? order.seller : order.buyer; }
-  private messages(order:OrderView) { return this.data.conversations?.find(thread => thread.pubkey === this.peer(order))?.messages ?? []; }
+  private messages(order:OrderView) { return this.snapshot().messagesByPeer.get(this.peer(order)) ?? []; }
   /** Where a direct payment is now, and the message whose money this person can still move. */
   money(order:OrderView) {
+    const snap = this.snapshot();
+    const cached = snap.moneyCache.get(order.id);
+    if (cached) return cached;
     const role = this.role(order), due = order.payment;
-    const found = due && role !== 'courier' ? directMoney(order, role === 'buyer', this.payments(order), (text, refund) => this.pays(text, due, refund)) : {};
+    let found = due && role !== 'courier' ? directMoney(order, role === 'buyer', this.payments(order), (text, refund) => this.pays(text, due, refund)) : {};
     // Another device of this seller may have collected it, for the other order.
-    if (found.money === 'gone' && paidAnother(order, this.messages(order), new Set(this.orders().filter(other => other.payment?.status === 'received').map(other => other.id)))) return {...found, money: 'other-order' as const};
+    if (found.money === 'gone' && paidAnother(order, this.messages(order), snap.receivedOrderIds)) found = {...found, money: 'other-order' as const};
+    snap.moneyCache.set(order.id, found);
     return found;
   }
   private usedTwice(order:OrderView) { const other = this.reused(order); return other.size > 0 && this.messages(order).some(message => other.has(message.id) && message.context?.order_id === order.id); }
@@ -208,14 +283,32 @@ export class OrdersState {
     const messages = this.messages(order), other = this.reused(order);
     return other.size ? messages.filter(message => !other.has(message.id)) : messages;
   }
+  private static readonly EMPTY_SET = new Set<string>();
   /** This buyer's messages whose money pays another order, or went to somebody else before. */
   private reused(order:OrderView):Set<string> {
+    if (this.role(order) !== 'buyer') return OrdersState.EMPTY_SET;
+    const snap = this.snapshot();
+    const existing = snap.reusedBySeller.get(order.seller);
+    if (existing) return existing;
     const messages = this.messages(order);
-    if (this.role(order) !== 'buyer') return new Set();
-    const mine = (item:{mine:boolean; text:string}) => item.mine && containsCashu(item.text);
-    if (!messages.some(item => mine(item) && item.context?.order_id === order.id)) return new Set();
-    const sent = (this.data.conversations ?? []).flatMap(thread => thread.messages.filter(mine).map(item => ({...item, given: thread.pubkey !== order.seller})));
-    return paysOther(sent.sort((a, b) => messageMilliseconds(a) - messageMilliseconds(b)), this.orders());
+    if (!messages.some((item:{mine:boolean; text:string; context?:{order_id?:string}}) => item.mine && containsCashu(item.text) && !!item.context?.order_id)) {
+      snap.reusedBySeller.set(order.seller, OrdersState.EMPTY_SET);
+      return OrdersState.EMPTY_SET;
+    }
+    if (!snap.myCashuSorted) {
+      const list: Array<{ msg: any; peer: string }> = [];
+      for (const [peer, threadMessages] of snap.messagesByPeer) {
+        for (const item of threadMessages) {
+          if (item.mine && containsCashu(item.text)) list.push({ msg: item, peer });
+        }
+      }
+      list.sort((a, b) => messageMilliseconds(a.msg) - messageMilliseconds(b.msg));
+      snap.myCashuSorted = list;
+    }
+    const sent = snap.myCashuSorted.map(({ msg, peer }) => ({ ...msg, given: peer !== order.seller }));
+    const result = paysOther(sent, snap.orders);
+    snap.reusedBySeller.set(order.seller, result);
+    return result;
   }
   /** Messages in which the buyer sent money for this order, whatever it is worth. */
   moneyMessages(order:OrderView) {
@@ -285,13 +378,20 @@ export class OrdersState {
       if (sent?.amount === due.amount) return;
       if (sent) this.setBounded(this.worth, text, sent.amount);
       if (!sent || BigInt(sent.amount) < BigInt(least)) this.setBounded(this.whole, key, false);
+      this.invalidateSnapshot();
       this.syncUnread(); if (this.dialog.open) this.render();
     }).catch(() => {});
     return true;
   }
   /** What this person does or waits for next. */
   nextStep(order:OrderView) {
-    return orderNextStep(this.facts(order), this.role(order), nameFor(this.peer(order)));
+    const unconfirmedPickup = order.pickupReceipt && order.pickupReceipt.confirmedAt == null;
+    if (unconfirmedPickup) return orderNextStep(this.facts(order), this.role(order), nameFor(this.peer(order)));
+    const snap = this.snapshot();
+    if (snap.nextStepCache.has(order.id)) return snap.nextStepCache.get(order.id);
+    const step = orderNextStep(this.facts(order), this.role(order), nameFor(this.peer(order)));
+    snap.nextStepCache.set(order.id, step);
+    return step;
   }
   /** What this person sends for the order now: the payment, or money of a cancelled order that goes back. */
   private due(order:OrderView):string|undefined {
@@ -312,14 +412,16 @@ export class OrdersState {
     return !!job && (!!job.passengers || !job.collection && courierListingType(this.options.current?.(order.items?.[0]?.id ?? '') ?? {}) === 'passenger');
   }
   private saleOver(job:OrderView) {
-    const sale = job.sourceOrderId ? this.orders().find(order => order.id === job.sourceOrderId) : undefined;
+    const sale = job.sourceOrderId ? this.snapshot().ordersById.get(job.sourceOrderId) : undefined;
     return !!sale && (sale.status === 'cancelled' || !!sale.escrowTradeId && ['returning', 'refunded'].includes(this.escrow?.trouble?.(sale) ?? ''));
   }
   /** The delivery of this order whose courier waits for money, else a cancelled one that this person's money is still tied up in. */
   courierMoney(order:OrderView):{job:OrderView; money:CourierMoney}|undefined {
+    const jobs = this.snapshot().jobsBySourceId.get(order.id);
+    if (!jobs) return undefined;
     let found:{job:OrderView; money:CourierMoney}|undefined, paid = found;
-    for (const job of this.orders()) {
-      if (job.sourceOrderId !== order.id || this.role(job) !== 'buyer') continue;
+    for (const job of jobs) {
+      if (this.role(job) !== 'buyer') continue;
       const money = courierMoney({...job, money: this.money(job).money});
       if (money === 'asked') return {job, money};
       if (money === 'sent' || money === 'paid') paid ??= {job, money};
@@ -329,8 +431,17 @@ export class OrdersState {
   }
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
+    const unconfirmedPickup = !!receipt && receipt.confirmedAt == null;
+    const snap = this.snapshot();
+    if (!unconfirmedPickup) {
+      const cached = snap.factsCache.get(order.id);
+      if (cached) return cached;
+    }
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return {...order, extra: this.extra(order).length > 0, reused: this.usedTwice(order), unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    const jobs = snap.jobsBySourceId.get(order.id);
+    const computed: OrderFacts = {...order, extra: this.extra(order).length > 0, reused: this.usedTwice(order), unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: !!jobs?.some(job => job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    if (!unconfirmedPickup) snap.factsCache.set(order.id, computed);
+    return computed;
   }
   announce(text:string) { this.announcement = text; }
 
@@ -447,7 +558,8 @@ export class OrdersState {
   private usualArea():Coordinates|undefined {
     // A driver goes where they work, which says more than where earlier orders went.
     const service = this.view === 'review' && this.listing && isTransportService(this.listing) ? this.listing as {coordinates?:Coordinates|null; serviceAreas?:ServiceAreas|null; location?:string} : undefined;
-    const works = service && (service.serviceAreas?.pickup ? serviceAreaCenter(service.serviceAreas.pickup) : service.coordinates ?? townPoint((service.location ?? '').split(',')[0]));
+    if (service && !service.serviceAreas?.pickup && !service.coordinates && service.location) preloadTownPoint();
+    const works = service && (service.serviceAreas?.pickup ? serviceAreaCenter(service.serviceAreas.pickup) : service.coordinates ?? townPointFn?.((service.location ?? '').split(',')[0]));
     if (works) return works;
     const places = [...this.orders()].sort((a, b) => b.createdAt - a.createdAt).flatMap(order => [order.deliverTo, ...order.shipment.stops]);
     const listed = (this.listing as {coordinates?:Coordinates|null}|null)?.coordinates, area = this.courier?.getListings().find(item => item.serviceAreas)?.serviceAreas.pickup;
@@ -456,7 +568,13 @@ export class OrdersState {
   /** This courier already finished a delivery for this person. */
   usedCourier(pubkey:string) { const owner = this.owner(); return this.orders().some(order => order.buyer === owner && order.seller === pubkey && !!order.deliveryRequest && !order.deliveryRequest.passengers && order.status === 'delivered'); }
   /** What was last arranged for this order, so nobody types it again for the next courier. */
-  lastDelivery(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.deliveryRequest && this.role(job) === 'buyer').sort((a, b) => b.createdAt - a.createdAt)[0]; }
+  lastDelivery(order:OrderView) {
+    const jobs = this.snapshot().jobsBySourceId.get(order.id);
+    if (!jobs) return undefined;
+    let latest: OrderView | undefined;
+    for (const job of jobs) if (job.deliveryRequest && this.role(job) === 'buyer' && (!latest || job.createdAt > latest.createdAt)) latest = job;
+    return latest;
+  }
   dropped() { return droppedTrips(this.orders(), this.owner()); }
   /** The tabs shown; also falls back from Escrow jobs once they are unavailable. */
   sections():[string,string][] {
@@ -605,6 +723,7 @@ export class OrdersState {
   }
   render() {
     if (this.destroyed) return;
+    this.invalidateSnapshot();
     this.syncUnread();
     if (this.view !== 'history' || this.tab !== 'deliveries') this.courierUI?.hide();
     if (!this.escrow?.showJobs() && this.tab === 'escrow') this.tab = 'purchases';
@@ -613,7 +732,7 @@ export class OrdersState {
     this.forgetOldError();
     const scrollTop = this.dialog.scrollTop;
     this.renderVersion++; this.clearEditors();
-    if (this.view === 'review' && this.listing && isTransportService(this.listing)) { const last = this.dropped().trip, typed = this.typed()?.places; this.editors = [this.placeInput('Pickup', typed?.[0] ?? last?.pickup, {onDraftChange:this.keepPlace(0)}), this.placeInput('Destination', typed?.[1] ?? last?.destination, {onDraftChange:this.keepPlace(1)})]; }
+    if (this.view === 'review' && this.listing && isTransportService(this.listing)) { preloadTownPoint(); const last = this.dropped().trip, typed = this.typed()?.places; this.editors = [this.placeInput('Pickup', typed?.[0] ?? last?.pickup, {onDraftChange:this.keepPlace(0)}), this.placeInput('Destination', typed?.[1] ?? last?.destination, {onDraftChange:this.keepPlace(1)})]; }
     // Typed home addresses stay on this device until the order is sent, so nothing is looked up until asked.
     else if (this.view === 'review' && this.listing) this.editors = [this.placeInput('Delivery', this.typed()?.places?.[0] ?? this.usedPlace('delivery'), {title:'Delivery address', plain:true, optional:true, onDraftChange:this.keepPlace(0)})];
     if (this.view === 'pickup-place') this.editors = [this.placeInput('Pickup', this.current()?.shipment.stops[0] ?? this.usedPlace('pickup'), {title:'Pickup address', plain:true})];
@@ -631,7 +750,7 @@ export class OrdersState {
     this.syncArrivalTimer();
   }
   refresh(value = this.account.state()) {
-    const previousOwner = this.data.ownerPubkey; this.data = value;
+    const previousOwner = this.data.ownerPubkey; this.data = value; this.invalidateSnapshot();
     if (previousOwner && (previousOwner !== this.data.ownerPubkey || this.data.status !== 'ready')) { this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation({ publish: false }); this.dropMap(); if (this.dialog.open) this.dialog.close(); }
     this.courierUI?.refresh();
     this.syncUnread();
@@ -689,7 +808,7 @@ export class OrdersState {
     window.addEventListener('market-tools-change', settingsChanged);
     const unsubscribe = this.account.onState?.(value => this.refresh(value)); this.syncUnread();
     // The wallet finishes or gives up a payment by itself, also after its page was left.
-    this.#cleanup.push(onPaymentsChanged(() => { this.syncUnread(); if (dialog.open && ['history', 'detail'].includes(this.view)) this.render(); }));
+    this.#cleanup.push(onPaymentsChanged(() => { this.invalidateSnapshot(); this.syncUnread(); if (dialog.open && ['history', 'detail'].includes(this.view)) this.render(); }));
     this.#cleanup.push(() => { window.removeEventListener('market-tools-change', settingsChanged); clearInterval(this.arrivalTimer); clearTimeout(this.lookAgain); this.arrivalTimer = undefined; this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation(); this.dropMap(); this.courierUI?.destroy(); this.destroyed = true; unsubscribe?.(); window.removeEventListener('focus', focused); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('close', uncovered, true); window.removeEventListener('market-themechange', theme); appearance.removeEventListener('change', theme); });
   }
   destroy() { for (const stop of this.#cleanup.splice(0)) stop(); }

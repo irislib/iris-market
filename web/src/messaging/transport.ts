@@ -1,5 +1,6 @@
-import { matchFilters, verifyEvent } from 'nostr-tools';
-import type { Event, Filter, VerifiedEvent } from 'nostr-tools';
+import { matchFilters, type Filter } from 'nostr-tools/filter';
+import type { Event, VerifiedEvent } from 'nostr-tools/pure';
+import { verifyCleanEvent } from '../verified-event.ts';
 export interface TransportOptions {waitForAll?:boolean;/** Waits until most servers answered, then briefly for the rest. */waitForMost?:boolean;signal?:AbortSignal;relays?:string[];deadline?:number;timeoutMs?:number;sources?:unknown[];cache?:string;localEcho?:boolean;requireAck?:boolean;queue?:boolean;onAccepted?:(receipt:PublishReceipt)=>void}
 export interface QueryResult {events:VerifiedEvent[];complete:boolean;sources?:{id:string;complete:boolean}[]}
 export interface PublishReceipt {remoteAccepted:boolean;pending?:boolean;sentWithoutAck?:boolean;sources?:{id:string;accepted:boolean}[]}
@@ -27,11 +28,13 @@ export function privateRelayUrls(values:string[]):string[] {
 
 export function verifiedPrivateEvent(input:unknown):VerifiedEvent|null {
   try {
-    const raw=input as Event;
-    const event = { id: raw.id, pubkey: raw.pubkey, created_at: raw.created_at, kind: raw.kind,
-      content: raw.content, tags: raw.tags.map(tag => [...tag]), sig: raw.sig };
-    if (JSON.stringify(event).length > MAX_FRAME || !verifyEvent(event)) return null;
-    return event as VerifiedEvent;
+    const clean = verifyCleanEvent(input, MAX_FRAME);
+    if (!clean) return null;
+    // Return an extensible copy: downstream NDR/nostr-tools consumers attach verification metadata.
+    return {
+      id: clean.id, pubkey: clean.pubkey, created_at: clean.created_at, kind: clean.kind,
+      content: clean.content, tags: clean.tags.map(tag => [...tag]), sig: clean.sig,
+    } as VerifiedEvent;
   } catch { return null; }
 }
 

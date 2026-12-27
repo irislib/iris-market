@@ -10,7 +10,7 @@ function sharedBackend() {
   return {read:async()=>structuredClone(row),write:async(value,expected)=>{if((row?.version??0)!==(expected??0))throw new Error('Data changed in another tab. Reload this page.');row=structuredClone(value);}};
 }
 const quiet=()=>({query:async()=>({events:[],complete:true,sources:[]}),publish:async()=>({remoteAccepted:false}),subscribe:()=>({close(){}}),close(){}});
-const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
+const settle=()=>new Promise(resolve=>setTimeout(resolve,2));
 const waitFor=async predicate=>{const end=Date.now()+3000;while(!predicate()){if(Date.now()>end)throw new Error('Tabs did not settle');await new Promise(resolve=>setTimeout(resolve,5));}};
 
 /** A browser window with several tabs that share saved data, a lock and a channel. */
@@ -21,7 +21,7 @@ function browser() {
     const page=Object.assign(new EventTarget(),{visibilityState:visible?'visible':'hidden'}),view=new EventTarget();
     if(visible)for(const item of tabs)item.page.visibilityState='hidden';
     const channel={onmessage:null,postMessage(data){for(const other of channels)if(other!==channel)queueMicrotask(()=>other.onmessage?.({data}));},close(){channels.delete(channel);}};channels.add(channel);
-    const turn=createTabTurn({channel,page,view,patience:500}),app=createMessaging({turn,vault:createVault({backend}),getRelays:()=>['wss://silent.invalid'],transportFactory:quiet});
+    const turn=createTabTurn({channel,page,view,patience:50}),app=createMessaging({turn,vault:createVault({backend}),getRelays:()=>['wss://silent.invalid'],transportFactory:quiet});
     const opened=turn.start({onYield:async()=>{await opened;await app.pause();},onReturn:()=>app.paused()?app.resume():app.state().status==='signed-out'?app.restore():undefined}).then(()=>app.restore());
     const tab={app,opened,async close(){tabs.splice(tabs.indexOf(tab),1);await app.destroy();turn.close();},page,view};tabs.push(tab);return tab;
   }};

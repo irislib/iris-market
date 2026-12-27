@@ -11,9 +11,7 @@ import {droppedTrips} from './dropped-trips.ts'
 import { npubEncode } from 'nostr-tools/nip19';
 import { parseMarketRoute, searchURL, listingURL, profileURL, pageURL } from './routes.ts';
 import { dismissOnBackdrop } from './surface.ts';
-import {merchantNotices} from './messaging/merchant-notice.ts';
-import {createPrivateTransport} from './messaging/transport.ts';
-import {canNotifySeller, sellerNoticeControl} from './merchant-notice-ui.ts';
+import { follow, type Retention } from './messaging/retention.ts';
 import { translationSettings } from './translation.ts';
 import {translateListingTitle} from './translation-content.ts';
 import { byId, element as domElement } from './dom.ts';
@@ -37,15 +35,14 @@ import { DEFAULT_SOCIAL_GRAPH_ROOT, loadCurationContext, watchListingNetwork } f
 import {setupLocationInputs} from './location-filter-ui.ts';
 import {listingMatchesNearby,nearbyViewport,NEARBY_LABEL,type NearbyPoint} from './location-filter.ts';
 import {decodeGeohash,locationHash,geohashQueryForViewport} from './map/geohash.ts';
-import { setupAccount } from './account-ui.ts';
 import { listingEnquiry } from './listing-actions.ts';
 import { justPosted, setupListingGrid } from './listing-grid.ts';
 import { createHiddenListings, wantsPhotos, installListingMenus } from './listing-visibility.ts';
 import { collapseListingVariations, listingVariationChoices } from './listing-variations.ts';
 import { readImageSettings, saveImageSettings, createStaticImage } from './media.ts';
 import { createBasket } from './basket.ts';
-import type { OrderListing } from './orders.ts';
-import { setupRates, formatPrice, sortByPrice, formatWalletAmount, initialCurrency, convert, CURRENCIES } from './currency.ts';
+import type { OrderListing } from './order-types.ts';
+import { setupRates, formatPrice, formatRateTime, sortByPrice, formatWalletAmount, initialCurrency, convert, CURRENCIES } from './currency.ts';
 import { setupPeople, createUserRow, nameFor, resetPeople, refreshPeople } from './people.ts';
 import { flushSync, mount } from 'svelte';
 import App from './shell/App.svelte';
@@ -58,9 +55,38 @@ setupTheme();
 // Keeps the page still when a field gets focus on an iPhone; pinching still zooms.
 if (/iPhone|iPad/.test(navigator.userAgent)) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width,initial-scale=1,maximum-scale=1');
 setupHeaderMenu();
-void registerPwa();
+function scheduleAfterLoadIdle(task: () => void, timeout = 5000, fallbackMs = 1500): () => void {
+  let cancelled = false;
+  let idleId: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = () => {
+    if (cancelled) return;
+    const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(() => { idleId = undefined; if (!cancelled) task(); }, { timeout });
+    } else {
+      timer = setTimeout(() => { timer = undefined; if (!cancelled) task(); }, fallbackMs);
+    }
+  };
+  if (document.readyState === 'complete') run();
+  else {
+    window.addEventListener('load', run, { once: true });
+    return () => {
+      cancelled = true;
+      window.removeEventListener('load', run);
+      if (idleId !== undefined) (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId);
+      clearTimeout(timer);
+    };
+  }
+  return () => {
+    cancelled = true;
+    if (idleId !== undefined) (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(idleId);
+    clearTimeout(timer);
+  };
+}
+const cancelPwaRegister = scheduleAfterLoadIdle(() => { void registerPwa(); });
 const $=byId;
-const bitcoinOrders=createBitcoinOrderFeed(()=>{render();showShared()});
+const bitcoinOrders=createBitcoinOrderFeed(()=>{scheduleRender();showShared()});
 const params=new URLSearchParams(location.search);
 let preview=params.get('preview')==='1', side='offer', savedOnly=false, listings=[], client;
 let detailReviews:ReturnType<typeof import('./product-reviews-ui.ts').setupProductReviews>|undefined, detailReviewsKey='';
@@ -103,8 +129,8 @@ function ensureVariations(l:MarketListing){
 }
 function stopDetailRead(){stopListingRead?.();stopListingRead=null;activeReadId='';}
 function activeViewer(){return accountUI?.state().ownerPubkey||null;}
-const homeLinear=createHomeLinearStore({preview,onChange:()=>{refreshPersonalHomeUI();if(routeReady)render();}});
-const forYouEmptyGate=createForYouEmptyGate(()=>{if(routeReady)render();});
+const homeLinear=createHomeLinearStore({preview,onChange:()=>{refreshPersonalHomeUI();if(routeReady)scheduleRender();}});
+const forYouEmptyGate=createForYouEmptyGate(()=>{if(routeReady)scheduleRender();});
 function refreshPersonalHomeUI(){
   const enabled=homeLinear.enabled();
   const summary=homeLinear.summary(activeViewer());
@@ -173,7 +199,7 @@ function placeSearch() {
 }
 desktopSearchQuery.addEventListener('change',placeSearch);
 
-let profiles:ReturnType<typeof import('./profile-ui.ts').setupProfiles>|undefined, mapUI:ReturnType<typeof import('./map-ui.ts').setupMap>|undefined, accountUI, walletUI:ReturnType<typeof import('./wallet-ui.ts').setupWallet>|undefined, ordersUI:ReturnType<typeof import('./orders-ui.ts').setupOrders>|undefined, composerUI:ReturnType<typeof import('./composer.ts').setupComposer>|undefined, escrowTrade:ReturnType<typeof import('./escrow-trade-ui.ts').setupEscrowTrade>|undefined, detailClient, courierClient, courierListings=[], routeReady=false, currentRoute=parseMarketRoute(location.href), visibleResult=[], graphContext, graphAbort;
+let profiles:ReturnType<typeof import('./profile-ui.ts').setupProfiles>|undefined, mapUI:ReturnType<typeof import('./map-ui.ts').setupMap>|undefined, accountUI:ReturnType<typeof import('./account-ui.ts').setupAccount>|undefined, walletUI:ReturnType<typeof import('./wallet-ui.ts').setupWallet>|undefined, ordersUI:ReturnType<typeof import('./orders-ui.ts').setupOrders>|undefined, composerUI:ReturnType<typeof import('./composer.ts').setupComposer>|undefined, escrowTrade:ReturnType<typeof import('./escrow-trade-ui.ts').setupEscrowTrade>|undefined, detailClient, courierClient, courierListings=[], routeReady=false, currentRoute=parseMarketRoute(location.href), visibleResult=[], graphContext, graphAbort;
 const stickyHeader=setupStickyHeader({canSearch:()=>['home','search','listing'].includes(currentRoute.type)});
 let contextKey=load('market-graph-context',DEFAULT_SOCIAL_GRAPH_ROOT);
 if(!/^[0-9a-f]{64}$/.test(contextKey||''))contextKey=DEFAULT_SOCIAL_GRAPH_ROOT;
@@ -189,25 +215,73 @@ let graphLoading=true;
 let listingNetwork: ReturnType<typeof watchListingNetwork>;
 function selectListingNetwork() {
   listingNetwork?.close();
-  if (!preview) listingNetwork = watchListingNetwork(contextKey, relays, render);
+  if (!preview) listingNetwork = watchListingNetwork(contextKey, relays, scheduleRender);
 }
 selectListingNetwork();
 
-let noticeControl:ReturnType<typeof sellerNoticeControl>, noticeKey:string, noticeViewer:string;
-const noticeTransport = createPrivateTransport(privateRelays);
-const guestNotices = merchantNotices({transport:noticeTransport,getRelays:privateRelays,
-  onChange:(_,status)=>{if(status==='sent')void accountUI?.refreshGuestHistory().catch(()=>{});}});
-async function currentNotices() {await accountUI?.restored;return accountUI?.messaging.sellerNotices()??guestNotices;}
+const GUEST_NOTICES_HINT_KEY = 'market-guest-notices-v1';
+function readGuestNoticeHint(): string | null { try { return localStorage.getItem(GUEST_NOTICES_HINT_KEY); } catch { return null; } }
+function writeGuestNoticeHint(value: '0' | '1') { try { localStorage.setItem(GUEST_NOTICES_HINT_KEY, value); } catch {} }
+function canNotifySellerInline(listing:(MarketListing & {externalOrder?:unknown})|undefined, isPrev:boolean, owner?:string) {
+  return !isPrev && !!listing?.author && listing.rawEvent?.pubkey === listing.author
+    && !listing.externalOrder && listing.side === 'offer' && listing.status === 'active'
+    && (!listing.expiration || listing.expiration > Date.now()/1000) && listing.author !== owner;
+}
+let noticeControl:ReturnType<typeof import('./merchant-notice-ui.ts').sellerNoticeControl>|undefined, noticeKey:string|undefined, noticeViewer:string|undefined;
+let noticeUiMod:typeof import('./merchant-notice-ui.ts')|undefined;
+let noticeTransport:ReturnType<typeof import('./messaging/transport.ts').createPrivateTransport>|undefined;
+let realGuestNotices:ReturnType<typeof import('./messaging/merchant-notice.ts').merchantNotices>|undefined;
+let guestNoticesPromise:Promise<ReturnType<typeof import('./messaging/merchant-notice.ts').merchantNotices>>|null=null;
+function ensureGuestNotices() {
+  if (realGuestNotices) return Promise.resolve(realGuestNotices);
+  if (guestNoticesPromise) return guestNoticesPromise;
+  guestNoticesPromise = Promise.all([import('./messaging/merchant-notice.ts'), import('./messaging/transport.ts')]).then(([{merchantNotices}, {createPrivateTransport}]) => {
+    noticeTransport = createPrivateTransport(privateRelays);
+    realGuestNotices = merchantNotices({transport:noticeTransport,getRelays:privateRelays,
+      onChange:(_,status)=>{if(status==='queued')writeGuestNoticeHint('1');if(status==='sent')void accountUI?.refreshGuestHistory().catch(()=>{});}});
+    return realGuestNotices;
+  }).catch(error => { guestNoticesPromise = null; throw error; });
+  return guestNoticesPromise;
+}
+const guestNoticesProxy = {
+  status: async (key: string) => (await ensureGuestNotices()).status(key),
+  queue: async (key: string) => { writeGuestNoticeHint('1'); return (await ensureGuestNotices()).queue(key); },
+  flush: async () => {
+    if (readGuestNoticeHint() === '0') return;
+    const service = await ensureGuestNotices();
+    await service.flush();
+    if (readGuestNoticeHint() !== '1') {
+      const history = await service.guestHistory().catch(() => []);
+      if (!history.length && readGuestNoticeHint() !== '1') writeGuestNoticeHint('0');
+    }
+  },
+  guestHistory: async (policy?: Retention) => {
+    if (!policy && readGuestNoticeHint() === '0') return [];
+    if (policy) writeGuestNoticeHint('1');
+    const rows = await (await ensureGuestNotices()).guestHistory(policy);
+    if (!policy && !rows.length && readGuestNoticeHint() !== '1') writeGuestNoticeHint('0');
+    return rows;
+  },
+  guestRetention: async () => {
+    if (readGuestNoticeHint() === '0') return follow;
+    return (await ensureGuestNotices()).guestRetention();
+  },
+};
+async function currentNotices() {const acc = await ensureAccountUI(); await acc.restored; return acc.messaging.sellerNotices() ?? guestNoticesProxy;}
 const notices={
   status:async(key:string)=>{const service=await currentNotices();return accountUI?.state().status==='locked'?'locked' as const:service.status(key);},
   queue:async(key:string)=>{const service=await currentNotices();if(accountUI?.state().status==='locked')throw Error('Unlock your profile first.');return service.queue(key);}
 };
+let cancelGuestNoticeIdle: (() => void) | undefined;
 if (!preview) {
-  const retry=()=>{void guestNotices.flush().catch(()=>{});void accountUI?.messaging.sellerNotices()?.flush().catch(()=>{});};
-  retry();
+  const retry=()=>{
+    if (readGuestNoticeHint() !== '0') void guestNoticesProxy.flush().catch(()=>{});
+    void accountUI?.messaging.sellerNotices()?.flush().catch(()=>{});
+  };
+  cancelGuestNoticeIdle = scheduleAfterLoadIdle(retry, 4000, 1200);
   const timer = setInterval(retry,60000);
   window.addEventListener('online',retry);
-  window.addEventListener('pagehide',()=>{clearInterval(timer);window.removeEventListener('online',retry);noticeTransport.close();},{once:true});
+  window.addEventListener('pagehide',()=>{cancelGuestNoticeIdle?.();clearInterval(timer);window.removeEventListener('online',retry);noticeTransport?.close();},{once:true});
 }
 let preferredCurrency=initialCurrency({saved:load('market-currency',null),locales:navigator.languages});
 let rateService;
@@ -221,7 +295,7 @@ function priceNode(listing, className) {
   price.append(node('span', info.primary));
   if (detail && info.original) price.append(node('small', info.original, 'original-price'));
   if (info.source) {
-    const when = new Intl.DateTimeFormat(undefined, {dateStyle: info.stale ? 'medium' : undefined, timeStyle: 'short'}).format(info.updatedAt * 1000);
+    const when = formatRateTime(info.updatedAt, info.stale);
     price.title = `${info.source} · ${info.stale ? 'Last known' : 'Retrieved'} ${when}`;
     if (detail) price.append(node('small', price.title, 'original-price'));
   }
@@ -239,10 +313,10 @@ function save(l) {
   $('saved-count').textContent = String(saved.size);
   if (currentRoute.type === 'saved') render();
 }
-function photo(l,className?:string){return createStaticImage(l.imageUrl,{width:className==='detail-art'?900:480,className,alt:l.title||'Listing photo',fallback:art(l)});}
+function photo(l,className?:string,priority=false){return createStaticImage(l.imageUrl,{width:className==='detail-art'?900:480,className,alt:l.title||'Listing photo',fallback:art(l),...(priority?{loading:'eager' as const,fetchPriority:'high' as const}:{})});}
 function internalLink(link,href,onClick){link.href=routeHref(href);link.onclick=event=>{if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onClick();};}
-const cardContext:CardContext={saved:id=>saved.has(id),hidden:id=>{cardSignals.get('hidden');return hiddenListings.has(id);},preview:()=>preview,href:l=>routeHref(listingURL(l.id,location.href)),open:l=>openDetail(l),save,toggleHidden,quote:bitcoinQuote,price:l=>{cardSignals.get('price');return priceFor(l);},photo:l=>photo(l),author:authorButton};
-function card(l){return createCard(l,cardContext);}
+const cardContext:CardContext={saved:id=>saved.has(id),hidden:id=>{cardSignals.get('hidden');return hiddenListings.has(id);},preview:()=>preview,href:l=>routeHref(listingURL(l.id,location.href)),open:l=>openDetail(l),save,toggleHidden,quote:bitcoinQuote,price:l=>{cardSignals.get('price');return priceFor(l);},photo:(l,priority)=>photo(l,undefined,priority),author:authorButton};
+function card(l,index?:number){return createCard(l,cardContext,typeof index==='number'&&index<6);}
 function authorButton(l){return createUserRow(l.author,{className:'author-button',onClick:()=>openProfile(l.author)});}
 function routeHref(href){const url=new URL(href);const hash=locationHash(locationFilter);if(hash&&['home','search'].includes(parseMarketRoute(url.href).type))url.searchParams.set('g',hash);if(preview)url.searchParams.set('preview','1');if(['127.0.0.1','localhost'].includes(location.hostname)&&params.has('test-relay'))url.searchParams.set('test-relay',params.get('test-relay'));return url.href;}
 // Retain one browsing surface across listing and workspace navigation.
@@ -258,8 +332,8 @@ function syncOrderFeed(){const route=currentRoute;
   const interest=preview?'':route.type==='search'&&wantsBitcoinOrderSearch(route.query)?'search':route.type==='saved'&&[...saved].some(id=>id.startsWith('38383:'))?'saved':route.type==='listing'&&route.id.startsWith('38383:')?route.id:'';
   bitcoinOrders.sync(interest,relays,useDiscoveryRelays,saved);
 }
-function frameRoute(){$('main').classList.toggle('search-view',currentRoute.type==='search');syncOrderFeed();placeSearch();aiFilter?.viewChanged();const type=currentRoute.type;document.title=({home:'Iris Market',search:'Search results · Iris Market',saved:'Saved · Iris Market',profile:'Profile · Iris Market',post:'Post a listing · Iris Market',messages:'Messages · Iris Market',orders:'Orders · Iris Market',wallet:'Wallet · Iris Market',settings:'Settings · Iris Market',account:'Profile settings · Iris Market',courier:'Transport · Iris Market'}[type]||'Iris Market');const browsing=type==='home'||type==='search'||type==='saved';const skip=document.querySelector<HTMLAnchorElement>('.skip');skip.textContent='Skip to content';skip.href=browsing?'#main':type==='profile'?'#profile-page':['listing','missing'].includes(type)?'#listing-page':'#workspace-page';$('main').hidden=!browsing;$('listing-page').hidden=!['listing','missing'].includes(type);$('profile-page').hidden=type!=='profile';$('workspace-page').hidden=browsing||['listing','missing','profile'].includes(type);$('preferences-dialog').hidden=type!=='settings';if(type!=='profile')profiles?.close();if(type!=='account')accountUI?.hideAccount();if(type!=='messages')accountUI?.hideInbox();if(!['orders','courier'].includes(type))ordersUI?.hide();if(type!=='wallet')walletUI?.hide();if(type!=='post')composerUI?.hide({preservePending:type==='account'});if(type!=='listing'){detailTicket++;stopDetailRead();stopVariationRead();noticeKey=undefined;noticeControl=undefined;detailRenderKey='';closeDetailReviews();closeDetailAreas();focusedListing=null;detailClient?.close();detailClient=null;}if(type==='settings')refreshPersonalHomeUI();gridUI.setVisible(browsing&&!$('listings').hidden);for(const [id,active] of [['browse-tab',type==='home'||type==='search'],['saved-tab',type==='saved'],['orders-tab',['orders','courier'].includes(type)],['inbox-tab',type==='messages'],['wallet-tab',type==='wallet']] as const)$(id).classList.toggle('active',active);stickyHeader.sync();syncCourierFeed();}
-function activateRoute(restoreBrowse=false){if(!routeReady)return;userLocation?.closeChooser();currentRoute=parseMarketRoute(location.href);frameRoute();const route=currentRoute;if(route.type==='home'||route.type==='saved'||route.type==='search'){if(restoreBrowse&&retainedBrowse?.href===location.href&&savedOnly===(route.type==='saved')){$('search').value=retainedBrowse.input;stickyHeader.syncSearch();render();return;}retainedBrowse=null;const switchingSaved=savedOnly!==(route.type==='saved');savedOnly=route.type==='saved';$('main').classList.toggle('saved-view',savedOnly);if(savedOnly&&mapVisible)void mapUI?.setVisible(false);if(switchingSaved)resetShipping();if(switchingSaved&&(feedTags.length||feedAuthors!==null||nearbyFilter))start();if(route.type==='search'){if(aiFilter)void aiFilter.submit(route.query);else{$('search').value=route.query;const headerInput=document.getElementById('header-search') as HTMLInputElement|null;if(headerInput)headerInput.value=route.query;submittedTextQuery=route.query;if(!preview&&readAiMode()!=='off')void ensureAI().then(ai=>{if(currentRoute.type==='search'&&currentRoute.query===route.query)void ai.submit(route.query);});}}else{$('search').value='';submittedTextQuery='';aiFilter?.stop();}stickyHeader.syncSearch();render();return;}if(route.type==='listing'){const found=bitcoinOrders.get(route.id)||listings.find(l=>l.id===route.id)||findCachedVariation(route.id)||focusedListing;if(found?.id===route.id)openDetail(found,false);else{closeDetailReviews();closeDetailAreas();focusedListing=null;$('detail-content').replaceChildren(node('h1','Listing'),node('p','This listing hasn’t arrived yet. You can keep browsing.','muted loading-state'));}if(!preview&&client?.targetId!==route.id&&detailClient?.targetId!==route.id){detailClient?.close();detailClient=new MarketRelayClient({relays,authors:[],targetId:route.id,maxRecords:8,onChange:rows=>{if(currentRoute.type==='listing'&&currentRoute.id===route.id){const value=rows.find(l=>l.id===route.id);if(value)openDetail(value,false);else if(detailClient?.records.has(route.id))unavailableListing();}}});detailClient.start();}return;}if(route.type==='profile'){void ensureProfiles().then(p=>{if(currentRoute.type==='profile'&&currentRoute.pubkey===route.pubkey)void p.open(route.pubkey,{navigate:false});});return;}if(route.type==='post'){void ensureComposerUI().then(c=>{if(currentRoute.type==='post')c.open();});return;}if(route.type==='wallet'){void ensureWalletUI().then(w=>{if(currentRoute.type==='wallet')void w.open();});return;}if(route.type==='messages'){if(route.pubkey)void accountUI.openChat(route.pubkey);else accountUI.showMessages();return;}if(route.type==='account'){accountUI.showAccount();return;}if(route.type==='courier'){void ensureOrdersUI().then(o=>{if(currentRoute.type==='courier')o.open(undefined,'deliveries');});return;}if(route.type==='orders'){const preferUnread=ordersFromNav;ordersFromNav=false;const orderId=route.id;void ensureOrdersUI().then(o=>{if(currentRoute.type==='orders'&&currentRoute.id===orderId){orderId==='escrow'?o.open(undefined,'escrow'):o.open(orderId,orderId||preferUnread?undefined:'purchases');}});return;}if(route.type==='missing')$('detail-content').replaceChildren(node('h1','Page not found'),node('p','Check the link or return to Home.','muted'));}
+function frameRoute(){$('main').classList.toggle('search-view',currentRoute.type==='search');syncOrderFeed();placeSearch();aiFilter?.viewChanged();const type=currentRoute.type;document.title=({home:'Iris Market',search:'Search results · Iris Market',saved:'Saved · Iris Market',profile:'Profile · Iris Market',post:'Post a listing · Iris Market',messages:'Messages · Iris Market',orders:'Orders · Iris Market',wallet:'Wallet · Iris Market',settings:'Settings · Iris Market',account:'Profile settings · Iris Market',courier:'Transport · Iris Market'}[type]||'Iris Market');const browsing=type==='home'||type==='search'||type==='saved';const skip=document.querySelector<HTMLAnchorElement>('.skip');skip.textContent='Skip to content';skip.href=browsing?'#main':type==='profile'?'#profile-page':['listing','missing'].includes(type)?'#listing-page':'#workspace-page';$('main').hidden=!browsing;$('listing-page').hidden=!['listing','missing'].includes(type);$('profile-page').hidden=type!=='profile';$('workspace-page').hidden=browsing||['listing','missing','profile'].includes(type);$('preferences-dialog').hidden=type!=='settings';if(type!=='profile')profiles?.close();if(type!=='account')accountUI?.hideAccount();if(type!=='messages')accountUI?.hideInbox();if(!['orders','courier'].includes(type))ordersUI?.hide();if(type!=='wallet')walletUI?.hide();if(type!=='post')composerUI?.hide({preservePending:type==='account'});if(type!=='listing'){detailTicket++;stopDetailRead();stopVariationRead();noticeKey=undefined;noticeControl=undefined;detailRenderKey='';closeDetailReviews();closeDetailAreas();focusedListing=null;detailClient?.close();detailClient=null;}if(type==='settings'){refreshPersonalHomeUI();void ensureAccountUI().then(a=>a.ensurePrivateMatches?.());}gridUI.setVisible(browsing&&!$('listings').hidden);for(const [id,active] of [['browse-tab',type==='home'||type==='search'],['saved-tab',type==='saved'],['orders-tab',['orders','courier'].includes(type)],['inbox-tab',type==='messages'],['wallet-tab',type==='wallet']] as const)$(id).classList.toggle('active',active);stickyHeader.sync();syncCourierFeed();}
+function activateRoute(restoreBrowse=false){if(!routeReady)return;userLocation?.closeChooser();currentRoute=parseMarketRoute(location.href);frameRoute();const route=currentRoute;if(route.type==='home'||route.type==='saved'||route.type==='search'){if(restoreBrowse&&retainedBrowse?.href===location.href&&savedOnly===(route.type==='saved')){$('search').value=retainedBrowse.input;stickyHeader.syncSearch();render();return;}retainedBrowse=null;const switchingSaved=savedOnly!==(route.type==='saved');savedOnly=route.type==='saved';$('main').classList.toggle('saved-view',savedOnly);if(savedOnly&&mapVisible)void mapUI?.setVisible(false);if(switchingSaved)resetShipping();if(switchingSaved&&(feedTags.length||feedAuthors!==null||nearbyFilter))start();if(route.type==='search'){if(aiFilter)void aiFilter.submit(route.query);else{$('search').value=route.query;const headerInput=document.getElementById('header-search') as HTMLInputElement|null;if(headerInput)headerInput.value=route.query;submittedTextQuery=route.query;if(!preview&&readAiMode()!=='off')void ensureAI().then(ai=>{if(currentRoute.type==='search'&&currentRoute.query===route.query)void ai.submit(route.query);});}}else{$('search').value='';submittedTextQuery='';aiFilter?.stop();}stickyHeader.syncSearch();render();return;}if(route.type==='listing'){const found=bitcoinOrders.get(route.id)||listings.find(l=>l.id===route.id)||findCachedVariation(route.id)||focusedListing;if(found?.id===route.id)openDetail(found,false);else{closeDetailReviews();closeDetailAreas();focusedListing=null;$('detail-content').replaceChildren(node('h1','Listing'),node('p','This listing hasn’t arrived yet. You can keep browsing.','muted loading-state'));}if(!preview&&client?.targetId!==route.id&&detailClient?.targetId!==route.id){detailClient?.close();detailClient=new MarketRelayClient({relays,authors:[],targetId:route.id,maxRecords:8,onChange:rows=>{if(currentRoute.type==='listing'&&currentRoute.id===route.id){const value=rows.find(l=>l.id===route.id);if(value)openDetail(value,false);else if(detailClient?.records.has(route.id))unavailableListing();}}});detailClient.start();}return;}if(route.type==='profile'){void ensureProfiles().then(p=>{if(currentRoute.type==='profile'&&currentRoute.pubkey===route.pubkey)void p.open(route.pubkey,{navigate:false});});return;}if(route.type==='post'){void ensureComposerUI().then(c=>{if(currentRoute.type==='post')c.open();});return;}if(route.type==='wallet'){void ensureWalletUI().then(w=>{if(currentRoute.type==='wallet')void w.open();});return;}if(route.type==='messages'){const peer=route.pubkey;void ensureAccountUI().then(a=>{if(currentRoute.type==='messages'&&currentRoute.pubkey===peer){if(peer)void a.openChat(peer);else a.showMessages();}});return;}if(route.type==='account'){void ensureAccountUI().then(a=>{if(currentRoute.type==='account')a.showAccount();});return;}if(route.type==='courier'){void ensureOrdersUI().then(o=>{if(currentRoute.type==='courier')o.open(undefined,'deliveries');});return;}if(route.type==='orders'){const preferUnread=ordersFromNav;ordersFromNav=false;const orderId=route.id;void ensureOrdersUI().then(o=>{if(currentRoute.type==='orders'&&currentRoute.id===orderId){orderId==='escrow'?o.open(undefined,'escrow'):o.open(orderId,orderId||preferUnread?undefined:'purchases');}});return;}if(route.type==='missing')$('detail-content').replaceChildren(node('h1','Page not found'),node('p','Check the link or return to Home.','muted'));}
 function pageOpened(href){if(!routeReady)return;navigate(href,{activate:false});}
 function unreadNav(id,count){const button=$(id);let dot=button.querySelector('.nav-unread');if(!dot){dot=node('span',undefined,'nav-unread');dot.setAttribute('aria-hidden','true');button.append(dot);}dot.hidden=count===0;if(id==='orders-tab'){dot.classList.add('nav-unread-count');dot.textContent=count>99?'99+':String(count);}button.setAttribute('aria-label',`${id==='inbox-tab'?'Messages':'Orders'}${count?`, ${count} ${id==='orders-tab'?'waiting':'unread'}`:''}`);}
 /** Somebody who has to find another courier or driver looks among everyone, without changing their choice for other searches. */
@@ -273,7 +347,13 @@ function inFeedNetwork(author: string) {
   return distance !== null || author === accountUI?.state().ownerPubkey;
 }
 function submittedSearch(){return (aiFilter?.enabled()?aiFilter.query()||'':submittedTextQuery).trim().slice(0,300);}
-function render(){client?.setBuying(!savedOnly&&side==='request'&&['home','search'].includes(currentRoute.type));void loadShippingDetails();const aiEnabled=!!aiFilter?.enabled(),submitted=submittedSearch();if(aiEnabled&&submitted)submittedTextQuery=submitted;const aiSelected=aiEnabled&&!aiFilter.showingAll();const activeQuery=currentRoute.type==='search'?currentRoute.query:submitted;const switchingQuery=activeQuery!==submitted;searchDiscovery.update(activeQuery,aiSelected?'expanded':'literal');updateFilterSummary();syncOrderFeed();
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  queueMicrotask(() => { renderQueued = false; render(); });
+}
+function render(){renderQueued=false;client?.setBuying(!savedOnly&&side==='request'&&['home','search'].includes(currentRoute.type));void loadShippingDetails();const aiEnabled=!!aiFilter?.enabled(),submitted=submittedSearch();if(aiEnabled&&submitted)submittedTextQuery=submitted;const aiSelected=aiEnabled&&!aiFilter.showingAll();const activeQuery=currentRoute.type==='search'?currentRoute.query:submitted;const switchingQuery=activeQuery!==submitted;searchDiscovery.update(activeQuery,aiSelected?'expanded':'literal');updateFilterSummary();syncOrderFeed();
 const orders=(savedOnly||currentRoute.type==='search')?bitcoinOrders.listings():[];
 const inventory=switchingQuery?[]:[...listings,...orders];const shownInFeed=(l:typeof inventory[number])=>inFeedNetwork(l.author)&&!hiddenListings.has(l.id)&&!(l.variationOf&&hiddenListings.has(l.variationOf));
 // The automatic photo default gives way when nothing has a photo, so the first page is never empty because of it.
@@ -305,8 +385,8 @@ let escrowPromise:Promise<ReturnType<typeof import('./escrow-trade-ui.ts').setup
 function ensureEscrowTrade(){
   if(escrowTrade)return Promise.resolve(escrowTrade);
   if(escrowPromise)return escrowPromise;
-  escrowPromise=import('./escrow-trade-ui.ts').then(({setupEscrowTrade})=>{
-    const instance=setupEscrowTrade({onSeen:refreshBadges,openOrder:id=>void ensureOrdersUI().then(o=>o.open(id)),satsFor:(price,currency)=>satsTotal(price,currency),relays:()=>relays,inventory:()=>preview?[]:[...(client?.records.values()??[])],onOffer:draft=>void ensureComposerUI().then(c=>c.prefill(draft)),account:()=>accountUI,wallet:()=>walletUI??escrowWalletBridge,isPreview:()=>preview,lookup:async (id,latest)=>{
+  escrowPromise=Promise.all([import('./escrow-trade-ui.ts'),ensureAccountUI()]).then(([{setupEscrowTrade},account])=>{
+    const instance=setupEscrowTrade({onSeen:refreshBadges,openOrder:id=>void ensureOrdersUI().then(o=>o.open(id)),satsFor:(price,currency)=>satsTotal(price,currency),relays:()=>relays,inventory:()=>preview?[]:[...(client?.records.values()??[])],onOffer:draft=>void ensureComposerUI().then(c=>c.prefill(draft)),account:()=>account,wallet:()=>walletUI??escrowWalletBridge,isPreview:()=>preview,lookup:async (id,latest)=>{
       const known=client?.records.get(id)??detailClient?.records.get(id)??listings.find(l=>l.id===id);
       if(known&&!latest)return known;
       const parts=id.split(':');const kind=id.startsWith('38383:')?Number(parts.shift()):30402;
@@ -333,12 +413,12 @@ function ensureEscrowTrade(){
 }
 const onOfferEscrow=()=>{if(!escrowTrade)void ensureEscrowTrade().then(()=>window.dispatchEvent(new Event('offer-escrow-services')));};
 window.addEventListener('offer-escrow-services',onOfferEscrow);
-function openDetail(l,update=true){if(update){focusedListing=l;navigate(listingURL(l.id,location.href));return;}focusedListing=l;const needListingPage=!renderListingPageFn;const needArea=!!l.serviceAreas&&!setupServiceAreaPickerFn;const needReviews=!preview&&!l.externalOrder&&!setupProductReviewsFn;const needEscrow=!preview&&marketplaceToolEnabled('escrow')&&!!l.escrow&&(l.side==='request'||l.escrow.trade==='bitcoin_fiat')&&l.author!==accountUI?.state().ownerPubkey&&!escrowTrade;if(needListingPage||needArea||needReviews||needEscrow){const ticket=++detailTicket;if(!$('detail-content').childElementCount)$('detail-content').replaceChildren(node('h1',l.title||'Listing'),node('p','Loading listing…','muted loading-state'));void Promise.all([needListingPage?import('./listing-page.ts').then(m=>{renderListingPageFn=m.renderListingPage;}):null,needArea?import('./service-area-ui.ts').then(m=>{setupServiceAreaPickerFn=m.setupServiceAreaPicker;}):null,needReviews?import('./product-reviews-ui.ts').then(m=>{setupProductReviewsFn=m.setupProductReviews;}):null,needEscrow?ensureEscrowTrade():null]).then(()=>{if(ticket===detailTicket&&currentRoute.type==='listing'&&focusedListing?.id===l.id)openDetail(l,false);}).catch(()=>{if(ticket===detailTicket&&currentRoute.type==='listing')$('detail-content').replaceChildren(node('h1',l.title||'Listing'),node('p','Could not load this listing view. Try refreshing.','muted'));});return;}if(activeReadId!==l.id){stopDetailRead();activeReadId=l.id;stopListingRead=homeLinear.startListingRead(activeViewer(),l);}const groupId=variationGroupId(l);if(groupId)ensureVariations(l);const variationPool=groupId?[...listings,...(variationCache.get(groupId)||[]).filter(item=>activeVariation(item))]:[];const variations=groupId?listingVariationChoices(l,variationPool):[];const renderKey=JSON.stringify([l.eventId||l.id,priceFor(l),readImageSettings(),accountUI?.state().ownerPubkey??accountUI?.state().status,marketplaceToolEnabled('escrow'),preview,variations.map(v=>v.listing.eventId||v.listing.id)]);if(detailRenderKey===renderKey&&$('detail-content').childElementCount)return;detailRenderKey=renderKey;const rawOpen=$('detail-content').querySelector<HTMLDetailsElement>('.listing-raw-event')?.open;const areaKey=l.serviceAreas?JSON.stringify(l.serviceAreas):'';if(areaKey!==detailAreaKey){closeDetailAreas();detailAreaKey=areaKey;if(l.serviceAreas)detailAreaPreview=setupServiceAreaPickerFn!({value:l.serviceAreas,readOnly:true});}const detail=renderListingPageFn!(l,{get saved(){return saved.has(l.id)},onSave:save,variations,onSelectVariation:value=>{focusedListing=value;navigate(listingURL(value.id,location.href),{replace:true,preserveScroll:true});},onBuy:value=>{const enquiry=listingEnquiry(value);if(value.side==='request'||value.escrow?.trade==='bitcoin_fiat'){homeLinear.recordEnquiry(activeViewer(),value);void accountUI.openChat(value.author,{draft:enquiry.draft,context:listingContext(value.id)});}else void ensureOrdersUI().then(o=>o.buy(value));},onAddToBasket:value=>{if(!basket.add(value as OrderListing)){toast('That seller’s basket is full.');return false;}homeLinear.recordBasket(activeViewer(),value);toast('Added to basket');ordersUI?.basketChanged?.();return true;},onViewBasket:()=>void ensureOrdersUI().then(o=>o.open(undefined,'purchases')),inBasket:basket.items().some(item=>item.listing.id===l.id),onMessage:value=>{homeLinear.recordEnquiry(activeViewer(),value);const enquiry=listingEnquiry(value);void accountUI.openChat(value.author,{draft:enquiry.draft,context:listingContext(value.id)});},onProfile:key=>openProfile(key),priceNode,priceText:value=>priceFor(value).primary,authorRow:authorButton,isPreview:preview,owner:accountUI?.state().ownerPubkey,onEdit:value=>void ensureComposerUI().then(c=>c.edit?.(value)),discoverable:author=>preview||contextKey===author||listingNetwork?.distance(author)!=null,onClose:value=>void ensureComposerUI().then(c=>c.close(value)),onToast:toast});if (canNotifySeller(l,preview,accountUI?.state().ownerPubkey)) {
-  if (noticeKey!==l.author || noticeViewer!==(accountUI?.state().ownerPubkey??accountUI?.state().status)) {noticeViewer=accountUI?.state().ownerPubkey??accountUI?.state().status;noticeKey=l.author;noticeControl=sellerNoticeControl(l.author,notices,()=>currentRoute.type==='listing' && focusedListing?.author===l.author && canNotifySeller(focusedListing,preview,accountUI?.state().ownerPubkey));}
+function openDetail(l,update=true){if(update){focusedListing=l;navigate(listingURL(l.id,location.href));return;}focusedListing=l;const needListingPage=!renderListingPageFn;const needArea=!!l.serviceAreas&&!setupServiceAreaPickerFn;const needReviews=!preview&&!l.externalOrder&&!setupProductReviewsFn;const needEscrow=!preview&&marketplaceToolEnabled('escrow')&&!!l.escrow&&(l.side==='request'||l.escrow.trade==='bitcoin_fiat')&&l.author!==accountUI?.state().ownerPubkey&&!escrowTrade;const needNotice=canNotifySellerInline(l,preview,accountUI?.state().ownerPubkey)&&!noticeUiMod;if(needListingPage||needArea||needReviews||needEscrow||needNotice){const ticket=++detailTicket;if(!$('detail-content').childElementCount)$('detail-content').replaceChildren(node('h1',l.title||'Listing'),node('p','Loading listing…','muted loading-state'));void Promise.all([needListingPage?import('./listing-page.ts').then(m=>{renderListingPageFn=m.renderListingPage;}):null,needArea?import('./service-area-ui.ts').then(m=>{setupServiceAreaPickerFn=m.setupServiceAreaPicker;}):null,needReviews?import('./product-reviews-ui.ts').then(m=>{setupProductReviewsFn=m.setupProductReviews;}):null,needEscrow?ensureEscrowTrade():null,needNotice?import('./merchant-notice-ui.ts').then(m=>{noticeUiMod=m;}):null]).then(()=>{if(ticket===detailTicket&&currentRoute.type==='listing'&&focusedListing?.id===l.id)openDetail(l,false);}).catch(()=>{if(ticket===detailTicket&&currentRoute.type==='listing')$('detail-content').replaceChildren(node('h1',l.title||'Listing'),node('p','Could not load this listing view. Try refreshing.','muted'));});return;}if(activeReadId!==l.id){stopDetailRead();activeReadId=l.id;stopListingRead=homeLinear.startListingRead(activeViewer(),l);}const groupId=variationGroupId(l);if(groupId)ensureVariations(l);const variationPool=groupId?[...listings,...(variationCache.get(groupId)||[]).filter(item=>activeVariation(item))]:[];const variations=groupId?listingVariationChoices(l,variationPool):[];const renderKey=JSON.stringify([l.eventId||l.id,priceFor(l),readImageSettings(),accountUI?.state().ownerPubkey??accountUI?.state().status,marketplaceToolEnabled('escrow'),preview,variations.map(v=>v.listing.eventId||v.listing.id)]);if(detailRenderKey===renderKey&&$('detail-content').childElementCount)return;detailRenderKey=renderKey;const rawOpen=$('detail-content').querySelector<HTMLDetailsElement>('.listing-raw-event')?.open;const areaKey=l.serviceAreas?JSON.stringify(l.serviceAreas):'';if(areaKey!==detailAreaKey){closeDetailAreas();detailAreaKey=areaKey;if(l.serviceAreas)detailAreaPreview=setupServiceAreaPickerFn!({value:l.serviceAreas,readOnly:true});}const detail=renderListingPageFn!(l,{get saved(){return saved.has(l.id)},onSave:save,variations,onSelectVariation:value=>{focusedListing=value;navigate(listingURL(value.id,location.href),{replace:true,preserveScroll:true});},onBuy:value=>{const enquiry=listingEnquiry(value);if(value.side==='request'||value.escrow?.trade==='bitcoin_fiat'){homeLinear.recordEnquiry(activeViewer(),value);void ensureAccountUI().then(a=>a.openChat(value.author,{draft:enquiry.draft,context:listingContext(value.id)}));}else void ensureOrdersUI().then(o=>o.buy(value));},onAddToBasket:value=>{if(!basket.add(value as OrderListing)){toast('That seller’s basket is full.');return false;}homeLinear.recordBasket(activeViewer(),value);toast('Added to basket');ordersUI?.basketChanged?.();return true;},onViewBasket:()=>void ensureOrdersUI().then(o=>o.open(undefined,'purchases')),inBasket:basket.items().some(item=>item.listing.id===l.id),onMessage:value=>{homeLinear.recordEnquiry(activeViewer(),value);const enquiry=listingEnquiry(value);void ensureAccountUI().then(a=>a.openChat(value.author,{draft:enquiry.draft,context:listingContext(value.id)}));},onProfile:key=>openProfile(key),priceNode,priceText:value=>priceFor(value).primary,authorRow:authorButton,isPreview:preview,owner:accountUI?.state().ownerPubkey,onEdit:value=>void ensureComposerUI().then(c=>c.edit?.(value)),discoverable:author=>preview||contextKey===author||listingNetwork?.distance(author)!=null,onClose:value=>void ensureComposerUI().then(c=>c.close(value)),onToast:toast});if (noticeUiMod?.canNotifySeller(l,preview,accountUI?.state().ownerPubkey)) {
+  if (noticeKey!==l.author || noticeViewer!==(accountUI?.state().ownerPubkey??accountUI?.state().status)) {noticeViewer=accountUI?.state().ownerPubkey??accountUI?.state().status;noticeKey=l.author;noticeControl=noticeUiMod.sellerNoticeControl(l.author,notices,()=>currentRoute.type==='listing' && focusedListing?.author===l.author && canNotifySellerInline(focusedListing,preview,accountUI?.state().ownerPubkey));}
   detail.querySelector('.detail-actions')?.after(noticeControl.root);
 } else { noticeKey=undefined;noticeControl=undefined; }
-const escrowEntry=escrowTrade?.entry(l);if(escrowEntry)detail.querySelector('.detail-actions')?.append(escrowEntry);if(detailAreaPreview){const media=detail.querySelector('.detail-media');if(!l.imageUrl&&media){media.classList.add('detail-area-media');media.replaceChildren(detailAreaPreview.element);}else detail.append(detailAreaPreview.element);}if(l.externalOrder)closeDetailReviews();else if(!preview){if(detailReviewsKey!==l.id){closeDetailReviews();detailReviewsKey=l.id;detailReviews=setupProductReviewsFn!({listing:l,query:(filters,options)=>getPublicRuntime(relays).query(filters,options),onProfile:key=>openProfile(key),canWrite:()=>{const s=accountUI.state(),owner=s.ownerPubkey;return s.status==='ready'&&!!s.canSign&&!!owner&&owner!==l.author&&(s.orders??[]).some(o=>o.buyer===owner&&o.status==='delivered'&&o.items?.some(item=>item.id===l.id));},publish:async draft=>{const signed=await accountUI.messaging.signEvent(draft);await accountUI.messaging.publishSignedEvent(signed);return signed;}});}detail.append(detailReviews.element);void detailReviews.start();}$('detail-content').replaceChildren(detail);if(rawOpen){const raw=detail.querySelector<HTMLDetailsElement>('.listing-raw-event');if(raw)raw.open=true;}if(detailAreaPreview)void detailAreaPreview.show();document.title=`${l.title} · Iris Market`;}
-function start(){const runId=++startGeneration;searchDiscovery.reset();client?.close();aiFilter?.stop();listings=[];gridUI.reset();$('preview-note').hidden=!preview;$('mode-toggle').textContent=preview?'Live market':'Preview';$('refresh').disabled=preview;render();if(preview){$('network-status').textContent='Preview';$('network-status').classList.remove('live');void import('./preview.json',{with:{type:'json'}}).then(({default:data})=>{if(runId!==startGeneration||!preview)return;listings=data;render();showShared();});return;}try { client=new MarketRelayClient({relays,mapRelay:useDiscoveryRelays?'wss://relay.ditto.pub':undefined,browseDiscovery:true,tags:savedOnly?[]:feedTags,authors:savedOnly?null:feedAuthors,targetId:currentRoute.type==='listing'?currentRoute.id:undefined,onChange(data){listings=data;render();showShared()},onPagination:()=>render(),onStatus(status){$('network-status').textContent=status.state==='live'?`${status.connected} ${status.connected===1?'relay':'relays'}`:status.state==='offline'?'Relays unavailable':status.message||'Connecting…';$('network-status').classList.toggle('live',status.state==='live')}});client.setBuying(!savedOnly&&side==='request');client.start(); if(!savedOnly)client.setGeohashes(feedCells());mapUI?.refreshDiscovery(); } catch(error) { $('network-status').textContent='Connection unavailable'; toast(error.message); }}
+const escrowEntry=escrowTrade?.entry(l);if(escrowEntry)detail.querySelector('.detail-actions')?.append(escrowEntry);if(detailAreaPreview){const media=detail.querySelector('.detail-media');if(!l.imageUrl&&media){media.classList.add('detail-area-media');media.replaceChildren(detailAreaPreview.element);}else detail.append(detailAreaPreview.element);}if(l.externalOrder)closeDetailReviews();else if(!preview){if(detailReviewsKey!==l.id){closeDetailReviews();detailReviewsKey=l.id;detailReviews=setupProductReviewsFn!({listing:l,query:(filters,options)=>getPublicRuntime(relays).query(filters,options),onProfile:key=>openProfile(key),canWrite:()=>{const s=accountUI?.state(),owner=s?.ownerPubkey;return s?.status==='ready'&&!!s.canSign&&!!owner&&owner!==l.author&&(s.orders??[]).some(o=>o.buyer===owner&&o.status==='delivered'&&o.items?.some(item=>item.id===l.id));},publish:async draft=>{const acc=await ensureAccountUI();const signed=await acc.messaging.signEvent(draft);await acc.messaging.publishSignedEvent(signed);return signed;}});}detail.append(detailReviews.element);void detailReviews.start();}$('detail-content').replaceChildren(detail);if(rawOpen){const raw=detail.querySelector<HTMLDetailsElement>('.listing-raw-event');if(raw)raw.open=true;}if(detailAreaPreview)void detailAreaPreview.show();document.title=`${l.title} · Iris Market`;}
+function start(paint = true){const runId=++startGeneration;searchDiscovery.reset();client?.close();aiFilter?.stop();listings=[];gridUI.reset();$('preview-note').hidden=!preview;$('mode-toggle').textContent=preview?'Live market':'Preview';$('refresh').disabled=preview;if(paint)render();if(preview){$('network-status').textContent='Preview';$('network-status').classList.remove('live');void import('./preview.json',{with:{type:'json'}}).then(({default:data})=>{if(runId!==startGeneration||!preview)return;listings=data;scheduleRender();showShared();});return;}try { client=new MarketRelayClient({relays,mapRelay:useDiscoveryRelays?'wss://relay.ditto.pub':undefined,browseDiscovery:true,tags:savedOnly?[]:feedTags,authors:savedOnly?null:feedAuthors,targetId:currentRoute.type==='listing'?currentRoute.id:undefined,onChange(data){listings=data;scheduleRender();showShared()},onPagination:()=>scheduleRender(),onStatus(status){$('network-status').textContent=status.state==='live'?`${status.connected} ${status.connected===1?'relay':'relays'}`:status.state==='offline'?'Relays unavailable':status.message||'Connecting…';$('network-status').classList.toggle('live',status.state==='live')}});client.setBuying(!savedOnly&&side==='request');client.start(); if(!savedOnly)client.setGeohashes(feedCells());mapUI?.refreshDiscovery(); } catch(error) { $('network-status').textContent='Connection unavailable'; toast(error.message); }}
 function syncCourierFeed(){
   if(!['courier','orders'].includes(currentRoute.type)){courierClient?.close();courierClient=null;courierListings=[];return;}
   if(preview||courierClient)return;
@@ -392,7 +472,7 @@ for(const d of document.querySelectorAll('dialog')){d.querySelector<HTMLButtonEl
 $('listing-back').onclick=event=>{event.preventDefault();backToBrowse();};
 $('workspace-page').append($('preferences-dialog'));$('preferences-dialog').querySelector<HTMLButtonElement>('.dialog-close').onclick=backToBrowse;
 $('relay-settings').onclick=()=>{$('relay-input').value=relays.join('\n');$('relay-error').textContent='';$('relays-dialog').showModal()};
-$('relay-form').onsubmit=e=>{e.preventDefault();const values=[...new Set($('relay-input').value.split('\n').map(x=>x.trim()).filter(Boolean))];if(!values.length||values.length>8)return $('relay-error').textContent='Choose between one and eight relays.';try{for(const raw of values){const u=new URL(raw);if(u.protocol!=='wss:'||u.username||u.password||u.hash||u.search)throw Error()}}catch{return $('relay-error').textContent='Use wss:// relay addresses without credentials.'}graphAbort?.abort();stopVariationRead();variationCache.clear();closePublicRuntimes();relays=values;selectListingNetwork();hasSavedRelayChoice=true;useDiscoveryRelays=usesDefaultRelays(relays);resetShipping();shippingResolver=createShippingResolver({query:(filters,options)=>getPublicRuntime(relays).query(filters,options)});resetPeople();persist('market-relays',relays);$('relays-dialog').close();start();loadGraph();void rateService?.refresh();if(accountUI.state().status==='ready')void accountUI.messaging.reconnect().catch(error=>toast(error.message));};
+$('relay-form').onsubmit=e=>{e.preventDefault();const values=[...new Set($('relay-input').value.split('\n').map(x=>x.trim()).filter(Boolean))];if(!values.length||values.length>8)return $('relay-error').textContent='Choose between one and eight relays.';try{for(const raw of values){const u=new URL(raw);if(u.protocol!=='wss:'||u.username||u.password||u.hash||u.search)throw Error()}}catch{return $('relay-error').textContent='Use wss:// relay addresses without credentials.'}graphAbort?.abort();stopVariationRead();variationCache.clear();closePublicRuntimes();relays=values;selectListingNetwork();hasSavedRelayChoice=true;useDiscoveryRelays=usesDefaultRelays(relays);resetShipping();shippingResolver=createShippingResolver({query:(filters,options)=>getPublicRuntime(relays).query(filters,options)});resetPeople();persist('market-relays',relays);$('relays-dialog').close();start();loadGraph();void rateService?.refresh();if(accountUI?.state().status==='ready')void accountUI.messaging.reconnect().catch(error=>toast(error.message));};
 document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)&&!document.querySelector('dialog[open]')){const headerForm=$('header-search-form'),header=document.querySelector<HTMLElement>('body > .header');if(!headerForm.hidden&&!header?.classList.contains('header-hidden')){e.preventDefault();$('header-search').focus();return;}if(!$('main').hidden&&!$('main').classList.contains('saved-view')||desktopSearchQuery.matches&&currentRoute.type==='listing'){e.preventDefault();$('search').focus();}}});
 function updateAudienceLabels(){
   const mine=accountUI?.state().ownerPubkey===contextKey;
@@ -459,14 +539,16 @@ async function loadGraph(){
   graphAbort?.abort();graphContext=null;graphLoading=true;graphAbort=new AbortController();
   $('graph-context').textContent=contextKey===DEFAULT_SOCIAL_GRAPH_ROOT?'Sirius Business network':nameFor(contextKey)+' network';
   if(preview){setLoadingStatus($('curation-status'),'Preview · social data stays offline');return;}
-  if(routeReady){render();refreshPeople();}
+  if(routeReady){scheduleRender();refreshPeople();}
   setLoadingStatus($('curation-status'),'Loading public connections…',true);
   const active=graphAbort;
-  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');render();refreshPeople();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}finally{if(active===graphAbort){graphLoading=false;render();}}
+  try{const result=await loadCurationContext({relays,contextPubkey:contextKey,targetAuthors:listings.map(item=>item.author),signal:active.signal});if(active!==graphAbort)return;graphContext=result;rootChoice.observe(result);if(result.contextPubkey!==contextKey)return;setLoadingStatus($('curation-status'),result.coverage.rootLoaded?`${result.coverage.directFollows} follows · ${result.coverage.bootstrap?'snapshot + live updates':'partial network'}`:'Connections unavailable');scheduleRender();refreshPeople();}catch(error){if(error.name!=='AbortError')setLoadingStatus($('curation-status'),'Connections unavailable');}finally{if(active===graphAbort){graphLoading=false;scheduleRender();}}
 }
+const imageKey=():string=>{const s=readImageSettings();return `${s.useProxy?'1':'0'}\0${s.url}`;};
+const listingCardKey=(l:any)=>`${l.eventId||l.id}\0${imageKey()}`;
 const curatedGrid=()=>aiFilter?.enabled()&&(aiFilter.query()||aiFilter.homeActive())&&!aiFilter.showingAll();
 const gridUI=setupListingGrid({grid:$('listings'),controls:$('grid-pagination'),button:$('load-more'),status:$('grid-progress'),onSettled:render,leads:l=>currentRoute.type==='home'&&!savedOnly&&justPosted(l,activeViewer()),makeCard:card,discardCard:disposeCard,
-  cardKey:l=>JSON.stringify([l.eventId||l.id,readImageSettings()]),
+  cardKey:listingCardKey,
   olderState:()=>{
     const route=currentRoute, searching=route.type==='search';
     const pending={hasMore:false,loading:true,emptyPending:'Searching listings…'};
@@ -509,7 +591,7 @@ function renderProfileListings(pubkey,host){
   button.type='button';controls.append(button,status);host.replaceChildren(grid,empty,controls);
   let feed,disposed=false,rows=listings.filter(l=>l.author===pubkey);
   const update=()=>{if(disposed)return;const visible=collapseListingVariations(rows.filter(l=>!hiddenListings.has(l.id)&&!(l.variationOf&&hiddenListings.has(l.variationOf))));empty.hidden=visible.length>0;view.update(visible,pubkey)};
-  const view=setupListingGrid({grid,controls,button,status,makeCard:card,discardCard:disposeCard,cardKey:l=>JSON.stringify([l.eventId||l.id,readImageSettings()]),olderState:()=>feed?.pagination()||{hasMore:false},loadOlder:()=>feed?.loadOlder()});
+  const view=setupListingGrid({grid,controls,button,status,makeCard:card,discardCard:disposeCard,cardKey:listingCardKey,olderState:()=>feed?.pagination()||{hasMore:false},loadOlder:()=>feed?.loadOlder()});
   update();refreshProfileListings=update;
   if(!preview){
     const records=new Map<string,MarketListing>([...(client?.records?.entries()||[])].filter(([,l])=>l.author===pubkey));
@@ -521,17 +603,17 @@ function renderProfileListings(pubkey,host){
 let setupCollectionPanelFn:typeof import('./collection-ui.ts').setupCollectionPanel|undefined;
 function renderProfileCollections(author:string,host:HTMLElement){
   const panel=setupCollectionPanelFn!({author,host,preview,
-    account:()=>{const state=accountUI.messaging.state();return {owner:state.ownerPubkey,canSign:state.canSign,pending:state.pendingCollections};},
-    onAccountChange:listener=>accountUI.onState(listener),connectSigner:()=>accountUI.showAccount({posting:true}),
+    account:()=>{const state=accountUI?.messaging.state();return {owner:state?.ownerPubkey,canSign:!!state?.canSign,pending:state?.pendingCollections??[]};},
+    onAccountChange:listener=>{let stop:(()=>void)|undefined;void ensureAccountUI().then(a=>{stop=a.onState(listener);});return()=>stop?.();},connectSigner:()=>void ensureAccountUI().then(a=>a.showAccount({posting:true})),
     listings:()=>client?.records.values()??[],loadLocalListings:()=>client?.offlineCache?.load()??Promise.resolve([]),
     cacheListing:event=>client?.offlineCache?.save(event),sellerName:nameFor,isSaved:id=>saved.has(id),isHidden:id=>hiddenListings.has(id),makeCard:card,
     query:(filters,options)=>getPublicRuntime(relays).query(filters,{...options,relays}),
-    publish:(draft,previousId)=>accountUI.messaging.publishEvent(draft,previousId),
+    publish:async(draft,previousId)=>(await ensureAccountUI()).messaging.publishEvent(draft,previousId),
   });
   refreshProfileListings=panel.refresh;
   return ()=>{panel.close();if(refreshProfileListings===panel.refresh)refreshProfileListings=()=>{};};
 }
-const rootChoice=createSocialRootController({initialContext:contextKey,loadContext:(owner,{signal})=>loadCurationContext({relays,contextPubkey:owner,targetAuthors:listings.map(item=>item.author),signal}),onChange:selection=>{const changed=selection.root!==contextKey;contextKey=selection.root;if(changed)selectListingNetwork();if(selection.context){graphAbort?.abort();graphLoading=false;graphContext=selection.context;$('graph-context').textContent=nameFor(contextKey)+' network';render();refreshPeople();}else if(changed)loadGraph();updateFilterSummary();}});
+const rootChoice=createSocialRootController({initialContext:contextKey,loadContext:(owner,{signal})=>loadCurationContext({relays,contextPubkey:owner,targetAuthors:listings.map(item=>item.author),signal}),onChange:selection=>{const changed=selection.root!==contextKey;contextKey=selection.root;if(changed)selectListingNetwork();if(selection.context){graphAbort?.abort();graphLoading=false;graphContext=selection.context;$('graph-context').textContent=nameFor(contextKey)+' network';scheduleRender();refreshPeople();}else if(changed)loadGraph();updateFilterSummary();}});
 window.addEventListener('pagehide',()=>{rootChoice.dispose();listingNetwork?.close()});
 let profilesPromise:Promise<ReturnType<typeof import('./profile-ui.ts').setupProfiles>>|null=null;
 function ensureProfiles(){
@@ -539,10 +621,10 @@ function ensureProfiles(){
   if(profilesPromise)return profilesPromise;
   profilesPromise=Promise.all([import('./profile-ui.ts'),import('./collection-ui.ts')]).then(([{setupProfiles},{setupCollectionPanel}])=>{
     setupCollectionPanelFn=setupCollectionPanel;
-    profiles=setupProfiles({page:$('profile-page'),onNavigate:key=>pageOpened(profileURL(key,location.href)),onClose:backToBrowse,getRelays:()=>relays,getContext:()=>contextKey,isPreview:()=>preview,onContextChange:key=>{persist('market-graph-context',key);rootChoice.selectContext(key)},onMessage:key=>accountUI.openChat(key).catch(error=>toast(error.message)),getOwner:()=>accountUI?.state().ownerPubkey,onEdit:()=>accountUI.showAccount(),renderListings:renderProfileListings,renderCollections:renderProfileCollections,
+    profiles=setupProfiles({page:$('profile-page'),onNavigate:key=>pageOpened(profileURL(key,location.href)),onClose:backToBrowse,getRelays:()=>relays,getContext:()=>contextKey,isPreview:()=>preview,onContextChange:key=>{persist('market-graph-context',key);rootChoice.selectContext(key)},onMessage:key=>void ensureAccountUI().then(a=>a.openChat(key).catch(error=>toast(error.message))),getOwner:()=>accountUI?.state().ownerPubkey,onEdit:()=>void ensureAccountUI().then(a=>a.showAccount()),renderListings:renderProfileListings,renderCollections:renderProfileCollections,
       queryReviews:(filters,options)=>getPublicRuntime(relays).query(filters,options),
       getReviewAccount:()=>({owner:accountUI?.state().ownerPubkey,canSign:!!accountUI?.state().canSign,pending:accountUI?.state().pendingReviews}),
-      publishReview:draft=>accountUI.messaging.publishEvent(draft),onReviewSignIn:()=>accountUI.showAccount({posting:true})});
+      publishReview:async draft=>(await ensureAccountUI()).messaging.publishEvent(draft),onReviewSignIn:()=>void ensureAccountUI().then(a=>a.showAccount({posting:true}))});
     return profiles;
   }).catch(error=>{profilesPromise=null;throw error;});
   return profilesPromise;
@@ -551,20 +633,57 @@ function openProfile(key:string){void ensureProfiles().then(p=>p.open(key));}
 $('graph-context').onclick=()=>openProfile(contextKey);
 // Escrow jobs count toward the Orders badge, and an invitation without an order toward Messages, so nobody misses one.
 let ordersUnread=0,messagesUnread=0;
-accountUI=setupAccount({guestNotices,getMatchListings:()=>preview?[]:listings,renderEscrowTrades:(host,peer,listing)=>{if(escrowTrade){escrowTrade.inbox(host,peer,listing);return;}if((accountUI?.state().tradeSteps?.length??0)>0)return ensureEscrowTrade().then(t=>{t.inbox(host,peer,listing);});},listingTitle:coordinate=>listings.find(item=>item.id===coordinate.replace(/^30402:/,''))?.title,accountPage:$('workspace-page'),onAccountPage:()=>pageOpened(pageURL('settings/profile',location.href)),onAccountClose:backToBrowse,messagePage:$('workspace-page'),onMessagePage:key=>pageOpened(pageURL('messages'+(key?'/'+npubEncode(key):''),location.href)),onMessageClose:backToBrowse,onLookFor:(token,orderId)=>ensureWalletUI().then(w=>w.lookFor(token,orderId)),isCodeUsed:async token=>!preview&&(await import('./wallet/sdk.ts')).codeUsed(token),onUnread:count=>{messagesUnread=count;refreshBadges();},getRelays:privateRelays,getPublicRelays:()=>relays,isPreview:()=>preview,onProfile:key=>openProfile(key),onOrder:id=>void ensureOrdersUI().then(o=>o.open(id)),onToken:token=>void ensureWalletUI().then(w=>w.openToken(token)),onIdentity:(key,status,previous,pending)=>{$('my-listings-menu').hidden=!key||preview;rootChoice.setIdentity(key||null,previous);if(key!==previous&&routeReady)render();if(client){let changed=false;for(const event of pending)try{changed=applyEvent(client.records,event)||changed;if(courierClient)courierClient.acceptListing(parseEvent(event));}catch{}if(changed)client.emitChange();refreshPeople();}}});
-accountUI.onState(()=>{profiles?.refreshReviews();const s=accountUI.state();if(s.ownerPubkey&&s.orders?.length)homeLinear.syncOrders(s.ownerPubkey,s.orders,listings);if(s.status==='ready'){if((s.orders?.length??0)>0&&!ordersUI)void ensureOrdersUI();if((s.tradeSteps?.length??0)>0&&!escrowTrade)void ensureEscrowTrade();}if(currentRoute.type==='settings')refreshPersonalHomeUI();});
-function refreshBadges(){unreadNav('orders-tab',ordersUnread+(escrowTrade?.attention?.()??0));unreadNav('inbox-tab',messagesUnread+(escrowTrade?.waiting?.()??0));}
-accountUI.onState(refreshBadges);accountUI.onState(()=>escrowTrade?.schedule());accountUI.onState(()=>walletUI?.followOrder());
-// Publication is local-first: confirm once the relay accepts a listing that was queued from the composer.
 const awaitingLive=new Set<string>();
-function liveMessage(){const owner=accountUI.state().ownerPubkey;return !owner||preview||contextKey===owner||listingNetwork?.distance(owner)!=null?'Your listing is live':'Your listing is live. Share its link until people follow you.';}
-accountUI.onState(()=>{if(!awaitingLive.size)return;const state=accountUI.state();if(state.status!=='ready')return;const pending=new Set((state.pendingListings||[]).map(event=>event.id));for(const id of [...awaitingLive])if(!pending.has(id)){awaitingLive.delete(id);toast(liveMessage());}});
+function liveMessage(){const owner=accountUI?.state().ownerPubkey;return !owner||preview||contextKey===owner||listingNetwork?.distance(owner)!=null?'Your listing is live':'Your listing is live. Share its link until people follow you.';}
+function refreshBadges(){unreadNav('orders-tab',ordersUnread+(escrowTrade?.attention?.()??0));unreadNav('inbox-tab',messagesUnread+(escrowTrade?.waiting?.()??0));}
+let cancelBackgroundOrdersIdle:(()=>void)|undefined;
+let accountPromise:Promise<ReturnType<typeof import('./account-ui.ts').setupAccount>>|null=null;
+function ensureAccountUI(){
+  if(accountUI)return Promise.resolve(accountUI);
+  if(accountPromise)return accountPromise;
+  accountPromise=import('./account-ui.ts').then(({setupAccount})=>{
+    const instance=setupAccount({guestNotices:guestNoticesProxy as unknown as ReturnType<typeof import('./messaging/merchant-notice.ts').merchantNotices>,getMatchListings:()=>preview?[]:listings,renderEscrowTrades:(host,peer,listing)=>{if(escrowTrade){escrowTrade.inbox(host,peer,listing);return;}if((accountUI?.state().tradeSteps?.length??0)>0)return ensureEscrowTrade().then(t=>{t.inbox(host,peer,listing);});},listingTitle:coordinate=>listings.find(item=>item.id===coordinate.replace(/^30402:/,''))?.title,accountPage:$('workspace-page'),onAccountPage:()=>pageOpened(pageURL('settings/profile',location.href)),onAccountClose:backToBrowse,messagePage:$('workspace-page'),onMessagePage:key=>pageOpened(pageURL('messages'+(key?'/'+npubEncode(key):''),location.href)),onMessageClose:backToBrowse,onLookFor:(token,orderId)=>ensureWalletUI().then(w=>w.lookFor(token,orderId)),isCodeUsed:async token=>!preview&&(await import('./wallet/sdk.ts')).codeUsed(token),onUnread:count=>{messagesUnread=count;refreshBadges();},getRelays:privateRelays,getPublicRelays:()=>relays,isPreview:()=>preview,onProfile:key=>openProfile(key),onOrder:id=>void ensureOrdersUI().then(o=>o.open(id)),onToken:token=>void ensureWalletUI().then(w=>w.openToken(token)),onIdentity:(key,status,previous,pending)=>{$('my-listings-menu').hidden=!key||preview;rootChoice.setIdentity(key||null,previous);if(key!==previous&&routeReady)scheduleRender();if(client){let changed=false;for(const event of pending)try{changed=applyEvent(client.records,event)||changed;if(courierClient)courierClient.acceptListing(parseEvent(event));}catch{}if(changed)client.emitChange();refreshPeople();}}});
+    accountUI=instance;
+    const onAccountState=()=>{
+      profiles?.refreshReviews();
+      const s=instance.state();
+      if(s.ownerPubkey&&s.orders?.length)homeLinear.syncOrders(s.ownerPubkey,s.orders,listings);
+      if(s.status==='ready'){
+        const needOrders=(s.orders?.length??0)>0&&!ordersUI;
+        const needEscrow=(s.tradeSteps?.length??0)>0&&!escrowTrade;
+        if((needOrders||needEscrow)&&!cancelBackgroundOrdersIdle){
+          // On Home/browse, defer loading Orders + Escrow UI chunks until idle so initial paint stays crisp.
+          const load=()=> {
+            cancelBackgroundOrdersIdle=undefined;
+            if((instance.state().orders?.length??0)>0&&!ordersUI)void ensureOrdersUI();
+            if((instance.state().tradeSteps?.length??0)>0&&!escrowTrade)void ensureEscrowTrade();
+          };
+          if(['orders','courier'].includes(currentRoute.type))load();
+          else cancelBackgroundOrdersIdle=scheduleAfterLoadIdle(load, 2000, 400);
+        }
+      }
+      if(currentRoute.type==='settings')refreshPersonalHomeUI();
+      refreshBadges();
+      escrowTrade?.schedule();
+      walletUI?.followOrder();
+      if(awaitingLive.size&&s.status==='ready'){
+        const pending=new Set((s.pendingListings||[]).map(event=>event.id));
+        for(const id of [...awaitingLive])if(!pending.has(id)){awaitingLive.delete(id);toast(liveMessage());}
+      }
+    };
+    instance.onState(onAccountState);
+    onAccountState();
+    return instance;
+  }).catch(error=>{accountPromise=null;throw error;});
+  return accountPromise;
+}
+$('account-button').onclick=()=>navigate(pageURL('settings/profile',location.href));
 let composerPromise:Promise<ReturnType<typeof import('./composer.ts').setupComposer>>|null=null;
 function ensureComposerUI(){
   if(composerUI)return Promise.resolve(composerUI);
   if(composerPromise)return composerPromise;
-  composerPromise=import('./composer.ts').then(({setupComposer})=>{
-    composerUI=setupComposer({discoverable:()=>{const owner=accountUI.state().ownerPubkey;return !owner||preview||contextKey===owner||listingNetwork?.distance(owner)!=null;},priceNode,page:$('workspace-page'),onNavigate:()=>pageOpened(pageURL('post',location.href)),onClose:backToBrowse,account:accountUI,isPreview:()=>preview,defaultCurrency:()=>preferredCurrency,onPublished:(event,receipt,showSaved=false)=>{
+  composerPromise=Promise.all([import('./composer.ts'),ensureAccountUI()]).then(([{setupComposer},account])=>{
+    composerUI=setupComposer({discoverable:()=>{const owner=account.state().ownerPubkey;return !owner||preview||contextKey===owner||listingNetwork?.distance(owner)!=null;},priceNode,page:$('workspace-page'),onNavigate:()=>pageOpened(pageURL('post',location.href)),onClose:backToBrowse,account,isPreview:()=>preview,defaultCurrency:()=>preferredCurrency,onPublished:(event,receipt,showSaved=false)=>{
       const listing=client?client.parseIncoming(event):parseEvent(event);
       client?.acceptListing(listing,true);
       if(showSaved&&currentRoute.type==='post'){
@@ -585,8 +704,8 @@ let ordersPromise:Promise<ReturnType<typeof import('./orders-ui.ts').setupOrders
 function ensureOrdersUI(){
   if(ordersUI)return Promise.resolve(ordersUI);
   if(ordersPromise)return ordersPromise;
-  ordersPromise=Promise.all([import('./orders-ui.ts'),ensureEscrowTrade()]).then(([{setupOrders},escrow])=>{
-    ordersUI=setupOrders({escrow,onPay:(order,options)=>ensureWalletUI().then(w=>w.payOrder(order,token=>accountUI.messaging.send(options?.returning?order.buyer:order.seller,token,orderContext(order.id)),()=>ordersUI?.open(order.id),options)),onLookFor:(token,orderId)=>ensureWalletUI().then(w=>w.lookFor(token,orderId)),onFindOther:words=>{anyoneFor=words;navigate(searchURL(words));},onCollect:(token,order)=>ensureWalletUI().then(w=>w.collect(token,order)),onTakeBack:(token,order)=>ensureWalletUI().then(w=>w.takeBack(token,order)),onBringBack:id=>ensureWalletUI().then(w=>w.bringBack(id)),onReceiveToken:(token,id)=>ensureWalletUI().then(w=>w.openToken(token,()=>ordersUI?.open(id),id)),page:$('workspace-page'),onNavigate:(id,tab)=>pageOpened(pageURL(id?'orders/'+encodeURIComponent(id):tab==='deliveries'?'courier':tab==='escrow'?'orders/escrow':'orders',location.href)),onClose:backToBrowse,onUnread:count=>{ordersUnread=count;refreshBadges();},onOrderShown:id=>accountUI?.orderOpened(id),account:accountUI,isPreview:()=>preview,onProfile:key=>openProfile(key),onReview:key=>void ensureProfiles().then(p=>p.openReviews(key,true)),courier:{getListings:()=>courierListings,onListing:openDetail,onAnnounce:draft=>void ensureComposerUI().then(c=>c.prefill(draft)),onEditListing:listing=>void ensureComposerUI().then(c=>c.edit(listing)),renderListing:courierCard,loadMore:async()=>{const active=courierClient;if(!active)return;const page=await active.loadOlder();if(page.error)throw new Error(page.error);},pagination:()=>courierClient?.pagination()||{}},formatPrice:item=>priceFor(item).primary,basket,satsFor:item=>satsTotal(item?.price,item?.currency,item?.quantity||1),current:id=>client?.records.get(id),onSale:id=>{const l=client?.records.get(id);return !preview&&l?.status==='active'&&(!l.expiration||l.expiration>Date.now()/1000);},onTakeDown:id=>ensureComposerUI().then(c=>c.close(client.records.get(id))),imageFor:item=>{const id=item?.id;return id?(client?.records.get(id)??listings.find(l=>l.id===id))?.imageUrl:undefined;}});
+  ordersPromise=Promise.all([import('./orders-ui.ts'),ensureEscrowTrade(),ensureAccountUI()]).then(([{setupOrders},escrow,account])=>{
+    ordersUI=setupOrders({escrow,onPay:(order,options)=>ensureWalletUI().then(w=>w.payOrder(order,token=>account.messaging.send(options?.returning?order.buyer:order.seller,token,orderContext(order.id)).then(()=>{}),()=>ordersUI?.open(order.id),options)),onLookFor:(token,orderId)=>ensureWalletUI().then(w=>w.lookFor(token,orderId)),onFindOther:words=>{anyoneFor=words;navigate(searchURL(words));},onCollect:(token,order)=>ensureWalletUI().then(w=>w.collect(token,order)),onTakeBack:(token,order)=>ensureWalletUI().then(w=>w.takeBack(token,order)),onBringBack:id=>ensureWalletUI().then(w=>w.bringBack(id)),onReceiveToken:(token,id)=>ensureWalletUI().then(w=>w.openToken(token,()=>ordersUI?.open(id),id)),page:$('workspace-page'),onNavigate:(id,tab)=>pageOpened(pageURL(id?'orders/'+encodeURIComponent(id):tab==='deliveries'?'courier':tab==='escrow'?'orders/escrow':'orders',location.href)),onClose:backToBrowse,onUnread:count=>{ordersUnread=count;refreshBadges();},onOrderShown:id=>account.orderOpened(id),account,isPreview:()=>preview,onProfile:key=>openProfile(key),onReview:key=>void ensureProfiles().then(p=>p.openReviews(key,true)),courier:{getListings:()=>courierListings,onListing:openDetail,onAnnounce:draft=>void ensureComposerUI().then(c=>c.prefill(draft)),onEditListing:listing=>void ensureComposerUI().then(c=>c.edit(listing)),renderListing:courierCard,loadMore:async()=>{const active=courierClient;if(!active)return;const page=await active.loadOlder();if(page.error)throw new Error(page.error);},pagination:()=>courierClient?.pagination()||{}},formatPrice:item=>priceFor(item).primary,basket,satsFor:item=>satsTotal(item?.price,item?.currency,item?.quantity||1),current:id=>client?.records.get(id),onSale:id=>{const l=client?.records.get(id);return !preview&&l?.status==='active'&&(!l.expiration||l.expiration>Date.now()/1000);},onTakeDown:id=>ensureComposerUI().then(c=>c.close(client.records.get(id))),imageFor:item=>{const id=item?.id;return id?(client?.records.get(id)??listings.find(l=>l.id===id))?.imageUrl:undefined;}});
     return ordersUI;
   }).catch(error=>{ordersPromise=null;throw error;});
   return ordersPromise;
@@ -596,14 +715,14 @@ let walletPromise:Promise<ReturnType<typeof import('./wallet-ui.ts').setupWallet
 function ensureWalletUI(){
   if(walletUI)return Promise.resolve(walletUI);
   if(walletPromise)return walletPromise;
-  walletPromise=import('./wallet-ui.ts').then(({setupWallet})=>{
-    walletUI=setupWallet({page:$('workspace-page'),onMoney:(token,found,came,orderId)=>accountUI.messaging.foundMoney(token,found,came,orderId).catch(()=>{}),order:id=>accountUI.state().orders?.find(order=>order.id===id),paidAlready:order=>!!ordersUI?.paidAlready(order),onNavigate:()=>pageOpened(pageURL('wallet',location.href)),onClose:backToBrowse,isPreview:()=>preview,onShareMessage:text=>accountUI.composeMessage(text),formatEstimate:amount=>formatWalletAmount(amount,{preferredCurrency,rates:rateService?.snapshot()})});
+  walletPromise=Promise.all([import('./wallet-ui.ts'),ensureAccountUI()]).then(([{setupWallet},account])=>{
+    walletUI=setupWallet({page:$('workspace-page'),onMoney:(token,found,came,orderId)=>account.messaging.foundMoney(token,found,came,orderId).catch(()=>{}),order:id=>account.state().orders?.find(order=>order.id===id),paidAlready:order=>!!ordersUI?.paidAlready(order),onNavigate:()=>pageOpened(pageURL('wallet',location.href)),onClose:backToBrowse,isPreview:()=>preview,onShareMessage:text=>account.composeMessage(text),formatEstimate:amount=>formatWalletAmount(amount,{preferredCurrency,rates:rateService?.snapshot()})});
     $('wallet-tab').onclick=()=>navigate(pageURL('wallet',location.href));
     return walletUI;
   }).catch(error=>{walletPromise=null;throw error;});
   return walletPromise;
 }
-$('my-listings-menu').onclick=()=>{const owner=accountUI.state().ownerPubkey;if(owner)openProfile(owner);};
+$('my-listings-menu').onclick=()=>{const owner=accountUI?.state().ownerPubkey;if(owner)openProfile(owner);};
 $('courier-menu').onclick=()=>navigate(pageURL('courier',location.href));$('manage-profile').onclick=()=>navigate(pageURL('settings/profile',location.href));$('wallet-tab').onclick=()=>navigate(pageURL('wallet',location.href));$('appearance-settings').onclick=()=>navigate(pageURL('settings',location.href));
 try{const savedMapCache=localStorage.getItem('market-map-cache');if(['64','128','256','512'].includes(savedMapCache))$('map-cache').value=savedMapCache;}catch{}
 let mapPromise:Promise<ReturnType<typeof import('./map-ui.ts').setupMap>>|null=null;
@@ -633,11 +752,11 @@ for (const selector of currencySelectors) {
     bumpCardSignal('price');
     render();
     walletUI?.refreshDisplay();
-    ordersUI?.refresh(accountUI.state());
+    if(accountUI)ordersUI?.refresh(accountUI.state());
     if (focusedListing) openDetail(focusedListing, false);
   };
 }
-if(!preview)rateService=setupRates({getRelays:()=>relays,onChange:()=>{bumpCardSignal('price');render();walletUI?.refreshDisplay();if(focusedListing)openDetail(focusedListing,false)}});
+if(!preview)rateService=setupRates({getRelays:()=>relays,query:(filters,options)=>getPublicRuntime(relays).query(filters,{...options,relays}),onChange:()=>{bumpCardSignal('price');scheduleRender();walletUI?.refreshDisplay();if(focusedListing)openDetail(focusedListing,false)}});
 window.addEventListener('online',()=>{void rateService?.refresh()});
 const showConnection=()=>{$('offline-note').hidden=navigator.onLine!==false};window.addEventListener('online',showConnection);window.addEventListener('offline',showConnection);showConnection();
 history.scrollRestoration='manual';
@@ -654,7 +773,7 @@ window.addEventListener('popstate',()=>{
   activateRoute(fromWorkspace);
   window.scrollTo(0,history.state?.marketScroll||0);
 });
-userLocation=setupUserLocation({onChange:render,isPreview:preview});$('your-location-filters').append(userLocation.createControl());$('your-location-settings').append(userLocation.createControl());
+userLocation=setupUserLocation({onChange:scheduleRender,isPreview:preview});$('your-location-filters').append(userLocation.createControl());$('your-location-settings').append(userLocation.createControl());
 function readAiMode(){try{return localStorage.getItem('market-ai-mode-v1');}catch{return null;}}
 let aiPromise:Promise<ReturnType<typeof import('./ai-ui.ts').setupAI>>|null=null;
 function ensureAI(){
@@ -732,4 +851,10 @@ if(!preview&&readAiMode()!=='off'){
 }
 // Going back can bring this page back as it was left, with everything above already closed.
 window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
-window.addEventListener('pagehide',()=>{cancelAiIdle?.();window.removeEventListener('offer-escrow-services',onOfferEscrow);stopDetailRead();stopVariationRead();forYouEmptyGate.dispose();stickyHeader.destroy();homeLinear.flush();bitcoinOrders.stop();userLocation?.dispose();searchDiscovery.dispose();closeDetailReviews();closeDetailAreas();client?.close();detailClient?.close();courierClient?.close();profiles?.close();escrowTrade?.destroy();graphAbort?.abort();rateService?.close();gridUI.dispose()});refreshPersonalHomeUI();routeReady=true;start();activateRoute();loadGraph();
+window.addEventListener('pagehide',()=>{cancelPwaRegister();cancelBackgroundOrdersIdle?.();cancelAiIdle?.();window.removeEventListener('offer-escrow-services',onOfferEscrow);stopDetailRead();stopVariationRead();forYouEmptyGate.dispose();stickyHeader.destroy();homeLinear.flush();bitcoinOrders.stop();userLocation?.dispose();searchDiscovery.dispose();closeDetailReviews();closeDetailAreas();client?.close();detailClient?.close();courierClient?.close();profiles?.close();escrowTrade?.destroy();graphAbort?.abort();rateService?.close();gridUI.dispose()});refreshPersonalHomeUI();routeReady=true;start(false);activateRoute();loadGraph();
+// Restore any returning signed-in session & unread badges immediately after first browse paint
+// without blocking initial browse bundle download/evaluation.
+const eagerAccount = ['messages', 'account', 'orders', 'courier', 'post', 'wallet', 'settings'].includes(currentRoute.type) || location.hash.length > 1 || params.has('invite');
+if (eagerAccount) void ensureAccountUI();
+else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(() => { void ensureAccountUI(); }, 0));
+else setTimeout(() => { void ensureAccountUI(); }, 0);

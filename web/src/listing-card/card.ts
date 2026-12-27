@@ -12,16 +12,16 @@ export interface CardContext {
   toggleHidden(listing: any): void
   quote(listing: any): string | undefined
   price(listing: any): ReturnType<typeof formatPrice>
-  photo(listing: any): HTMLElement
+  photo(listing: any, priority?: boolean): HTMLElement
   author(listing: any): HTMLElement
 }
 
 const mounted = new WeakMap<Element, ReturnType<typeof mount>>()
 
 /** A listing card element for grids that place and recycle cards themselves. */
-export function createCard(listing: any, ctx: CardContext): HTMLElement {
+export function createCard(listing: any, ctx: CardContext, priority = false): HTMLElement {
   const host = document.createElement('div')
-  const component = mount(Card, {target: host, props: {listing, ctx}})
+  const component = mount(Card, {target: host, props: {listing, ctx, priority}})
   const card = host.firstElementChild as HTMLElement
   mounted.set(card, component)
   return card

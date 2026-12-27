@@ -1,3 +1,4 @@
+import '../orders.css';
 import { flushSync, mount } from 'svelte';
 import Dialog from './orders-view/Dialog.svelte';
 import { OrdersState, type OrdersOptions } from './orders-view/state.svelte.ts';

@@ -334,7 +334,7 @@
   {#if d.reviewPeople.length}
     <section class="order-reviews">
       <h3>Reviews</h3>
-      {#each d.reviewPeople as participant}
+      {#each d.reviewPeople as participant (participant.pubkey)}
         <div class="order-review-person">
           <Person orders={s} pubkey={participant.pubkey} label={participant.label} />
           {@render action('Review', () => { s.dialog.hide(); s.onReview(participant.pubkey) })}
@@ -395,7 +395,7 @@
         <p class="small muted">{order.deliveryRequest && order.seller === d.owner ? 'Confirm the requested route to track each stop.' : order.deliverTo ? 'Sending it with a parcel service? Add the tracking link.' : 'Delivery or collection details are not set yet.'}</p>
       {:else if d.stops.length}
         <ol class="order-timeline">
-          {#each d.stops as stop, index}
+          {#each d.stops as stop, index (stop.id)}
             <li class="order-stop order-stop-{stop.status}">
               <span class="order-stop-marker" aria-hidden="true">{stop.status === 'completed' ? '✓' : String(index + 1)}</span>
               <div class="order-stop-content">

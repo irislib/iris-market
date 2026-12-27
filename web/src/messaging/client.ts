@@ -154,22 +154,59 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   let accountNotices:ReturnType<typeof merchantNotices>;
   let messageWrites = Promise.resolve(),lastChatMs=0;
   let history:DeviceHistorySync,openingHistory:Promise<void>,waitingForgotten=false;
+  const conversationViewCache = new Map<string, { messagesRef: ChatMessage[]; retentionRef: Retention; owner: string | undefined; nextExpiry: number; view: { pubkey: string; messages: ChatMessage[] } }>();
+  const projectConversation = (pubkey: string, messages: ChatMessage[], currentNow: number) => {
+    const owner = account?.owner;
+    const cached = conversationViewCache.get(pubkey);
+    if (cached && cached.messagesRef === messages && cached.retentionRef === retention && cached.owner === owner && currentNow < cached.nextExpiry) {
+      return cached.view;
+    }
+    let nextExpiry = Infinity;
+    const projectedMessages: ChatMessage[] = [];
+    for (const message of messages) {
+      const end = deadline(retention, message);
+      if (end !== undefined) {
+        if (end <= currentNow) continue;
+        if (end < nextExpiry) nextExpiry = end;
+      }
+      if (message.delivery === 'queued' && message.expiresAt !== undefined && message.expiresAt > currentNow && message.expiresAt < nextExpiry) {
+        nextExpiry = message.expiresAt;
+      }
+      const { _chat, ...rest } = message;
+      projectedMessages.push({
+        ...rest,
+        delivery: message.delivery === 'queued' && message.expiresAt <= currentNow ? 'failed' : message.delivery,
+        reactions: messageReactions({ ...rest, _chat }, owner),
+      });
+    }
+    const view = { pubkey, messages: projectedMessages };
+    conversationViewCache.set(pubkey, { messagesRef: messages, retentionRef: retention, owner, nextExpiry, view });
+    return view;
+  };
   const canSend = () => status === 'ready' && authorizationChecked && runtime?.getState().isCurrentDeviceRegistered === true;
-  const state = ():MessagingState => ({ retention:{...retention},chatTimers:structuredClone(chatTimers),status, error, password: !!savedStatus?.password,
-    ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
-    tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),
-    receiptPreferences:controls?.preferences()??{delivered:true,seen:true},
-    displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
-    profileEvent: account?.profileEvent ? structuredClone(account.profileEvent) : undefined,
-    pendingListings: [...publicQueue.values()].filter(event => [30402,38383].includes(event.kind)).map(event => structuredClone(event)),
-    pendingCollections: [...publicQueue.values()].filter(event => event.kind === COLLECTION_KIND).map(event => structuredClone(event)),
-    pendingReviews: [...publicQueue.values()].filter(event => event.kind === REVIEW_KIND).map(event => structuredClone(event)),
-    orders: orders?.state() ?? [],
-    canSend: canSend(),
-    canSign: !!signer && status === 'ready', mode: account?.mode, needsLogin: status === 'locked' && !account?.ownerSecret,
-    devices: runtime?.getState().registeredDevices.map(device => ({ pubkey: device.identityPubkey,
-      current: device.identityPubkey === runtime.getState().currentDevicePubkey })) ?? [],
-    conversations: [...conversations].map(([pubkey, messages]) => ({ pubkey, messages: messages.filter(message => (deadline(retention,message)??Infinity)>now()).map(({_chat,...message}) => ({ ...message,delivery:message.delivery==='queued' && message.expiresAt<=now()?'failed':message.delivery,reactions:messageReactions({...message,_chat},account?.owner) })) })) });
+  const state = ():MessagingState => {
+    const currentNow = now();
+    if (conversationViewCache.size > conversations.size) {
+      for (const key of conversationViewCache.keys()) if (!conversations.has(key)) conversationViewCache.delete(key);
+    }
+    const projectedConversations: { pubkey: string; messages: ChatMessage[] }[] = [];
+    for (const [pubkey, messages] of conversations) projectedConversations.push(projectConversation(pubkey, messages, currentNow));
+    return { retention:{...retention},chatTimers:structuredClone(chatTimers),status, error, password: !!savedStatus?.password,
+      ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
+      tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),
+      receiptPreferences:controls?.preferences()??{delivered:true,seen:true},
+      displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
+      profileEvent: account?.profileEvent ? structuredClone(account.profileEvent) : undefined,
+      pendingListings: [...publicQueue.values()].filter(event => [30402,38383].includes(event.kind)).map(event => structuredClone(event)),
+      pendingCollections: [...publicQueue.values()].filter(event => event.kind === COLLECTION_KIND).map(event => structuredClone(event)),
+      pendingReviews: [...publicQueue.values()].filter(event => event.kind === REVIEW_KIND).map(event => structuredClone(event)),
+      orders: orders?.state() ?? [],
+      canSend: canSend(),
+      canSign: !!signer && status === 'ready', mode: account?.mode, needsLogin: status === 'locked' && !account?.ownerSecret,
+      devices: runtime?.getState().registeredDevices.map(device => ({ pubkey: device.identityPubkey,
+        current: device.identityPubkey === runtime.getState().currentDevicePubkey })) ?? [],
+      conversations: projectedConversations };
+  };
   const validOrderContext=(id:string,peer:string)=>{
     const order=orders?.state().find(order=>order.id===id);
     if(!order)return false;

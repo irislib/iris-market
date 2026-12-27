@@ -1,6 +1,6 @@
 import { HashTree, nhashDecode, toHex, sha256, type Hash, type CID } from '@hashtree/core'
 import { DexieStore } from '@hashtree/dexie'
-import { MapAway } from './patience.ts'
+import { MapAway } from './away.ts'
 import { BLOB_SERVER, DATABASE_NAME, DEFAULT_CACHE_MIB, cacheBytes, validatePath } from './config.ts'
 
 export interface MapCacheStats { items: number; bytes: number; maxBytes: number }

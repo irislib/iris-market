@@ -63,9 +63,9 @@ test('public actors serve concurrent customers privately and drain each buyer qu
   globalThis.WebSocket=class extends OriginalWebSocket {
     constructor(url,...args){urls.push(String(url));if(String(url)!==endpoint)throw Error('Unexpected network destination in offline demo test');super(relay.url,...args);}
   };
-  const until=async(check,timeout=30000)=>{const started=Date.now();while(Date.now()-started<timeout){if(check())return;await new Promise(resolve=>setTimeout(resolve,35));}throw Error('Public offline demo timed out');};
+  const until=async(check,timeout=30000)=>{const started=Date.now();while(Date.now()-started<timeout){if(check())return;await new Promise(resolve=>setTimeout(resolve,8));}throw Error('Public offline demo timed out');};
   try {
-    bots=await startDemoActors({publicRelays:[endpoint],origin:'https://market.iris.to',stateDir:directory,password:'offline-public-test-password',tickMs:40,durationMs:9000,clockMs:()=>clock,durableSync:false,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})});
+    bots=await startDemoActors({publicRelays:[endpoint],origin:'https://market.iris.to',stateDir:directory,password:'offline-public-test-password',vaultIterations:1000,tickMs:8,durationMs:9000,clockMs:()=>clock,durableSync:false,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})});
     assert(bots.listings.every(item=>new URL(item.url).origin==='https://market.iris.to'&&!item.url.includes('test-relay')));
     buyer=createMessaging({getRelays:()=>[endpoint],vault:createVault({backend:{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}})});
     await buyer.createAccount();await until(()=>buyer.state().canSend);
@@ -82,7 +82,7 @@ test('public actors serve concurrent customers privately and drain each buyer qu
     assert(!secondBuyer.state().orders.some(item=>item.id===parcel.id));
     const ride=await buyer.requestOrder(listing('ride'));await pay(buyer,ride);
     await until(()=>bots.clients[2].state().orders.some(item=>item.id===ride.id));
-    await new Promise(resolve=>setTimeout(resolve,200));
+    await new Promise(resolve=>setTimeout(resolve,60));
     assert.equal(bots.active(),2);
     assert.equal(bots.clients[2].state().orders.find(item=>item.id===ride.id).status,'requested');
     await buyer.send(listing('ride').author,'Is this just a simulation?',orderContext(parcel.id));

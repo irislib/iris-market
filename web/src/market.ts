@@ -2,15 +2,21 @@ import {deliveryCostFromTags} from './delivery-cost.ts'
 import {BITCOIN_KIND,bitcoinFilter,readEscrowOffer} from './escrow-offer.ts';
 import {keywordSearches,matchesLiteralSearch,listingSearchText} from './lexical-search.ts'
 import type { Event as NostrEvent } from 'nostr-tools/pure'
-import { sameWireEvent, utf8Bytes, verifyCleanEvent } from './verified-event.ts'
+import { sameWireEvent, utf8Bytes, verifyCleanEvent, warmupEventVerifier } from './verified-event.ts'
 import { decodeGeohash, locationFromTags, locationHash, locationLabel, MAX_GEOHASH_QUERY_VALUES, WEB_REGIONAL_QUERY_VALUES } from './map/geohash.ts'
 import { exactListingPoint } from './map/listing-pin.ts'
 import { getPublicRuntime, queryPublicIndex } from './nostr-runtime.ts'
 import { createListingRecovery } from './listing-recovery.ts'
 import type { Filter } from 'nostr-tools'
-import { HistoryCursor, RelayConnection as Relay, relaySource, SOURCE_PRIORITY_RELAY, type NostrVerifiedEvent, type RuntimeQueryOptions } from 'nostr-pubsub'
+import { RelayConnection as Relay } from 'nostr-pubsub/pool'
+import type { HistoryCursor, NostrVerifiedEvent, RuntimeQueryOptions } from 'nostr-pubsub'
 import { SeenTags, observedMarketTags, TAG_LIMITS, type SearchTagExpansion } from './seen-tags.ts'
 import {publicListingCache,type PublicListingCache} from './offline-listings.ts'
+
+let paginationMod: Promise<{ HistoryCursor: typeof HistoryCursor; relaySource: typeof import('nostr-pubsub').relaySource; SOURCE_PRIORITY_RELAY: number }> | undefined
+function loadPagination() {
+  return paginationMod ??= import('nostr-pubsub').then(({ HistoryCursor, relaySource, SOURCE_PRIORITY_RELAY }) => ({ HistoryCursor, relaySource, SOURCE_PRIORITY_RELAY }))
+}
 import {parseServiceAreas} from './service-area.ts'
 import {morePhotos} from './photos.ts'
 import {parseVariationTags} from './listing-variations.ts'
@@ -210,7 +216,7 @@ export interface MarketRelayOptions {
   indexSearch?: boolean
   indexQuery?: ((filters:Filter[],options:RuntimeQueryOptions)=>Promise<{events:NostrEvent[];complete?:boolean}>) | null
   tagCatalogue?: SeenTags
-  offlineCache?: PublicListingCache | null
+  offlineCache?: PublicListingCache<MarketListing> | null
 }
 
 /** Complete precision covers, split below common relay frame/subscription limits. */
@@ -308,7 +314,7 @@ export class MarketRelayClient {
   queryText=''
   queryExpansion:SearchTagExpansion='literal'
   tagSelectionTimer:ReturnType<typeof setTimeout>|null=null
-  offlineCache:PublicListingCache|null
+  offlineCache:PublicListingCache<MarketListing>|null
   cacheGeneration=0
   recovery:ReturnType<typeof createListingRecovery>|null=null
   recoveryEnabled:boolean
@@ -364,6 +370,7 @@ export class MarketRelayClient {
     if(this.queryController.signal.aborted){this.queryController=new AbortController();this.queryPromise=null}
     if (this.hasQueries && typeof this.WebSocket !== 'function') fail('This browser cannot connect to message servers')
     this.running = true
+    void warmupEventVerifier().catch(() => false)
     this.initialRelays = new Set(this.hasInventoryQuery ? this.relays : [])
     this.initialAnswered = false
     clearTimeout(this.restTimer); this.restTimer = null; this.enoughAnswered = false
@@ -421,6 +428,15 @@ export class MarketRelayClient {
   async restoreOffline(generation:number){
     if(!this.offlineCache)return
     try{
+      if(this.offlineCache.loadParsed){
+        const listings=await this.offlineCache.loadParsed()
+        for(let i=0;i<listings.length;i++){
+          if(!this.running||generation!==this.cacheGeneration)return
+          const listing=listings[i]
+          if(listing.createdAt<=this.now()+300)this.acceptListing(listing,false,false)
+        }
+        return
+      }
       const events=await this.offlineCache.load()
       for(let i=0;i<events.length;i++){
         if(!this.running||generation!==this.cacheGeneration)return
@@ -894,16 +910,18 @@ export class MarketRelayClient {
   async loadOlderFrom(url: string, history: RelayHistory, options:HistoryOptions={}): Promise<HistoryPage> {
     history.started = true
     history.cursor ??= history.initialOldest ?? this.now()
+    const { HistoryCursor: Cursor, relaySource: makeRelaySource, SOURCE_PRIORITY_RELAY: relayPriority } = await loadPagination()
+    if (!this.running || options.signal?.aborted) return { error: 'Loading stopped.' }
     if (!history.pager) {
       const tags = options.tags ?? this.tags
-      history.pager = new HistoryCursor(url, {
+      history.pager = new Cursor(url, {
         kinds: [options.bitcoin ? BITCOIN_KIND : LISTING_KIND], ...(options.bitcoin ? {'#y':['iris-market']} : {}), until: history.cursor,
         limit: Math.min(options.pageSize ?? this.historyPageSize, this.maxRecords),
         ...(this.authors !== null ? {authors: [...this.authors]} : {}),
         ...(tags.length ? {'#t': [...tags]} : {}),
       }, this.now(), this.maxRecords)
     }
-    const pager = history.pager, source = relaySource(url)
+    const pager = history.pager, source = makeRelaySource(url)
     // At most four reads drain a dense second (300, 600, 1000) and
     // check the next second. Never silently skip an unfilled boundary.
     for (let round = 0; round < (options.rounds??4) && this.running&&!options.signal?.aborted; round++) {
@@ -917,7 +935,7 @@ export class MarketRelayClient {
       void this.recovery?.recover(request.filter)
       history.requests++
       const page = await this.readHistory(url, until, limit, {...options,
-        observe: event => { pager.observe(request.token, {event, source, priority: SOURCE_PRIORITY_RELAY}) },
+        observe: event => { pager.observe(request.token, {event, source, priority: relayPriority}) },
       })
       const outcome = pager.finishPage(request.token, page.error || page.limited ? 'partial' : 'complete')
       if (page.error || page.limited) return page
@@ -1108,6 +1126,7 @@ export class MarketRelayClient {
   }
 
   emitChange() {
+    if (this.changeTimer !== null) { clearTimeout(this.changeTimer); this.changeTimer = null }
     const listings = this.listings()
     let nextExpiration: number | null = null
     for (const item of listings) {

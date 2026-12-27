@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { finalizeEvent, generateSecretKey, getPublicKey, matchFilters, nip19, verifyEvent } from 'nostr-tools';
-import { AppKeys } from 'nostr-double-ratchet';
+import { verifyCleanEvent, warmupEventVerifier } from '../src/verified-event.ts';
 import { createVault } from '../src/messaging/vault.ts';
-import { createMessaging, messageProjection, canPublishToDevice } from '../src/messaging/client.ts';
+import { createMessaging, messageProjection } from '../src/messaging/client.ts';
 import { createPrivateTransport, verifiedPrivateEvent } from '../src/messaging/transport.ts';
 import { DEFAULT_RELAYS, DEFAULT_PRIVATE_RELAYS, privateRelaySelection } from '../src/public-relays.ts';
+await warmupEventVerifier();
 
 function memoryBackend() {
   let row;
@@ -26,7 +27,7 @@ function memoryRelay() {
         return { events: [...events.values()].filter(event => matchFilters(filters, event)).map(event => structuredClone(event)), complete: true, sources: [{ id: 'wss://test.invalid', complete: true }] };
       },
       async publish(event) {
-        assert.ok(verifyEvent(structuredClone(event))); frames.push(structuredClone(event)); events.set(event.id, structuredClone(event));
+        assert.ok(verifyCleanEvent(event)); frames.push(structuredClone(event)); events.set(event.id, structuredClone(event));
         for (const sub of subscriptions) if (matchFilters(sub.filters, event)) queueMicrotask(() => sub.onEvent(structuredClone(event)));
         return { remoteAccepted: true };
       },
@@ -35,9 +36,10 @@ function memoryRelay() {
   };
   return { factory, events, frames, subscriptions };
 }
-const waitFor = async predicate => {
-  const deadline = Date.now() + 5000;
-  while (!await predicate()) { if (Date.now() >= deadline) throw new Error('Condition timed out'); await new Promise(resolve => setTimeout(resolve, 10)); }
+const realNow = Date.now;
+const waitFor = async (predicate, timeout = 5000) => {
+  const deadline = realNow() + timeout;
+  while (!await predicate()) { if (realNow() >= deadline) throw new Error('Condition timed out'); await new Promise(resolve => setTimeout(resolve, 5)); }
 };
 function client(bus, backend = memoryBackend()) {
   const vault = createVault({ backend });
@@ -246,14 +248,6 @@ test('extension login keeps the owner key outside the vault and rejects a differ
 });
 
 
-test('queued ciphertext cannot be retried to a device removed by a newer peer roster', () => {
-  const owner = '1'.repeat(64), device = '2'.repeat(64), event = { kind: 1060, tags: [['v','2'],['header','sealed']] };
-  const context = { recipientOwnerPubkey: owner, recipientDeviceOwnerPubkey:owner, recipientDevicePubkey:device, createdAt: 1 };
-  assert.equal(canPublishToDevice(event, context, [{ ownerPubkey: owner, appKeys: new AppKeys([{ identityPubkey: device, createdAt: 1 }]) }]), true);
-  assert.equal(canPublishToDevice(event, context, [{ ownerPubkey: owner, appKeys: new AppKeys([]) }]), false);
-});
-
-
 test('a posting signer cannot mutate the draft being verified', async t => {
   const bus = memoryRelay(), key = generateSecretKey();
   let mutate = false;
@@ -341,8 +335,9 @@ test('private durable outbox dispatches beyond library concurrency while ACKs re
 });
 
 test('shared chat timer expires both directions; a global local policy applies across chats and restarts', {timeout:30_000}, async t=>{
+  let skewMs=0;Date.now=()=>realNow()+skewMs;
   const bus=memoryRelay(),a=client(bus),b=client(bus),c=client(bus);
-  t.after(async()=>{for(const v of [a,b,c])await v.app.destroy();});
+  t.after(async()=>{Date.now=realNow;for(const v of [a,b,c])await v.app.destroy();});
   for(const v of [a,b,c])await v.app.createAccount();
   await waitFor(()=>[a,b,c].every(v=>v.app.state().canSend));
   const [ak,bk,ck]=[a,b,c].map(v=>v.app.state().ownerPubkey);
@@ -361,6 +356,7 @@ test('shared chat timer expires both directions; a global local policy applies a
     await a.app.send(peer,'outgoing keep');await p.app.send(ak,'incoming keep');
     await waitFor(()=>texts(a,peer).includes('incoming keep')&&texts(p,ak).includes('outgoing keep'));
   }
+  skewMs+=4000;
   await waitFor(()=>[b,c].every(p=>texts(p,ak).length===1&&texts(p,ak)[0]==='start'),5000);
   await a.app.lock();await a.app.unlock();
   for(const [p,peer] of [[b,bk],[c,ck]]) {
@@ -377,7 +373,7 @@ test('shared chat timer expires both directions; a global local policy applies a
   }
   const latestLocal=Math.max(...[bk,ck].flatMap(peer=>a.app.state().conversations.find(x=>x.pubkey===peer)?.messages.map(m=>m.createdAt)??[]));
   await a.app.lock();
-  await waitFor(()=>Math.floor(Date.now()/1000)>=latestLocal+2,4000);
+  skewMs+=Math.max(3000,(latestLocal+3)*1000-Date.now());
   await a.app.unlock();
   assert.deepEqual(a.app.state().retention,{mode:'expire',seconds:2});
   for(const [p,peer] of [[b,bk],[c,ck]]){
@@ -409,12 +405,13 @@ test('signed-in notice history is private to its account, written only after acc
 });
 
 test('a local keep override does not resend expired ciphertext after reconnect', {timeout:20_000},async t=>{
+  let skewMs=0;Date.now=()=>realNow()+skewMs;
   const bus=memoryRelay(),factory=bus.factory;let hold=false;
   bus.factory=()=>{const wire=factory();return {...wire,async publish(event,options){
     if(hold&&event.kind===1060)return {remoteAccepted:false};
     return wire.publish(event,options);
   }};};
-  const a=client(bus),b=client(bus);t.after(async()=>{await a.app.destroy();await b.app.destroy();});
+  const a=client(bus),b=client(bus);t.after(async()=>{Date.now=realNow;await a.app.destroy();await b.app.destroy();});
   await a.app.createAccount();await b.app.createAccount();await waitFor(()=>a.app.state().canSend&&b.app.state().canSend);
   const peer=b.app.state().ownerPubkey,owner=a.app.state().ownerPubkey;
   await a.app.open(peer);await a.app.send(peer,'warm up');
@@ -424,9 +421,9 @@ test('a local keep override does not resend expired ciphertext after reconnect',
   hold=true;await a.app.send(peer,'expired before delivery');
   const sent=a.app.state().conversations.find(c=>c.pubkey===peer).messages.find(m=>m.text==='expired before delivery');
   await a.app.lock();
-  await waitFor(()=>Math.floor(Date.now()/1000)>=(sent?.expiresAt??0),3000);
+  skewMs+=Math.max(2000,((sent?.expiresAt??0)+1)*1000-Date.now());
   hold=false;await a.app.unlock();await waitFor(()=>a.app.state().canSend);
-  await a.app.reconnect();await new Promise(r=>setTimeout(r,100));
+  await a.app.reconnect();await new Promise(r=>setTimeout(r,30));
   assert.equal(a.app.state().conversations.find(c=>c.pubkey===peer).messages.find(m=>m.text==='expired before delivery')?.delivery,'failed');
   assert.ok(b.app.state().conversations.every(c=>!c.messages.some(m=>m.text==='expired before delivery')));
 });

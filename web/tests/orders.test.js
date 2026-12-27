@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { finalizeEvent, generateSecretKey, getPublicKey, matchFilters, verifyEvent } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, matchFilters } from 'nostr-tools';
+import { verifyCleanEvent, warmupEventVerifier } from '../src/verified-event.ts';
+await warmupEventVerifier();
 import { createVault } from '../src/messaging/vault.ts';
 import { createMessaging } from '../src/messaging/client.ts';
 import {contextTags,messageContext,orderContext,messageThreadKey,listingContext} from '../src/message-context.ts';
@@ -155,10 +157,10 @@ test('an out-of-order dependency is not acknowledged when its durable write fail
 function relay(){const events=new Map(),subscriptions=new Set(),frames=[];let online=true,publishHook;return {frames,set online(value){online=value},set publishHook(value){publishHook=value},factory:()=>{const own=new Set();return {
  subscribe(filters,{onEvent}){const sub={filters,onEvent};own.add(sub);subscriptions.add(sub);queueMicrotask(()=>{for(const event of events.values())if(matchFilters(filters,event))onEvent(structuredClone(event));});return{close(){own.delete(sub);subscriptions.delete(sub)}};},
  async query(filters){return {events:[...events.values()].filter(event=>matchFilters(filters,event)).map(event=>structuredClone(event)),complete:true};},
- async publish(event){if(!online)throw Error('offline');if(publishHook)await publishHook(event);assert(verifyEvent(structuredClone(event)));frames.push(structuredClone(event));events.set(event.id,structuredClone(event));for(const sub of subscriptions)if(matchFilters(sub.filters,event))queueMicrotask(()=>sub.onEvent(structuredClone(event)));return {remoteAccepted:true};},
+ async publish(event){if(!online)throw Error('offline');if(publishHook)await publishHook(event);assert(verifyCleanEvent(event));frames.push(structuredClone(event));events.set(event.id,structuredClone(event));for(const sub of subscriptions)if(matchFilters(sub.filters,event))queueMicrotask(()=>sub.onEvent(structuredClone(event)));return {remoteAccepted:true};},
  close(){for(const sub of own)subscriptions.delete(sub);own.clear();}
  };}};}
-const waitFor=async predicate=>{const deadline=Date.now()+12000;while(!await predicate()){if(Date.now()>deadline)throw Error('Condition timed out');await new Promise(resolve=>setTimeout(resolve,10));}};
+const waitFor=async predicate=>{const deadline=Date.now()+12000;while(!await predicate()){if(Date.now()>deadline)throw Error('Condition timed out');await new Promise(resolve=>setTimeout(resolve,5));}};
 function app(bus){const vault=createVault({backend:backend()}),client=createMessaging({vault,getRelays:()=>['wss://test.invalid'],transportFactory:bus.factory});client.testVault=vault;return client;}
 
 test('actual NDR runtimes exchange buyer/seller/courier orders privately; locations never enter chat', {timeout:45000},async t=>{

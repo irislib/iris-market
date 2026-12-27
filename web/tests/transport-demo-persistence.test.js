@@ -10,13 +10,13 @@ import {createVault} from '../src/messaging/vault.ts';
 import {orderContext} from '../src/message-context.ts';
 import {stateFile} from '../scripts/demo/state.ts';
 import {finalizeEvent,generateSecretKey} from 'nostr-tools';
-async function until(check,timeout=30000){const start=Date.now();while(Date.now()-start<timeout){if(check())return;await new Promise(resolve=>setTimeout(resolve,20));}throw Error('Demo restart timed out');}
+async function until(check,timeout=30000){const start=Date.now();while(Date.now()-start<timeout){if(check())return;await new Promise(resolve=>setTimeout(resolve,8));}throw Error('Demo restart timed out');}
 test('private buyer, bot identities, progressed journey and replies survive full local restart',{timeout:60000},async()=>{
  const directory=await mkdtemp(join(tmpdir(),'iris-demo-'));let relay,bots,buyer,row,clock=Date.now();
  const password='test-only-password';
  try{
   relay=await startDemoRelay(0,{stateDir:directory,durableSync:false});
-  const options={relay:relay.url,origin:'http://127.0.0.1:4191',stateDir:directory,password,durationMs:10000,tickMs:40,clockMs:()=>clock,durableSync:false,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})};
+  const options={relay:relay.url,origin:'http://127.0.0.1:4191',stateDir:directory,password,vaultIterations:1000,durationMs:10000,tickMs:8,clockMs:()=>clock,durableSync:false,moneyFactory:async()=>({grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async()=>{},close:async()=>{}})};
   bots=await startDemoActors(options);const identities=bots.clients.map(client=>client.state().ownerPubkey);
   const openBuyer=()=>createMessaging({getRelays:()=>[options.relay],vault:createVault({backend:{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}})});
   buyer=openBuyer();await buyer.createAccount();await until(()=>buyer.state().canSend);const owner=buyer.state().ownerPubkey;

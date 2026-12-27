@@ -26,11 +26,15 @@ export function parseAddress(text:string):TypedAddress|null {
   return {street:street.trim(),number:number.replace(/\s+/g,''),town,flat:rest.split(/\s+/).filter(word=>word&&!named(word)).join(' ')};
 }
 
-const towns=(labels as {labels:{name:string;kind:string;lat:number;lng:number;population?:number}[]}).labels.filter(label=>label.kind==='city');
+type TownLabel={name:string;kind:string;lat:number;lng:number;population?:number};
+let townsCache:TownLabel[]|undefined;
+function getTowns():TownLabel[] {
+  return townsCache??=(labels as {labels:TownLabel[]}).labels.filter(label=>label.kind==='city');
+}
 export function townPoint(name:string):Point|null {
   const wanted=normalizeMapSearchText(name);
   if(!wanted)return null;
-  const found=towns.filter(town=>normalizeMapSearchText(town.name)===wanted).sort((a,b)=>(b.population??0)-(a.population??0))[0];
+  const found=getTowns().filter(town=>normalizeMapSearchText(town.name)===wanted).sort((a,b)=>(b.population??0)-(a.population??0))[0];
   return found?[found.lng,found.lat]:null;
 }
 
@@ -59,7 +63,7 @@ const stationKind=(text:string)=>KINDS.find(([said])=>said.test(normalizeMapSear
 /** “Helsingin rautatieasema” means the one in Helsinki. */
 const cityOf=(word:string)=>{
   const said=normalizeMapSearchText(word),shares=(name:string)=>name.length>4&&said.startsWith(name.slice(0,Math.max(3,name.length-2)))&&said.length<=name.length+2;
-  return said.length>4&&said.endsWith('n')?towns.filter(town=>shares(normalizeMapSearchText(town.name))).sort((a,b)=>(b.population??0)-(a.population??0))[0]?.name:undefined;
+  return said.length>4&&said.endsWith('n')?getTowns().filter(town=>shares(normalizeMapSearchText(town.name))).sort((a,b)=>(b.population??0)-(a.population??0))[0]?.name:undefined;
 };
 const RAILWAY=/railway|rautatie|raudtee|train|jarnvag|bahnhof|haltepunkt/;
 /** A station is often named like the town or the quarter around it, so it says that it is a station. */

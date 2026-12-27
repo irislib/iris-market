@@ -5,10 +5,12 @@ import { SocialGraph } from 'nostr-social-graph'
 import { GRAPH_BOOTSTRAP, decodeGraphBootstrap, loadGraphBootstrap } from '../src/graph-bootstrap.ts'
 
 const bytes = new Uint8Array(await readFile(new URL('../src/data/social-graph.bin', import.meta.url)))
+let loadedResult
 
 test('the pinned company projection loads through the actual library with explicit stale provenance', async () => {
   let request
   const result = await loadGraphBootstrap({ fetchImpl: function (...args) { assert.equal(this, globalThis); request = args; return Promise.resolve(new Response(bytes)) } })
+  loadedResult = result
   assert(result.graph instanceof SocialGraph)
   assert.equal(result.graph.getRoot(), GRAPH_BOOTSTRAP.root)
   assert.equal(GRAPH_BOOTSTRAP.root, '336f319763657d6b0e65a5b5876719e8c8dcdcf9396852be71ee26b73368b29b')
@@ -44,7 +46,7 @@ test('changed bytes, wrong identity and oversized responses never deserialize as
 })
 
 test('separate loads never share a mutable graph and serialization uses the library budget API', async () => {
-  const first = await decodeGraphBootstrap(bytes), second = await decodeGraphBootstrap(bytes)
+  const first = loadedResult ?? await decodeGraphBootstrap(bytes), second = await decodeGraphBootstrap(bytes)
   const followed = first.graph.getFollowedByUser(GRAPH_BOOTSTRAP.root).values().next().value
   first.graph.removeFollower(GRAPH_BOOTSTRAP.root, followed)
   assert.equal(second.graph.isFollowing(GRAPH_BOOTSTRAP.root, followed), true)

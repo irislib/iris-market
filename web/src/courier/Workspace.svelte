@@ -19,10 +19,27 @@
     typeButtons[next]?.focus()
   }
   function submit(event: SubmitEvent) { event.preventDefault(); w.submit() }
+
+  function placed(anchor: HTMLElement, initial: {key: string; make: () => Node}) {
+    let current = initial.make(), lastKey = initial.key
+    anchor.before(current)
+    return {
+      update(next: {key: string; make: () => Node}) {
+        if (next.key === lastKey) return
+        lastKey = next.key
+        const replacement = next.make()
+        current.parentNode?.replaceChild(replacement, current)
+        current = replacement
+      },
+      destroy() { current.parentNode?.removeChild(current) },
+    }
+  }
+  const orderKey = (order: any) => `${order.id}\0${order.updatedAt}\0${order.status}\0${order.payment?.status ?? ''}\0${order.payment?.amount ?? ''}`
+  const listingKey = (listing: CourierListing) => `${listing.id}\0${(listing as any).eventId ?? ''}\0${listing.title}\0${listing.price ?? ''}\0${listing.location ?? ''}`
 </script>
 
 {#snippet card(listing: CourierListing)}
-  {#if o.renderListing}<span hidden use:place={() => o.renderListing(listing)}></span>
+  {#if o.renderListing}<span hidden use:placed={{key: listingKey(listing), make: () => o.renderListing(listing)}}></span>
   {:else}<button class="order-card" type="button" onclick={() => o.onListing(listing)}><span class="order-card-copy"><span class="order-card-title">{listing.title}</span><span class="small muted">{listing.location || 'Area not specified'}</span></span></button>{/if}
 {/snippet}
 
@@ -40,34 +57,32 @@
 </form>
 <p class="error small" role="alert">{w.notice}</p>
 <div class="courier-content">
-  {#key v}
-    {#if v.section === 'jobs'}
-      {#if !v.owner}<button class="button primary" type="button" onclick={o.onSignIn}>Sign in to see your jobs</button>
-      {:else}
-        <div class="orders-list">
-          {#if !v.active.length && !v.finished.length}<h3>No jobs yet</h3><p class="small muted">Deliveries and rides assigned to you appear here.</p>
-          {:else}
-            {#if v.active.length}<h3>Active · {v.active.length}</h3>{#each v.active as order}<span hidden use:place={() => o.renderOrder(order)}></span>{/each}{/if}
-            {#if v.finished.length}<h3>History</h3>{#each v.finished as order}<span hidden use:place={() => o.renderOrder(order)}></span>{/each}{/if}
-          {/if}
-        </div>
-      {/if}
-    {:else if v.preview}<p class="muted">Switch to the live market to find work or offer a service.</p>
-    {:else if v.section === 'service'}
-      {#if v.owner}<button class="text-button" type="button" onclick={() => o.onReviews(v.owner)}>My reviews</button>{/if}
-      {#if v.rows.length}
-        <h3>Your listings</h3>
-        <div class="courier-services">
-          {#each v.rows as listing}
-            <div class="courier-service">{@render card(listing)}{#if o.onEditListing}<button class="text-button" type="button" onclick={() => o.onEditListing(listing)}>Edit listing</button>{/if}</div>
-          {/each}
-        </div>
-      {/if}
-    {:else if !v.rows.length}<h3>No matching requests</h3><p class="small muted">{v.filtered ? 'Try another area or a different transport type.' : 'Delivery and ride requests will appear here.'}</p>
-      {#if !v.filtered}<p class="small muted">Shops can also book you directly when you offer your own service.</p><button class="button secondary" type="button" onclick={() => w.openSection('service')}>Offer a service</button>{/if}
+  {#if v.section === 'jobs'}
+    {#if !v.owner}<button class="button primary" type="button" onclick={o.onSignIn}>Sign in to see your jobs</button>
     {:else}
-      <div class={o.renderListing ? 'listing-grid courier-grid' : 'orders-list courier-grid'}>{#each v.rows.slice(0, v.limit) as listing}{@render card(listing)}{/each}</div>
+      <div class="orders-list">
+        {#if !v.active.length && !v.finished.length}<h3>No jobs yet</h3><p class="small muted">Deliveries and rides assigned to you appear here.</p>
+        {:else}
+          {#if v.active.length}<h3>Active · {v.active.length}</h3>{#each v.active as order (order.id)}<span hidden use:placed={{key: orderKey(order), make: () => o.renderOrder(order)}}></span>{/each}{/if}
+          {#if v.finished.length}<h3>History</h3>{#each v.finished as order (order.id)}<span hidden use:placed={{key: orderKey(order), make: () => o.renderOrder(order)}}></span>{/each}{/if}
+        {/if}
+      </div>
     {/if}
-  {/key}
+  {:else if v.preview}<p class="muted">Switch to the live market to find work or offer a service.</p>
+  {:else if v.section === 'service'}
+    {#if v.owner}<button class="text-button" type="button" onclick={() => o.onReviews(v.owner)}>My reviews</button>{/if}
+    {#if v.rows.length}
+      <h3>Your listings</h3>
+      <div class="courier-services">
+        {#each v.rows as listing (listing.id)}
+          <div class="courier-service">{@render card(listing)}{#if o.onEditListing}<button class="text-button" type="button" onclick={() => o.onEditListing(listing)}>Edit listing</button>{/if}</div>
+        {/each}
+      </div>
+    {/if}
+  {:else if !v.rows.length}<h3>No matching requests</h3><p class="small muted">{v.filtered ? 'Try another area or a different transport type.' : 'Delivery and ride requests will appear here.'}</p>
+    {#if !v.filtered}<p class="small muted">Shops can also book you directly when you offer your own service.</p><button class="button secondary" type="button" onclick={() => w.openSection('service')}>Offer a service</button>{/if}
+  {:else}
+    <div class={o.renderListing ? 'listing-grid courier-grid' : 'orders-list courier-grid'}>{#each v.rows.slice(0, v.limit) as listing (listing.id)}{@render card(listing)}{/each}</div>
+  {/if}
 </div>
 <button class="button secondary courier-more" type="button" hidden={w.more.hidden} disabled={w.more.disabled} onclick={() => w.loadMore()}>{w.more.text}</button>

@@ -9,7 +9,7 @@ import {art} from '../art.ts';
  */
 export function heroImage(listing:{title:string;category?:string;imageUrl?:string}, {draftPreview=false,localImage=undefined as string|undefined}={}) {
   const local=draftPreview&&typeof localImage==='string'&&localImage.startsWith('blob:')?localImage:null;
-  const stillImage=local?node('img',undefined,'detail-art'):createStaticImage(listing.imageUrl,{width:1200,className:'detail-art',alt:listing.title,fallback:art(listing),loading:'eager'});
+  const stillImage=local?node('img',undefined,'detail-art'):createStaticImage(listing.imageUrl,{width:1200,className:'detail-art',alt:listing.title,fallback:art(listing),loading:'eager',fetchPriority:'high'});
   if(local){(stillImage as HTMLImageElement).src=local;(stillImage as HTMLImageElement).alt=listing.title;}
   // A photo named JPEG has nothing to play, so it gets no button.
   const original=!draftPreview&&/^(?:https?:)?\/\/(?!.*\.jpe?g(?:$|[?#]))/i.test(listing.imageUrl||'')?imageUrl(listing.imageUrl,{width:1200}):null;

@@ -1,10 +1,8 @@
-import { HashtreeNostrEventReader } from '@hashtree/nostr-pubsub'
-import { parseHashtreeRootEvent } from '@hashtree/nostr'
-import { sha256, toHex, type CID, type Hash, type Store } from '@hashtree/core'
+import type { CID, Hash, Store } from '@hashtree/core'
 import { decode } from 'nostr-tools/nip19'
 import type { Event, Filter } from 'nostr-tools'
 import type { RuntimeSource, RuntimeQueryOptions } from 'nostr-pubsub'
-import { MapBlockCache } from './map/cache.ts'
+import type { MapBlockCache } from './map/cache.ts'
 import { CACHE_OPTIONS, DEFAULT_CACHE_MIB } from './map/config.ts'
 import { verifyCleanEvent } from './verified-event.ts'
 
@@ -15,6 +13,8 @@ export const DEFAULT_PUBLIC_INDEX_REFS = Object.freeze([
 ])
 const INDEX_KINDS = new Set([0, 3, 5, 7368, 30402, 38383, 30405, 30406, 31555])
 const ROOT_KINDS = [30064, 30078]
+const HEX64 = /^[0-9a-f]{64}$/i
+const KEY_HEX = /^(?:[0-9a-f]{2}){32,33}$/i
 const MAX_QUERY_BYTES = 16 * 1024 * 1024
 const MAX_P2P_BLOCK_BYTES = 4 * 1024 * 1024
 const MAX_OBSERVED_ROOTS = 8
@@ -24,6 +24,31 @@ interface IndexOptions { queryRoots: RootQuery; store?: Store; refs?: readonly s
 interface RootRecord { event: Event; cid: CID }
 const cancelled = () => new DOMException('Public index request cancelled', 'AbortError')
 
+function hexBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}
+
+function parsePublicHashtreeRoot(event: Event): { treeName: string; rootCid: CID } | null {
+  if (!ROOT_KINDS.includes(event.kind)) return null
+  const treeName = event.tags.find(tag => tag[0] === 'd')?.[1]
+  const hashHex = event.tags.find(tag => tag[0] === 'hash')?.[1]
+  if (!treeName || !hashHex || !HEX64.test(hashHex)) return null
+  const hasAnyLabel = event.tags.some(tag => tag[0] === 'l' && typeof tag[1] === 'string' && tag[1].length > 0)
+  if (hasAnyLabel && !event.tags.some(tag => tag[0] === 'l' && tag[1] === 'hashtree')) return null
+  if (event.tags.some(tag => tag[0] === 'encryptedKey' || tag[0] === 'selfEncryptedKey')) return null
+  const keyHex = event.tags.find(tag => tag[0] === 'key')?.[1]
+  let key: Uint8Array | undefined
+  if (keyHex !== undefined) {
+    if (!KEY_HEX.test(keyHex)) return null
+    key = hexBytes(keyHex)
+    if (key.length === 33 && key[0] !== 1 && key[0] !== 2) return null
+  }
+  const rootCid: CID = key ? { hash: hexBytes(hashHex), key } : { hash: hexBytes(hashHex) }
+  return { treeName, rootCid }
+}
+
 function reference(value: string) {
   const parts=value.split('/'),decoded=decode(parts[0])
   if(parts.length!==2||decoded.type!=='npub'||!/^nostr-(?:event-index|market-reviews-v1-[a-f0-9]{20})$/.test(parts[1])) throw new Error('Invalid public index reference')
@@ -31,12 +56,19 @@ function reference(value: string) {
 }
 function newer(a:Event,b?:Event) { return !b||a.created_at>b.created_at||(a.created_at===b.created_at&&a.id<b.id) }
 
+let coreMod: Promise<typeof import('@hashtree/core')> | null = null
+let readerMod: Promise<typeof import('@hashtree/nostr-pubsub')> | null = null
+let cacheMod: Promise<typeof import('./map/cache.ts')> | null = null
+const loadCore = () => (coreMod ??= import('@hashtree/core'))
+const loadReader = () => (readerMod ??= import('@hashtree/nostr-pubsub'))
+const loadCacheMod = () => (cacheMod ??= import('./map/cache.ts'))
+
 let cache:MapBlockCache|null=null
 /** Same public block database and quota as maps; it contains no profile secrets. */
 async function ensureCache():Promise<MapBlockCache> {
   let mib=DEFAULT_CACHE_MIB
   try { const saved=Number(localStorage.getItem('market-map-cache'));if(CACHE_OPTIONS.includes(saved))mib=saved } catch {}
-  if(!cache)cache=new MapBlockCache({cacheMiB:mib})
+  if(!cache){const {MapBlockCache:Ctor}=await loadCacheMod();cache=new Ctor({cacheMiB:mib})}
   else if(cache.maxBytes!==mib*1024*1024)await cache.setCacheMiB(mib)
   return cache
 }
@@ -46,7 +78,7 @@ async function defaultStore():Promise<Store> {
 }
 /** Local-only public block store for inbound P2P serving; never proxies CDN fetches. */
 export async function localPublicBlockStore():Promise<Store> {
-  const current=await ensureCache()
+  const [current,{sha256,toHex}]=await Promise.all([ensureCache(),loadCore()])
   return {
     async get(hash:Hash){
       await current.ready
@@ -70,8 +102,8 @@ export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_RE
   function parseRoot(input:Event) {
     const event=verifyCleanEvent(input,16384)
     if(!event||!ROOT_KINDS.includes(event.kind)||event.created_at>now()+300)return null
-    const parsed=parseHashtreeRootEvent(event)
-    if(parsed?.visibility!=='public'||event.tags.filter(tag=>tag[0]==='d').length!==1||event.tags.filter(tag=>tag[0]==='hash').length!==1)return null
+    const parsed=parsePublicHashtreeRoot(event)
+    if(!parsed)return null
     return {event,parsed}
   }
   function admit(ref:ReturnType<typeof reference>,events:Event[]) {
@@ -132,6 +164,7 @@ export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_RE
   }
   async function readVerifiedP2P(hash:Hash,signal?:AbortSignal):Promise<Uint8Array|null> {
     if(!p2pFetch||signal?.aborted)return null
+    const {sha256,toHex}=await loadCore()
     const expected=toHex(hash)
     try {
       const candidate=await p2pFetch(expected,signal)
@@ -155,7 +188,8 @@ export function createPublicIndex({queryRoots,store,refs=DEFAULT_PUBLIC_INDEX_RE
     if(options.signal?.aborted)throw cancelled()
     const entries=listRoots().map(({partitionId,root})=>({partitionId,root}))
     if(!entries.length)return{events:[],complete:false}
-    const backing=store??await defaultStore();let bytes=0,blocks=0
+    const [backing,{HashtreeNostrEventReader}]=await Promise.all([store?Promise.resolve(store):defaultStore(),loadReader()])
+    let bytes=0,blocks=0
     const bounded:Store={...backing,get:async hash=>{
       if(options.signal?.aborted)throw cancelled()
       if(++blocks>2048)throw new Error('Public index read exceeded its block budget')

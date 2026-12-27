@@ -64,7 +64,8 @@ async function passwordKey(password, salt, cryptoImpl, iterations = 600_000) {
 }
 
 /** Browser-managed keys protect data at rest; they cannot protect an unlocked page from malicious code. */
-export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = globalThis.crypto }: {backend?:VaultBackend;cryptoImpl?:Crypto} = {}): Vault {
+export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = globalThis.crypto, iterations = 600_000 }: {backend?:VaultBackend;cryptoImpl?:Crypto;iterations?:number} = {}): Vault {
+  if (!Number.isSafeInteger(iterations) || iterations < 1) throw new Error('Invalid vault iterations.');
   let key:CryptoKey, row:VaultRow, values:Map<string,unknown>, revision = 0, paused = false;
   let queue = Promise.resolve(), pendingWrites = 0;
   const assertOpen = () => { if (!key || !values) throw new Error('Unlock private storage first.'); };
@@ -115,9 +116,9 @@ export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = gl
         if (password && password.length < 8) throw new Error('Use at least 8 characters for your password.');
         if (!cryptoImpl?.subtle) throw new Error('Private storage requires a secure browser connection.');
         const salt = cryptoImpl.getRandomValues(new Uint8Array(16));
-        key = password ? await passwordKey(password, salt, cryptoImpl)
+        key = password ? await passwordKey(password, salt, cryptoImpl, iterations)
           : await cryptoImpl.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-        row = password ? { schema: 1, mode: 'password', salt, iterations: 600_000 }
+        row = password ? { schema: 1, mode: 'password', salt, iterations }
           : { schema: 1, mode: 'device', key };
         values = new Map();
         try { await save(new Map(Object.entries(initial))); }
@@ -130,7 +131,7 @@ export function createVault({ backend = indexedDbVaultBackend(), cryptoImpl = gl
         const stored = await backend.read();
         if (!stored) return false;
         if (stored.schema !== 1 || !['device', 'password'].includes(stored.mode)) throw new Error('Unsupported private storage.');
-        if (stored.mode === 'password' && (!password || stored.iterations !== 600_000)) throw new Error('Enter your password.');
+        if (stored.mode === 'password' && (!password || stored.iterations !== iterations)) throw new Error('Enter your password.');
         const candidate = stored.mode === 'password' ? await passwordKey(password, stored.salt, cryptoImpl, stored.iterations) : stored.key;
         try {
           if (!candidate || candidate.extractable || candidate.algorithm?.name !== 'AES-GCM') throw new Error('Invalid key');

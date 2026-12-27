@@ -19,12 +19,12 @@ async function relay(t, receive) {
   t.after(async () => { for (const socket of sockets) socket.terminate(); await new Promise(resolve => server.close(resolve)); });
   return { url: `ws://127.0.0.1:${server.address().port}`, sockets, frames };
 }
-const waitFor = async predicate => { for (let i = 0; i < 100 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(predicate()); };
+const waitFor = async (predicate, timeoutMs = 3000) => { const end = Date.now() + timeoutMs; while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(predicate()); };
 
 test('real WebSocket query retains signed responses within the first-EOSE grace', async t => {
   const early = event('early'), late = event('late');
   const a = await relay(t, (socket, frame) => { if (frame[0] === 'REQ') { socket.send(JSON.stringify(['EVENT', frame[1], early])); socket.send(JSON.stringify(['EOSE', frame[1]])); } });
-  const b = await relay(t, (socket, frame) => { if (frame[0] === 'REQ') setTimeout(() => { socket.send(JSON.stringify(['EVENT', frame[1], late])); socket.send(JSON.stringify(['EOSE', frame[1]])); }, 70); });
+  const b = await relay(t, (socket, frame) => { if (frame[0] === 'REQ') setTimeout(() => { socket.send(JSON.stringify(['EVENT', frame[1], late])); socket.send(JSON.stringify(['EOSE', frame[1]])); }, 20); });
   const transport = createPrivateTransport(() => [a.url, b.url]); t.after(() => transport.close());
   const result = await transport.query([{ kinds: [0], authors: [owner] }]);
   assert.equal(result.complete, true); assert.deepEqual(new Set(result.events.map(item => item.id)), new Set([early.id, late.id]));
@@ -33,7 +33,7 @@ test('real WebSocket query retains signed responses within the first-EOSE grace'
 
 test('waiting for most servers hears a slow one and then does not wait for a silent one', async t => {
   const slow = event('slow'), answer = (delay, item) => (socket, frame) => { if (frame[0] === 'REQ') setTimeout(() => { if (item) socket.send(JSON.stringify(['EVENT', frame[1], item])); socket.send(JSON.stringify(['EOSE', frame[1]])); }, delay); };
-  const servers = [await relay(t, answer(0)), await relay(t, answer(700, slow)), await relay(t, () => {})];
+  const servers = [await relay(t, answer(0)), await relay(t, answer(580, slow)), await relay(t, () => {})];
   const transport = createPrivateTransport(() => servers.map(server => server.url)); t.after(() => transport.close());
   const began = Date.now(), result = await transport.query([{ kinds: [0], authors: [owner] }], { waitForMost: true, deadline: Date.now() + 9000 });
   assert.deepEqual(result.events.map(item => item.id), [slow.id]);
@@ -61,7 +61,7 @@ test('query timeout remains partial without EOSE, while abort closes sockets pro
   const signed = event('partial');
   const server = await relay(t, (socket, frame) => { if (frame[0] === 'REQ') socket.send(JSON.stringify(['EVENT', frame[1], signed])); });
   const transport = createPrivateTransport(() => [server.url]); t.after(() => transport.close());
-  const result = await transport.query([{ kinds: [0] }], { deadline: Date.now() + 80 });
+  const result = await transport.query([{ kinds: [0] }], { deadline: Date.now() + 40 });
   assert.equal(result.complete, false); assert.equal(result.events[0].id, signed.id);
   const controller = new AbortController();
   const pending = transport.query([{ kinds: [0] }], { signal: controller.signal });
@@ -116,7 +116,7 @@ test('a missing acknowledgement differs from an explicit rejection of the signed
     if(kind==='EVENT' && event.content==='reject')socket.send(JSON.stringify(['OK',event.id,false,'blocked']));
   });
   const transport=createPrivateTransport(()=>[server.url]);t.after(()=>transport.close());
-  const silent=await transport.publish(event('silent'),{timeoutMs:300});
+  const silent=await transport.publish(event('silent'),{timeoutMs:180});
   assert.equal(silent.remoteAccepted,false);
   assert.equal(silent.sentWithoutAck,true);
   const rejected=await transport.publish(event('reject'));
@@ -160,7 +160,7 @@ test('a server that wants less rests while the others carry on, unless it is the
   const sent = server => server.frames.filter(({ frame }) => frame[0] === 'EVENT').length;
   const transport = createPrivateTransport(() => [good.url, strict.url]); t.after(() => transport.close());
   assert.equal((await transport.publish(event('one'))).remoteAccepted, true);
-  await waitFor(() => sent(strict) === 1); await new Promise(resolve => setTimeout(resolve, 30));
+  await waitFor(() => sent(strict) === 1); await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal((await transport.publish(event('two'))).remoteAccepted, true);
   assert.deepEqual([sent(good), sent(strict)], [2, 1]);
   assert.equal((await transport.publish(event('three'), { relays: [strict.url] })).remoteAccepted, false);

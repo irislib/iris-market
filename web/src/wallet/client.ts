@@ -19,7 +19,7 @@ interface WalletOperation {/** Made room for another try because the mint held o
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean;/** A copy of this wallet may be in use somewhere else. */backedUp?:boolean}
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** Set aside for another try. */aside?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
-interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
+interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>;backupIterations?:number;maxProofs?:number;maxBytes?:number}
 
 export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
 const MAX_AMOUNT = 2_100_000_000_000_000n;
@@ -53,14 +53,14 @@ export function normalizeMint(value, developerMint?:string) {
   if ((url.protocol !== 'https:' && !(developerMint && localTestMint(developerMint) === url.href.replace(/\/+$/, ''))) || url.username || url.password || url.search || url.hash) fail('Use an HTTPS mint address without credentials, a query or a fragment.');
   return url.href.replace(/\/+$/, '');
 }
-function validateData(raw:unknown, developerMint?:string):WalletData {
+function validateData(raw:unknown, developerMint?:string, maxProofs = 8192):WalletData {
   const value=raw as WalletData;
   if (value?.schema !== 1 || !/^[a-f0-9]{128}$/.test(value.seed) || !Array.isArray(value.mints) || value.mints.length > 16 || !Array.isArray(value.ops) || value.ops.length > 1024 || !Array.isArray(value.invoices) || value.invoices.length > 512 || !Array.isArray(value.quotes) || value.quotes.length > 128) fail('Unsupported wallet backup.');
   if (value.escrowRoot !== undefined && !validTradeId(value.escrowRoot)) fail('Invalid escrow wallet recovery key.');
   if (value.escrowVotes !== undefined && (!value.escrowVotes || typeof value.escrowVotes !== 'object' || Object.keys(value.escrowVotes).length > 1024)) fail('Invalid escrow signing history.');
   const urls = new Set();
   for (const mint of value.mints) {
-    if (normalizeMint(mint.url,developerMint) !== mint.url || urls.has(mint.url) || !Array.isArray(mint.proofs) || mint.proofs.length > 8192 || !mint.counters || typeof mint.counters !== 'object') fail('Invalid wallet data.');
+    if (normalizeMint(mint.url,developerMint) !== mint.url || urls.has(mint.url) || !Array.isArray(mint.proofs) || mint.proofs.length > maxProofs || !mint.counters || typeof mint.counters !== 'object') fail('Invalid wallet data.');
     urls.add(mint.url);
     for (const counter of Object.values(mint.counters)) if (!Number.isSafeInteger(counter) || counter < 0) fail('Invalid wallet counters.');
     const secrets = new Set();
@@ -93,13 +93,13 @@ function validateData(raw:unknown, developerMint?:string):WalletData {
 const oneTabAtATime = <T>(action:() => Promise<T>):Promise<T> => typeof window !== 'undefined' && globalThis.navigator?.locks ? navigator.locks.request('iris-market-cashu', action) as Promise<T> : action();
 
 /** Independent of Nostr identity. Every money mutation journals exact outputs before contacting a mint. */
-export function createCashuWallet({ onChange = () => {}, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint, alone = oneTabAtATime }:WalletOptions = {}) {
+export function createCashuWallet({ onChange = () => {}, vault = createVault({ backend: indexedDbVaultBackend(globalThis.indexedDB, 'iris-market-cashu') }), sdkFactory = createSdk, allowedMints,developerMint, alone = oneTabAtATime, backupIterations, maxProofs = 8192, maxBytes = 8 * 1024 * 1024 }:WalletOptions = {}) {
   let data:WalletData, status = 'disabled', error = '', password = false, busy = false, destroyed = false;
   let queue = Promise.resolve(), activeOperationId;
   const wallets = new Map<string,Wallet>(), seeds = new Set<Uint8Array>();
   if(developerMint)developerMint=localTestMint(developerMint);
   const normalize = value=>normalizeMint(value,developerMint);
-  const validate = value=>validateData(value,developerMint);
+  const validate = value=>validateData(value,developerMint,maxProofs);
   const supported = allowedMints ? new Set(allowedMints.map(normalize)) : null;
   const isSupported = url => !supported || supported.has(url);
   const requireSupported = url => { if (!isSupported(url)) fail('This website can’t use money kept by ' + new URL(url).hostname + '. It stays in your saved wallet.'); };
@@ -148,8 +148,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   const bytesUsed = value => new TextEncoder().encode(JSON.stringify({ schema: 1, entries: [['wallet', value]] })).length;
   const assertCapacity = next => {
     const pending = next.ops.filter(item => item.state === 'pending');
-    if (bytesUsed(next) + pending.reduce((sum, item) => sum + (item.capacityBytes || 0), 0) > 8 * 1024 * 1024) fail('Wallet storage is nearly full. Existing pending payments can still be recovered.');
-    for (const mint of next.mints) if (mint.proofs.length + pending.filter(item => item.mint === mint.url).reduce((sum, item) => sum + (item.capacityProofs || 0), 0) > 8192) fail('This wallet needs fewer pending transfers before accepting more funds.');
+    if (bytesUsed(next) + pending.reduce((sum, item) => sum + (item.capacityBytes || 0), 0) > maxBytes) fail('Wallet storage is nearly full. Existing pending payments can still be recovered.');
+    for (const mint of next.mints) if (mint.proofs.length + pending.filter(item => item.mint === mint.url).reduce((sum, item) => sum + (item.capacityProofs || 0), 0) > maxProofs) fail('This wallet needs fewer pending transfers before accepting more funds.');
   };
   const commit = async (mutate:(data:WalletData)=>void) => {
     assertReady(); const next = structuredClone(data); mutate(next);
@@ -729,10 +729,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       await persistOperation(record); return attempt(record);
     }),
     refresh: () => serial(async () => { await review(); return publicState(); }),
-    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); let backup; try { backup = await encryptBackup(data, passphrase); } catch (cause) { fail(cause.message); } await commit(next => { next.backedUp = true; }).catch(() => {}); return backup; }),
+    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); let backup; try { backup = await encryptBackup(data, passphrase, backupIterations ? { iterations: backupIterations } : undefined); } catch (cause) { fail(cause.message); } await commit(next => { next.backedUp = true; }).catch(() => {}); return backup; }),
     importEncryptedBackup: (text, passphrase, { password: localPassword }:{password?:string} = {}) => serial(async () => {
       if ((await vault.status()).exists) fail('Restore a backup only in a browser with no existing wallet. Existing funds will never be overwritten.');
-      let imported; try { imported = validate(await decryptBackup(text, passphrase)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true; imported.backedUp = true;
+      let imported; try { imported = validate(await decryptBackup(text, passphrase, backupIterations ? { iterations: backupIterations } : undefined)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true; imported.backedUp = true;
       if (!imported.mints.length) imported.mints.push({ url: imported.selectedMint = developerMint || DEFAULT_MINT, proofs: [], counters: {} });
       // A stale snapshot must never reuse output counters advanced by the original wallet.
       // Existing proofs and pending outputs are complete recovery records, independent of this new seed.

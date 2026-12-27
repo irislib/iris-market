@@ -78,13 +78,14 @@ test('a price in euros stands beside the sats it asks for',async()=>{
   }finally{f.cleanup();}
 });
 
-test('when no usual payment service takes new money, the seller chooses where to be paid',async()=>{
+test('when no usual payment service takes new money, the seller chooses where to be paid',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const {DEFAULT_SUPPORTED_MINTS,mintRefused}=await import('../src/wallet/mints.ts');DEFAULT_SUPPORTED_MINTS.forEach(mintRefused);
   const f=fixture();try{
     f.job.status='requested';f.job.items[0].price='2500';f.job.items[0].currency='SATS';f.setState({ownerPubkey:seller});f.ui.open('job');await settle();
     find(f.page,'Accept and ask for 2,500 sats').click();
     // The wallet gets three seconds to name a service of its own.
-    for(let i=0;i<60&&!f.page.querySelector('.order-payment-form');i++)await new Promise(done=>setTimeout(done,100));
+    for(let i=0;i<10&&!f.page.querySelector('.order-payment-form');i++){await settle();t.mock.timers.tick(3000);await settle();flushSync();}
     assert(f.page.querySelector('.order-payment-form'));
     assert.deepEqual(f.updates.map(u=>u.patch??u[1]),[{status:'accepted'}]);
   }finally{f.cleanup();}

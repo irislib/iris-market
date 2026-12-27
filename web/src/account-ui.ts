@@ -1,6 +1,6 @@
+import '../account.css';
 import {flushNow} from './account/flush.ts';
 import {mount, unmount} from 'svelte';
-import {setupPrivateMatches} from './private-match-ui.ts';
 import {setupMarketplaceFlags} from './account/marketplace-flags-ui.ts';
 import {createSurface} from './surface.ts';
 import {setupHeaderIdentity} from './menu.ts';
@@ -32,7 +32,16 @@ export function setupAccount(options:AccountOptions) {
   window.addEventListener('resize',c.scheduleSeen);
   document.addEventListener('visibilitychange',c.refreshUnread);document.addEventListener('close',uncovered,true);window.addEventListener('focus',c.refreshUnread);
   const showAccount=(settings?:{posting?:boolean;reason?:string})=>c.showAccount(settings);
-  const showInbox=()=>c.showInbox();
+  let privateMatchesLoaded:Promise<void>|null=null;
+  let disposed=false;
+  const ensurePrivateMatches=()=>{
+    if(privateMatchesLoaded||disposed)return privateMatchesLoaded??Promise.resolve();
+    privateMatchesLoaded=import('./private-match-ui.ts').then(({setupPrivateMatches})=>{
+      if(!disposed)setupPrivateMatches(api,options.getMatchListings??(()=>[]),c.inbox);
+    }).catch(()=>{privateMatchesLoaded=null;});
+    return privateMatchesLoaded;
+  };
+  const showInbox=()=>{void ensurePrivateMatches();return c.showInbox();};
   document.getElementById('account-button')!.onclick=()=>showAccount();document.getElementById('inbox-tab')!.onclick=showInbox;
   const messaging=c.messaging;
   initSharedLoginFlag();
@@ -104,9 +113,10 @@ export function setupAccount(options:AccountOptions) {
       // Bridge blocked, offline, or slow: keep guest browsing or restored session usable.
     }
   }).catch(()=>{});
-  window.addEventListener('pagehide',()=>{if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);c.forgetPhotos();if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();void messaging.destroy().finally(()=>c.turn?.close());});
-  const api={ messaging, restored:c.restored, refreshGuestHistory:async()=>{await c.loadGuest();if(c.state.status==='signed-out')c.renderInbox();}, state:()=>c.state, backup:()=>c.backup(), shareHistory:c.shareHistory, showAccount, showInbox, showMessages:()=>{c.leaveChat();return c.showInbox();}, openChat:(pubkey:string,settings?:Parameters<AccountController['openChat']>[1])=>c.openChat(pubkey,settings), composeMessage:(text:string)=>c.composeMessage(text), sendPhoto:(file:File,settings?:{number?:number})=>c.photos.send(file,settings), openPhoto:(nhash:string)=>c.openPhoto(nhash), orderOpened:(id:string)=>c.orderOpened(id), hideInbox:()=>c.inbox.hide(), closeAccount:()=>c.account.hide(), hideAccount:()=>c.account.hide(), onReady:(listener:()=>void)=>c.readyListeners.add(listener), onState:(listener:(state:AccountState)=>void)=>{c.stateListeners.add(listener);return()=>c.stateListeners.delete(listener)} };
+  window.addEventListener('pagehide',()=>{disposed=true;if(c.readFrame!==undefined)cancelAnimationFrame(c.readFrame);window.removeEventListener('resize',c.scheduleSeen);clearTimeout(c.guestTimer);c.forgetPhotos();if(settings)void unmount(settings);document.removeEventListener('visibilitychange',c.refreshUnread);document.removeEventListener('close',uncovered,true);window.removeEventListener('focus',c.refreshUnread);c.controller?.abort();void messaging.destroy().finally(()=>c.turn?.close());});
+  const api={ messaging, restored:c.restored, refreshGuestHistory:async()=>{await c.loadGuest();if(c.state.status==='signed-out')c.renderInbox();}, state:()=>c.state, backup:()=>c.backup(), shareHistory:c.shareHistory, showAccount, showInbox, showMessages:()=>{void ensurePrivateMatches();c.leaveChat();return c.showInbox();}, ensurePrivateMatches, openChat:(pubkey:string,settings?:Parameters<AccountController['openChat']>[1])=>{void ensurePrivateMatches();return c.openChat(pubkey,settings);}, composeMessage:(text:string)=>c.composeMessage(text), sendPhoto:(file:File,settings?:{number?:number})=>c.photos.send(file,settings), openPhoto:(nhash:string)=>c.openPhoto(nhash), orderOpened:(id:string)=>c.orderOpened(id), hideInbox:()=>c.inbox.hide(), closeAccount:()=>c.account.hide(), hideAccount:()=>c.account.hide(), onReady:(listener:()=>void)=>c.readyListeners.add(listener), onState:(listener:(state:AccountState)=>void)=>{c.stateListeners.add(listener);return()=>c.stateListeners.delete(listener)} };
   setupMarketplaceFlags(api);
-  setupPrivateMatches(api,options.getMatchListings??(()=>[]),c.inbox);
+  api.onState(()=>{if(!privateMatchesLoaded&&c.state.status==='ready'&&(messaging.privateMatchView?.()||(messaging.privateMatchWaiting?.()??0)>0))void ensurePrivateMatches();});
+  if(preferences&&!(preferences as HTMLElement).hidden)void ensurePrivateMatches();
   return api;
 }

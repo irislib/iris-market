@@ -10,49 +10,16 @@ import type { Vault } from './messaging/vault.ts';
 import {PICKUP_ACK,PICKUP_RECEIPT,parsePickupQR,pickupActive,pickupContext,pickupRole,pickupTag,readPickupTag,receiptQR,signCollection,signRelease,verifyPickup,type PickupContext,type PickupProof,type PickupView,type PickupRole} from './pickup-receipt.ts';
 import {checkId,createRecipientKey,expectedHandoffs,recipientKey,signHandoff,verifyHandoff,type HandoffAction,type HandoffKey,type HandoffKeys,type HandoffKind} from './order-handoff.ts';
 
-export type OrderStatus='requested'|'accepted'|'in-transit'|'delivered'|'cancelled';
-export type StopStatus='pending'|'arrived'|'completed';
-export type Coordinates=[number,number];
-export interface ShipmentStop {id:string;label:string;address:string;status:StopStatus;coordinates?:Coordinates;courierPubkey?:string}
-export interface Shipment {stops:ShipmentStop[];trackingUrl?:string;eta?:number;location?:{coordinates:Coordinates;at:number;courierPubkey:string;stopId:string;/** Where the buyer lives, when their own address has no map point but the seller found it. */destination?:Coordinates}}
+import {MAX_ITEMS, peopleLabel, goodsCheckout, offersOrderEscrow, type Coordinates, type DeliveryPlace, type DeliveryRequest, type Fulfillment, type Order, type OrderEscrow, type OrderItem, type OrderListing, type OrderPatch, type OrderPayment, type OrderRequestOptions, type OrderStatus, type OrderView, type PickupAuthorization, type Shipment, type ShipmentStop, type StopStatus} from './order-types.ts';
+export {MAX_ITEMS, peopleLabel, goodsCheckout, offersOrderEscrow, type Coordinates, type DeliveryPlace, type DeliveryRequest, type Fulfillment, type Order, type OrderEscrow, type OrderItem, type OrderListing, type OrderPatch, type OrderPayment, type OrderRequestOptions, type OrderStatus, type OrderView, type PickupAuthorization, type Shipment, type ShipmentStop, type StopStatus} from './order-types.ts';
+
 /** `id` is the replaceable listing address; `eventId` pins the exact signed revision that was ordered. */
 /** An order photo is a plain public HTTPS address, as listings publish. */
 const orderImage=(url:unknown):url is string=>{
   if(typeof url!=='string'||url.length>2048||/[\u0000-\u001f\u007f\\]/.test(url))return false;
   try{const parsed=new URL(url);return parsed.protocol==='https:'&&!!parsed.hostname&&!parsed.username&&!parsed.password;}catch{return false;}
 };
-/** The most listings one order holds. */
-export const MAX_ITEMS=20;
-export interface OrderItem {id:string;title:string;price:string;currency:string;quantity:number;eventId?:string;image?:string}
-export interface DeliveryPlace {label:string;address:string;coordinates?:Coordinates}
-export type Fulfillment='merchant-delivery'|'pickup'|'buyer-courier';
-/** `passengers` is how many people ride: missing for a parcel, and when an older app made the booking. */
-export interface DeliveryRequest {pickup:DeliveryPlace;destination:DeliveryPlace;collection?:{merchant:string;reference:string};passengers?:number}
-export const peopleLabel=(count:number)=>count===1?'1 person':`${count} people`;
-export interface PickupAuthorization {courierPubkey:string;reference:string}
-export interface OrderPayment {mint:string;amount:string;unit:'sat';status:'requested'|'received'
-  /** Messages whose payment the seller says never reached them, so the buyer pays again. */
-  missing?:string[]}
 const MAX_MISSING = 20;
-export interface OrderEscrow {escrowTradeId?:string;escrowProvider?:string}
-export interface OrderRequestOptions extends OrderEscrow {quantity?:number;note?:string;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;deliverTo?:DeliveryPlace;
-  /** Further listings from the same seller, ordered together. */
-  basket?:Array<{listing:OrderListing;quantity:number}>}
-/** `deliverTo` is where the seller should bring the order; only the buyer and the seller ever see it here. */
-export interface Order extends OrderEscrow {/** What the seller charges to bring it, from the listing. None means they agree on it. */deliveryCost?:DeliveryCost;deliverTo?:DeliveryPlace;recipientHandoff?:HandoffKey;payment?:OrderPayment;deliveryRequest?:DeliveryRequest;fulfillment?:Fulfillment;pickupAuthorization?:PickupAuthorization;id:string;buyer:string;seller:string;items:OrderItem[];note:string;status:OrderStatus;createdAt:number;updatedAt:number;shipment:Shipment;routeId:string}
-export interface OrderView extends Order {previousPickupReceipts?:{reference:string;collectedAt:number;confirmedAt:number}[];pickupReceiptRole?:PickupRole;pickupReceipt?:PickupView;handoffs:HandoffAction[];sourceOrderId?:string;deliveryOrderId?:string;/** Another of this person's devices has taken part in this order. */otherDevice?:true;/** Who cancelled the order or turned it down. */cancelledBy?:string;/** The seller said no before accepting it. */declined?:true;/** It was on its way when it was cancelled. */left?:true;/** Somebody else than the buyer said that it has arrived. */reported?:true;archived:boolean;role:'buyer'|'seller'|'courier'|null;sync:'queued'|'sent';locationFresh:boolean}
-export interface OrderListing {deliveryCost?:DeliveryCost;id:string;category?:string;tags?:readonly string[];eventId?:string;imageUrl?:string;author:string;title:string;price:string|number;currency:string;side?:string;status?:string;expiration?:number;escrow?:{trade:string};externalOrder?:unknown}
-type CheckoutListing = Pick<OrderListing,'side'|'escrow'|'externalOrder'|'category'|'tags'|'expiration'|'status'>;
-export function goodsCheckout(listing:CheckoutListing) {
-  const category=listing.category?.trim().toLowerCase();
-  return listing.side==='offer' && !listing.externalOrder && !isTransportService(listing)
-    && (listing.escrow?.trade==='goods' || !['service','services','work','digital'].includes(category??''));
-}
-/** Goods, services and trips alike: the seller offers to have the money locked first. */
-export function offersOrderEscrow(listing:CheckoutListing) {
-  return listing.escrow?.trade==='goods' && listing.side==='offer' && !listing.externalOrder && listing.status!=='sold' && (!listing.expiration || listing.expiration>Date.now()/1000);
-}
-export type OrderPatch={payment:OrderPayment}|{pickupAuthorization:PickupAuthorization|null}|{status:OrderStatus}|{shipment:Shipment}|{stopId:string;status:StopStatus}|{location:{coordinates:Coordinates;stopId:string}|null};
 type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:string;snapshot?:Order};
 export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
@@ -465,7 +432,8 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       if(!next.jobs.some(job=>job.id===rumor.id))next.jobs.push({id:rumor.id,orderId:record.order.id,recipient,rumor,action,at:unsigned.created_at,handed:false});
     }
   }
-  const project=(record:OrderRecord):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),...(record.declined?{declined:true as const}:{}),...(record.left?{left:true as const}:{}),...(record.stranded?{stranded:true as const}:{}),...(record.reported?{reported:true as const}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:data.jobs.some(job=>job.orderId===order.id)?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
+  const project=(record:OrderRecord,queuedIds?:ReadonlySet<string>):OrderView=>{const order=copy(record.order);return {...order,...receiptView(record),handoffs:handoffs(record),...(record.sourceOrderId?{sourceOrderId:record.sourceOrderId}:{}),...(record.deliveryOrderId?{deliveryOrderId:record.deliveryOrderId}:{}),...(Object.keys(record.clocks).some(key=>key.startsWith(owner+':')&&key!==`${owner}:${device}`)?{otherDevice:true as const}:{}),...(record.cancelledBy?{cancelledBy:record.cancelledBy}:{}),...(record.declined?{declined:true as const}:{}),...(record.left?{left:true as const}:{}),...(record.stranded?{stranded:true as const}:{}),...(record.reported?{reported:true as const}:{}),archived:record.archived===true,role:orderRole(order,owner),sync:(queuedIds?queuedIds.has(order.id):data.jobs.some(job=>job.orderId===order.id))?'queued':'sent',locationFresh:!!order.shipment.location&&isCurrent(order.shipment.location.at,now())};};
+  let cachedState: { data: OrderData; nextExpiry: number; views: OrderView[] } | undefined;
   const enqueue=(next:OrderData,record:OrderRecord,event:OrderEnvelope)=>{
     if(event.action==='location')next.jobs=next.jobs.filter(job=>job.orderId!==record.order.id||job.action!=='location');
     const peers=recipients(record.order).filter(peer=>peer!==owner);
@@ -645,7 +613,22 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
       const role=pickupRole(order,ctx,owner);
       return role==='merchant'?[ctx.collector]:role==='collector'?[ctx.merchant]:[];
     })),
-    state:()=>data.records.map(project).sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id)),
+    state:()=>{
+      const currentNow=now();
+      if(cachedState&&cachedState.data===data&&currentNow<cachedState.nextExpiry)return cachedState.views;
+      const queuedIds=new Set(data.jobs.map(job=>job.orderId));
+      let nextExpiry=Infinity;
+      for(const record of data.records){
+        const at=record.order.shipment.location?.at;
+        if(at!==undefined){
+          const exp=at+LOCATION_TTL;
+          if(exp>currentNow&&exp<nextExpiry)nextExpiry=exp;
+        }
+      }
+      const views=data.records.map(record=>project(record,queuedIds)).sort((a,b)=>b.updatedAt-a.updatedAt||a.id.localeCompare(b.id));
+      cachedState={data,nextExpiry,views};
+      return views;
+    },
     async load(){
       const stored=await vault.get<OrderData>(KEY);check();if(!stored)return;
       if(!Array.isArray(stored.records)||stored.records.length>MAX_ORDERS||!Array.isArray(stored.jobs)||stored.jobs.length>MAX_JOBS||!Array.isArray(stored.ephemeral))fail('Invalid private order storage.');

@@ -54,7 +54,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
     // Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     var uncollected by remember(order.id) { mutableStateOf(false) }
-    var tookBack by remember(order.id) { mutableStateOf(false) }
+    /** The payment that came back just now. */
+    var tookBack by remember(order.id) { mutableStateOf<String?>(null) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
     val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
     val wallet by session.state.collectAsStateWithLifecycle()
@@ -118,7 +119,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 // Only the seller says that an order is paid. A buyer collects what came back.
                 else { uncollected = true; session.run { collect(money.token, money.mint, order.id); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
-            "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } } }
+            "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = it.token } } }
             "send-back" -> { paysFor = order.id; page = OrderPage.Pay }
             "message" -> chat()
             "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
@@ -131,7 +132,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "open-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job -> if (job.nextStep?.key == "pay") { paysFor = job.id; page = OrderPage.Pay } else openOrder(job.id) }
             // The delivery whose courier dropped out and still has this person's money.
             "take-back-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.money(state.conversations)?.let {
-                error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = true } }
+                error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = it.token } }
             }
             "collect-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job ->
                 job.money(state.conversations)?.let { error = null; session.run { collect(it.token, it.mint, job.id) } }
@@ -143,6 +144,8 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     // Going back to look something up keeps what they typed about the courier.
     val courierDraft = remember(order.id) { arrayOfNulls<CourierDraft>(1) }
     BackHandler(page != null, back)
+    // Paid again, that money is on its way and no longer back.
+    LaunchedEffect(money?.token) { if (money != null && money.token != tookBack) tookBack = null }
     when (page) {
         OrderPage.Chat -> { val about = state.orders.firstOrNull { it.id == chatAbout } ?: order; val person = about.other(owner)
             val c = state.conversations.firstOrNull { it.id == person } ?: Conversation(person, "Conversation", emptyList())
@@ -253,7 +256,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (step == null) StepBody()
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (tookBack && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
+        if (tookBack != null && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
         (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in setOf("payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear") })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,

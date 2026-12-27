@@ -21,7 +21,8 @@ struct OrderDetailView: View {
     @State private var confirmingPayment = false
     /// Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     @State private var uncollected = false
-    @State private var tookBack = false
+    /// The payment that came back just now.
+    @State private var tookBack: String?
     /// The order that a chat is open about: this one, or its courier's job.
     @State private var chatAbout: OrderSelection?
     @State private var relatedOrder: OrderSelection?
@@ -55,6 +56,8 @@ struct OrderDetailView: View {
                 .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
                 // The buyer may have taken the money back since.
                 .task(id: uncollectedPayment) { if uncollectedPayment != nil, !store.demo { store.checkMoney(orderID) } }
+                // Paid again, that money is on its way and no longer back.
+                .onChange(of: order.flatMap(money)?.token) { token in if let token, token != tookBack { tookBack = nil } }
                 // What went wrong was about the order as it was then.
                 .onChange(of: stage) { _ in if !wallet.busy { wallet.error = nil } }
                 .onAppear { store.readOrderUpdates(orderID) }
@@ -92,7 +95,7 @@ struct OrderDetailView: View {
     }
     private func takeBack(_ order: MarketOrder) {
         guard let payment = money(order) else { return }
-        withWallet(order) { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = true } }
+        withWallet(order) { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = payment.token } }
     }
     private func withWallet(_ order: MarketOrder, _ move: @escaping (WalletCredentials.Material) -> Void) {
         wallet.found = { store.foundMoney($0, came: $1, orderID: order.id) }
@@ -213,7 +216,7 @@ struct OrderDetailView: View {
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
-            if tookBack && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
+            if tookBack != nil && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
             // The next step says it already when the money is gone.
             if let error = wallet.error, !["payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear"].contains(order.nextStep?.key) { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }

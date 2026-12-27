@@ -77,6 +77,10 @@ struct OrdersView: View {
                     }.marketFont(size: 14, weight: .semibold).buttonStyle(.bordered)
                 }
                 if [.purchases, .sales, .deliveries].contains(section) { DeviceHistoryCard() }
+                // What somebody is about to order comes before reminders.
+                if section == .purchases, let basket = store.snapshot.basket, !basket.isEmpty || !store.snapshot.goneFromBasket.isEmpty {
+                    BasketSection(groups: basket, gone: store.snapshot.goneFromBasket) { basketSeller = $0.seller }
+                }
                 if [.purchases, .sales, .deliveries].contains(section) && store.snapshot.deviceHistory?.asking.isEmpty != false && !store.snapshot.orders.isEmpty {
                     if store.offersNotifications { NotificationOfferCard() }
                     else if askForBackup { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
@@ -92,9 +96,6 @@ struct OrdersView: View {
                         }.marketFont(size: 14, weight: .medium).disabled(orders.isEmpty)
                     }
                     Text(MarketOrderHistory.summary(orders)).font(.caption).foregroundStyle(MarketTheme.muted)
-                }
-                if section == .purchases, let basket = store.snapshot.basket, !basket.isEmpty || !store.snapshot.goneFromBasket.isEmpty {
-                    BasketSection(groups: basket, gone: store.snapshot.goneFromBasket) { basketSeller = $0.seller }
                 }
                 if section == .escrow && jobsAvailable {
                     EmptyView() // Escrow jobs are listed above.
@@ -267,6 +268,7 @@ struct BasketCheckoutView: View {
                     OrderPaymentSender(choice: payment) { requested = $0; dismiss() }
                 }.padding(24)
             }.onChange(of: tries) { _ in withAnimation { page.scrollTo("receiving", anchor: .top) } } }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
+                .interactiveDismissDisabled(!note.isEmpty || ![store.snapshot.used?.delivery?.address, ""].contains(deliverTo.address))
                 .onAppear { if asked.isEmpty { asked = Dictionary((group?.items ?? []).map { ($0.listing.id, $0.listing.asks) }) { first, _ in first } } }
                 .escrowProviderPage(payment)
                 .marketPage(item: $escrowReview, onDismiss: {
@@ -413,6 +415,12 @@ struct OrderReviewView: View {
     /// Somebody who takes both has to know what to come with.
     private var either: Bool { listing.transportType == .both }
     private var riding: Bool { either ? cargo == "People" : listing.transportType == .passenger }
+    /// More than what the page filled in from earlier orders.
+    private var typed: Bool {
+        let used = store.snapshot.used
+        return note != (listing.isTransportService ? used?.note ?? "" : "") || ![used?.trip?.pickup.address, ""].contains(pickup.address)
+            || ![used?.trip?.destination.address, ""].contains(destination.address) || ![used?.delivery?.address, ""].contains(deliverTo.address)
+    }
     private var submitLabel: String {
         if protected && payment.choosesProvider { return payment.nextTitle }
         return listing.transportType?.requestLabel ?? "Send order request"
@@ -479,6 +487,8 @@ struct OrderReviewView: View {
                 }.padding(24)
             }.onChange(of: tries) { _ in withAnimation { page.scrollTo("receiving", anchor: .top) } } }.background(MarketTheme.paper).marketKeyboardDismissal().foregroundStyle(MarketTheme.ink).navigationTitle("Review order").marketInlineTitle()
                 .onAppear { if asked == nil { asked = listing.asks } }
+                // Whoever has typed something leaves with Cancel, not with a slip of the thumb.
+                .interactiveDismissDisabled(typed)
                 .escrowProviderPage(payment)
                 .marketPage(item: $checkout, onDismiss: {
                     if let createdOrderID { store.activeOrderID = createdOrderID; dismiss(); requested = true }

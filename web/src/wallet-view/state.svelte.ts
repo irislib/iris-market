@@ -8,7 +8,8 @@ import type {Surface} from '../surface.ts'
 import type {createCashuWallet} from '../wallet/client.ts'
 import type {EscrowAction} from '../wallet/escrow.ts'
 import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
-import {MONEY_GONE, MONEY_HERE, MOVED, isMoneyGone, isMoved, type MoneyFound} from '../wallet/gone.ts'
+import {paymentName, paymentOver, paymentStarted} from '../wallet/unfinished.ts'
+import {HELD, MONEY_GONE, MONEY_HERE, MOVED, SET_ASIDE, WORKING, isHeld, isMintBusy, isMoneyGone, isMoved, type MoneyFound} from '../wallet/gone.ts'
 import {leastRefund} from '../order-money.ts'
 import {
   handleSharedWalletEmbedMessage,
@@ -23,6 +24,9 @@ import {
 type WalletSnapshot = Partial<ReturnType<ReturnType<typeof createCashuWallet>['state']>>
 type HistoryItem = WalletSnapshot['history'][number]
 
+/** The shared wallet also says whether it took in a code before. */
+type SharedCode = SharedWalletTokenPreview & {received?: {state: string; amountBits: number} | null}
+
 interface PendingSharedOrderToken {
   mint: string
   amount: string
@@ -36,9 +40,9 @@ export interface WalletOptions {
   formatEstimate?: (amount: string) => string
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
   onShareMessage?: (text: string) => unknown
-  /** What became of a payment code: in this wallet now, or already used by somebody. */
   /** Whether the money of a payment code is gone. The wallet asks the code's own payment service unless told how. */
   isCodeUsed?: (token: string) => Promise<boolean>
+  /** What became of a payment code: in this wallet now, or already used by somebody. */
   onMoney?: (token: string, found: MoneyFound, came?: string, orderId?: string) => unknown
   /** An order as it is now. */
   order?: (id: string) => OrderView | undefined
@@ -117,7 +121,13 @@ export class WalletView {
       if (result !== false) await this.options.onMoney?.(token, 'kept', /^\d+$/.test(String(came)) ? String(came) : undefined, orderId)
       return result
     } catch (cause) {
-      if (!isMoneyGone(cause)) throw cause
+      if (!isMoneyGone(cause)) throw !isHeld(cause) && isMintBusy(cause) ? new Error(HELD) : cause
+      // An earlier try may have brought it here, and only its answer got lost.
+      const came = await this.cameHere(token).catch(() => undefined)
+      if (came) {
+        await this.options.onMoney?.(token, 'kept', came, orderId)
+        throw new Error(MONEY_HERE)
+      }
       await this.options.onMoney?.(token, 'gone')
       throw new Error(MONEY_GONE)
     }
@@ -136,7 +146,7 @@ export class WalletView {
   legacyLocalExists = $state(false)
   sharedTheme = $state<'dark' | 'light'>(resolveMarketTheme())
   embedUrl = $state('')
-  enableIntro = $state('Send and receive bitcoin with Cashu.')
+  enableIntro = $state('Send and receive bitcoin.')
   enableMint = $state('')
   enableReadOnly = $state(false)
   addMintHidden = $state(false)
@@ -182,6 +192,8 @@ export class WalletView {
   tokenShown = $state(false)
   /** Somebody has collected the money of the code on screen. */
   tokenCollected = $state(false)
+  /** Why no code can be made of the amount that is typed. */
+  sendProblem = $state('')
   private codeTimer: ReturnType<typeof setInterval> | undefined
   private quoteTimer: ReturnType<typeof setTimeout> | undefined
   reclaimShown = $state(false)
@@ -415,7 +427,7 @@ export class WalletView {
       return
     }
     const state = this.wallet, ready = state.status === 'ready'
-    this.enableIntro = isTestMint(this.enableMint) ? 'Receive test money with Cashu. No bitcoin value.' : 'Send and receive bitcoin with Cashu.'
+    this.enableIntro = isTestMint(this.enableMint) ? 'Try it with test money. It has no value.' : 'Send and receive bitcoin.'
     if (!ready) {
       this.tokenText = ''; this.tokenShown = false; this.receiveText = ''; this.payInvoice = ''; this.payingInvoice = ''
       if (!this.busy) this.receiveToken = ''
@@ -812,10 +824,7 @@ export class WalletView {
     return amount === payment.amount || this.returning && Number(amount) < Number(payment.amount) && Number(amount) >= leastRefund(Number(payment.amount))
   }
 
-  /** The same payment keeps its name, so trying again never pays twice. */
-  private paymentId(order: OrderView) {
-    return (this.returning ? 'order-return:' : 'order-payment:') + order.id + ':' + order.payment.mint + ':' + order.payment.amount + (this.paymentRound ? ':' + this.paymentRound : '')
-  }
+  private paymentId(order: OrderView) { return paymentName(order, {returning: this.returning, round: this.paymentRound}) }
 
   /** Shows the fee straight away, so paying takes one tap. */
   private async quoteOrder() {
@@ -864,10 +873,24 @@ export class WalletView {
   }
 
   /** Asks where money for an order is, in case the buyer took it back or it was collected elsewhere. Saying nothing is fine: collecting it still tells. */
-  async lookFor(token: string) {
+  async lookFor(token: string, orderId?: string) {
     if (this.options.isPreview()) return
-    const {codeUsed} = await import('../wallet/sdk.ts')
-    if (await codeUsed(token).catch(() => false)) this.options.onMoney?.(token, 'gone')
+    const used = this.options.isCodeUsed ?? (await import('../wallet/sdk.ts')).codeUsed
+    if (!await used(token).catch(() => false)) return
+    // It may have been used here: the answer can get lost while the money comes in.
+    const came = await this.cameHere(token).catch(() => undefined)
+    if (came !== undefined) await this.options.onMoney?.(token, came === false ? 'gone' : 'kept', came || undefined, orderId)
+  }
+
+  /** The amount a used code brought into this person's wallets, `false` when somebody else has it, nothing while that can't be told. */
+  private async cameHere(token: string): Promise<string | false | undefined> {
+    await this.load()
+    const {status} = this.client.state(), here = status === 'ready' ? await this.client.received(token) : status === 'disabled' ? false : undefined
+    this.wallet = this.client.state()
+    if (here !== false || !this.sharedHelper) return here
+    const shared = this.sharedHelper, preview = await shared.getClient().inspectToken(token, shared.getSelectedWalletId()) as SharedCode
+    // Without an answer from the wallet nothing is said, and collecting the code still tells.
+    return preview.received === null ? false : preview.received?.state === 'finalized' ? String(preview.received.amountBits) : undefined
   }
 
   /** Brings back money sent for an order, while nobody has collected it. */
@@ -916,9 +939,10 @@ export class WalletView {
             purpose: 'interactive',
           })
           let result
+          paymentStarted(operationId)
           for (;;) try { result = await pay(); break } catch (cause) {
             // The fee has to fit too. Only a refund may shrink for it, and nothing has gone out yet.
-            if (!this.returning || amountBits <= leastRefund(all) || amountBits <= available - 12 || !/insufficient|not enough/i.test(String(cause?.message ?? cause))) throw cause
+            if (!this.returning || amountBits <= leastRefund(all) || amountBits <= available - 12 || !/insufficient|not enough/i.test(String(cause?.message ?? cause))) { paymentOver(operationId); throw cause }
             amountBits--
           }
           saved = {
@@ -931,7 +955,7 @@ export class WalletView {
           this.setPendingOrderToken(operationId, saved)
         }
         if (!active()) return
-        await send(saved.token)
+        await send(saved.token); paymentOver(operationId)
         this.clearPendingOrderToken(operationId)
         void this.refreshSharedSnapshot()
         if (!active()) return
@@ -950,17 +974,27 @@ export class WalletView {
         if (previous.type !== 'send' || previous.mint !== payment.mint || !this.settles(previous.amount, payment)) throw new Error('Saved payment does not match this order.')
         if (previous.state === 'cancelled') throw new Error('This payment was cancelled.')
         // Used up on another device meanwhile, it never went out, so it starts again with the money that is left.
-        result = previous.state === 'complete' ? {token: await client.getToken(operationId)} : await client.recover(operationId).catch(cause => { if (!isMoved(cause)) throw cause; this.statusNote = MOVED })
-        if (result && !result.token) throw new Error('This payment is still pending. Check its status before retrying.')
+        result = previous.state === 'complete' ? {token: await client.getToken(operationId)} : await client.recover(operationId).catch(async cause => {
+          if (isMoved(cause)) this.statusNote = MOVED
+          // Held for long, it makes room for another try with other coins. Its code never went out, so nobody is paid twice.
+          else if (isHeld(cause) && await client.setAside(operationId)) this.statusNote = SET_ASIDE
+          else throw cause
+        })
+        if (result && !result.token) throw new Error(WORKING)
         if (!result) this.paymentQuote = undefined
       }
       if (!result) {
         if (!this.wallet.mints.some(mint => mint.url === payment.mint)) await client.addMint(payment.mint)
         if (!active()) return; await client.selectMint(payment.mint); if (!active()) return
         if (!this.paymentQuote) { const quote = this.returning ? await client.previewRefund(Number(payment.amount), leastRefund(Number(payment.amount))) : await client.previewSend(payment.amount); if (active()) this.paymentQuote = quote; return }
-        result = await client.send({amount: this.paymentQuote.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId}).catch(cause => { if (active()) this.paymentQuote = undefined; throw cause })
+        paymentStarted(operationId)
+        result = await client.send({amount: this.paymentQuote.amount, maxFee: this.paymentQuote.fee, idempotencyKey: operationId}).catch(cause => {
+          if (!client.state().history?.some(item => item.id === operationId)) paymentOver(operationId)
+          if (active()) this.paymentQuote = undefined
+          throw cause
+        })
       }
-      if (!active()) return; await send(result.token); if (!active()) return
+      if (!active()) return; await send(result.token); paymentOver(operationId); if (!active()) return
       this.paymentOrder = undefined; this.paymentQuote = undefined; this.dialog.hide(); done?.()
     })
   }
@@ -1090,14 +1124,17 @@ export class WalletView {
     return this.receiveToken ? this.takeCode(this.receiveToken) : undefined
   }
 
-  clearQuote() { this.sendQuote = null; this.sendPreviewShown = false; clearTimeout(this.quoteTimer) }
+  clearQuote() { this.sendQuote = null; this.sendPreviewShown = false; this.sendProblem = ''; clearTimeout(this.quoteTimer) }
   /** The fee shows while they type, so making the code takes one press. */
   amountEdited() {
     this.clearQuote()
     if (!/^[1-9]\d*$/.test(this.sendAmount)) return
     this.quoteTimer = setTimeout(async () => {
-      const revision = this.walletRevision, amount = this.sendAmount, quote = await this.client.previewSend(amount).catch(() => undefined)
-      if (Number(quote?.fee) && !this.busy && !this.sendPreviewShown && this.dialog.open && this.sendShown && this.sendMode === 'cashu' && revision === this.walletRevision && this.sendAmount === amount) this.showQuote(quote)
+      let problem = ''
+      const revision = this.walletRevision, amount = this.sendAmount, quote = await this.client.previewSend(amount).catch(cause => { if (shortfallIn(cause?.message ?? '')) problem = cause.message })
+      if (this.busy || this.sendPreviewShown || !this.dialog.open || !this.sendShown || this.sendMode !== 'cashu' || revision !== this.walletRevision || this.sendAmount !== amount) return
+      this.sendProblem = problem
+      if (Number(quote?.fee)) this.showQuote(quote)
     }, 400)
   }
 

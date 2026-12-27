@@ -119,6 +119,8 @@
   "courier-paid": {"yours": false, "title": "", "detail": "The courier is paid."},
   "courier-gone": {"yours": false, "title": "", "detail": "The courier booking was cancelled."},
   "goods-out-seller-dropped": {"yours": false, "title": "", "detail": "The courier who cancelled may still have it. Agree in messages how it comes back."},
+  "goods-out-buyer-dropped": {"yours": false, "title": "", "detail": "Your courier who cancelled may still have it. Agree in messages how it goes back."},
+  "courier-dropped": {"yours": false, "title": "", "detail": "The courier who cancelled may still have it."},
   "goods-out-seller-arrived": {"yours": false, "title": "", "detail": "Your courier has delivered it. Agree in messages how it comes back."},
   "cancelled-take-back": {"yours": true, "title": "Take your money back", "detail": "This order is cancelled, and {other} hasn’t collected the money."},
   "cancelled-elsewhere": {"yours": false, "title": "This order is cancelled", "detail": "You paid from another device. Open the order there to see if your money is back, or to take it back."},

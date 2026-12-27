@@ -88,13 +88,14 @@ import org.json.JSONObject
                 }
             }
             if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy) }
+            // What somebody is about to order comes before reminders.
+            if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
             val reminders = state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()
             val offered = reminders && offerNotifications && !pushEnabled && !state.demo && !state.profileNameRequired
             if (offered) item(key = "notifications") { NotificationOfferCard(model, state) { offerNotifications = false } }
             if (!offered && reminders && backupDue && canBackUp) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null) { backupDue = ProfileBackupReminder.due(context, owner) } }
             // A few orders need no history tools.
             if (tab.history && sectionOrders.size > 5) item(key = "history") { OrderHistoryTools(period, { period = it }, orders, tab, state) }
-            if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
             if (tab == OrderList.ESCROW && showJobs) {
                 escrowJobsItems(state) { activeEscrowJob = it }
                 if (state.escrowUi && !state.offersEscrow) item(key = "offer-escrow") {

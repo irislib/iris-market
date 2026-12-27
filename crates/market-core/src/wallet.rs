@@ -379,9 +379,15 @@ impl Wallet {
         // A refresh is an explicit Wallet action. CDK retains and recovers its
         // own durable operations; no separate generic Market outbox is used.
         let checked = if refresh {
+            // The check after a restore says itself what is gone.
+            let restored = self.service.restored_review_required();
             for mint in self.known_mints().await.unwrap_or_default() {
                 // Before the library lets go of what it does not know about. Without a connection it waits.
-                let _ = Box::pin(self.settle(&mint, false)).await;
+                if restored {
+                    let _ = Box::pin(self.settle(&mint, false)).await;
+                } else {
+                    Box::pin(self.look_first(&mint)).await;
+                }
             }
             let checked = Box::pin(self.check_restored()).await?;
             Box::pin(self.keep_count()).await;
@@ -417,6 +423,7 @@ impl Wallet {
         self.name_returned(&mut activity).await?;
         activity.extend(self.escrow_funding_activity().await?);
         activity.extend(self.used_activity().await?);
+        activity.extend(self.held_activity().await?);
         activity.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)
@@ -746,14 +753,21 @@ fn signed_before(error: &anyhow::Error) -> bool {
         cause.contains("already signed") || cause.contains("duplicate outputs")
     })
 }
+/// The mint took the money in and has not said yet what became of it. A cut-off request can leave it like that for long.
+const WORKING: &str = "The payment service is still working on this. Try again in a moment.";
+const HELD: &str = "The payment service still holds this money. It isn’t lost. Try again later.";
 /// Says in one way that somebody has used this money. Only the innermost reason tells that from a mint that is away.
 fn used(error: anyhow::Error) -> anyhow::Error {
-    let gone = error.chain().any(|cause| {
-        let cause = cause.to_string().to_lowercase();
-        cause.contains("already spent") || cause.contains("already claimed")
-    });
-    if gone {
+    let says = |words: &[&str]| {
+        error.chain().any(|cause| {
+            let cause = cause.to_string().to_lowercase();
+            words.iter().any(|word| cause.contains(word))
+        })
+    };
+    if says(&["already spent", "already claimed"]) {
         anyhow::anyhow!("This money was already spent")
+    } else if says(&["token pending", "proofs are pending"]) {
+        anyhow::anyhow!(HELD)
     } else {
         error
     }

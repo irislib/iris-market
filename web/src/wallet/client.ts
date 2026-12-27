@@ -4,7 +4,7 @@ import type { EscrowAction, WireSwap } from './escrow.ts';
 import {localTestMint, PAYMENT_MINTS, TEST_MINT} from './mints.ts';
 import {missingSats, shortfallMessage} from './shortfall.ts';
 import { encryptBackup, decryptBackup } from './backup.ts';
-import { MONEY_GONE, MOVED, PAYOUT_GONE, isMoneyGone, isMoved } from './gone.ts';
+import { HELD, MONEY_GONE, MOVED, PAYOUT_GONE, WORKING, isMintBusy, isMoneyGone, isMoved } from './gone.ts';
 import { Amount, OutputData, createSdk, json, hydrateProofs, getTokenMetadata, getEncodedToken, serializeSwapPreview, deserializeSwapPreview, packPreview, unpackPreview, quoteFromJson, restoreOutputs } from './sdk.ts';
 import type { Wallet, SerializedProof, SerializedSwapPreview, SerializedOutputData } from '@cashu/cashu-ts';
 import type { Vault } from '../messaging/vault.ts';
@@ -15,17 +15,20 @@ type EscrowActivity='funding'|'payout'|'refund';
 interface StoredQuote {quote:string;request:string;amount:string;unit:string;state:string;expiry:number;fee_reserve?:string;pubkey?:string}
 interface StoredPreview {quote:StoredQuote;inputs?:SerializedProof[];outputData:SerializedOutputData[]}
 interface EscrowRecord {trade:string; terms:string; token?:string; direction?:'release'|'refund'; signed?:WireSwap}
-interface WalletOperation {/** Another copy of this wallet used the coins. */moved?:boolean;escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
+interface WalletOperation {/** Made room for another try because the mint held on to it. Nobody ever got its code. */aside?:boolean;/** Another copy of this wallet used the coins. */moved?:boolean;escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
 interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean;/** A copy of this wallet may be in use somewhere else. */backedUp?:boolean}
-export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
+export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** Set aside for another try. */aside?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
 interface WalletOptions {onChange?:(state:WalletState)=>void;vault?:Vault;sdkFactory?:typeof createSdk;allowedMints?:string[];developerMint?:string;alone?:<T>(action:() => Promise<T>)=>Promise<T>}
 
 export const DEFAULT_MINT = PAYMENT_MINTS[0] ?? TEST_MINT;
 const MAX_AMOUNT = 2_100_000_000_000_000n;
 const MAX_TOKEN = 256 * 1024;
 class WalletError extends Error {}
+/** Whether a receive was named after what it pays, like `order-collect:…`. One pasted from a chat is named after its code only. */
+const pays = (id?:string) => !!id?.includes(':') && !id.startsWith('code:');
 const SPENT = 'Somebody has already collected this money, so you can’t take it back.';
+const OTHER_PAYMENT = 'The payment service answered about a different payment. Try again later.', ONLY_PART = 'The payment service has sent only part of this money so far. Try again later.';
 const fail = (message:string):never => { throw new WalletError(message); };
 const integer = (value, positive = true) => {
   const text = String(value);
@@ -41,6 +44,8 @@ const id = () => crypto.randomUUID();
 const now = () => Math.floor(Date.now() / 1000);
 /** Seconds a payment may still be on its way to the mint after this device gave up on it. */
 const ON_ITS_WAY = 60;
+/** Milliseconds before asking what became of a payment whose answer got lost. */
+const ASK_AGAIN = 700;
 const ordinaryProof = proof => {if(proof.witness)return false;try{const secret=JSON.parse(proof.secret);return !secret||typeof secret!=='object';}catch{return true;}};
 export function normalizeMint(value, developerMint?:string) {
   let url;
@@ -121,8 +126,8 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     return { status, busy, error, password, selectedMint: data?.selectedMint || '', balance: mints.find(mint => mint.url === data?.selectedMint)?.balance || '0', mints,
       reviewRequired: !!data?.reviewRequired,
       invoices: (data?.invoices || []).map(invoice => ({ id: invoice.id, mint: invoice.mint, request: invoice.quote.request, amount: invoice.amount, state: invoice.state, expiresAt: invoice.quote.expiry })),
-      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation),...(operation.moved?{moved:true}:{}), ...(operation.type==='send'&&operation.state==='cancelled'?{back:data.ops.find(item=>item.id===operation.reclaimId)?.amount}:{}) })).reverse(),
-      pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'Check the mint to finish this operation.' })) };
+      history: (data?.ops || []).filter(operation => !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint: operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, fee: operation.fee, state: operation.state, createdAt: operation.createdAt, canReclaim:!!reclaimable(operation), collected:collected(operation),...(operation.moved?{moved:true}:{}), ...(operation.aside?{aside:true}:{}), ...(operation.type==='send'&&operation.state==='cancelled'?{back:operation.aside?operation.amount:data.ops.find(item=>item.id===operation.reclaimId)?.amount}:{}) })).reverse(),
+      pending: (data?.ops || []).filter(operation => (operation.state === 'pending'||operation.type==='send'&&operation.reclaimId&&data.ops.find(item=>item.id===operation.reclaimId)?.state==='pending') && !operation.parentPaymentId&&!operation.parentTokenId&&!awaitingEscrow(operation)).map(operation => ({ id: operation.id, mint:operation.mint, type: operation.type, escrow:escrowActivity(operation), amount: operation.amount, state: 'pending', canReclaim: operation.type === 'lightning' && ['melt-ready', 'melt'].includes(operation.phase) && !operation.reclaimId, error: operation.error || 'This isn’t finished yet.' })) };
   };
   const emit = () => { if (!destroyed) onChange(publicState()); };
   const assertReady = () => { if (status !== 'ready' || !data) fail('Unlock your wallet first.'); };
@@ -135,7 +140,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if (destroyed) fail('Wallet is closed.');
       busy = true; error = ''; emit();
       try { return await alone(async () => { await catchUp(); return fn(); }); }
-      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : isMoneyGone(cause) ? MONEY_GONE : unreachable(cause) ? 'Could not reach the payment service. Check your connection and try again.' : 'The wallet could not finish this request. Check pending operations before retrying.'; emit(); throw new WalletError(error); }
+      catch (cause) { error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : /another tab/.test(cause?.message) ? 'Another tab is using the wallet. Try again when it has finished.' : isMoneyGone(cause) ? MONEY_GONE : isMintBusy(cause) ? HELD : unreachable(cause) ? 'Could not reach the payment service. Check your connection and try again.' : 'The wallet could not finish this. Look at what is still open in your wallet before you try again.'; emit(); throw new WalletError(error); }
       finally { busy = false; emit(); }
     });
     queue = result.catch(() => {}); return result;
@@ -232,16 +237,26 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     });
     return { id: entry.parentPaymentId || entry.parentTokenId || entry.id, ...(entry.parentPaymentId||entry.parentTokenId ? {state:'cancelled'} : {}), amount: entry.type === 'send' ? amount : entry.amount, fee: entry.fee, ...(token ? { token } : {}) };
   };
+  /** A payment that was set aside comes back whole, in the old coins or in the new ones it was turned into. */
+  const comeBack = async (entry, result?) => {
+    await commit(next => {
+      const mint = next.mints.find(item => item.url === entry.mint), record = next.ops.find(item => item.id === entry.id);
+      for (const proof of mint.proofs) if (proof.operationId === entry.id && proof.state === 'reserved') { proof.state = result ? 'spent' : 'ready'; if (!result) delete proof.operationId; }
+      if (result) addProofs(mint, [...(result.keep || []), ...(result.send || [])], 'ready', entry.id);
+      record.state = 'cancelled'; record.error = ''; if (!result) record.fee = '0';
+    });
+    return { id: entry.id, amount: entry.amount, fee: entry.fee, state: 'cancelled' };
+  };
   const finishMint = async (entry, proofs) => {
-    if (sum(proofs) !== BigInt(entry.amount)) fail('The mint returned an unexpected amount. Recovery is still pending.');
+    if (sum(proofs) !== BigInt(entry.amount)) fail('The payment service answered with a different amount. Try again later.');
     await commit(next => { addProofs(next.mints.find(mint => mint.url === entry.mint), proofs, 'ready', entry.id); const record = next.ops.find(item => item.id === entry.id); record.state = 'complete'; record.error = ''; next.invoices.find(invoice => invoice.id === entry.invoiceId).state = 'ISSUED'; });
     return { id: entry.id, amount: entry.amount, fee: '0' };
   };
   const finishMelt = async (entry, result) => {
-    if (result.quote.quote !== entry.quote.quote || result.quote.unit !== 'sat' || String(result.quote.amount) !== entry.amount) fail('The mint returned a different payment. Recovery is still pending.');
+    if (result.quote.quote !== entry.quote.quote || result.quote.unit !== 'sat' || String(result.quote.amount) !== entry.amount) fail(OTHER_PAYMENT);
     if (result.quote.state !== 'PAID') return { id: entry.id, state: 'pending', fee: entry.fee };
     const paidFee = sum(hydrateProofs(entry.preview.inputs)) - sum(result.change) - BigInt(entry.amount) + BigInt(entry.swap.fees);
-    if (paidFee < 0n || paidFee > BigInt(entry.maxFee)) fail('The mint returned an unexpected fee. Recovery is still pending.');
+    if (paidFee < 0n || paidFee > BigInt(entry.maxFee)) fail('The payment service answered with a different fee. Try again later.');
     await commit(next => { const mint = next.mints.find(item => item.url === entry.mint); for (const proof of mint.proofs) if ([entry.id, entry.reclaimId].includes(proof.operationId) && proof.state === 'reserved') proof.state = 'spent'; if (entry.reclaimId) { const reclaim = next.ops.find(item => item.id === entry.reclaimId); reclaim.state = 'cancelled'; reclaim.error = ''; } addProofs(mint, result.change, 'ready', entry.id); const record = next.ops.find(item => item.id === entry.id); record.state = 'complete'; record.fee = paidFee.toString(); record.error = ''; });
     return { id: entry.id, state: 'complete', fee: paidFee.toString() };
   };
@@ -264,7 +279,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     try {
       if (entry.reclaimId) {
         const quote = await wallet.checkMeltQuoteBolt11(entry.quote.quote);
-        if (quote.quote !== entry.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail('The mint returned a different payment. Recovery is still pending.');
+        if (quote.quote !== entry.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail(OTHER_PAYMENT);
         if (quote.state === 'PAID' && entry.preview) {
           const preview = unpackPreview(entry.preview);
           await wallet.ensureOperableKeysets((quote.change || []).map(signature => signature.id));
@@ -278,10 +293,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
         if (recovering) {
           const restored = await restoreOutputs(wallet, preview.outputData);
           if (restored.every(Boolean)) return finishMint(entry, restored);
-          if (restored.some(Boolean)) fail('The mint has only returned part of this payment. Keep the pending recovery record.');
+          if (restored.some(Boolean)) fail(ONLY_PART);
           const quote = await wallet.checkMintQuoteBolt11(preview.quote.quote);
-          if (quote.quote !== preview.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail('The mint returned a different invoice. Recovery is still pending.');
-          if (quote.state !== 'PAID') fail('This invoice is not ready to claim. Keep the pending recovery record.');
+          if (quote.quote !== preview.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail(OTHER_PAYMENT);
+          if (quote.state !== 'PAID') fail('This money has not arrived yet. Try again later.');
         }
         return finishMint(entry, await wallet.completeMint(preview));
       }
@@ -292,7 +307,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
           const issued = async () => {
             const restored = await restoreOutputs(wallet, [...keep, ...send]);
             if (restored.every(Boolean)) return { keep: restored.slice(0, keep.length), send: restored.slice(keep.length) };
-            if (restored.some(Boolean)) fail('The mint has only returned part of this transfer. Keep the pending recovery record.');
+            if (restored.some(Boolean)) fail(ONLY_PART);
           };
           result = await issued();
           if (!result) {
@@ -304,9 +319,10 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
             if (!result && (receiving(entry) || payout(entry)) && states.length === preview.inputs.length && states.every(state => state.state === 'SPENT')) {
               await commit(next => { next.ops.find(item => item.id === entry.id).state = 'cancelled'; }); fail(payout(entry) ? PAYOUT_GONE : MONEY_GONE);
             }
-            if (!result && (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT'))) fail('The mint has not resolved this transfer. Its funds remain reserved.');
+            if (!result && (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT'))) fail(now() - entry.createdAt < ON_ITS_WAY ? WORKING : HELD);
           }
         }
+        if (entry.aside) return comeBack(entry, result);
         // A status check may recover an issued payment but cannot create one after trade expiry.
         if (!result && !allowSwap) return {id:entry.id, state:'pending', fee:entry.fee};
         if (!result && entry.escrow && entry.type === 'send') await commit(next => { next.ops.find(item => item.id === entry.id).sentAt = now(); });
@@ -323,20 +339,24 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       const preview = unpackPreview(entry.preview);
       if (recovering) {
         const quote = await wallet.checkMeltQuoteBolt11(preview.quote.quote);
-        if (quote.quote !== preview.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail('The mint returned a different payment. Recovery is still pending.');
+        if (quote.quote !== preview.quote.quote || quote.unit !== 'sat' || String(quote.amount) !== entry.amount) fail(OTHER_PAYMENT);
         if (quote.state === 'PAID') {
           await wallet.ensureOperableKeysets((quote.change || []).map(signature => signature.id));
           return finishMelt(entry, { quote, change: wallet.createMeltChangeProofs(preview.outputData, quote.change || []) });
         }
         if (quote.state !== 'UNPAID') return { id: entry.id, state: 'pending', fee: entry.fee };
         const states = await wallet.checkProofsStates(preview.inputs);
-        if (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT')) fail('This payment is still being resolved. Its funds remain reserved.');
+        if (states.length !== preview.inputs.length || states.some(state => state.state !== 'UNSPENT')) fail(now() - entry.createdAt < ON_ITS_WAY ? WORKING : HELD);
       }
       return finishMelt(entry, await wallet.completeMelt(preview));
     } catch (cause) {
       // Somebody else was first, maybe only just now: ask once more what became of it, without another try.
       if (allowSwap && (!recovering && receiving(entry) || payout(entry) || paying(entry) || takingBack(entry)) && isMoneyGone(cause) && data.ops.some(item => item.id === entry.id && item.state === 'pending')) return attemptInner(entry, true, false);
-      if (data.ops.some(item => item.id === entry.id)) await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : 'The connection was lost before this finished. Check it again when you’re online.'; });
+      // An answer that got lost is asked for once more: the same coins go in and the same ones come out, so nothing is paid twice.
+      if (allowSwap && !recovering && unreachable(cause) && (receiving(entry) || entry.type === 'send' && !entry.escrow || takingBack(entry)) && operation(entry.id).state === 'pending') {
+        await new Promise(resolve => setTimeout(resolve, ASK_AGAIN)); return attemptInner(entry, true);
+      }
+      if (data.ops.some(item => item.id === entry.id)) await commit(next => { const record = next.ops.find(item => item.id === entry.id); record.error = cause instanceof WalletError || cause instanceof EscrowError ? cause.message : isMintBusy(cause) ? HELD : 'The connection was lost before this finished. Check it again when you’re online.'; });
       throw cause;
     }
   };
@@ -404,7 +424,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
   const foundSpent=async(parent:WalletOperation,wallet,proofs:Parameters<Awaited<ReturnType<typeof createSdk>>['checkProofsStates']>[0])=>{
     const states=await wallet.checkProofsStates(proofs);
     if(states.length===proofs.length&&states.every(item=>item.state==='UNSPENT'))return false;
-    if(states.length!==proofs.length||states.some(item=>item.state!=='SPENT'))fail('The mint is still processing this money. Try again shortly.');
+    if(states.length!==proofs.length||states.some(item=>item.state!=='SPENT'))fail(HELD);
     await commit(next=>{for(const item of next.mints.find(item=>item.url===parent.mint).proofs)if(item.operationId===parent.id&&item.state==='sent')item.state='spent';});
     return true;
   };
@@ -580,9 +600,13 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
       if (operationId) { const previous = data.ops.find(item => item.id === operationId); if (previous) { if (previous.type !== 'receive' || previous.mint !== info.mint || JSON.stringify(previous.swap?.inputs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort()) !== JSON.stringify(decoded.proofs.map(p => [p.secret,String(p.amount),p.id,p.C,JSON.stringify(p.witness)]).sort())) fail('Operation identifier belongs to a different payment.'); if (previous.state === 'cancelled') fail(MONEY_GONE); const already = previous.state === 'complete'; return {...await attempt(previous, true), ...(already ? {already} : {})}; } }
       if (decoded.proofs.length > 2048) fail('This token has too many proofs.');
       if (new Set(decoded.proofs.map(proof => proof.secret)).size !== decoded.proofs.length) fail('This token contains repeated proofs.');
+      // The same code can come from a chat and from its order. Its money comes in once, and it is here either way. It never counts for two orders.
+      const before = data.ops.find(item => item.type === 'receive' && !item.escrow && decoded.proofs.every(proof => item.swap?.inputs.some(input => input.secret === proof.secret)));
+      const otherOrder = pays(before?.id) && pays(operationId);
+      if (before && !otherOrder) { if (before.state === 'cancelled') fail(MONEY_GONE); const already = before.state === 'complete'; return {...await attempt(before, true), ...(already ? {already} : {})}; }
       for (const proof of decoded.proofs) {
         if (mintData(info.mint).proofs.some(item => item.proof.secret === proof.secret)) fail('This token is already in your wallet or has been used.');
-        if (data.ops.some(item => item.swap?.inputs.some(input => input.secret === proof.secret))) fail('This token has already been received or has a pending recovery.');
+        if (data.ops.some(item => item.swap?.inputs.some(input => input.secret === proof.secret))) fail('This money was already received, or is on its way to you.');
       }
       const preview = await wallet.prepareSwapToReceive(decoded), record = { ...entry('receive', info.mint, preview.amount, preview.fees), ...(operationId ? {id:operationId} : {}), swap: serializeSwapPreview(preview) };
       await persistOperation(record); return attempt(record);
@@ -618,11 +642,31 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     checkSent:(limit=8)=>serial(async()=>{
       assertReady();
       for(const {id} of data.ops.filter(item=>payout(item)&&item.phase==='escrow-signed'&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
+      // Money that somebody started to take in still comes, and so does what they took back.
+      for(const {id} of data.ops.filter(item=>item.type==='receive'&&!item.escrow&&!item.parentPaymentId&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
       for(const {id} of data.ops.filter(item=>item.type==='send'&&item.state==='pending').slice(-limit))await attempt(operation(id),true,false).catch(()=>{});
-      for(const parent of data.ops.filter(reclaimable).slice(-limit)){const wallet=await sdk(parent.mint);await foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs);}
+      for(const parent of data.ops.filter(reclaimable).slice(-limit))await sdk(parent.mint).then(wallet=>foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs)).catch(()=>{});
       // Whoever saved a backup may have opened this wallet somewhere else since.
       if(data.backedUp)await review();
       return publicState();
+    }),
+    /** What came in here for a used code: its amount, `false` when this wallet never took it, nothing while that is still open.
+     * An answer that got lost is found now. */
+    received:(token:string):Promise<string|false|undefined>=>serial(async()=>{
+      assertReady();const secrets=new Set(getTokenMetadata(token).incompleteProofs.map(proof=>proof.secret));
+      const mine=()=>data.ops.find(item=>item.type==='receive'&&!item.escrow&&item.state!=='cancelled'&&item.swap?.inputs.some(input=>secrets.has(input.secret)));
+      const started=mine();if(started?.state==='pending')await attempt(started,true,false).catch(()=>{});
+      const now=mine();return now?now.state==='complete'?now.amount:undefined:false;
+    }),
+    /** Makes room for another try at a payment that its mint holds on to. Its code never left this wallet, so whatever becomes of it stays here. */
+    setAside:(operationId:string):Promise<boolean>=>serial(async()=>{
+      assertReady();const held=operation(operationId),aside=id();
+      if(held.type!=='send'||held.escrow||held.reclaimId||held.token||held.state!=='pending'||now()-held.createdAt<ON_ITS_WAY)return false;
+      await commit(next=>{
+        const record=next.ops.find(item=>item.id===operationId);record.id=aside;record.aside=true;
+        for(const mint of next.mints)for(const proof of mint.proofs)if(proof.operationId===operationId)proof.operationId=aside;
+      });
+      return true;
     }),
     previewReclaimToken: operationId=>serial(async()=>{const {parent,fee}=await reclaimInputs(operationId);return {mint:parent.mint,amount:parent.amount,fee:fee.toString(),received:(BigInt(parent.amount)-fee).toString()};}),
     reclaimToken:(operationId,{maxFee='0'}:{maxFee?:unknown}={})=>serial(async()=>{

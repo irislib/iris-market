@@ -6,7 +6,7 @@ import {window,settle} from './support/dom.mjs';
 globalThis.Event=window.Event;
 const {setupWallet}=await import('../src/wallet-ui.ts');
 const {TEST_MINT}=await import('../src/wallet/mints.ts');
-const {MOVED}=await import('../src/wallet/gone.ts');
+const {MOVED,HELD}=await import('../src/wallet/gone.ts');
 // Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.
 const closing=new Map();globalThis.fetch=async url=>({ok:true,json:async()=>closing.has(new URL(url).origin)?{motd:closing.get(new URL(url).origin),nuts:{4:{disabled:true},5:{disabled:true}}}:{}});
 const tab=document.createElement('button');tab.id='wallet-tab';document.body.append(tab);
@@ -274,6 +274,44 @@ test('a wallet that could not be fetched yet is not called locked',async()=>{
  page.remove();
 });
 
+test('an amount the wallet can’t cover says so while typing',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});const turn=async()=>{for(let i=0;i<6;i++)await new Promise(setImmediate);};
+ const {ui,field,calls}=fixture(t,{overrides:{previewSend:async amount=>{if(Number(amount)>128)throw Error('Not enough money in this wallet. Add '+(amount-128)+' sats');return{amount,fee:'0'};}}});
+ void ui.open();await turn();field('wallet-send-tab').click();await turn();const amount=field('wallet-send-form').elements.amount,create=()=>buttons(field('wallet-send-form'))[0];
+ type(amount,'500');await turn();assert.equal(field('wallet-send-problem'),null);t.mock.timers.tick(400);await turn();assert.match(field('wallet-send-problem').textContent,/Add 372 sats/);assert.equal(create().disabled,true);
+ type(amount,'50');await turn();assert.equal(field('wallet-send-problem'),null);assert.equal(create().disabled,false);t.mock.timers.tick(400);await turn();assert.equal(field('wallet-send-problem'),null);assert.equal(calls.send.length,0);
+});
+test('a payment that was cut off is remembered until the other person has it',async t=>{
+ const {paymentUnfinished}=await import('../src/wallet/unfinished.ts'),id='order-payment:cut:'+TEST_MINT+':16';let fail='nothing went out',history=[];
+ const {ui,field,state}=fixture(t,{balance:'40',overrides:{send:async()=>{if(fail){state.history=history;throw Error(fail);}return{token:'cashuBtest'};}}}),cut=order('cut');
+ const pay=async(deliver=async()=>{throw Error('no chat yet');})=>{await ui.payOrder(cut,deliver,()=>{});await settle();await click(field('wallet-order-pay'));};
+ await pay();assert.equal(paymentUnfinished(id),false);
+ fail='answer lost';history=[{id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000}];await pay();assert.equal(paymentUnfinished(id),true);
+ state.history=[];fail='';await pay();assert.equal(paymentUnfinished(id),true,'made, but not handed over');
+ await pay(async()=>{});assert.equal(paymentUnfinished(id),false);
+});
+test('a payment that its service holds on to makes room for another try, and nobody is paid twice',async t=>{
+ const id='order-payment:one:'+TEST_MINT+':16';let delivered,long=false;const aside=[];
+ const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{recover:async()=>{throw Error(HELD);},setAside:async key=>{aside.push(key);if(long)state.history=[];return long;}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});
+ await ui.payOrder(order(),async token=>delivered=token,()=>{});await click(field('wallet-order-pay'));
+ assert.match(document.body.textContent,/still holds this money\. It isn’t lost/);assert.equal(calls.preview.length,0,'it may still go through');
+ long=true;await click(field('wallet-order-pay'));assert.deepEqual(aside,[id,id]);assert.equal(delivered,undefined);assert.equal(calls.preview.length,1);
+ assert.match(document.body.textContent,/still holds your first try\. Nobody else gets that money/);assert.match(field('wallet-order-fee').textContent,/2 test sats/);
+ await click(field('wallet-order-pay'));assert.equal(calls.send[0].idempotencyKey,id);assert.ok(delivered);
+});
+test('money that came in here is never called gone, also when the answer got lost',async t=>{
+ const told=[];let used=true,came='127';const code=token(TEST_MINT);
+ const {ui}=fixture(t,{options:{isCodeUsed:async()=>used,onMoney:(...row)=>told.push(row.slice(1))},overrides:{received:async()=>{if(came==='offline')throw Error('offline');return came;}}});
+ await ui.lookFor(code,'one');assert.deepEqual(told.splice(0),[['kept','127','one']]);
+ // It is still on its way, or nobody can tell.
+ came=undefined;await ui.lookFor(code,'one');came='offline';await ui.lookFor(code,'one');assert.deepEqual(told,[]);
+ came=false;await ui.lookFor(code,'one');assert.deepEqual(told.splice(0),[['gone',undefined,'one']]);
+ used=false;await ui.lookFor(code,'one');assert.deepEqual(told,[]);
+});
+test('a locked wallet does not call money gone that may be inside',async t=>{
+ const told=[];const {ui}=fixture(t,{status:'locked',options:{isCodeUsed:async()=>true,onMoney:(...row)=>told.push(row)}});
+ await ui.lookFor(token(TEST_MINT),'one');assert.deepEqual(told,[]);
+});
 test('collecting an order payment needs the agreed mint and at least the agreed amount, and can be retried',async t=>{
  const received=[];const {ui,calls}=fixture(t,{status:'disabled',overrides:{receive:async(value,options)=>{received.push(options.operationId);if(received.length===1)throw Error('offline');}}});
  const paid=(amount,mint=TEST_MINT)=>({id:'one',payment:{status:'requested',mint,amount}});

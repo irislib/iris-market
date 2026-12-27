@@ -15,6 +15,7 @@ import Foundation
         precondition(entry("escrow_funded") == .init(title: "Locked for an order", direction: -1))
         precondition(entry("escrow_received") == .init(title: "Order money received", direction: 1))
         precondition(entry("escrow_refunded") == .init(title: "Order money came back", direction: 1))
+        precondition(entry("held", "pending") == .init(title: "Held by the payment service", note: "It isn’t lost, and comes back later"))
         precondition(entry("something_new") == .init(title: "Payment"))
         precondition(entry("something_new", "pending") == .init(title: "Payment", note: "Not finished yet"))
         precondition(entry("token_receive", "something_new") == .init(title: "Payment"))

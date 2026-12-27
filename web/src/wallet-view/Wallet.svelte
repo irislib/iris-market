@@ -201,7 +201,7 @@
   <section id="wallet-send" class="wallet-flow" hidden={!w.sendShown}>
     <h3>Send</h3>
     <div class="segments">{#each [['cashu', 'As a payment code'], ['lightning', 'Pay an invoice']] as [mode, label]}<button data-send={mode} class:selected={w.sendMode === mode} aria-pressed={w.sendMode === mode} onclick={() => w.setSendMode(mode)}>{label}</button>{/each}</div>
-    <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.amountEdited()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label>{#if !w.sendPreviewShown}<button class="button primary" disabled={view.disabled}>Create code</button>{/if}</form>
+    <form id="wallet-send-form" hidden={w.sendMode !== 'cashu'} oninput={() => w.amountEdited()} onsubmit={submit(() => void w.reviewSend())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.sendAmount}></label>{#if w.sendProblem}<p id="wallet-send-problem" class="small muted" role="alert">{w.sendProblem}</p>{/if}{#if !w.sendPreviewShown}<button class="button primary" disabled={view.disabled || !!w.sendProblem}>Create code</button>{/if}</form>
     <form id="wallet-pay-form" hidden={w.sendMode !== 'lightning'} oninput={() => w.invoiceEdited()} onsubmit={submit(() => w.invoiceEdited())}>
       {#if !w.payingInvoice}
         <label>Lightning invoice<textarea name="invoice" rows="2" autocomplete="off" spellcheck="false" placeholder="Paste it here" bind:value={w.payInvoice}></textarea></label>

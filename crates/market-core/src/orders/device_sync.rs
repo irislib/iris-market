@@ -173,7 +173,7 @@ impl OrderBook {
         };
         let cancelled = record.order.status == OrderStatus::Cancelled;
         let delivered = record.order.status == OrderStatus::Delivered;
-        let accepted = record.order.status == OrderStatus::Accepted;
+        let waiting = cancelled || record.order.status == OrderStatus::Accepted;
         let record = Record {
             cancelled_by: record
                 .cancelled_by
@@ -182,7 +182,7 @@ impl OrderBook {
                 .filter(|_| cancelled),
             declined: cancelled && (record.declined || shared.declined),
             left: cancelled && (record.left || shared.left),
-            stranded: accepted && record.stranded,
+            stranded: waiting && record.stranded,
             reported: delivered && (record.reported || shared.reported),
             closed_at: record.closed_at.or(shared.closed_at),
             source_order_id: record.source_order_id.clone().or(shared.source_order_id),

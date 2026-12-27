@@ -30,6 +30,7 @@ internal object WalletWords {
             kind == "escrow_received" && status == "complete" -> Entry("Order money received", direction = 1)
             kind == "escrow_refunded" && status == "complete" -> Entry("Order money came back", direction = 1)
             kind == "used_elsewhere" -> Entry("Used on another device", direction = -1)
+            kind == "held" -> Entry("Held by the payment service", "It isn’t lost, and comes back later")
             else -> Entry("Payment", when (status) { "pending" -> "Not finished yet"; "expired" -> "Not completed"; "reclaimed" -> "Taken back"; else -> null })
         }
     }

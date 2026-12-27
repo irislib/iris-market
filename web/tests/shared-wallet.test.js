@@ -34,7 +34,7 @@ function createStorage() {
   };
 }
 
-function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOverrides = {} } = {}) {
+function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOverrides = {}, options = {} } = {}) {
   window.localStorage.removeItem('iris-market:shared-order-tokens:v1');
   window.localStorage.removeItem('iris-market:shared-top-up:v1');
   const page = document.createElement('main');
@@ -205,6 +205,7 @@ function sharedFixture(t, { legacyExists = false, clientOverrides = {}, localOve
     formatEstimate: (amount) => `$${(Number(amount) / 1000).toFixed(2)}`,
     sharedWallet: helper,
     hasLegacyLocalVault: async () => legacyExists,
+    ...options,
     loadClient: async () => ({
       DEFAULT_MINT: 'https://mint.coinos.io',
       createCashuWallet: (opts) => {
@@ -309,6 +310,34 @@ test('the shared wallet collects a code by itself, and asks only about a service
   await click(field('wallet-receive-confirm'));
   assert.equal(calls.receiveToken[1].token, other);
   assert.equal(receivedDone, 2);
+});
+
+test('money that the shared wallet already has is never called gone', async (t) => {
+  let received = { state: 'finalized', amountBits: 41 }, says = 'This wallet has already received this token.';
+  const found = [], code = makeToken('https://mint.minibits.cash/Bitcoin', 42);
+  const { ui } = sharedFixture(t, { options: { onMoney: async (...args) => { found.push(args); }, isCodeUsed: async () => true }, clientOverrides: {
+    inspectToken: async () => ({ mintUrl: 'https://mint.minibits.cash/Bitcoin', unit: 'sat', memo: null, amountBits: 42, known: true, trusted: true, ...(received === undefined ? {} : { received }) }),
+    receiveToken: async () => { throw new Error(says); },
+  } });
+  const sale = { ...order('ord-1', 'https://mint.minibits.cash/Bitcoin', '42'), status: 'accepted' };
+
+  await assert.rejects(ui.collect(code, sale), /You already have this money/);
+  assert.deepEqual(found, [[code, 'kept', '41', 'ord-1']]);
+  // An order whose page opens later finds out, too.
+  await ui.lookFor(code, 'ord-1');
+  assert.deepEqual(found.pop(), [code, 'kept', '41', 'ord-1']);
+
+  // Nothing is said while the wallet still waits for the answer, or can't tell.
+  found.length = 0;
+  for (received of [{ state: 'executing', amountBits: 41 }, undefined]) await ui.lookFor(code, 'ord-1');
+  says = 'The mint is still working on this token. Try again in a moment.';
+  await assert.rejects(ui.collect(code, sale), /still holds this money/);
+  assert.deepEqual(found, []);
+
+  received = null; says = 'Token already spent.';
+  await ui.lookFor(code, 'ord-1');
+  assert.deepEqual(found, [[code, 'gone', undefined, 'ord-1']]);
+  await assert.rejects(ui.collect(code, sale), /This money is gone/);
 });
 
 // Nobody asks a real mint here; `closing` holds the notices of those that shut their doors.

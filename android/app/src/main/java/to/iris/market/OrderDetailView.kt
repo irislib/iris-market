@@ -71,7 +71,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
     // The buyer may have taken the money back since.
-    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key in setOf("collect-payment", "wait-collect") }
+    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key in setOf("collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left") }
     LaunchedEffect(order.id, uncollectedPayment) { if (uncollectedPayment != null && !state.demo) model.checkMoney(order.id) }
     // What went wrong was about the order as it was then.
     val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id

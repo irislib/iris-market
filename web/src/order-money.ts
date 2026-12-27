@@ -56,7 +56,7 @@ export function paysOther(messages:readonly (MoneyMessage & {given?:boolean})[],
 
 /** Where a direct payment is now, the message whose money this person can still move, and the one that sent it back.
  * The phones follow the same rules. `whole` tells whether a payment code covers what was asked for, or what is sent back of it. */
-export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string, refund:boolean)=>boolean):{money?:Money; message?:T; refund?:T; came?:string} {
+export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string, refund:boolean)=>boolean):{money?:Money; message?:T; refund?:T; came?:string; lost?:T} {
   if (!order.payment || order.escrowTradeId) return {};
   // Newest first, from the person who sent it.
   const about = messages.filter(message => !message.system && message.context?.order_id === order.id).reverse();
@@ -95,7 +95,7 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   if (gone && order.payment.status !== 'received') {
     const code = cashuTokens(gone.text)[0], at = (message:T) => message.context?.order_id;
     const other = messages.some(message => !message.mine && message.money === 'kept' && at(message) && at(message) !== order.id && cashuTokens(message.text)[0] === code);
-    return {money: other ? 'other-order' : 'gone'};
+    return {money: other ? 'other-order' : 'gone', lost:gone};
   }
   const copy = buyer ? about.find(message => message.mine && copied(message)) : undefined;
   return copy ? {money: lost(copy) ? 'taken' : 'elsewhere'} : {};

@@ -11,7 +11,8 @@ test('what was said for the last driver goes along to the next one, without the 
 test('whoever dropped the last trip is known, and the trip itself until somebody else is booked for it',()=>{
   const found=droppedTrips([trip('finn',5)],'me',10);
   assert.deepEqual(found.people,['finn']);assert.equal(found.trip.destination.address,'Hotel');
-  assert.deepEqual(droppedTrips([trip('finn',5,{cancelledBy:'me'})],'me',10),{people:[],trip:undefined},'this person cancelled it');
+  const mine=droppedTrips([trip('finn',5,{cancelledBy:'me'})],'me',10);
+  assert.deepEqual([mine.people,mine.trip.destination.address],[[],'Hotel'],'this person cancelled it, and may book again without typing it all');
   assert.deepEqual(droppedTrips([trip('finn',5)],'me',90000),{people:[],trip:undefined},'long ago');
   assert.deepEqual(droppedTrips([trip('finn',5),trip('cora',6,{status:'requested',cancelledBy:undefined})],'me',10),{people:['finn'],trip:undefined});
   assert.deepEqual(droppedTrips([trip('finn',5),trip('finn',6,{status:'delivered',cancelledBy:undefined})],'me',10),{people:[],trip:undefined},'they came the next time');

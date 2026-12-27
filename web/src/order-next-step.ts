@@ -5,7 +5,7 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
 /** `asked`: the courier waits for payment. The others are about one who cancelled. */
 export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'sent'|'paid';
@@ -77,14 +77,20 @@ export interface OrderFacts {
 }
 
 const isParcel = (order:OrderFacts) => !!order.deliveryRequest && !order.ride && !order.deliveryRequest.passengers;
+/** It is over, and the courier dropped out on the way. Nobody set off with it since. */
+function dropped(order:OrderFacts, role:string):NoteKey|undefined {
+  const over = order.status === 'cancelled' || order.status === 'accepted' && ['returning', 'refunded'].includes(order.trouble ?? '');
+  if (!order.stranded || !over || order.deliveryRequest) return;
+  return role === 'seller' && order.fulfillment === 'merchant-delivery' ? 'goods-out-seller-dropped' : role === 'buyer' && order.fulfillment === 'buyer-courier' ? 'goods-out-buyer-dropped' : undefined;
+}
 /** It is over, but somebody set off with the goods. */
 export function goodsOut(order:OrderFacts, role:string):NoteKey|undefined {
   const back = ['returning', 'refunded'].includes(order.trouble ?? '');
   // Whoever booked a courier hears where the goods are, and can tell them what to do.
   const courier = role !== 'seller' || order.deliveryRequest || !order.deliveryOrderId ? undefined
     : order.courierStatus === 'delivered' ? 'arrived' : ['accepted', 'in-transit'].includes(order.courierStatus ?? '') ? 'courier' : undefined;
-  // They dropped out on the way, and nobody set off with it since.
-  if (back && order.stranded && order.status === 'accepted' && role === 'seller' && !order.deliveryRequest && order.fulfillment === 'merchant-delivery') return 'goods-out-seller-dropped';
+  const former = dropped(order, role);
+  if (former) return former;
   const over = order.status === 'cancelled' ? order.left : back && (order.status === 'in-transit' || order.status === 'delivered' && courier === 'arrived');
   if (!over || role !== 'buyer' && role !== 'seller' || order.deliveryRequest && !isParcel(order)) return;
   // Whoever decided about the money may have said who keeps the goods, too.
@@ -112,7 +118,8 @@ export function courierGone(order:OrderFacts, role:string, step?:NextStepKey):No
   if (order.courierMoney === 'sent' || order.courierMoney === 'paid') { if (!back && ['accepted', 'in-transit'].includes(order.status)) return `courier-${order.courierMoney}`; }
   else if (order.courierMoney) return order.courierMoney === 'owed' ? 'courier-owes' : order.courierMoney === 'asked' ? 'courier-asks' : `courier-${order.courierMoney}`;
   const books = order.fulfillment === 'merchant-delivery' ? 'seller' : order.fulfillment === 'buyer-courier' ? 'buyer' : undefined;
-  return role === books && step && !told && !back && order.courierDeclined && !order.deliveryOrderId && order.status === 'accepted' ? 'courier-gone' : undefined;
+  if (role !== books || !step || told || back || order.status !== 'accepted') return;
+  return order.stranded ? 'courier-dropped' : order.courierDeclined && !order.deliveryOrderId ? 'courier-gone' : undefined;
 }
 export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined {
   const key = plainKey(order, role);
@@ -121,7 +128,8 @@ export function nextStepKey(order:OrderFacts, role:string):NextStepKey|undefined
   return said && goodsOut(order, role) ? `${key}-out` : key;
 }
 function plainKey(order:OrderFacts, role:string):NextStepKey|undefined {
-  const key = usualKey(order, role), left = !!order.left && !order.deliveryRequest;
+  // The note about the courier who dropped out says where to look for it.
+  const key = usualKey(order, role), left = !!order.left && !order.deliveryRequest && !dropped(order, role);
   if (key === 'pay' && order.asksMore) return 'pay-more';
   if (key === 'check-arrival' && order.fulfillment === 'pickup') return 'check-collected';
   // Nobody pays without a word about where to go, and the seller can say so while the money is not there yet.

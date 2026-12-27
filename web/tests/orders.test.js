@@ -523,7 +523,7 @@ test('a courier who cancels on the way hands the order back to be sent again, wh
   await who.seller.book.update(id,{status:'in-transit'});await pass('seller','buyer');await who.courier.book.update(job,{status:'cancelled'});await pass('courier','seller');await who.seller.book.followDeliveries();
   await pass('seller','buyer');const from=status==='cancelled'?'buyer':'seller',to=from==='buyer'?'seller':'buyer';
   await who[from].book.update(id,{status});await pass(from,to);
-  for(const side of ['buyer','seller'])assert.deepEqual([at(who[side],id).status,at(who[side],id).stranded,at(who[side],id).left],[status,undefined,left]);
+  for(const side of ['buyer','seller'])assert.deepEqual([at(who[side],id).status,at(who[side],id).stranded,at(who[side],id).left],[status,left,left]);
  }
  // The buyer's courier drops out before the seller's word that it left arrives: that word was about them.
  const late=await start('buyer-courier');

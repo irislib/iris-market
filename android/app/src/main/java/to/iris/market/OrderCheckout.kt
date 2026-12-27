@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** What the buyer decides for an order of goods: how it reaches them, and where. */
-private class Receiving(state: MarketSnapshot) {
+internal class Receiving(state: MarketSnapshot) {
     /** Null leaves it to the chat with the seller. */
     var fulfillment by mutableStateOf<OrderFulfillment?>(OrderFulfillment.MERCHANT_DELIVERY)
     var place by mutableStateOf(OrderDeliveryPlace("Delivery address").startingFrom(state.used.delivery))
@@ -31,6 +31,30 @@ private class Receiving(state: MarketSnapshot) {
     var tries by mutableIntStateOf(0)
     fun ready(): Boolean { missing = fulfillment == OrderFulfillment.MERCHANT_DELIVERY && deliverTo == null; if (missing) tries++; return !missing }
 }
+
+/** What somebody fills in before they order. Going back to the listing for a moment loses nothing. */
+internal class OrderDraft(state: MarketSnapshot, trip: Boolean = false, either: Boolean = false) {
+    // Somebody looking for another driver has said all this before.
+    private val last = state.used.trip.takeIf { trip }
+    var quantity by mutableIntStateOf(1)
+    var note by mutableStateOf(if (trip) state.used.note else "")
+    var cargo by mutableStateOf(last?.let { if (it.passengers != null) "People" else "A parcel" }.takeIf { either })
+    var people by mutableIntStateOf((last?.passengers ?: 1).coerceAtMost(MOST_PEOPLE))
+    var pickup by mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(last?.pickup))
+    var destination by mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(last?.destination))
+    val receiving = Receiving(state)
+    private fun all() = listOf(quantity, note, cargo, people, pickup, destination, receiving.fulfillment, receiving.place)
+    private val start = all()
+    val typed: Boolean get() = all() != start
+}
+/** The unsent draft for a listing or a seller's basket, or a new one. */
+private fun MarketModel.draft(key: String, new: () -> OrderDraft): OrderDraft {
+    val name = "${state.value.publicKey}:$key"
+    val draft = orderDrafts[name]?.takeIf { it.typed }?.apply { receiving.missing = false; receiving.tries = 0 } ?: new()
+    orderDrafts[name] = draft
+    return draft
+}
+private fun MarketModel.forgetDraft(key: String) { orderDrafts.remove("${state.value.publicKey}:$key") }
 
 @Composable private fun ReceivingChoice(value: Receiving, delivery: DeliveryCost?) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("Delivery or pickup", style = MaterialTheme.typography.titleMedium)
@@ -56,18 +80,19 @@ private class Receiving(state: MarketSnapshot) {
 private const val MOST_PEOPLE = 20
 
 /** One listing, reviewed before it becomes an order request. */
-@Composable fun OrderReview(listing: Listing, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, done: (String?) -> Unit) {
-    var quantity by remember(listing.id) { mutableIntStateOf(1) }
-    var note by remember(listing.id) { mutableStateOf(if (listing.isTransport) state.used.note else "") }
+@Composable fun OrderReview(listing: Listing, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, close: (String?) -> Unit) {
     // Somebody who takes both has to know what to come with.
     val transport = NativeTransportType.classify(listing.tags); val either = transport == NativeTransportType.BOTH
-    // Somebody looking for another driver has said this before.
-    var cargo by remember(listing.id) { mutableStateOf(state.used.trip?.let { if (it.passengers != null) "People" else "A parcel" }.takeIf { either }) }
-    var people by remember(listing.id) { mutableIntStateOf((state.used.trip?.passengers ?: 1).coerceAtMost(MOST_PEOPLE)) }
+    val draft = remember(listing.id) { model.draft(listing.id) { OrderDraft(state, listing.isTransport, either) } }
+    val done = { id: String? -> if (id != null) model.forgetDraft(listing.id); close(id) }
+    var quantity by draft::quantity
+    var note by draft::note
+    var cargo by draft::cargo
+    var people by draft::people
     val riding = if (either) cargo == "People" else transport == NativeTransportType.PASSENGER
-    var pickup by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(state.used.trip?.pickup)) }
-    var destination by remember(listing.id) { mutableStateOf(OrderDeliveryPlace("Destination").startingFrom(state.used.trip?.destination)) }
-    val receiving = remember(listing.id) { Receiving(state) }
+    var pickup by draft::pickup
+    var destination by draft::destination
+    val receiving = draft.receiving
     val payment = remember(listing.id) { OrderPaymentChoice(state.escrowUi) }
     var checkout by remember(listing.id) { mutableStateOf<EscrowCheckout?>(null) }
     var created by remember(listing.id) { mutableStateOf<String?>(null) }
@@ -146,9 +171,11 @@ private const val MOST_PEOPLE = 20
 }
 
 /** One seller's basket, reviewed before it becomes an order request. */
-@Composable internal fun BasketCheckout(seller: String, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, done: (String?) -> Unit) {
-    var note by remember(seller) { mutableStateOf("") }
-    val receiving = remember(seller) { Receiving(state) }
+@Composable internal fun BasketCheckout(seller: String, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, close: (String?) -> Unit) {
+    val draft = remember(seller) { model.draft(seller) { OrderDraft(state) } }
+    val done = { id: String? -> if (id != null) model.forgetDraft(seller); close(id) }
+    var note by draft::note
+    val receiving = draft.receiving
     val payment = remember(seller) { OrderPaymentChoice(state.escrowUi) }
     var review by remember(seller) { mutableStateOf<Pair<String, EscrowCheckout>?>(null) }
     var created by remember(seller) { mutableStateOf<String?>(null) }

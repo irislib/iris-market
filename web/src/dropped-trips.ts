@@ -1,15 +1,15 @@
 import type {DeliveryRequest, OrderView} from './orders.ts'
 
 const DAY = 86400
-/** Whoever turned down or cancelled the last trip they were booked for, within a day, and that trip while nobody else has been booked for it. The apps follow the same rule. */
+/** Whoever turned down or cancelled the last trip they were booked for, within a day, and the last cancelled trip while nobody else has been booked for it. The apps follow the same rule. */
 export function droppedTrips(orders: readonly OrderView[], owner: string | undefined, now = Date.now() / 1000): {people: string[]; trip?: DeliveryRequest; note?: string} {
   const seen = new Set<string>(), people: string[] = []
   let trip: DeliveryRequest | undefined, note: string | undefined
   for (const order of [...orders].sort((a, b) => b.createdAt - a.createdAt)) {
     if (!order.deliveryRequest || !owner || order.buyer !== owner) continue
-    const dropped = order.status === 'cancelled' && !!order.cancelledBy && order.cancelledBy !== owner && order.updatedAt + DAY > now
+    const over = order.status === 'cancelled' && !!order.cancelledBy && order.updatedAt + DAY > now, dropped = over && order.cancelledBy !== owner
     // A courier for an order is booked again on that order.
-    if (dropped && !seen.size && !order.sourceOrderId) {
+    if (over && !seen.size && !order.sourceOrderId) {
       trip = order.deliveryRequest
       // The form adds the choice of a parcel to the note by itself.
       note = order.note?.replace(/^A parcel(?:\. |$)/, '')

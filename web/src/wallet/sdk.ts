@@ -7,16 +7,20 @@ export const quoteFromJson = quote => ({ ...quote, amount: Amount.from(quote.amo
 export const packPreview = preview => ({ ...json({ ...preview, outputData: undefined }), inputs: preview.inputs ? json(preview.inputs) : undefined, outputData: preview.outputData.map(OutputData.serialize) });
 export const unpackPreview = preview => ({ ...preview, quote: quoteFromJson(preview.quote), inputs: preview.inputs ? hydrateProofs(preview.inputs) : undefined, outputData: preview.outputData.map(OutputData.deserialize) });
 
+/** Browsers allow this much for everything that outlives its page. */
+const KEEPALIVE_LIMIT = 48 * 1024;
 // No cookies, redirects, unbounded responses, background retries or secret-bearing logs.
 const mintAt = (mintUrl:string) => new Mint(mintUrl, { customRequest: async <T=unknown>({ endpoint, requestBody, method, headers }:RequestOptions):Promise<T> => {
     if (!endpoint.startsWith(`${mintUrl}/`)) throw new Error('Unexpected mint endpoint.');
-    const response = await fetch(endpoint, { method: method || (requestBody ? 'POST' : 'GET'), headers: { ...headers, ...(requestBody ? { 'Content-Type': 'application/json' } : {}) }, body: requestBody ? JSONInt.stringify(requestBody) : undefined,
+    const body = requestBody ? JSONInt.stringify(requestBody) : undefined;
+    // A payment is finished even when somebody leaves the page: some mints hold on to the coins of a request that was cut off.
+    const response = await fetch(endpoint, { method: method || (body ? 'POST' : 'GET'), headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body, keepalive: !!body && body.length < KEEPALIVE_LIMIT,
       credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15_000) });
     const reader = response.body.getReader(), chunks = []; let length = 0;
     try { while (true) { const part = await reader.read(); if (part.done) break; length += part.value.length; if (length > 2 * 1024 * 1024) throw new Error('Mint response is too large.'); chunks.push(part.value); } }
     finally { await reader.cancel().catch(() => {}); }
-    const body = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
-    const text = new TextDecoder().decode(body);
+    const answer = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { answer.set(chunk, offset); offset += chunk.length; }
+    const text = new TextDecoder().decode(answer);
     if (!response.ok) {
       // Only the mint's reason code is kept; its own words never reach the page.
       let code; try { code = JSON.parse(text)?.code; } catch { /* not every mint explains itself */ }

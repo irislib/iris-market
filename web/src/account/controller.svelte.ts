@@ -34,7 +34,7 @@ export interface AccountOptions {
   getRelays: () => string[]; getPublicRelays?: () => string[]; isPreview: () => boolean
   onIdentity?: (key: string, status: string, previous: string, pending: any[]) => void; onProfile?: (key: string) => void; onOrder?: (id: string) => void
   /** Asks where money that this person sent is now. */
-  onLookFor?: (token: string) => Promise<unknown>
+  onLookFor?: (token: string, orderId?: string) => Promise<unknown>
   /** Whether somebody has used this payment code. */
   isCodeUsed?: (token: string) => Promise<boolean>
   onToken?: (token: string) => unknown; onUnread?: (count: number) => void
@@ -62,10 +62,11 @@ export type InboxView = {
   messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
 }
 /** The newest message in one line. Money in a message is named, never shown as a code. */
-function messagePreview(message?: {text?: string; mine?: boolean}) {
+function messagePreview(message?: {text?: string; mine?: boolean; system?: boolean}) {
   if (!message) return ''
   const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Payment' : filesInWords(copiedPayment(String(message.text ?? ''))).replace(/\s+/g, ' ').trim().slice(0, 160)
-  return text && message.mine ? 'You: ' + text : text
+  // What became of an order may have come about by itself, such as money that went back.
+  return text && message.mine && !message.system ? 'You: ' + text : text
 }
 const MAX_PHOTO_URLS = 32
 const LOOK_AGAIN_MS = 60_000
@@ -353,12 +354,12 @@ export class AccountController {
   }
   private lookedFor = new Map<string, number>()
   /** Nobody tells the sender when a code from a chat is collected, so this asks the service that made it, now and then. */
-  lookForSent(message: {mine: boolean; text: string}) {
+  lookForSent(message: {mine: boolean; text: string; context?: {order_id?: string}}) {
     const [token] = message.mine ? cashuTokens(message.text) : [], now = Date.now()
     if (!token || now - (this.lookedFor.get(token) ?? 0) < LOOK_AGAIN_MS) return
     this.lookedFor.delete(token); this.lookedFor.set(token, now)
     if (this.lookedFor.size > 64) this.lookedFor.delete(this.lookedFor.keys().next().value!)
-    void this.options.onLookFor?.(token)?.catch(() => {})
+    void this.options.onLookFor?.(token, message.context?.order_id)?.catch(() => {})
   }
   again(message: {id: string; mine: boolean; text: string}) {
     const threads = this.state.conversations ?? []

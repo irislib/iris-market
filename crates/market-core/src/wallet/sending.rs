@@ -32,6 +32,9 @@ pub(super) const MOVED: &str =
 /// A request may still be on its way to the mint for so long after this device gave up on it.
 const ON_ITS_WAY: u64 = 60;
 
+/// Payments that made room for another try, because the mint held on to their coins.
+const ASIDE: &str = "aside:";
+
 /// So often is enough to ask about it until then.
 const ONCE_IN: u64 = 10;
 
@@ -54,7 +57,13 @@ struct Used {
 struct Open {
     name: String,
     operation: uuid::Uuid,
+    amount: u64,
     coins: Vec<Proof>,
+}
+impl Open {
+    fn aside(&self) -> bool {
+        self.name.starts_with(ASIDE)
+    }
 }
 
 fn key(mint: &str) -> String {
@@ -174,7 +183,7 @@ impl Wallet {
             return Ok(());
         }
         let wallet = self.mint_wallet(mint).await?;
-        let (mut over, mut used) = (Vec::new(), false);
+        let (mut over, mut held, mut used) = (Vec::new(), Vec::new(), false);
         for plan in open {
             let saga = wallet.localstore.get_saga(&plan.operation).await?;
             let reserved = WalletSagaState::Send(SendSagaState::ProofsReserved);
@@ -184,18 +193,19 @@ impl Wallet {
             }
             let ys = plan.coins.ys()?;
             let states = locking::states(mint, self.escrow_client(mint), &ys).await?;
-            ensure!(
-                states
-                    .values()
-                    .all(|state| matches!(state, State::Unspent | State::Spent)),
-                "The payment service is still working on this payment. Try again in a moment."
-            );
+            if !(states.values()).all(|state| matches!(state, State::Unspent | State::Spent)) {
+                // Some mints hold on to the coins of a request that was cut off, maybe for long.
+                let long = |note: &Note| time >= note.at.saturating_add(ON_ITS_WAY);
+                ensure!(noted.as_ref().is_none_or(long), super::WORKING);
+                held.push(plan);
+                continue;
+            }
             let spent: Vec<_> = ys
                 .into_iter()
                 .filter(|y| states[y] == State::Spent)
                 .collect();
             // It never got there. The library asks again with the same coins, so it can't be paid twice.
-            if spent.is_empty() && saga.is_some() {
+            if spent.is_empty() && saga.is_some() && !plan.aside() {
                 continue;
             }
             used |= !spent.is_empty();
@@ -214,9 +224,16 @@ impl Wallet {
             store.release_proofs(&plan.operation).await?;
             store.delete_saga(&plan.operation).await?;
         }
-        if !over.is_empty() {
+        held.retain(|plan| !plan.aside());
+        if !over.is_empty() || !held.is_empty() {
             let mut plans = self.plans().await?;
             plans.retain(|name, _| over.iter().all(|(plan, _)| plan.name != *name));
+            // Their codes never left this wallet, so the same payment can go out with other coins.
+            for plan in held {
+                if let Some(saved) = plans.remove(&plan.name) {
+                    plans.insert(format!("{ASIDE}{}", plan.operation), saved);
+                }
+            }
             self.save_plans(&plans).await?;
         }
         match noted {
@@ -284,6 +301,36 @@ impl Wallet {
         let used = self.used_elsewhere().await?;
         Ok(used.into_iter().enumerate().map(row).collect())
     }
+    /// Money that a mint holds on to is not gone, so the list of activity shows it.
+    pub(super) async fn held_activity(&self) -> Result<Vec<Activity>> {
+        let mut rows = Vec::new();
+        for mint in self.known_mints().await? {
+            let held = self.open_plans(&mint).await?;
+            for plan in held.into_iter().filter(Open::aside) {
+                let db = self.escrow_db().await?;
+                let saga = db.get_saga(&plan.operation).await?;
+                rows.push(Activity {
+                    id: format!("held-{}", plan.operation),
+                    kind: "held".into(),
+                    status: "pending".into(),
+                    test_only: super::test_mint(&mint),
+                    mint: mint.clone(),
+                    amount: plan.amount,
+                    fee: None,
+                    created_at: saga.map_or(0, |saga| saga.created_at),
+                    operation_id: None,
+                    back: None,
+                });
+            }
+        }
+        Ok(rows)
+    }
+    #[cfg(test)]
+    pub(super) async fn a_minute_later(&self, mint: &str) -> Result<()> {
+        let mut note = self.noted(mint).await?.context("Nothing is open")?;
+        note.at -= ON_ITS_WAY;
+        self.save_note(mint, &note).await
+    }
     pub(super) async fn drop_spent(&self, mint: &str) -> Result<()> {
         let wallet = self.mint_wallet(mint).await?;
         for some in wallet.get_unspent_proofs().await?.chunks(AT_ONCE) {
@@ -327,6 +374,7 @@ impl Wallet {
             Ok(Open {
                 name,
                 operation,
+                amount: plan["amount_sat"].as_u64().unwrap_or_default(),
                 coins,
             })
         })

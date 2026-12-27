@@ -193,7 +193,7 @@ export const orderMessageText = (event:OrderEnvelope, order:Order) => {
 /** The order moves on, so a parcel that was left behind is on its way again or no longer needed. */
 function setMoving(record:OrderRecord,status:OrderStatus) {
   record.order.status=status;
-  if(status!=='accepted')delete record.stranded;
+  if(status!=='accepted'&&status!=='cancelled')delete record.stranded;
 }
 /**
  * Books a courier, or nobody. A parcel is not on its way while the one who carried it has dropped out,

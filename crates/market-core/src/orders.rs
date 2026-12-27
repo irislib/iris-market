@@ -475,7 +475,7 @@ struct Record {
 impl Record {
     /// The order moves on, so a parcel that was left behind is on its way again or no longer needed.
     fn set_moving(&mut self, status: OrderStatus) {
-        self.stranded &= status == OrderStatus::Accepted;
+        self.stranded &= matches!(status, OrderStatus::Accepted | OrderStatus::Cancelled);
         self.order.status = status;
     }
     /// Books a courier, or nobody. A parcel is not on its way while the one who carried it has
@@ -1457,7 +1457,7 @@ pub struct Used {
     /// Whoever turned down or cancelled the last trip they were booked for, within a day.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
-    /// That trip, while nobody else has been booked for it.
+    /// The last cancelled trip, while nobody else has been booked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trip: Option<Trip>,
     /// What was written with it.
@@ -1483,11 +1483,12 @@ pub(crate) fn used(orders: &[OrderView], owner: &str, now: u64) -> Used {
             .as_ref()
             .filter(|_| order.buyer == owner)
         {
-            let dropped = order.status == OrderStatus::Cancelled
-                && view.cancelled_by.as_ref().is_some_and(|by| by != owner)
+            let over = order.status == OrderStatus::Cancelled
+                && view.cancelled_by.is_some()
                 && order.updated_at + 86_400 > now;
+            let dropped = over && view.cancelled_by.as_deref() != Some(owner);
             // A courier for an order is booked again on that order.
-            if dropped && drove.is_empty() && view.source_order_id.is_none() {
+            if over && drove.is_empty() && view.source_order_id.is_none() {
                 used.trip = Some(Trip {
                     pickup: job.pickup.clone(),
                     destination: job.destination.clone(),
@@ -3666,7 +3667,8 @@ mod tests {
         say(&mut books, &people, buyer, &id, "cancelled");
         pass(&mut books, &people, buyer, seller);
         for who in [buyer, seller] {
-            assert_eq!(seen(&books, who, &id), (Cancelled, false));
+            // Whoever arranged it still hears which courier to ask.
+            assert_eq!(seen(&books, who, &id), (Cancelled, true));
             assert!(books[who].records[&id].left);
         }
         // The buyer's courier drops out before the seller's word that it left arrives:
@@ -3864,7 +3866,9 @@ mod tests {
             ("Hotel", Some(3))
         );
         assert_eq!(found.note, "Two suitcases");
-        assert_eq!(after(left(&me, 6), 10).dropped, Vec::<String>::new());
+        // Whoever cancelled it themself may book again without typing it all.
+        let mine = after(left(&me, 6), 10);
+        assert!(mine.dropped.is_empty() && mine.trip.is_some());
         assert_eq!(after(left("finn", 6), 90_000).trip, None);
         // Somebody else has been booked since, so the trip is taken care of.
         let mut all = orders.to_vec();

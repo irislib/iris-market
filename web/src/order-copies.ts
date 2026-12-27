@@ -87,7 +87,7 @@ export function mergeOrderCopy(known:OrderRecord | undefined, copy:OrderRecord):
     ...(cancelledBy && order.status === 'cancelled' ? {cancelledBy} : {}),
     ...(declined && order.status === 'cancelled' ? {declined} : {}),
     ...(left && order.status === 'cancelled' ? {left} : {}),
-    ...(stranded && order.status === 'accepted' ? {stranded} : {}),
+    ...(stranded && ['accepted', 'cancelled'].includes(order.status) ? {stranded} : {}),
     ...(reported && order.status === 'delivered' ? {reported} : {}),
     ...(terminalAt != null ? {terminalAt} : {}),
     ...(sourceOrderId ? {sourceOrderId} : {}), ...(deliveryOrderId ? {deliveryOrderId} : {})};

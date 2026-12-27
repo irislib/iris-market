@@ -31,6 +31,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -537,9 +539,12 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
             else -> {
                 checkCard()
                 val value = amount.toLongOrNull()?.takeIf { it in 1..1_000_000_000_000 }
+                // The amount is all there is to type here.
+                val typing = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { typing.requestFocus() } }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("How much?", style = MaterialTheme.typography.titleMedium)
-                    WalletField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13); sendID = UUID.randomUUID().toString(); session.clearReviews() }, if (isTestMint(payer)) "Amount in test sats" else "Amount in sats", Modifier.testTag("walletCodeAmount"), enabled = !wallet.busy, keyboard = KeyboardType.Number)
+                    WalletField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13); sendID = UUID.randomUUID().toString(); session.clearReviews() }, if (isTestMint(payer)) "Amount in test sats" else "Amount in sats", Modifier.focusRequester(typing).testTag("walletCodeAmount"), enabled = !wallet.busy, keyboard = KeyboardType.Number)
                     if (value != null && money.shown(value, payer) != money.exact(value, payer)) SmallText(money.shown(value, payer))
                 }
                 val review = wallet.sendReview

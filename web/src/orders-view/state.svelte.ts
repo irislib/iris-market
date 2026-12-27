@@ -2,6 +2,7 @@ import { flushSync } from 'svelte';
 import {keep, unavailable, type Basket, type BasketItem} from '../basket.ts';
 import {filterOrders, ordersCsv, type OrderPeriod, type OrderStatusFilter} from './summary.ts';
 import {nameFor} from '../people.ts';
+import {paymentName, paymentUnfinished} from '../wallet/unfinished.ts';
 import { createSurface, type Surface } from '../surface.ts';
 import { createUnreadTracker, orderNotifications, readingSurface } from '../notifications.ts';
 import { element as node } from '../dom.ts';
@@ -15,7 +16,7 @@ import { serviceAreaCenter } from '../service-area.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
-import { cancelQuestion, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
+import { cancelQuestion, courierGone, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
 import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paysOther, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { messageMilliseconds } from '../message-timestamp.ts';
@@ -36,7 +37,7 @@ export interface OrdersOptions {
   /** Brings back money the buyer sent, while nobody has collected it. */
   onTakeBack?:(token:string,order:OrderView)=>Promise<void>;
   /** Finds out whether money that waits here is still there. */
-  onLookFor?:(token:string)=>Promise<void>;
+  onLookFor?:(token:string,orderId?:string)=>Promise<void>;
   /** Shows who else offers this, after the one they booked cancelled. */
   onFindOther?:(words:string)=>void;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
@@ -173,7 +174,8 @@ export class OrdersState {
   /** The job of the courier who dropped out last. */
   formerCourier(order:OrderView) { return this.orders().filter(job => job.sourceOrderId === order.id && job.status === 'cancelled').sort((a, b) => b.createdAt - a.createdAt)[0]; }
   /** The courier who still has the goods of an order that is over. */
-  carrying(order:OrderView) { const out = goodsOut(this.facts(order), this.role(order)); return out === 'goods-out-seller-courier' ? this.courierJob(order) : out === 'goods-out-seller-dropped' ? this.formerCourier(order) : undefined; }
+  carrying(order:OrderView) { const out = goodsOut(this.facts(order), this.role(order)); return out === 'goods-out-seller-courier' ? this.courierJob(order) : out?.endsWith('-dropped') ? this.formerCourier(order) : undefined; }
+  courierNote(order:OrderView) { return courierGone(this.facts(order), this.role(order), this.nextStep(order)?.key); }
   courierJob(order:OrderView) { return order.deliveryOrderId ? this.orders().find(value => value.id === order.deliveryOrderId) : undefined; }
   /** Whether each payment code read so far covers what was asked for. */
   private whole = new Map<string, boolean>();
@@ -267,7 +269,12 @@ export class OrdersState {
     return true;
   }
   /** What this person does or waits for next. */
-  nextStep(order:OrderView) { return orderNextStep(this.facts(order), this.role(order), nameFor(this.peer(order))); }
+  nextStep(order:OrderView) {
+    const other = nameFor(this.peer(order)), step = orderNextStep(this.facts(order), this.role(order), other);
+    return this.paying(order) && /^pay(-|$)/.test(step?.key ?? '') && step?.yours ? {...step, title:`Finish paying ${other}`, detail:'Your payment was cut off before it reached them.'} : step;
+  }
+  /** Whether this browser started to pay for the order and the money has not reached the seller yet. */
+  paying(order:OrderView) { return order.payment?.status === 'requested' && !order.escrowTradeId && this.role(order) === 'buyer' && paymentUnfinished(paymentName(order, {round:this.takenBack(order)})); }
   /** People are going, not a parcel. Older apps don't say how many, but the listing may take only people. */
   rides(order:OrderView) {
     const job = order.deliveryRequest;
@@ -527,12 +534,13 @@ export class OrdersState {
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
     const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
-    if (!order || !due || !look || !['collect-payment', 'wait-collect'].includes(this.nextStep(order)?.key ?? '')) return;
-    const text = this.money(order).message?.text ?? '';
+    if (!order || !due || !look || !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
+    const {message, lost} = this.money(order), text = (message ?? lost)?.text ?? '';
     const now = Date.now();
     if (!text || (now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) return;
-    this.setBounded(this.lookedFor, text, now, 64);
-    void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token); }).catch(() => {});
+    // Money that is gone may have come in here after all, which one look tells.
+    this.setBounded(this.lookedFor, text, this.nextStep(order)?.key.endsWith('-gone') ? Infinity : now, 64);
+    void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token, order.id); }).catch(() => {});
   }
   /** What went wrong was about the order as it was then. */
   private forgetOldError() {

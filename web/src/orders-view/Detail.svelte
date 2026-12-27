@@ -82,7 +82,7 @@
     if (!held && deliveryOrganizer(order) === owner && order.status === 'accepted' && !order.deliveryRequest && !order.deliveryOrderId && !order.pickupAuthorization && !order.shipment.trackingUrl && (role === 'seller' || stops.length) && !stops.some(stop => stop.courierPubkey) && courier) add('Book a courier', () => { s.changeView('delivery'); s.render() }, order.fulfillment === 'buyer-courier' || ['rebook-courier', 'courier-left'].includes(next?.key ?? ''))
     for (const [id, label] of [[order.deliveryOrderId, 'View delivery'], [order.sourceOrderId, 'View product order']]) { const related = id && s.orders().find(value => value.id === id); if (related) also(label, () => s.showDetail(related)) }
     const owes = s.courierMoney(order)
-    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back' || money === 'again')) add('Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
+    if (paying && role === 'buyer' && onPay && order.status !== 'cancelled' && (!money || money === 'back' || money === 'again')) add(s.paying(order) ? 'Finish paying' : 'Pay ' + due, () => { void onPay(source, {round: s.takenBack(order), warning: s.askedTooMuch}) }, !agreed)
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
     if (owes) {
@@ -156,7 +156,9 @@
     const leftStanding = !!order.cancelledBy && order.cancelledBy !== s.owner() && ['cancelled-owed', 'cancelled-collect', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-back-elsewhere', 'cancelled-unclear'].includes(next?.key ?? '')
     // A courier for an order is booked again on that order.
     if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '') || leftStanding)) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut && !leftStanding)
-    const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') ? s.formerCourier(order) : undefined)
+    // Their own reason may be gone soon, such as a provider who never answered.
+    else if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['cancelled', 'refunded-buyer'].includes(next?.key ?? '')) add('Book again', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), false)
+    const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') || s.courierNote(order) === 'courier-dropped' ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
     if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-unclear', 'cancelled-gone', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['wait-confirm', 'pay-again', 'cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
     // Whoever said they have the goods sorts out the rest with the seller.
@@ -229,14 +231,14 @@
       destroy() { mounted?.remove(); mounted = null },
     }
   }
-  function funds(credit: HTMLElement, initial: {message: {text: string; money?: MoneyFound}; again: boolean; version: number; orderId: string}) {
+  function funds(credit: HTMLElement, initial: {message: {text: string; money?: MoneyFound}; again: boolean; arrived: boolean; version: number; orderId: string}) {
     let lastKey = '', ticket = 0
-    function paint({message, again, orderId}: typeof initial) {
-      const key = `${orderId}\0${message.text}\0${String(message.money ?? '')}`
+    function paint({message, again, arrived, orderId}: typeof initial) {
+      const key = `${orderId}\0${message.text}\0${String(message.money ?? '')}\0${arrived}`
       if (key === lastKey) return
       lastKey = key
       const current = ++ticket
-      void renderCashuContent(message.text, {found: message.money, again, isActive: () => current === ticket && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
+      void renderCashuContent(message.text, {found: message.money, again, arrived, isActive: () => current === ticket && s.view === 'detail' && s.selected === orderId, onToken: token => onReceiveToken(token, orderId)})
         .then(content => { if (current === ticket && s.view === 'detail' && s.selected === orderId) credit.replaceChildren(content) })
     }
     paint(initial)
@@ -337,7 +339,7 @@
       <p class="small muted">{new URL(order.payment.mint).hostname + (isTestMint(order.payment.mint) ? ' · Test money · no bitcoin value' : '')}</p>
     </section>
   {/if}
-  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, again: s.again(message), version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
+  {#if d.funds.length}<details class="order-funds-details"><summary>Payment details</summary>{#each d.funds as message (message.id ?? message.text)}<div class="order-funds" use:funds={{message, again: s.again(message), arrived: order.payment?.status === 'received', version: d.version, orderId: order.id}}></div>{/each}</details>{/if}
   {#if d.arrival && !live?.title}
     <section class="order-arrival" aria-label="Estimated arrival">
       <span class="small muted">Estimated arrival</span>

@@ -185,7 +185,7 @@ test('Messages puts the newest conversation first, says what it is about and lea
     {pubkey:peer,messages:[text('o1','Order placed',now-90*86400,{context:{thread_id:'order-1',order_id:'order-1'}})]},
     {pubkey:third,messages:[text('q1','Is the lamp\nstill available?',now-5),text('q2','cashuBo2F0gaJhaUg',now-2,{mine:true})]},
   ];
-  const {api}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations});await api.restored;await settle();
+  const {api,emit}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations});await api.restored;await settle();
   await api.showMessages();
   const inbox=inboxSurface(),rows=()=>[...inbox.querySelectorAll('#chat-list .chat-row')];
   assert.deepEqual(rows().map(row=>row.dataset.person),[third,peer]);
@@ -209,6 +209,9 @@ test('Messages puts the newest conversation first, says what it is about and lea
   assert.equal(inbox.classList.contains('chat-open'),false);
   // Words brought along from another page go after what was typed here already.
   await api.openChat(third);api.composeMessage('Is it heavy?');assert.equal(draft.value,'Half a thought\n\nIs it heavy?');
+  // An order may be cancelled because the money went back, so nobody is named as the one who did it.
+  emit({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,conversations:[{pubkey:peer,messages:[text('o2','Order cancelled: Lamp.',now,{mine:true,system:true})]}]});await api.showMessages();await settle();
+  assert.equal(rows()[0].querySelector('.chat-row-preview').textContent,'Order cancelled: Lamp.');
 });
 
 test('an open chat finds out whether codes sent in it were collected, and asks only now and then',async()=>{

@@ -460,7 +460,11 @@ mod tests {
         let friend = open(other.path(), &generate_seed(), &mint).await;
         let sent = copy.send(&mint, all - 12).await.unwrap();
         friend.receive(&sent.token, &mint).await.unwrap();
-        // It knows before anybody presses Pay what is really left, and says how much to add.
+        // Opening the wallet is enough to see what is left, before anybody presses Pay.
+        let left = one.snapshot(true).await.unwrap().activity;
+        assert!(left.iter().any(|row| row.kind == "used_elsewhere"));
+        assert!(holds(&one).await <= 12);
+        // It says how much to add.
         let short = one.preview_send(&mint, 24, "order").await.unwrap_err();
         let text = format!("{short:#}");
         assert!(

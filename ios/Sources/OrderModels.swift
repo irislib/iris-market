@@ -209,7 +209,7 @@ struct MarketUsed: Decodable {
     let couriers: [String]
     /// Whoever turned down or cancelled the last trip they were booked for, within a day.
     var dropped: [String]?
-    /// That trip, while nobody else has been booked for it.
+    /// The last cancelled trip, while nobody else has been booked for it.
     var trip: MarketDeliveryRequest?
     /// What was written with it.
     var note: String?

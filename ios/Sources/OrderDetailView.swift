@@ -71,7 +71,7 @@ struct OrderDetailView: View {
     }
     private var waiting: Bool { order.flatMap(money) != nil }
     /// The message with money that this seller has not collected yet.
-    private var uncollectedPayment: String? { order.flatMap { ["collect-payment", "wait-collect"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
+    private var uncollectedPayment: String? { order.flatMap { ["collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
     /// The order's state, what is asked for it and the newest payment code sent about it.
     private var stage: [String?] {
         let news = store.snapshot.conversations.first { $0.id == order?.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }

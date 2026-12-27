@@ -28,7 +28,8 @@ struct PrivateDeliveryPlaceField: View {
                 else { Label("On the map", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MarketTheme.muted) }
             }
             let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            PlaceSearchButton(value: place, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
+            // Otherwise the keyboard comes back when the map closes.
+            PlaceSearchButton(value: place, opens: { typing = false }, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
                 // The field keeps its own name; the map only fills in where it is.
                 let label = place.label
                 place = found; place.label = label; named = found.address
@@ -44,12 +45,14 @@ func marketPointName(_ point: [Double]) -> String { point.count == 2 ? String(fo
 /// A searchable place draft. Manual text stays editable; only an explicit map selection is applied.
 struct PlaceSearchButton: View {
     var value: MarketDeliveryPlace?
+    var opens: () -> Void = {}
     var title = "Search places"
     let onSelect: (MarketDeliveryPlace) -> Void
     @State private var choosing = false
     @State private var draft: MarketDeliveryPlace?
     var body: some View {
         Button {
+            opens()
             draft = value ?? MarketDeliveryPlace(label: "Meeting point")
             choosing = true
         } label: {

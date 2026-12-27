@@ -14,6 +14,7 @@ async fn call_for(w: &Wallet, trade: &str, op: &str, fields: Value) -> Result<Va
 /// The way to the mint, which can be cut while a payment is on it.
 struct Line {
     cut: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 /// The mint gets the payment and its answer is lost.
 const ANSWER: u8 = 1;
@@ -31,9 +32,11 @@ impl Line {
         let here = tokio::net::TcpListener::bind(at(url)?).await?;
         let cut = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
         let state = cut.clone();
+        let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let holds = hold.clone();
         tokio::spawn(async move {
             while let Ok((mut from, _)) = here.accept().await {
-                let (state, there) = (state.clone(), there.clone());
+                let (state, holds, there) = (state.clone(), holds.clone(), there.clone());
                 tokio::spawn(async move {
                     let mut asked = Vec::new();
                     let body = loop {
@@ -67,6 +70,23 @@ impl Line {
                     to.write_all(&asked[first..]).await.ok()?;
                     let mut answer = Vec::new();
                     to.read_to_end(&mut answer).await.ok()?;
+                    let restore = head.contains(" /v1/restore ");
+                    if (restore || head.contains(" /v1/checkstate ")) && holds.load(Relaxed) {
+                        let text = String::from_utf8(answer).ok()?;
+                        let (head, body) = text.split_once("\r\n\r\n")?;
+                        let body = if restore {
+                            r#"{"outputs":[],"signatures":[]}"#.into()
+                        } else {
+                            body.replace("UNSPENT", "PENDING")
+                                .replace("SPENT", "PENDING")
+                        };
+                        let mut head: Vec<_> = (head.lines())
+                            .filter(|line| !line.to_lowercase().starts_with("content-length"))
+                            .map(String::from)
+                            .collect();
+                        head.push(format!("content-length: {}", body.len()));
+                        answer = format!("{}\r\n\r\n{body}", head.join("\r\n")).into();
+                    }
                     if !(paying && state.load(Relaxed) == ANSWER) {
                         from.write_all(&answer).await.ok()?;
                     }
@@ -74,7 +94,11 @@ impl Line {
                 });
             }
         });
-        Ok(Self { cut })
+        Ok(Self { cut, hold })
+    }
+    /// A mint that took coins in and does not say what became of them.
+    fn hold(&self, on: bool) {
+        self.hold.store(on, std::sync::atomic::Ordering::Relaxed);
     }
     fn cut(&self, what: u8) {
         self.cut.store(what, std::sync::atomic::Ordering::Relaxed);
@@ -671,5 +695,68 @@ async fn local_mint_direct_payment_survives_a_lost_answer() -> Result<()> {
     let shop = tempfile::tempdir()?;
     let shop = Wallet::open(shop.path(), &super::super::generate_seed()).await?;
     assert!(shop.receive(&sent.token, &mint).await?.amount + 100 > all);
+    Ok(())
+}
+
+/// Coins that the mint holds on to make room for another payment, and come back when it lets go of them.
+#[tokio::test]
+#[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]
+async fn local_mint_held_payment_survives_a_lost_answer() -> Result<()> {
+    let mint = crate::escrow::local_test_mint().context("Choose a free loopback port")?;
+    let line = Line::new(&mint, &std::env::var("MARKET_TEST_MINT_URL")?).await?;
+    for cut in [PAYMENT, ANSWER] {
+        let dir = tempfile::tempdir()?;
+        let buyer = Wallet::open(dir.path(), &super::super::generate_seed()).await?;
+        for had in [4096, 8192] {
+            buyer.top_up(&mint, 4096).await?;
+            for _ in 0..120 {
+                if buyer.snapshot(true).await?.test_sats == had {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        // Without small coins the mint has to change a big one first.
+        let wallet = buyer.mint_wallet(&mint).await?;
+        let mut small = wallet.get_unspent_proofs().await?;
+        small.retain(|coin| coin.amount.to_u64() < 1024);
+        let small: Vec<_> = small
+            .iter()
+            .map(|coin| coin.y())
+            .collect::<Result<_, _>>()?;
+        let store = &wallet.localstore;
+        store
+            .update_proofs_state(small, cashu::State::Reserved)
+            .await?;
+        let had = buyer.snapshot(true).await?.test_sats;
+        let review = buyer.preview_send(&mint, 700, "one").await?;
+        line.cut(cut);
+        line.hold(true);
+        let pay = || buyer.send_reviewed(&mint, 700, review.fee_sat, "one");
+        assert!(pay().await.is_err());
+        line.cut(0);
+        let error = pay().await.err().context("Paid with held coins")?;
+        let error = error.to_string();
+        assert!(error.contains("still working on this"), "{error}");
+        buyer.a_minute_later(&mint).await?;
+        let review = buyer.preview_send(&mint, 700, "one").await?;
+        let pay = || buyer.send_reviewed(&mint, 700, review.fee_sat, "one");
+        let (paid, again) = (pay().await?, pay().await?);
+        assert_eq!((paid.amount, &paid.token), (700, &again.token));
+        let held = buyer.snapshot(true).await?;
+        let rows = held.activity.iter().filter(|row| row.kind == "held");
+        assert_eq!(rows.map(|row| row.amount).collect::<Vec<_>>(), [700]);
+        line.hold(false);
+        let free = buyer.snapshot(true).await?;
+        assert!(free.activity.iter().all(|row| row.kind != "held"));
+        let fees = had - 700 - free.test_sats;
+        assert!(
+            free.test_sats > held.test_sats && fees < 48,
+            "{cut}: {fees}"
+        );
+        let shop = tempfile::tempdir()?;
+        let shop = Wallet::open(shop.path(), &super::super::generate_seed()).await?;
+        assert!(shop.receive(&paid.token, &mint).await?.amount > 650);
+    }
     Ok(())
 }

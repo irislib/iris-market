@@ -576,6 +576,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun requestProfileSetup() { if (!state.value.demo && state.value.profileNameRequired) mutableProfileSetupRequested.value = true }
     /** Open pages that already carry a protected payment along. */
     internal var escrowPages by mutableIntStateOf(0)
+    /** Order forms that were filled in and not sent, while the app is open. */
+    internal val orderDrafts = mutableMapOf<String, OrderDraft>()
     /** Choosing a protected payment at checkout turns the setting on. */
     fun startEscrowCheckout(onError: (String) -> Unit, open: () -> Unit) {
         if (state.value.demo) return

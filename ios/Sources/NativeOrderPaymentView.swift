@@ -27,7 +27,7 @@ struct NativeOrderPaymentView: View {
                     if let order, let (payment, paid) = due {
                         let to = returning ? order.buyer : order.seller, payee = store.snapshot.people[to] ?? .unnamed(to)
                         let amount = wallet.sendReview?.amountSat ?? paid
-                        UserRow(person: payee, subtitle: order.items.first?.title, size: 44)
+                        UserRow(person: payee, subtitle: order.items.map(\.title).joined(separator: ", "), size: 44)
                         Text(display(amount, mint: payment.mint)).font(.title.weight(.semibold))
                         if let changedFrom, changedFrom != paid { Text("They just changed the amount from \(display(changedFrom, mint: payment.mint)) to \(display(paid, mint: payment.mint)).").foregroundStyle(MarketTheme.ink).accessibilityIdentifier("payChanged") }
                         if let agreed = order.agreedSats { Text("This order comes to \(display(agreed, mint: payment.mint)). You are asked for more than that.").foregroundStyle(.red).accessibilityIdentifier("payAgreed") }

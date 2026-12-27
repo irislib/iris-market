@@ -10,6 +10,8 @@ struct OrderArrangeDeliveryView: View {
     @State private var selected: String?
     @State private var carried = ""
     @State private var error: String?
+    /// What the page filled in by itself.
+    @State private var filled: [String]?
     @State private var prior: (query: String, side: String, ai: Bool, network: Bool?)?
     private var merchant: Bool { order.seller == store.snapshot.publicKey }
     private var mayRequest: Bool { merchant ? order.canBookMerchantCourier(store.snapshot.publicKey) : order.canBookBuyerCourier(store.snapshot.publicKey) }
@@ -86,12 +88,15 @@ struct OrderArrangeDeliveryView: View {
                 }.padding(24)
             }.marketKeyboardDismissal().background(MarketTheme.paper).foregroundStyle(MarketTheme.ink).navigationTitle("Book a courier").marketInlineTitle()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
+                // Whoever has typed something leaves with Cancel, not with a slip of the thumb.
+                .interactiveDismissDisabled(filled != nil && filled != [pickup.address, destination.address, carried])
                 .onAppear { if prior == nil {
                     // Nobody types it again when they need another courier.
                     let last = store.snapshot.orders.courierJob(of: order), trip = last?.deliveryRequest
                     carried = last.map(\.note).flatMap { $0.isEmpty ? nil : $0 } ?? order.contents
                     if let trip { if merchant { pickup = trip.pickup }; destination = trip.destination }
                     if merchant, pickup.address.isEmpty, let place = store.snapshot.used?.pickup { pickup = MarketDeliveryPlace(label: "Pickup", address: place.address, coordinates: place.coordinates) }; if merchant, let place = order.deliverTo, destination.address.isEmpty { destination = MarketDeliveryPlace(label: "Destination", address: place.address, coordinates: place.coordinates) }; prior = (store.snapshot.query, store.snapshot.side, store.snapshot.aiSearch, store.snapshot.networkOnly); store.filter(query: "", side: "offer", networkOnly: false) } }
+                .onAppear { if filled == nil { filled = [pickup.address, destination.address, carried] } }
                 .onDisappear { if let prior { store.filter(query: prior.query, side: prior.side, aiSearch: prior.ai, networkOnly: prior.network) } }
         }
     }

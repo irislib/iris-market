@@ -72,10 +72,10 @@ function hiddenText(doc,text,label) {
 }
 
 /** What a person should know about the money in a payment message. */
-export const moneyState=(mine:boolean,found?:MoneyFound,refund=false,again=false)=>found==='kept'?mine?'You took it back':'In your wallet':again?mine?'You sent this code before, so it holds no new money.':'The same code as before, so it holds no new money.':found==='gone'?mine?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':refund?'Your money back from the cancelled order. Open it in your wallet to keep it.':'Open it in your wallet to keep the money.';
+export const moneyState=(mine:boolean,found?:MoneyFound,refund=false,again=false,arrived=false)=>found==='kept'?mine?'You took it back':'In your wallet':again?mine?'You sent this code before, so it holds no new money.':'The same code as before, so it holds no new money.':found==='gone'?mine||arrived?'Collected':'Already collected, or taken back':mine?'Sent. Whoever gets it still has to collect it.':refund?'Your money back from the cancelled order. Open it in your wallet to keep it.':'Open it in your wallet to keep the money.';
 
 /** Caller guards attachment across conversation changes. Actions never run on render. */
-export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found,refund=false,again=false}: {/** The same code was sent before. */again?:boolean;/** Sent by this person. */mine?:boolean;/** Sent back after an order was cancelled, or which code is. */refund?:boolean|((part:{amount:string;mint:string})=>boolean);/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
+export async function renderCashuContent(text,{document:doc=globalThis.document,onToken,isActive=()=>true,copyText=value=>navigator.clipboard.writeText(value),mine=false,found,refund=false,again=false,arrived=false}: {/** The seller has said that this payment arrived. */arrived?:boolean;/** The same code was sent before. */again?:boolean;/** Sent by this person. */mine?:boolean;/** Sent back after an order was cancelled, or which code is. */refund?:boolean|((part:{amount:string;mint:string})=>boolean);/** What is known about the money. */found?:MoneyFound;document?:Document;onToken?:(token:string)=>unknown;isActive?:()=>boolean;copyText?:(value:string)=>Promise<void>}={}) {
   const parts=await cashuParts(text),fragment=doc.createDocumentFragment();
   if(!isActive())return fragment;
   const node=<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,className?:string)=>element(doc,tag,text,className);
@@ -87,7 +87,7 @@ export async function renderCashuContent(text,{document:doc=globalThis.document,
     }
     const card=node('section',undefined,'chat-token');card.setAttribute('aria-label','Payment code');
     card.append(node('span',isTestMint(part.mint)?'Test money · no bitcoin value':'Payment code','small muted'),node('strong',cashuAmount(part),'chat-token-amount'),node('span',part.mintName,'small muted'));
-    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found,typeof refund==='function'?refund(part as {amount:string;mint:string}):refund,again),'small muted');status.setAttribute('role','status');
+    const actions=node('div',undefined,'chat-token-actions'),status=node('span',moneyState(mine,found,typeof refund==='function'?refund(part as {amount:string;mint:string}):refund,again,arrived),'small muted');status.setAttribute('role','status');
     // A used code is history: there is nothing left in it to open or copy.
     if(found||again){card.append(status);fragment.append(card);continue;}
     if(onToken&&!mine){const receive=node('button','Open in wallet','button secondary');receive.type='button';receive.onclick=()=>{if(isActive())void Promise.resolve(onToken(part.token)).catch(()=>{if(isActive())status.textContent='Wallet unavailable. Try again.'})};actions.append(receive);}

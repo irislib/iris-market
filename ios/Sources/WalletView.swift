@@ -64,6 +64,7 @@ private struct WalletPage: View {
     @State private var backupPassword = ""
     @State private var backupRepeat = ""
     @FocusState private var typingPassword: Bool
+    @FocusState private var typingAmount: Bool
     @State private var restorePassword = ""
     @State private var restoreEnvelope = ""
     @State private var stoppedOriginal = false
@@ -475,7 +476,7 @@ private struct WalletPage: View {
             checkFirst
             VStack(alignment: .leading, spacing: 10) {
                 Text("How much?").marketFont(size: 17, weight: .semibold)
-                TextField(isTest(payer) ? "Amount in test sats" : "Amount in sats", text: $amount).marketDecimalKeyboard().marketField().disabled(wallet.busy).accessibilityIdentifier("walletCodeAmount")
+                TextField(isTest(payer) ? "Amount in test sats" : "Amount in sats", text: $amount).marketDecimalKeyboard().focused($typingAmount).marketField().disabled(wallet.busy).accessibilityIdentifier("walletCodeAmount").onAppear { typingAmount = true }
                 if let value = amountValue, text(value, payer) != exact(value, payer) { small(text(value, payer)) }
             }
             if let review = wallet.sendReview {

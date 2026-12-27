@@ -183,7 +183,8 @@ fn plain_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     let asks_more = facts.asks_more;
     let by_other = facts.cancelled_by_other;
     let goods = order.delivery_request.is_none();
-    let left = facts.left && role == "seller" && goods;
+    // The note about the courier who dropped out says where to look for it.
+    let left = facts.left && role == "seller" && goods && dropped(order, role, &facts).is_none();
     let unasked = if order.escrow.escrow_trade_id.is_some() {
         facts.given_back
     } else {
@@ -237,6 +238,21 @@ fn parcel(order: &Order, facts: &Facts) -> bool {
     job.is_some_and(|job| job.passengers.is_none()) && !facts.ride
 }
 
+/// It is over, and the courier dropped out on the way. Nobody set off with it since.
+fn dropped(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
+    let back = matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded));
+    let over =
+        order.status == OrderStatus::Cancelled || back && order.status == OrderStatus::Accepted;
+    if !facts.stranded || !over || order.delivery_request.is_some() {
+        return None;
+    }
+    match (role, order.fulfillment) {
+        ("seller", Some(Fulfillment::MerchantDelivery)) => Some("goods-out-seller-dropped"),
+        ("buyer", Some(Fulfillment::BuyerCourier)) => Some("goods-out-buyer-dropped"),
+        _ => None,
+    }
+}
+
 /// It is over, but somebody set off with the goods.
 fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
     let back = matches!(facts.trouble, Some(Trouble::Returning | Trouble::Refunded));
@@ -248,15 +264,8 @@ fn goods_out(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
         Some(OrderStatus::Accepted | OrderStatus::InTransit) => Some("goods-out-seller-courier"),
         _ => None,
     };
-    // They dropped out on the way, and nobody set off with it since.
-    if back
-        && facts.stranded
-        && order.status == OrderStatus::Accepted
-        && role == "seller"
-        && !job
-        && order.fulfillment == Some(Fulfillment::MerchantDelivery)
-    {
-        return Some("goods-out-seller-dropped");
+    if let Some(note) = dropped(order, role, facts) {
+        return Some(note);
     }
     let over = match order.status {
         OrderStatus::Cancelled => facts.left,
@@ -361,8 +370,13 @@ fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<
         step,
         "rebook-courier" | "courier-left" | "courier-left-buyer"
     );
-    let gone = facts.courier_declined && !facts.courier_booked && !told && !back;
-    (gone && role == books && order.status == OrderStatus::Accepted).then_some("courier-gone")
+    if role != books || told || back || order.status != OrderStatus::Accepted {
+        return None;
+    }
+    if facts.stranded {
+        return Some("courier-dropped");
+    }
+    (facts.courier_declined && !facts.courier_booked).then_some("courier-gone")
 }
 
 fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
@@ -952,7 +966,9 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         out.is_some(),
         matches!(
             out,
-            Some("goods-out-seller-courier" | "goods-out-seller-dropped")
+            Some(
+                "goods-out-seller-courier" | "goods-out-seller-dropped" | "goods-out-buyer-dropped"
+            )
         ),
     );
     let escrow = order.escrow.escrow_trade_id.is_some();
@@ -1157,7 +1173,16 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         {
             add("find-other", "Find someone else", false, false);
         }
+        // Their own reason may be gone soon, such as a provider who never answered.
+        "cancelled" | "refunded-buyer"
+            if buyer && order.delivery_request.is_some() && view.source_order_id.is_none() =>
+        {
+            add("find-other", "Book again", false, false);
+        }
         "courier-left" | "courier-left-buyer" => {
+            add("message-courier", "Message courier", false, false);
+        }
+        _ if courier_gone(order, role, step, facts) == Some("courier-dropped") => {
             add("message-courier", "Message courier", false, false);
         }
         _ => {}
@@ -1690,6 +1715,22 @@ mod tests {
         assert_eq!(rest, ["message-courier", "send"]);
         let buyer = view("buyer", json!({"payment":paid("received")}), &gone, false);
         assert!(buyer.0.is_empty() && buyer.1.is_empty());
+        // Also while somebody complains, and first of all when the sale is over.
+        let complaint = Facts {
+            trouble: Some(Trouble::Wait),
+            ..gone.clone()
+        };
+        let (.., rest, _) = view("seller", json!({"escrowTradeId":"t"}), &complaint, false);
+        assert!(rest.contains(&"message-courier".to_string()));
+        let over = Facts {
+            left: true,
+            ..gone.clone()
+        };
+        let cancelled = json!({"status":"cancelled"});
+        assert_eq!(
+            view("seller", cancelled, &over, false).0,
+            ["message-courier"]
+        );
         // The money went back while the courier drives: they are the first to hear about it.
         let back = |courier| Facts {
             trouble: Some(Trouble::Refunded),
@@ -1744,7 +1785,9 @@ mod tests {
         let (first_steps, rest, _) = view("buyer", paid_ride.clone(), &told, false);
         assert!(!first_steps.contains(&"find-other".to_string()));
         assert!(rest.contains(&"find-other".to_string()));
-        // Whoever cancelled the trip themself is not looking for another one.
+        // Whoever cancelled the trip themself hears about the money first, and may book again.
+        let (first_steps, rest, _) = view("buyer", ride.clone(), &none, false);
+        assert!(first_steps.is_empty() && rest.contains(&"find-other".to_string()));
         let (.., rest, _) = view("buyer", paid_ride, &none, false);
         assert!(!rest.contains(&"find-other".to_string()));
         let mut booked = ride;

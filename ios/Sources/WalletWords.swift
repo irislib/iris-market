@@ -32,6 +32,7 @@ enum WalletWords {
         case ("escrow_received", "complete"): return Entry(title: "Order money received", direction: 1)
         case ("escrow_refunded", "complete"): return Entry(title: "Order money came back", direction: 1)
         case ("used_elsewhere", _): return Entry(title: "Used on another device", direction: -1)
+        case ("held", _): return Entry(title: "Held by the payment service", note: "It isn’t lost, and comes back later")
         default: return Entry(title: "Payment", note: ["pending": "Not finished yet", "expired": "Not completed", "reclaimed": "Taken back"][status])
         }
     }

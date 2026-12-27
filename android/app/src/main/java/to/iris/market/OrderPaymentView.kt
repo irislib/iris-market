@@ -56,7 +56,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     val review = wallet.sendReview
     val paid = payment.amount.toLong()
     val amount = review?.optLong("amount_sat")?.takeIf { it > 0 } ?: paid
-    UserRow(payee, order.items.firstOrNull()?.title, 44.dp)
+    UserRow(payee, order.items.joinToString { it.title }, 44.dp)
     Text(money(amount), style = MaterialTheme.typography.headlineMedium)
     before?.toLongOrNull()?.let { Text("They just changed the amount from ${money(it)} to ${money(paid)}.", Modifier.testTag("payChanged")) }
     order.agreedSats?.let { Text("This order comes to ${money(it)}. You are asked for more than that.", Modifier.testTag("payAgreed"), color = MaterialTheme.colorScheme.error) }

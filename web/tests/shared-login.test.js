@@ -474,9 +474,9 @@ test('controller delegates create, key login, extension login, and lock sign-out
     globalThis.confirm = previousConfirm;
   }
 
-  // 2c. Locking a local account uses localOnly signOut and does NOT globally sign out login.iris.to.
+  // 2c. Locking a local account with a password uses localOnly signOut and does NOT globally sign out login.iris.to.
   const localPk = getPublicKey(generateSecretKey());
-  const localRun = setup({ ...base, status: 'ready', mode: 'local', ownerPubkey: localPk, canSign: true, canSend: true });
+  const localRun = setup({ ...base, status: 'ready', password: true, mode: 'local', ownerPubkey: localPk, canSign: true, canSend: true });
   await localRun.api.restored;
   await settle();
   localRun.api.showAccount();

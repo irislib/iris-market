@@ -83,6 +83,8 @@ struct AccountSignInView: View {
                             .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(MarketTheme.line, lineWidth: 1))
                             .accessibilityIdentifier("accountSecret")
+                        // What is wrong with the words stands where they were typed.
+                        MarketInlineError()
                         if let current { Text("The wallet and orders of \(current) stay on this device. Sign in as \(current) again to open them.").font(.footnote).foregroundStyle(MarketTheme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("profileStays") }
                         Text("Type the words you wrote down, with spaces between them. A device you still use shows them too: open Settings in the app, or your profile in a browser, then “Back up your profile”. A secret key from another app works as well.").font(.footnote).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                         Button { submitSecret() } label: {
@@ -96,7 +98,7 @@ struct AccountSignInView: View {
                         Button { store.beginDeviceLink() } label: { Label("Approve in Iris Chat", systemImage: "link") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy || store.demo)
                         Button { showsSigner = true } label: { Label("Signer app", systemImage: "signature") }.buttonStyle(PrimaryButton(dark: false, fullWidth: true)).disabled(store.busy || store.demo)
                     }
-                    MarketInlineError()
+                    if store.deviceLinkURL != nil || leaving || showsSigner { MarketInlineError() }
                 }
                 .frame(maxWidth: 380)
                 .padding(.horizontal, 24).padding(.vertical, 32)

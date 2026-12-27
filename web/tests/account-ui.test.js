@@ -119,7 +119,7 @@ test('locked and ready profiles show unlock, devices and receipt settings',async
 });
 
 test('the copy online is off until somebody turns it on, says how it goes, and can be turned off for another device',async()=>{
-  const ready={...base,status:'ready',mode:'local',ownerPubkey:owner,canSign:true,devices:[{pubkey:owner,current:true}]},copy={on:false,saving:false,failed:false,leaving:false,reading:false,others:[]};
+  const ready={...base,status:'ready',mode:'local',ownerPubkey:owner,canSign:true,devices:[{pubkey:owner,current:true}]},copy={on:false,saving:false,failed:false,leaving:false,reading:false,offer:false,others:[]};
   const {api,calls,messaging,emit}=setup({...ready,recoveryWords:true,serverCopy:copy});
   Object.assign(messaging,{setServerCopy:async on=>{calls.push(['copy',on]);},lookForCopies:async()=>{calls.push(['look']);},removeCopy:async entry=>{calls.push(['remove',entry]);throw new Error('offline');}});
   await api.restored;await settle();api.showAccount();await settle();
@@ -134,6 +134,28 @@ test('the copy online is off until somebody turns it on, says how it goes, and c
   await show({others:[{entry:'e1',at:1790000000}]});byText(part(),'Turn it off').click();await settle();
   assert.deepEqual(calls.at(-1),['remove','e1']);assert.match(part().querySelector('[role=alert]').textContent,/could not be turned off/);
   emit(ready);await settle();assert(!part(),'a profile without words has nothing to lock a copy with');
+});
+test('leaving is offered only where the profile does not open again by itself',async()=>{
+  const ready={...base,status:'ready',mode:'local',ownerPubkey:owner,canSign:true,devices:[{pubkey:owner,current:true}]},{api,emit}=setup(ready);await api.restored;await settle();api.showAccount();await settle();
+  const leave=()=>{const button=accountSurface().querySelector('#account-lock');return button.hidden?undefined:button.textContent;};
+  assert.equal(leave(),undefined);
+  emit({...ready,password:true});await settle();assert.equal(leave(),'Lock');
+  emit({...ready,mode:'shared'});await settle();assert.equal(leave(),'Sign out');
+});
+test('coming back with the words says what came, leads to the money, and asks once about the copy',async()=>{
+  localStorage.removeItem('market-words-money:'+owner);let wallets=0;
+  const copy={on:false,saving:false,failed:false,leaving:false,reading:true,offer:false,others:[]},ready={...base,status:'ready',mode:'local',ownerPubkey:owner,canSign:true,recoveryWords:true,devices:[{pubkey:owner,current:true}]};
+  const {api,calls,messaging,emit}=setup({...ready,serverCopy:copy},undefined,{onWallet:()=>wallets++});
+  Object.assign(messaging,{setServerCopy:async on=>{calls.push(['copy',on]);},declineServerCopy:async()=>{calls.push(['decline']);},lookForCopies:async()=>{}});
+  await api.restored;await settle();api.showAccount();await settle();
+  const back=()=>accountSurface().querySelector('#account-back');assert(!back(),'the words were made here');
+  const there={...ready,wordsFromElsewhere:true};
+  emit({...there,serverCopy:copy});await settle();assert.match(back().textContent,/Getting your earlier orders and messages/);
+  back().querySelector('#account-back-money').click();assert.equal(wallets,1);
+  emit({...there,serverCopy:{...copy,reading:false,offer:true}});await settle();assert.match(back().textContent,/orders and messages from your online copy/);
+  byText(accountSurface(),'Keep a copy').click();await settle();assert.deepEqual(calls.at(-1),['copy',true]);
+  byText(accountSurface(),'Not now').click();await settle();assert.deepEqual(calls.at(-1),['decline']);
+  localStorage.setItem('market-words-money:'+owner,'1');emit({...there,serverCopy:{...copy,reading:false}});await settle();assert(!back(),'everything is answered');localStorage.removeItem('market-words-money:'+owner);
 });
 test('orders of the same thing from the same person are told apart by when they were made',async()=>{
   const now=Math.floor(Date.now()/1000),order=(id,createdAt,title='Lamp')=>({id,buyer:peer,seller:owner,items:[{title}],status:'accepted',createdAt});

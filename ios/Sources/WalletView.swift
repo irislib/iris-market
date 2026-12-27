@@ -39,6 +39,7 @@ private struct WalletPage: View {
     @State private var chosenKeeper: String?
     @ObservedObject private var mints = PaymentMints.shared
     @State private var wordsCoverMoney = false
+    @State private var askForBackup = false
     private var keeper: String { chosenKeeper ?? mints.preferred }
     @State private var payFrom: String?
     @State private var invoice = ""
@@ -142,6 +143,7 @@ private struct WalletPage: View {
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
             .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; wallet.collecting = { store.collectingMoney($0) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
             .task(id: waiting) { goOn() }
+            .task(id: store.snapshot.publicKey) { askForBackup = store.asksForBackup; wordsCoverMoney = (try? await store.loadRecoveryWords())??.money == true }
             .task(id: moving && scenePhase == .active) {
                 guard moving, scenePhase == .active else { return }
                 for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; await wallet.look() }
@@ -350,6 +352,7 @@ private struct WalletPage: View {
         }
         balance
         if store.asksForLostDevice && !answeredLost { lostDevice(asking: true) }
+        if wordsCoverMoney && askForBackup && money.contains(where: { $0.sats > 0 }) { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
         ForEach(mints.notices(money.filter { $0.sats > 0 }.map(\.mint)), id: \.self) { text in
             Text(text).marketFont(size: 14).fixedSize(horizontal: false, vertical: true).padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("walletClosingNotice")

@@ -31,6 +31,8 @@ struct OrdersView: View {
         if !section.contains(order, owner: owner), let list = [MarketOrderList.purchases, .sales, .deliveries].first(where: { $0.contains(order, owner: owner) }) { section = list }
         return true
     }
+    /// Somebody with something for sale has a profile to lose, even before the first order.
+    private var sells: Bool { store.snapshot.listings.contains { $0.author == store.snapshot.publicKey } }
     private var jobsAvailable: Bool {
         // Someone who only buys or sells never sees this list. Settings offers the service.
         !store.demo && (store.snapshot.settings.escrowUi && store.snapshot.escrowDefault == nil || !store.snapshot.escrowJobs.isEmpty)
@@ -88,8 +90,10 @@ struct OrdersView: View {
                 if section == .purchases, let basket = store.snapshot.basket, !basket.isEmpty || !store.snapshot.goneFromBasket.isEmpty {
                     BasketSection(groups: basket, gone: store.snapshot.goneFromBasket) { basketSeller = $0.seller }
                 }
-                if [.purchases, .sales, .deliveries].contains(section) && store.snapshot.deviceHistory?.asking.isEmpty != false && !store.snapshot.orders.isEmpty {
-                    if store.offersNotifications { NotificationOfferCard() }
+                let ownList = [.purchases, .sales, .deliveries].contains(section), quiet = store.snapshot.deviceHistory?.asking.isEmpty != false
+                if ownList, store.snapshot.serverCopy?.offer == true { ServerCopyOfferCard() }
+                else if ownList && quiet && (!store.snapshot.orders.isEmpty || sells) {
+                    if store.offersNotifications && !store.snapshot.orders.isEmpty { NotificationOfferCard() }
                     else if askForBackup { ProfileBackupReminderCard { askForBackup = store.asksForBackup } }
                 }
                 // A few orders need no history tools.

@@ -670,7 +670,6 @@ impl Wallet {
     ) -> Result<String> {
         let _guard = self.operation.lock().await;
         let money = self.money().await?;
-        self.note_copy().await?;
         let database_path = self.database_path.clone();
         let owner = owner.to_owned();
         let seed = Zeroizing::new(*self.seed);

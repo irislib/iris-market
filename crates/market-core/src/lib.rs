@@ -2541,6 +2541,7 @@ impl Market {
                 self.notify_private();
             }
             Command::SetServerCopy { on } => s.set_server_copy(on)?,
+            Command::DeclineServerCopy => s.decline_server_copy()?,
             Command::LookForCopies => s.look_for_copies(),
             Command::RemoveServerCopy { entry } => s.remove_server_copy(entry)?,
             Command::SetChatTimer { peer_id, seconds } => {

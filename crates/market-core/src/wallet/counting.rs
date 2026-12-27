@@ -50,7 +50,6 @@ impl Wallet {
         if !self.service.restored_review_required() {
             return Ok(None);
         }
-        self.note_copy().await?;
         let before = self.sats().await?;
         self.count_on().await?;
         // Whatever was under way when the backup was made is finished first. The review looks at its coins too.

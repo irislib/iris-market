@@ -8,6 +8,7 @@
   import {offersOrderEscrow} from '../orders.ts'
   import Person from './Person.svelte'
   import BackupReminder from './BackupReminder.svelte'
+  import CopyOffer from '../account/CopyOffer.svelte'
   import DeviceHistory from '../account/DeviceHistory.svelte'
 
   let {orders: s}: {orders: OrdersState} = $props()
@@ -17,6 +18,10 @@
   const totals = $derived(orderTotals(rows.filter(order => s.counts(order))))
   const tab = $derived(s.tab)
   const history = $derived.by(() => { void s.renders; return s.data.deviceHistory }), reading = $derived.by(() => { void s.renders; return !!s.data.serverCopy?.reading })
+  const offer = $derived.by(() => { void s.renders; return !!s.data.serverCopy?.offer }), copied = $derived.by(() => { void s.renders; return !!s.data.serverCopy?.on })
+  /** Without anything to lose, nobody needs to be asked. */
+  const toLose = $derived.by(() => { void s.renders; return !!s.data.orders?.length || !!s.options.hasListings?.() })
+  const backup = $derived.by(() => { void s.renders; return toLose ? s.account.backup?.() ?? null : null })
   const groups = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGroups() : [] })
   const gone = $derived.by(() => { void s.renders; void s.basketVersion; return tab === 'purchases' ? s.basketGone() : [] })
   // A handful of orders needs no filters or export.
@@ -65,7 +70,8 @@
 
 {#if ['purchases', 'sales', 'deliveries'].includes(tab)}
   <DeviceHistory {history} {reading} share={s.account.shareHistory} />
-  {#if !history?.asking.length}<BackupReminder orders={s} />{/if}
+  {#if offer}<CopyOffer set={s.account.setServerCopy} decline={s.account.declineServerCopy} />
+  {:else if !history?.asking.length && toLose}<BackupReminder owner={s.owner()} {backup} alone={!history} {copied} covers={s.account.wordsCoverMoney} />{/if}
 {/if}
 {#if groups.length || gone.length}
   <section class="order-basket" aria-label="Basket">

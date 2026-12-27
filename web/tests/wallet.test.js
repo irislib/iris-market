@@ -161,23 +161,26 @@ test('a wallet that was moved elsewhere notices by itself that its coins are use
   await app.wallet.checkSent(); assert.equal(app.wallet.state().history.filter(item => item.moved).length, 1);
 });
 
-const movedAway = async (backup = true) => {
+const movedAway = async () => {
   const app = make(); await app.wallet.enable(); await app.wallet.receive(token(32));
   const snapshot = structuredClone(await app.vault.get('wallet'));
-  if (backup) { snapshot.backedUp = true; await app.vault.put('wallet', snapshot); await app.wallet.lock(); await app.wallet.unlock(); }
-  const clone = structuredClone(snapshot); clone.reviewRequired = false; clone.backedUp = true;
+  const clone = structuredClone(snapshot); clone.reviewRequired = false;
   clone.seed = 'a'.repeat(128); for (const mint of clone.mints) mint.counters = {};
   const phone = make(app.service); await phone.vault.create({ wallet: clone }); phone.vault.lock(); await phone.wallet.restore(); await phone.wallet.send({ amount: 32, maxFee: 0 });
   return app;
 };
 test('a payment with coins that were used on another device never gets stuck', async () => {
-  // Nobody has looked since, and the wallet does not even know that a backup was made.
-  const app = await movedAway(false), pay = () => app.wallet.send({ amount: 24, maxFee: 0, operationId: 'order-payment:one' });
+  // No backup was made here: the twelve words are enough to move the money.
+  const app = await movedAway(), pay = () => app.wallet.send({ amount: 24, maxFee: 0, operationId: 'order-payment:one' });
   assert.equal(app.wallet.state().balance, '32');
   await assert.rejects(pay(), /Add 24 sats/); assert.deepEqual(app.wallet.state().pending, []); assert.equal(app.wallet.state().balance, '0'); assert.equal(app.wallet.state().mints[0].reserved, '0');
   assert.deepEqual(app.wallet.state().history.filter(item => item.moved).map(item => item.amount), ['32']);
   await app.wallet.receive(token(32)); const paid = await pay(); assert.ok(paid.token); assert.equal(app.wallet.state().balance, '8');
   assert.equal((await pay()).token, paid.token, 'and still only once');
+});
+test('opening the wallet shows that the words brought its money somewhere else', async () => {
+  const app = await movedAway(); await app.wallet.checkSent();
+  assert.equal(app.wallet.state().balance, '0'); assert.deepEqual(app.wallet.state().history.filter(item => item.moved).map(item => item.amount), ['32']);
 });
 test('a payment that was already stuck starts again, keeping the coins nobody used', async () => {
   const app = make(); await app.wallet.enable(); await app.wallet.receive(token(16)); await app.wallet.receive(token(16)); await app.wallet.receive(token(8));

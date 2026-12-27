@@ -87,6 +87,20 @@ test('what came from a copy before the list of devices did says nothing about wh
   assert.equal((await signIn(false,'written here')).cameFirst(),false);
 });
 
+test('somebody who had a copy is asked once whether the new device keeps one too',async t=>{
+  const net=servers(),words=newWords(),signIn=async()=>{const here=records(),copy=await open(net,words,device(),{messages:here},{madeHere:false});t.after(()=>copy.close());await until(()=>net.log.at(-1)!=='waiting'&&!copy.view().reading);return copy;};
+  assert.equal((await signIn()).view().offer,false,'there was no copy');
+  const lost=await open(net,words,device(),{messages:records('hello')});await lost.set(true);
+  const first=await signIn();await until(()=>first.view().offer);await first.decline();assert.equal(first.view().offer,false);assert.equal(first.view().on,false);
+  const second=await signIn();await until(()=>second.view().offer);await second.set(true);assert.deepEqual([second.view().offer,second.view().on],[false,true]);
+  await second.set(false);assert.equal(second.view().offer,false);
+  await lost.set(false);lost.close();
+});
+test('what waits goes out at once when the page may be gone soon',async t=>{
+  const net=servers(),messages=records('hello'),copy=await open(net,newWords(),device(),{messages},{soon:60_000});t.after(()=>copy.close());await copy.set(true);
+  net.log.length=0;copy.hurry();await new Promise(resolve=>setTimeout(resolve,20));assert.deepEqual(net.log,[],'nothing waits');
+  messages.kept.set('again',{text:'again'});copy.touch();copy.hurry();await until(()=>net.log.includes('publish'));
+});
 test('a file that is out of reach is tried again and holds nothing else up',async t=>{
   const net=servers(),words=newWords(),lost=await open(net,words,device(),{messages:records('hello')});await lost.set(true);lost.close();
   const here=records('mine'),[name]=net.blocks.keys(),fetch=net.fetch;let out=true;

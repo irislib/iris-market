@@ -69,6 +69,8 @@ export interface OrdersOptions {
   satsFor?:(item:any)=>number|null;
   /** The listing as its seller has it now, when this device knows it. */
   current?:(id:string)=>OrderListing|undefined;
+  /** This person has something for sale, or did. */
+  hasListings?:()=>boolean;
   /** People can still order this listing. */
   onSale?:(id:string)=>boolean;
   /** Marks this person's own listing as no longer for sale. */

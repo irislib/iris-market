@@ -1,14 +1,24 @@
 <script lang="ts">
   import {backupReminder} from '../backup-reminder.ts'
-  import type {OrdersState} from './state.svelte.ts'
+  import type {ProfileBackup} from '../account/controller.svelte.ts'
 
-  /** Shown with the orders of someone who has not saved their profile's key yet. */
-  let {orders: s}: {orders: OrdersState} = $props()
-  const owner = $derived.by(() => { void s.renders; return s.owner() })
-  const backup = $derived.by(() => { void s.renders; return s.data.orders?.length ? s.account.backup?.() ?? null : null })
-  const alone = $derived.by(() => { void s.renders; return !s.data.deviceHistory })
-  const copied = $derived.by(() => { void s.renders; return !!s.data.serverCopy?.on })
-  let answered = $state(''), saving = $state(false), error = $state('')
+  /** Shown to somebody who has something to lose and has not saved their profile's key yet. */
+  let {owner, backup, alone = false, copied = false, covers}: {
+    owner: string; backup: ProfileBackup | null
+    /** No other device of theirs has the orders. */
+    alone?: boolean
+    /** A copy of the orders is online. */
+    copied?: boolean
+    /** Whether the words also bring back the money that is here. */
+    covers?: () => Promise<boolean>
+  } = $props()
+  let answered = $state(''), saving = $state(false), error = $state(''), money = $state(false)
+  const shown = $derived(!!backup && !!owner && answered !== owner && backupReminder.due(owner))
+  const brings = $derived.by(() => {
+    const things = ['name', 'listings', 'reviews', ...copied ? ['orders'] : [], ...money ? ['money'] : []]
+    return things.slice(0, -1).join(', ') + ' and ' + things.at(-1)
+  })
+  $effect(() => { if (shown && backup && 'words' in backup) void covers?.().then(value => { money = value }, () => {}) })
 
   function answer(saved: boolean) { backupReminder[saved ? 'saved' : 'later'](owner); answered = owner; saving = false }
   async function copy() {
@@ -17,11 +27,11 @@
   }
 </script>
 
-{#if backup && answered !== owner && backupReminder.due(owner)}
-  <section class="order-next backup-reminder" aria-label="Back up your profile">
-    <h3>Don’t lose your profile</h3>
-    <p class="small muted">{'words' in backup ? copied ? 'Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and orders.' : 'Nobody can reset it for you. Your 12 words bring back your name, listings and reviews. You can keep a locked copy of your orders online too: turn it on in your profile.' : !saving ? `Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${alone ? 'Sign in on a second device to keep a copy of those. ' : ''}Money has its own backup in Wallet.` : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
-    <div class="order-actions">
+{#if shown && backup}
+  <section class="ask-card backup-reminder" aria-label="Back up your profile">
+    <h3>{money ? 'Don’t lose your profile and money' : 'Don’t lose your profile'}</h3>
+    <p class="small muted">{'words' in backup ? `Nobody can reset it for you. Your 12 words bring back your ${brings}.${copied ? '' : ' You can keep a locked copy of your orders online too: turn it on in your profile.'}` : !saving ? `Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${alone ? 'Sign in on a second device to keep a copy of those. ' : ''}Money has its own backup in Wallet.` : 'url' in backup ? 'Finish the backup on the page that opened, then come back.' : 'Paste the key somewhere private now, such as a password manager. Anyone who has it can act as you.'}</p>
+    <div class="ask-actions">
       {#if saving}
         <button type="button" class="button primary" onclick={() => answer(true)}>I saved it</button>
         {#if 'copy' in backup}<button type="button" class="button secondary" onclick={copy}>Copy again</button>

@@ -388,6 +388,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
     var details by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     val words = rememberKeptWords(model, profile.publicKey)
+    var backupDue by remember(profile.publicKey) { mutableStateOf(ProfileBackupReminder.due(context, profile.publicKey)) }
     var lost by remember { mutableStateOf(false) }
     var bringing by remember { mutableStateOf(false) }
     var lostAnswered by remember(profile.publicKey) { mutableStateOf(LostDevice.answered(context, profile.publicKey)) }
@@ -532,6 +533,7 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 WalletBalance(places, money, wallet.busy)
                 PaymentMints.notices(held).forEach { WalletCard { Text(it, Modifier.testTag("walletClosingNotice")) } }
                 if (asksLost) LostDeviceCard(wallet.busy, bringing, true, { answerLost() }) { bringMoney() }
+                if (words?.money == true && backupDue && held.isNotEmpty()) ProfileBackupReminderCard(model, profile.publicKey, false, profile.serverCopy?.on == true) { backupDue = ProfileBackupReminder.due(context, profile.publicKey) }
                 if (!details) problem()
                 checkCard()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

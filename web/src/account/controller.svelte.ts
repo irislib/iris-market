@@ -19,6 +19,7 @@ import {pageWords, type UnsentWords} from '../unsent-words.ts'
 import {createPrivatePhotos, filesInWords, MAX_CHAT_PHOTOS} from '../private-photos.ts'
 import {photoType} from '../locked-files.ts'
 import {backupReminder} from '../backup-reminder.ts'
+import {lostDevice} from '../lost-device.ts'
 import {looksLikeWords} from '../pasted.ts'
 import {cashuParts, cashuTokens, containsCashu, copiedPayment, MAX_TEXT, parsePaymentNote, sentBefore} from '../cashu-content.ts'
 import type {MoneyFound} from '../wallet/gone.ts'
@@ -32,9 +33,11 @@ import {cacheProfileMetadata, profileLabel} from '../profiles.ts'
 import {getSharedLoginBackupUrl, getSharedLoginClient, getSharedLoginOrigin, isSharedLoginEnabled, sharedLogin, type SharedLoginAccount} from '../shared-login.ts'
 
 export type AccountState = Partial<ReturnType<ReturnType<typeof createMessaging>['state']>> & {status: string; devices: Array<{pubkey: string; current: boolean}>; conversations: Array<{pubkey: string; messages: any[]}>}
+export type ProfileBackup = {words: () => Promise<boolean>} | {url: string} | {copy: () => Promise<void>}
 export interface AccountOptions {
   /** Whether the twelve words also bring back the money in this browser. */
   wordsCoverMoney?: () => Promise<boolean>
+  onWallet?: () => void
   guestNotices?: ReturnType<typeof merchantNotices>; getMatchListings?: () => Parameters<typeof import('../private-matches.ts').matchCandidates>[2]
   renderEscrowTrades?: (host: HTMLElement, peer?: string, listing?: string) => void | Promise<void>; listingTitle?: (coordinate: string) => string | undefined
   getRelays: () => string[]; getPublicRelays?: () => string[]; isPreview: () => boolean
@@ -55,6 +58,10 @@ type Defaulted = Required<Omit<AccountOptions, 'guestNotices' | 'accountPage' | 
 export type AccountView = {
   heading: string; headingHidden: boolean; existing: boolean; signingOnly: boolean; busy: boolean
   loginHidden: boolean; unlockHidden: boolean; passwordHidden: boolean; readyHidden: boolean; openInviteHidden: boolean
+  /** What leaving is called here. Nothing where the profile would open again by itself. */
+  leave?: 'Sign out' | 'Lock'
+  /** Somebody came back with their words: whether money on another device was never asked about. */
+  back?: {money: boolean}
   backupHidden: boolean; backupUrl?: string; words: boolean; serverCopy?: ServerCopy; postingSignerHidden: boolean; owner?: string; displayName?: string; canSign: boolean
   sharedAccounts: Array<{pubkey: string; label: string; name?: string}>
   devices: Array<{pubkey: string; label: string; revocable: boolean}>
@@ -269,6 +276,8 @@ export class AccountController {
       loginHidden: ready && !this.signingOnly || locked && !state.needsLogin,
       unlockHidden: !locked || !!state.needsLogin, passwordHidden: !state.password,
       readyHidden: !ready || this.signingOnly, openInviteHidden: !this.pendingInvite,
+      leave: state.mode === 'shared' ? 'Sign out' : state.password ? 'Lock' : undefined,
+      back: ready && state.wordsFromElsewhere && (!lostDevice.answered(state.ownerPubkey) || state.serverCopy?.offer) ? {money: !lostDevice.answered(state.ownerPubkey)} : undefined,
       words: !!state.recoveryWords, serverCopy: state.serverCopy, backupHidden: state.mode !== 'local', backupUrl: state.mode === 'shared' && state.ownerPubkey ? getSharedLoginBackupUrl(npubEncode(state.ownerPubkey), getSharedLoginOrigin()) : undefined, postingSignerHidden: !!state.canSign,
       owner: state.ownerPubkey, displayName: state.displayName, canSign: !!state.canSign,
       sharedAccounts: this.sharedAccounts.map(account => ({pubkey: account.pubkey, name: account.name, label: account.name?.trim() || profileLabel(account.pubkey)})),
@@ -295,6 +304,7 @@ export class AccountController {
 
   shareHistory = (device: string, share: boolean) => this.messaging.shareHistory(device, share)
   setServerCopy = (on: boolean) => this.messaging.setServerCopy(on)
+  declineServerCopy = () => this.messaging.declineServerCopy()
   lookForCopies = () => this.messaging.lookForCopies()
   removeCopy = (entry: string) => this.messaging.removeCopy(entry)
 
@@ -604,7 +614,7 @@ export class AccountController {
   }
   copyId() { return navigator.clipboard.writeText(npubEncode(this.state.ownerPubkey)).then(() => { this.accountStatus = 'Profile ID copied' }).catch(this.fail) }
   /** How to save the way back into this profile, or null when a signer or an extension keeps its key. */
-  backup():{words:()=>Promise<boolean>}|{url:string}|{copy:()=>Promise<void>}|null {
+  backup():ProfileBackup|null {
     if (this.preview || this.state.status !== 'ready') return null
     if (this.state.recoveryWords) return { words: () => this.showWords() }
     if (this.state.mode === 'shared' && this.state.ownerPubkey) return { url: getSharedLoginBackupUrl(npubEncode(this.state.ownerPubkey), getSharedLoginOrigin()) }

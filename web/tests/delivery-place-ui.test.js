@@ -87,6 +87,15 @@ test('a home address says when the map knows the street but not the door',async 
  await look('Fleminginkatu 5, Kerava');assert.match(ui.element.textContent,/Not found on the map/,'a street in another town is no match');
  found=[];await look('Nosuchstreet 5, Helsinki');assert.match(ui.element.textContent,/Not found on the map/);ui.destroy();
 });
+test('an order can be brought to a station, and a whole district asks for a street',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const quarter={...house('Kamppi'),type:'suburb'};let found=[{...house('Kamppi metro station'),type:'subway'},quarter];
+ const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>found}),input=find(ui,'Delivery address or meeting point'),button=find(ui,'Find on the map, to follow the delivery');
+ const look=async text=>{input.value=text;fire(input,'input');await tick(t);button.click();await tick(t);};
+ await look('Kamppi metro');find(ui,'Kamppi metro station · Helsinki').click();await tick(t);
+ assert.equal(ui.read().address,'Kamppi metro station, Helsinki');assert(ui.read().coordinates);
+ found=[quarter];await look('Kamppi');assert.match(ui.element.textContent,/Add a street and number/);assert.equal(ui.read().coordinates,undefined);ui.destroy();
+});
 test('half a street name offers whole addresses, and choosing one writes it out',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});
  const espoo={...house('Tapiolantie 13','Espoo'),suggested:true},road={...house('Tapionraitti','Espoo'),type:'street',approximate:true,suggested:true};let found=[espoo];

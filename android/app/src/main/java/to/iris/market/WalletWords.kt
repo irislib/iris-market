@@ -103,6 +103,11 @@ internal object WalletWords {
         outside.isEmpty() -> "Your 12 words bring this money back. A backup file is one more way, and also keeps the list of payments."
         else -> "Your 12 words don’t find the money kept by ${outside.joinToString(" and ")}. A backup file brings it back, so save a new one after you add or receive money."
     }
+    /** Why somebody writes the words down, naming only what they really bring back. */
+    fun wordsBring(orders: Boolean, money: Boolean): String {
+        val things = listOfNotNull("name", "listings", "reviews", "orders".takeIf { orders }, "money".takeIf { money })
+        return "Nobody can reset it for you. Your 12 words bring back your ${things.dropLast(1).joinToString(", ")} and ${things.last()}." + if (orders) "" else " You can keep a locked copy of your orders online too."
+    }
     fun backupOpens(words: Boolean): String = "You can open it in the app or in a browser. The app opens it only for this profile, so keep your ${if (words) "12 words" else "profile’s backup key"} too."
     /** What the twelve words brought from the person's other devices. */
     fun fromWords(amount: String?, left: String?, silent: List<String>): String = listOfNotNull(

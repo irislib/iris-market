@@ -6,6 +6,7 @@ import {expectedPlace, parseAddress, suggestedAddress, writtenAddress} from '../
 
 type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; suggested?: boolean; lat: number; lng: number}
 const NOT_FOUND = 'Not found on the map. The address is used as you wrote it.'
+const STATION = /^(station|halt|subway|aerodrome|terminal)$/
 /** A flat number or a door code describes the same place. “Street 12” is not “Street 1”, and a town added later may be another one. */
 function continues(typed: string, named: string) {
   const [text, start] = [typed.toLowerCase(), named.toLowerCase()], next = text.slice(start.length, start.length + 1), last = start.slice(-1)
@@ -178,12 +179,12 @@ export class DeliveryPlaceState {
           : await (await this.loadSource()).search(input.value, hint)
         if (!active()) return
         this.failed = false
-        // Without a map there is no way to move a pin, so only a house will do.
-        const results = this.plain ? found.filter(place => place.type === 'house') : found
+        // Without a map there is no way to move a pin, so only a house will do, or a station to meet at.
+        const results = this.plain ? found.filter(place => place.type === 'house' || STATION.test(place.type ?? '')) : found
         // One house where the text says needs no question. The text stays as typed, with its flat number.
         if (results.length === 1 && results[0].type === 'house' && !results[0].suggested && expectedPlace(text, results[0], this.options.near?.())) { this.take(results[0]); return }
         const street = found.find(place => place.type === 'street' && !place.suggested && expectedPlace(text, place, this.options.near?.()))
-        this.status = results.some(place => place.suggested) ? '' : !results.length ? street ? `${street.name} is on the map, but not this number. The address is used as you wrote it.` : NOT_FOUND : results.every(place => place.approximate && place.type === 'street') ? 'The map doesn’t know this number. Choose the street, then move the pin to the door.'
+        this.status = results.some(place => place.suggested) ? '' : !results.length ? street ? `${street.name} is on the map, but not this number. The address is used as you wrote it.` : this.plain && found.length && !parseAddress(text) ? 'Add a street and number to follow the delivery on the map.' : NOT_FOUND : results.every(place => place.approximate && place.type === 'street') ? 'The map doesn’t know this number. Choose the street, then move the pin to the door.'
           : results.every(place => place.type === 'house') ? 'Is it one of these? If not, add the town.' : ''
         this.suggestions = results.slice(0, 8).map(place => ({
           label: [place.name, place.context || place.contextParts?.[0] || (place.displayName !== place.name ? place.displayName : undefined)].filter(Boolean).join(' · '),

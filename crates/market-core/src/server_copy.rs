@@ -28,7 +28,7 @@ const REFRESH: u64 = 7 * 86_400;
 const CHECK: u64 = 3600;
 const LATER: u64 = 6 * 3600;
 const RETRY: Duration = Duration::from_secs(300);
-const SOON: Duration = Duration::from_secs(30);
+const SOON: Duration = Duration::from_secs(10);
 const MAX_COPIES: usize = 32;
 const LOST: &str = "No answer from the server.";
 
@@ -44,6 +44,8 @@ pub struct ServerCopy {
     pub leaving: bool,
     /// Earlier orders and messages are coming in from a copy.
     pub reading: bool,
+    /// A copy brought this person's history here, and nobody has said yet whether this device goes on keeping one.
+    pub offer: bool,
     /// Copies of the person's other devices.
     pub others: Vec<OtherCopy>,
 }
@@ -80,6 +82,8 @@ pub(crate) struct Saved {
     /// When the note was signed. The next one has to be newer.
     signed: u64,
     files: BTreeMap<String, File>,
+    /// Another device had a copy when somebody signed in here.
+    offer: bool,
     /// Records came from a copy before this device had seen the list of the person's devices.
     pub(crate) came_first: bool,
 }
@@ -122,6 +126,7 @@ impl State {
             failed: copier.failed,
             leaving: saved.leaving,
             reading: copier.busy == Some(Busy::Reading),
+            offer: saved.offer && !saved.on,
             others: copier
                 .others
                 .iter()
@@ -144,6 +149,7 @@ impl State {
         if saved.on != on {
             saved.on = on;
             saved.leaving = !on;
+            saved.offer = false;
             self.messaging
                 .as_mut()
                 .context("Private storage unavailable")?
@@ -152,6 +158,15 @@ impl State {
         }
         self.copier()?.wake.notify_one();
         Ok(())
+    }
+    pub(crate) fn decline_server_copy(&mut self) -> Result<()> {
+        let mut saved = self.saved_copy();
+        saved.offer = false;
+        self.messaging
+            .as_mut()
+            .context("Private storage unavailable")?
+            .save_copy(saved)
+            .map_err(anyhow::Error::msg)
     }
     pub(crate) fn look_for_copies(&mut self) {
         if let Ok(copier) = self.copier() {
@@ -524,6 +539,7 @@ impl Work {
             .map(|(_, note)| note)
             .collect();
         copies.sort_by_key(|(_, index)| std::cmp::Reverse(index.at));
+        let kept = copies.iter().any(|(_, index)| !index.off);
         let (mut found, mut missing) = (BTreeMap::<String, Vec<Value>>::new(), false);
         for (_, index) in copies.iter().take(MAX_COPIES) {
             for file in &index.files {
@@ -550,7 +566,10 @@ impl Work {
             anyhow::Ok(())
         })??;
         ensure!(!missing, LOST);
-        self.keep(|saved| saved.read = true)?;
+        self.keep(|saved| {
+            saved.read = true;
+            saved.offer = kept && !saved.on;
+        })?;
         Ok(())
     }
 }

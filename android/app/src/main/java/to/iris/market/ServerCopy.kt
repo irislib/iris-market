@@ -28,6 +28,8 @@ import java.util.Date
     /** Earlier orders and messages are coming in from a copy. */
     val reading: Boolean = false,
     val others: List<Other> = emptyList(),
+    /** Another device kept a copy, and nobody has said yet whether this one goes on with it. */
+    val offer: Boolean = false,
 ) {
     @Immutable data class Other(val entry: String, val at: Long, val removing: Boolean)
 
@@ -35,7 +37,7 @@ import java.util.Date
     val line: String? get() = when {
         on && failed -> "The copy could not be saved yet. This device tries again by itself."
         saving -> "Saving the copy…"
-        on && savedAt != null -> "Saved. New orders and messages are added by themselves."
+        on && savedAt != null -> "Saved. New orders and messages follow within a minute."
         leaving -> if (failed) "The copy is turned off as soon as a server answers." else "Turning the copy off…"
         else -> null
     }
@@ -44,7 +46,22 @@ import java.util.Date
         fun parse(o: JSONObject) = ServerCopy(
             o.optBoolean("on"), o.optBoolean("saving"), o.optLong("saved_at").takeIf { it > 0 }, o.optBoolean("failed"), o.optBoolean("leaving"), o.optBoolean("reading"),
             o.optJSONArray("others")?.let { list -> (0 until list.length()).map { list.getJSONObject(it) }.map { Other(it.getString("entry"), it.optLong("at"), it.optBoolean("removing")) } }.orEmpty(),
+            o.optBoolean("offer"),
         )
+    }
+}
+
+/** Somebody who kept a copy on another device is asked once whether this one goes on with it. */
+@Composable internal fun ServerCopyOfferCard(model: MarketModel) {
+    Surface(color = White, shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Keep your copy going?", fontWeight = FontWeight.SemiBold)
+            Text("Your other device kept a locked copy of your orders and messages online. This device doesn’t yet.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MarketButton("Keep a copy", Modifier.weight(1f).testTag("keepServerCopy")) { model.command(JSONObject().put("type", "set_server_copy").put("on", true)) }
+                MarketButton("Not now", Modifier.weight(1f).testTag("declineServerCopy"), primary = false) { model.command(JSONObject().put("type", "decline_server_copy")) }
+            }
+        }
     }
 }
 

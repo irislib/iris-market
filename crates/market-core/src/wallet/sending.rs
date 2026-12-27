@@ -20,7 +20,6 @@ const MANY: usize = 400;
 const KEEP: usize = 200;
 pub(super) const APP: &str = "iris_market";
 const COUNTS: &str = "sending";
-const COPIES: (&str, &str) = ("copies", "saved");
 const USED: (&str, &str) = ("copies", "used");
 const REMEMBERED: usize = 50;
 /// So long a payment that lacks money says that some of it was used elsewhere.
@@ -345,13 +344,11 @@ impl Wallet {
         }
     }
 
-    /// Before a payment: whoever saved a backup may have used this money somewhere else since. Coins that fit are
-    /// handed over without asking the mint, so nobody would notice.
+    /// Before a payment: with the twelve words or a backup, this money may have been used somewhere else since. Coins
+    /// that fit are handed over without asking the mint, so nobody would notice.
     pub(super) async fn look_first(&self, mint: &str) {
         let _ = self.settle(mint, false).await;
-        if self.has_copies().await.unwrap_or_default() {
-            let _ = self.drop_used(mint).await;
-        }
+        let _ = self.drop_used(mint).await;
     }
     /// The list of activity says where the money went.
     async fn drop_used(&self, mint: &str) -> Result<()> {
@@ -453,16 +450,6 @@ impl Wallet {
         }
         Ok(())
     }
-    /// A backup carries this note too, so both copies are careful from now on.
-    pub(super) async fn note_copy(&self) -> Result<()> {
-        let db = self.escrow_db().await?;
-        Ok(db.kv_write(APP, COPIES.0, COPIES.1, b"1").await?)
-    }
-    async fn has_copies(&self) -> Result<bool> {
-        let db = self.escrow_db().await?;
-        Ok(db.kv_read(APP, COPIES.0, COPIES.1).await?.is_some())
-    }
-
     async fn plans(&self) -> Result<Map<String, Value>> {
         let db = self.escrow_db().await?;
         let plans = db.kv_read(PLANS.0, PLANS.1, PLANS.2).await?;

@@ -21,7 +21,7 @@
 <div class="server-copy" id="account-server-copy">
   <label><input type="checkbox" checked={copy.on} onchange={change}> Keep a locked copy of my orders and messages online</label>
   <p class="small muted">Your 12 words then bring those back too, even if you lose this device. Only your words open it. Servers see that you keep a copy, its size and when it changes. Turning it off throws away the key: the locked files may stay online, but nobody can open them.</p>
-  <p class="small" role="status">{#if copy.on && copy.failed}The copy could not be saved yet. This device tries again by itself.{:else if copy.saving}Saving the copy…{:else if copy.on && copy.savedAt}Saved. New orders and messages are added by themselves.{:else if copy.leaving}{copy.failed ? 'The copy is turned off as soon as a server answers.' : 'Turning the copy off…'}{/if}</p>
+  <p class="small" role="status">{#if copy.on && copy.failed}The copy could not be saved yet. This device tries again by itself.{:else if copy.saving}Saving the copy…{:else if copy.on && copy.savedAt}Saved. New orders and messages follow within a minute.{:else if copy.leaving}{copy.failed ? 'The copy is turned off as soon as a server answers.' : 'Turning the copy off…'}{/if}</p>
   {#each copy.others as other (other.entry)}
     <p class="small copy-other">Another device saved a copy on {day(other.at)}. <button type="button" class="text-button" disabled={!!removing} onclick={() => forget(other.entry)}>{removing === other.entry ? 'Turning it off…' : 'Turn it off'}</button></p>
   {/each}

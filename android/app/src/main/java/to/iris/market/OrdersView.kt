@@ -68,6 +68,7 @@ import org.json.JSONObject
     val context = LocalContext.current
     var backupDue by remember(owner) { mutableStateOf(ProfileBackupReminder.due(context, owner)) }
     val canBackUp = rememberCanBackUp(model, owner)
+    val sells = remember(state.listings, owner) { state.listings.any { it.author == owner } }
     var offerNotifications by remember(owner) { mutableStateOf(NotificationOffer.due(context, owner)) }
     val pushEnabled by model.pushEnabled.collectAsStateWithLifecycle()
     val basketShown = tab == OrderList.PURCHASES && (state.basket.isNotEmpty() || state.goneFromBasket.isNotEmpty())
@@ -105,8 +106,11 @@ import org.json.JSONObject
             if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true || state.serverCopy?.reading == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy, state.serverCopy?.reading == true) }
             // What somebody is about to order comes before reminders.
             if (basketShown) item(key = "basket") { BasketSection(state, model, busy) { checkoutSeller = it } }
-            val reminders = state.deviceHistory?.asking.isNullOrEmpty() && tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && state.orders.isNotEmpty()
-            val offered = reminders && offerNotifications && !pushEnabled && !state.demo && !state.profileNameRequired
+            val ownList = tab != OrderList.ARCHIVED && tab != OrderList.ESCROW
+            val offersCopy = ownList && state.serverCopy?.offer == true
+            if (offersCopy) item(key = "copy") { ServerCopyOfferCard(model) }
+            val reminders = !offersCopy && ownList && state.deviceHistory?.asking.isNullOrEmpty() && (state.orders.isNotEmpty() || sells)
+            val offered = reminders && state.orders.isNotEmpty() && offerNotifications && !pushEnabled && !state.demo && !state.profileNameRequired
             if (offered) item(key = "notifications") { NotificationOfferCard(model, state) { offerNotifications = false } }
             if (!offered && reminders && backupDue && canBackUp) item(key = "backup") { ProfileBackupReminderCard(model, owner, state.deviceHistory == null, state.serverCopy?.on == true) { backupDue = ProfileBackupReminder.due(context, owner) } }
             // A few orders need no history tools.

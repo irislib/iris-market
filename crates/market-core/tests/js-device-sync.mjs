@@ -182,6 +182,7 @@ async function onlyTheWordsAreLeft() {
   const back = await until('orders and chats on the phone', async () => { const s = await mobile.state(); return s.orders.length === 1 && nativeTexts(s, sam).length === texts.length && s; });
   assert.deepEqual(plain(back.orders[0]), order); assert.deepEqual(nativeTexts(back, sam), texts); assert.equal(unread(back, sam), 0, 'history is not news');
   assert.equal(back.copy.on, false, 'a device never starts a copy by itself');
+  await until('the question about a copy here', async () => (await mobile.state()).copy.offer);
   await mobile.do({type:'set_server_copy', on:true});
   await until('the copy of the phone', async () => (await mobile.state()).copy.saved_at);
   const before = [...files.keys()].join(); await mobile.do({type:'send_message', peer_id:sam, text:'Written later'});

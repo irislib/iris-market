@@ -94,22 +94,21 @@ struct LeaveProfileView: View {
     }
 }
 
-/// Shown with the orders of someone who has not saved their key yet.
+/// Shown to someone who has something to lose and has not saved their key yet.
 struct ProfileBackupReminderCard: View {
     @EnvironmentObject private var store: MarketStore
     /// The person backed up, or put it off.
     let answered: () -> Void
     @State private var open = false
+    /// The words also bring back the money that is here.
+    @State private var money = false
     private var reminder: String {
-        if store.hasRecoveryWords {
-            return store.snapshot.serverCopy?.on == true ? "Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and orders."
-                : "Nobody can reset it for you. Your 12 words bring back your name, listings and reviews. You can keep a locked copy of your orders online too."
-        }
+        if store.hasRecoveryWords { return WalletWords.wordsBring(orders: store.snapshot.serverCopy?.on == true, money: money) }
         return "Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. \(store.snapshot.deviceHistory == nil ? "Sign in on a second device to keep a copy of those. " : "")Money has its own backup in Wallet."
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Don’t lose your profile", systemImage: "key.fill").marketFont(size: 16, weight: .semibold)
+            Label(money ? "Don’t lose your profile and money" : "Don’t lose your profile", systemImage: "key.fill").marketFont(size: 16, weight: .semibold)
             Text(reminder).marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button(store.hasRecoveryWords ? "Save my 12 words" : "Back up") { open = true }.buttonStyle(PrimaryButton()).accessibilityIdentifier("backUpProfile")
@@ -117,6 +116,7 @@ struct ProfileBackupReminderCard: View {
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
             .marketPage(isPresented: $open, onDismiss: answered) { ProfileBackupView().marketSheetScope() }
+            .task(id: store.snapshot.publicKey) { money = (try? await store.loadRecoveryWords())??.money == true }
     }
 }
 

@@ -93,17 +93,17 @@ internal object ProfileBackupReminder {
     return can
 }
 
-/** Shown with the orders of someone who has not saved their key yet. */
+/** Shown to someone who has something to lose and has not saved their key yet. */
 @Composable internal fun ProfileBackupReminderCard(model: MarketModel, owner: String, alone: Boolean, copied: Boolean, answered: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    val words = rememberKeptWords(model, owner) != null
+    val kept = rememberKeptWords(model, owner)
+    val words = kept != null
     Surface(color = White, shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Key, null, Modifier.size(20.dp)); Text("Don’t lose your profile", fontWeight = FontWeight.SemiBold) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Key, null, Modifier.size(20.dp)); Text(if (kept?.money == true) "Don’t lose your profile and money" else "Don’t lose your profile", fontWeight = FontWeight.SemiBold) }
             Text(when {
-                words && copied -> "Nobody can reset it for you. Your 12 words bring back your name, listings, reviews and orders."
-                words -> "Nobody can reset it for you. Your 12 words bring back your name, listings and reviews. You can keep a locked copy of your orders online too."
+                kept != null -> WalletWords.wordsBring(copied, kept.money)
                 else -> "Nobody can reset it for you. A backup brings back your name, listings and reviews, but not your orders. ${if (alone) "Sign in on a second device to keep a copy of those. " else ""}Money has its own backup in Wallet."
             }, color = Muted, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

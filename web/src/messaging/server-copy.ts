@@ -21,7 +21,7 @@ import type {Vault} from './vault.ts'
 
 const KIND = 30078, KEY = 'market/server-copy/v1', MAX_FILE = 16 * 1024 * 1024, MAX_ENTRIES = 32
 /** A server may drop files nobody asked for in a while, so they go out again. */
-const REFRESH = 7 * 86_400, SOON = 30_000, LATER = 6 * 3_600_000, RETRY = 5 * 60_000
+const REFRESH = 7 * 86_400, SOON = 10_000, LATER = 6 * 3_600_000, RETRY = 5 * 60_000
 /** How long a device trusts that nobody turned its copy off from another one. Seconds. */
 const CHECK = 3600
 const NHASH = /^nhash1[02-9ac-hj-np-z]{20,400}$/, ENTRY = /^[a-f0-9]{32}$/
@@ -38,6 +38,8 @@ export interface ServerCopy {
   leaving: boolean
   /** Earlier orders and messages are coming in from a copy. */
   reading: boolean
+  /** A copy brought this person's history here, and nobody has said yet whether this device goes on keeping one. */
+  offer: boolean
   /** Copies of the person's other devices. */
   others: {entry: string; at: number}[]
 }
@@ -46,6 +48,8 @@ interface Saved {
   on: boolean
   leaving?: boolean
   read?: boolean
+  /** Another device had a copy when somebody signed in here. */
+  offer?: boolean
   at?: number
   /** When the note was signed. The next one has to be newer. */
   signed?: number
@@ -165,7 +169,8 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
     show('reading')
     const found: Record<string, unknown[]> = {}
     let missing = false
-    for (const [, {index}] of [...await notes()].filter(([entry]) => entry !== own).sort(([, a], [, b]) => b.index.at - a.index.at).slice(0, MAX_ENTRIES)) for (const nhash of index.files) {
+    const theirs = [...await notes()].filter(([entry]) => entry !== own)
+    for (const [, {index}] of theirs.sort(([, a], [, b]) => b.index.at - a.index.at).slice(0, MAX_ENTRIES)) for (const nhash of index.files) {
       try { for (const [scope, value] of readCopyText(await files.open(nhash, MAX_FILE))) (found[scope] ??= []).push(value) }
       // One that is gone or damaged stays that way. One that did not come now may come later.
       catch (error) { if (!(error instanceof Error && ['gone', 'damaged'].includes(error.message))) missing = true }
@@ -175,7 +180,8 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
     // Orders come first: messages and steps belong to them. All of it is history, so nothing alerts.
     for (const [scope, copies] of Object.entries(sources)) if (found[scope]) { await copies.take(found[scope], Number.MAX_SAFE_INTEGER); check() }
     if (missing) throw new Error('No answer')
-    await keep({read: true})
+    await keep({read: true, offer: theirs.some(([, {index}]) => !index.off) && !saved.on || undefined})
+    changed()
   }
 
   function plan(wait: number) {
@@ -212,9 +218,13 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
     async forgetCameFirst() { if (saved.cameFirst) await keep({cameFirst: undefined}) },
     /** Something may have changed. Harmless to call often. */
     touch() { if (saved.on) plan(soon) },
+    /** The page may be gone soon, so what waits goes out now. */
+    hurry() { if (saved.on && due - now() * 1000 <= soon) plan(0) },
+    /** This device keeps no copy of its own, and need not ask again. */
+    async decline() { await keep({offer: undefined}); changed() },
     async set(on: boolean) {
       if (on === saved.on) return
-      await keep(on ? {on, leaving: undefined} : {on, leaving: true}); failed = false; changed()
+      await keep(on ? {on, leaving: undefined, offer: undefined} : {on, leaving: true, offer: undefined}); failed = false; changed()
       // What runs now may have started before this answer.
       await working; await work()
     },
@@ -227,7 +237,7 @@ export function createServerCopy({vault, words, device, madeHere, followed, sour
       await withdraw(entry)
       others = others.filter(other => other.entry !== entry); changed()
     },
-    view: (): ServerCopy => ({on: saved.on, saving: busy === 'saving' || saved.on && !saved.at && !failed, ...(saved.at ? {savedAt: saved.at} : {}), failed, leaving: !!saved.leaving, reading: busy === 'reading', others}),
+    view: (): ServerCopy => ({on: saved.on, saving: busy === 'saving' || saved.on && !saved.at && !failed, ...(saved.at ? {savedAt: saved.at} : {}), failed, leaving: !!saved.leaving, reading: busy === 'reading', offer: !!saved.offer && !saved.on, others}),
     close() { closed = true; clearTimeout(timer); key.fill(0) },
   }
 }

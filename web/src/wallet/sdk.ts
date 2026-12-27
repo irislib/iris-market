@@ -31,10 +31,12 @@ const mintAt = (mintUrl:string) => new Mint(mintUrl, { customRequest: async <T=u
 export const createSdk = (mintUrl:string, { seed, counterSource }:{seed:Uint8Array;counterSource:CounterSource}) => new Wallet(mintAt(mintUrl), { unit: 'sat', bip39seed: seed, counterSource });
 
 /** Whether somebody has used any part of an ordinary payment code. Asks only the mint that issued it. */
-export async function codeUsed(token:string):Promise<boolean> {
+export const codeUsed = async (token:string):Promise<boolean> => (await codeStates(token)).some(({state}) => state === 'SPENT');
+/** Whether some of its money is still there. */
+export const codeLeft = async (token:string):Promise<boolean> => (await codeStates(token)).some(({state}) => state !== 'SPENT');
+function codeStates(token:string) {
   const {mint, incompleteProofs} = getTokenMetadata(token);
-  const states = await new Wallet(mintAt(mint.replace(/\/+$/, '')), {unit: 'sat'}).checkProofsStates(incompleteProofs);
-  return states.some(({state}) => state === 'SPENT');
+  return new Wallet(mintAt(mint.replace(/\/+$/, '')), {unit: 'sat'}).checkProofsStates(incompleteProofs);
 }
 
 /** NUT-09 recovery uses the exact persisted outputs, never a fresh counter range. */

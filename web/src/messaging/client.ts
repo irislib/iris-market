@@ -44,7 +44,7 @@ import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLog
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {/** Twelve words that this profile was made from, when it was made from any. */words?:string;/** This is where they were made. */wordsMadeHere?:true;owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
 export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;/** How much of it reached this wallet, after fees. */came?:string;/** Its sender said that they took the money back. */tookBack?:true;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
-export interface MessagingState {/** This device keeps the twelve words that bring the profile back. */recoveryWords?:boolean;/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;/** The optional locked copy of orders and messages on our server. Only for a profile with twelve words. */serverCopy?:ServerCopy;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
+export interface MessagingState {/** This device keeps the twelve words that bring the profile back. */recoveryWords?:boolean;/** They were typed in here, so another device may still hold money or orders. */wordsFromElsewhere?:boolean;/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;/** The optional locked copy of orders and messages on our server. Only for a profile with twelve words. */serverCopy?:ServerCopy;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
 interface MessagingOptions {copyFiles?:OpenCopyFiles;turn?:Pick<TabTurn,'acquire'>;developerMint?:string;getRelays?:()=>string[];getPublicRelays?:()=>string[];onChange?:(state:MessagingState)=>void;vault?:Vault;transportFactory?:()=>PrivateTransport;extension?:()=>BrowserSigner|undefined;sharedSigner?:(pubkey:string)=>BrowserSigner|undefined}
@@ -204,7 +204,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
       tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),serverCopy:serverCopy?.view(),
       receiptPreferences:controls?.preferences()??{delivered:true,seen:true},
-      recoveryWords:!!account?.words,displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
+      recoveryWords:!!account?.words,wordsFromElsewhere:!!account?.words&&!account.wordsMadeHere,displayName: profilePatch?.name ?? account?.displayName, pendingPublic: publicQueue.size + (profilePatch ? 1 : 0), chatStatus,
       profileEvent: account?.profileEvent ? structuredClone(account.profileEvent) : undefined,
       pendingListings: [...publicQueue.values()].filter(event => [30402,38383].includes(event.kind)).map(event => structuredClone(event)),
       pendingCollections: [...publicQueue.values()].filter(event => event.kind === COLLECTION_KIND).map(event => structuredClone(event)),
@@ -391,6 +391,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       sources:historySources(),transport,openFiles:copyFiles,changed:notify,check:()=>check(attempt)});
     try{await opened.load();check(attempt);}catch(error){opened.close();throw error;}
     serverCopy=opened;notify();
+    if(typeof document!=='undefined')document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')opened.hurry();},{signal:controller?.signal});
   }
   /** Follows the signed device list. Somebody with one device never loads the rest. */
   function followDevices() {
@@ -1059,6 +1060,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     async shareHistory(device:string,share:boolean){requireChat();await followDevices();if(!history)throw new Error('That device is not signed in to your profile.');await history.answer(device,share);void followDevices();},
     /** The person's choice whether this device keeps a locked copy of orders and messages on our server. */
     async setServerCopy(on:boolean){requireReady();if(!serverCopy)throw Error('This profile has no 12 words.');await serverCopy.set(on);},
+    async declineServerCopy(){requireReady();await serverCopy?.decline();},
     async lookForCopies(){if(status==='ready')await serverCopy?.look();},
     async removeCopy(entry:string){requireReady();await serverCopy?.remove(entry);},
     async refreshHistory(){if(status==='ready')await updateRetention();},

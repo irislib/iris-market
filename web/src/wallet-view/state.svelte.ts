@@ -11,6 +11,8 @@ import {shortfallIn, shortfallMessage} from '../wallet/shortfall.ts'
 import {carrying, openName, orderOf, paymentMoving, paymentName, paymentOver, paymentStarted, samePayment, unfinishedFor, unfinishedPayments, type Unfinished} from '../wallet/unfinished.ts'
 import {HELD, MONEY_GONE, MONEY_HERE, MOVED, SET_ASIDE, WORKING, isHeld, isMintBusy, isMoneyGone, isMoved, type MoneyFound} from '../wallet/gone.ts'
 import {leastRefund} from '../order-money.ts'
+import {lostDevice} from '../lost-device.ts'
+import type {ProfileBackup} from '../account/controller.svelte.ts'
 import {
   handleSharedWalletEmbedMessage,
   isSharedWalletEnabled,
@@ -48,6 +50,8 @@ export interface WordsHere {
 
 export interface WalletOptions {
   recovery?: () => WordsHere | undefined
+  /** Whose profile this is, and how to save the way back into it. */
+  profile?: () => {owner: string; backup: ProfileBackup | null; copied: boolean}
   isPreview: () => boolean
   formatEstimate?: (amount: string) => string
   loadClient?: () => Promise<typeof import('../wallet/client.ts')>
@@ -77,7 +81,6 @@ const CODE_LOOK = 10_000, CODE_LOOKS = 30
 const PREVIEW_NOTICE = 'Switch to the live market to use your wallet.'
 const PENDING_ORDER_TOKENS_KEY = 'iris-market:shared-order-tokens:v1'
 const MAX_PENDING_ORDER_TOKENS = 32
-const MONEY_ANSWERED = 'market-words-money:'
 const TOP_UP_KEY = 'iris-market:shared-top-up:v1'
 /** Moving money between the shared wallet and an order costs a little at some mints. */
 const transferRoom = (sats: number) => Math.max(2, Math.ceil(sats * 0.01))
@@ -272,11 +275,11 @@ export class WalletView {
   }
   wordsHere() { void this.answers; return this.options.isPreview() ? undefined : this.options.recovery?.() }
   /** The person said what became of their other device, or its money is here. */
-  moneyAnswered(owner: string) { void this.answers; if (this.answered === owner) return true; try { return !!localStorage.getItem(MONEY_ANSWERED + owner) } catch { return false } }
+  moneyAnswered(owner: string) { void this.answers; return this.answered === owner || lostDevice.answered(owner) }
   answerMoney() {
     const owner = this.options.recovery?.()?.owner
     this.answered = owner
-    try { if (owner) localStorage.setItem(MONEY_ANSWERED + owner, '1') } catch { /* It asks again next time. */ }
+    if (owner) lostDevice.answer(owner)
     this.answers++
   }
   private async ownSeed() {
@@ -298,7 +301,7 @@ export class WalletView {
     if (!here) return
     this.searching = true
     return this.run(async () => {
-      const {findMoney} = await import('../wallet/found.ts'), client = this.client
+      const [{findMoney}, {codeLeft}] = await Promise.all([import('../wallet/found.ts'), import('../wallet/sdk.ts')]), client = this.client
       if (!this.useShared) {
         if (client.state().status === 'disabled') await client.enable({mintUrl: this.enableMint.trim()})
         if (client.state().status !== 'ready') throw new Error('Unlock your wallet first.')
@@ -319,7 +322,10 @@ export class WalletView {
             amount = Number((await client.receive(token) as {amount?: string}).amount ?? sats)
           }
           came.set(mint, (came.get(mint) ?? 0) + amount)
-        } catch { left = true }
+        } catch {
+          // Another device of theirs may have asked at the same moment. What it got is not left behind.
+          left ||= await codeLeft(token).catch(() => true)
+        }
       }
       if (this.useShared) void this.refreshSharedSnapshot(); else this.wallet = client.state()
       const total = [...came].map(([mint, amount]) => this.preferred(String(amount), mint)).join(' and ')
@@ -504,7 +510,7 @@ export class WalletView {
         reclaim: !item.escrow && item.canReclaim && !!client?.previewReclaimToken,
         share: !!onShare && !isTestMint(item.mint || state.selectedMint || '') && ['lightning', 'melt'].includes(item.type) && item.state === 'complete',
       })),
-      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Payment code · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
+      invoices: (state.invoices || []).filter(item => item.state !== 'ISSUED').slice(-8).reverse().map(item => ({item, label: 'Invoice · ' + amountOf(item) + ' · ' + invoiceLabel(item.state)})),
       invoice: this.currentInvoice(),
       invoiceLabel: invoiceLabel(this.currentInvoice()?.state ?? ''),
       // The amount is known already, so its code is all there is to see until that runs out.

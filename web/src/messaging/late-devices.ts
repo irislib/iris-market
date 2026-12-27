@@ -34,6 +34,14 @@ export function createLateDevices({vault, now, devicesOf, send, current}:Options
     sent.set(entry.rumor.id, entry);
     await vault.put(PREFIX + entry.rumor.id, entry);
   }
+  /** Send this again if a device on the newest list should have had it. */
+  async function reach(entry:Sent) {
+    if (!current(entry.rumor.id)) return;
+    const has = reached(entry);
+    if (!devicesOf(entry.peer).some(device => !has.has(device.identityPubkey) && device.createdAt <= entry.rumor.created_at)) return;
+    await send(entry.peer, entry.rumor);
+    await save(entry);
+  }
   const next = <T>(run:() => Promise<T>) => { const result = work.then(run); work = result.catch(() => {}); return result; };
   return {
     load: () => next(async () => {
@@ -46,16 +54,13 @@ export function createLateDevices({vault, now, devicesOf, send, current}:Options
       if (!devices) { queued.set(id, devices = new Set()); if (queued.size > 4 * MOST) queued.delete(queued.keys().next().value!); }
       devices.add(device);
     },
-    sent: (peer:string, rumor:Rumor) => next(async () => { await save({peer, rumor, devices:[], at:now()}); await forget(); }),
+    /** The newest list can arrive while the message is still going out, so look at once. If that fails, the next list tries again. */
+    sent: (peer:string, rumor:Rumor) => next(async () => { const entry:Sent = {peer, rumor, devices:[], at:now()}; await save(entry); await forget(); if (sent.has(rumor.id)) await reach(entry).catch(() => {}); }),
     /** Somebody's list of devices may have changed. */
     check: (peer?:string) => next(async () => {
       if (sent.size) await forget();
       for (const entry of [...sent.values()].sort((a, b) => a.rumor.created_at - b.rumor.created_at)) {
-        if (peer && entry.peer !== peer || !current(entry.rumor.id)) continue;
-        const has = reached(entry);
-        if (!devicesOf(entry.peer).some(device => !has.has(device.identityPubkey) && device.createdAt <= entry.rumor.created_at)) continue;
-        await send(entry.peer, entry.rumor);
-        await save(entry);
+        if (!peer || entry.peer === peer) await reach(entry);
       }
     }),
     flush: () => work,

@@ -16,15 +16,32 @@ struct ServerCopy: Decodable, Equatable {
     var leaving = false
     /// Earlier orders and messages are coming in from a copy.
     var reading = false
+    /// Another device kept a copy, and nobody has said yet whether this one goes on with it.
+    var offer = false
     var others: [Other] = []
 
     /// How it is going, or nothing while there is nothing to say.
     var line: String? {
         if on && failed { return "The copy could not be saved yet. This device tries again by itself." }
         if saving { return "Saving the copy…" }
-        if on && savedAt != nil { return "Saved. New orders and messages are added by themselves." }
+        if on && savedAt != nil { return "Saved. New orders and messages follow within a minute." }
         if leaving { return failed ? "The copy is turned off as soon as a server answers." : "Turning the copy off…" }
         return nil
+    }
+}
+
+/// Somebody who kept a copy on another device is asked once whether this one goes on with it.
+struct ServerCopyOfferCard: View {
+    @EnvironmentObject private var store: MarketStore
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Keep your copy going?", systemImage: "lock.icloud.fill").marketFont(size: 16, weight: .semibold)
+            Text("Your other device kept a locked copy of your orders and messages online. This device doesn’t yet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Keep a copy") { store.command(["type": "set_server_copy", "on": true]) }.buttonStyle(PrimaryButton()).accessibilityIdentifier("keepServerCopy")
+                Button("Not now") { store.command(["type": "decline_server_copy"]) }.buttonStyle(PrimaryButton(dark: false)).accessibilityIdentifier("declineServerCopy")
+            }
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
 }
 

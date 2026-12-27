@@ -289,6 +289,16 @@ test('a person who signed in with their words is asked once whether the other de
  buttons(lost()).at(-1).click();await settle();assert.equal(lost().tagName,'DETAILS','it stays in the settings');
  here=undefined;ui.accountChanged();await settle();assert.equal(lost(),null);
 });
+test('money that the words bring back asks for them to be written down, until that is done',async t=>{
+ const owner='c'.repeat(64),here={words:'abandon '.repeat(11)+'about',madeHere:true,owner,device:owner},kept=new Map();let shown=0;
+ const before=Object.getOwnPropertyDescriptor(globalThis,'localStorage');t.after(()=>Object.defineProperty(globalThis,'localStorage',before??{value:undefined,configurable:true}));
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:key=>kept.get(key)??null,setItem:(key,value)=>kept.set(key,value)}});
+
+ const {ui}=fixture(t,{overrides:{isFrom:()=>true},options:{recovery:()=>here,profile:()=>({owner,backup:{words:async()=>{shown++;return true;}},copied:false})}}),card=()=>document.querySelector('.backup-reminder');
+ await ui.open();for(let tries=0;!card()&&tries<200;tries++)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.match(card().textContent,/Don’t lose your profile and money/);assert.match(card().textContent,/name, listings, reviews and money\./);
+ buttons(card())[0].click();await settle();assert.equal(shown,1);assert(!card());
+});
 test('a wallet that could not be fetched yet is not called locked',async()=>{
  const page=document.createElement('div');document.body.append(page);
  const ui=setupWallet({page,isPreview:()=>false,loadClient:async()=>{throw new TypeError('Importing a module script failed.');}});

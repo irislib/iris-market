@@ -23,14 +23,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,backup,current,satsFor,ratingOf}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,backup,hasListings,current,satsFor,ratingOf}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup,note)=>{deliveries.push({id,service,destination,pickup,note});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,current,satsFor,ratingOf,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,hasListings,current,satsFor,ratingOf,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,account,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){try{globalThis.sessionStorage?.clear();}catch{}window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -103,6 +103,9 @@ test('someone with orders is asked to back up their profile until they have',asy
     await ask(async f=>{find(f.page,'Later').click();await settle();assert.equal(find(f.page,'Don’t lose your profile'),undefined);},{backup});
     await ask(f=>assert.equal(find(f.page,'Don’t lose your profile'),undefined),{backup});
     window.localStorage.clear();
+    // A listing alone is enough to lose, an empty profile is not.
+    await ask(async f=>{f.setState({orders:[]});assert.equal(find(f.page,'Don’t lose your profile'),undefined);},{backup});
+    await ask(async f=>{f.setState({orders:[]});assert(find(f.page,'Don’t lose your profile'));},{backup,hasListings:()=>true});
     await ask(async f=>{assert.equal(find(f.page,'Back up').getAttribute('href'),'https://login.example/backup');find(f.page,'Back up').click();await settle();find(f.page,'I saved it').click();await settle();},{backup:{url:'https://login.example/backup'}});
     const {backupReminder}=await import('../src/backup-reminder.ts');assert.equal(backupReminder.due(buyer,Date.now()+1e11),false);
     backupReminder.later(buyer,0);assert.equal(backupReminder.due(buyer,6*86_400_000),false);assert.equal(backupReminder.due(buyer,8*86_400_000),true);

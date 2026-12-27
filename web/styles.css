@@ -429,3 +429,4 @@ body:not(.download-site):not(.native-map-page) > .header:focus-within { transfor
 .map-waiting{position:absolute;z-index:2;top:12px;left:12px;right:64px;width:fit-content;max-width:calc(100% - 76px);margin:0;padding:9px 13px;border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;line-height:1.35;box-shadow:var(--shadow)}
 .maplibregl-ctrl .maplibregl-ctrl-attrib-button{background-repeat:no-repeat;background-position:center}
 .offline-note { max-width:1344px; margin:0 auto; padding:9px 20px; text-align:center; font-size:14px; font-weight:550; background:var(--warn); color:var(--ink); }
+.ask-card{border:1px solid var(--line);border-radius:16px;padding:16px;margin:16px 0;display:grid;gap:6px}.ask-card.ask-card h3,.ask-card.ask-card p{margin:0}.ask-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}.ask-actions .button{flex:1 1 auto;min-height:44px}

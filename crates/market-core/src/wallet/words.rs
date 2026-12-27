@@ -130,7 +130,12 @@ impl Wallet {
         for some in found.chunks(AT_ONCE as usize) {
             match self.collect_proofs(mint, some).await {
                 Ok(came) => amount += came,
-                Err(_) => left += worth(some),
+                // Another device of this person may have asked at the same moment. What it got is not left behind.
+                Err(_) => {
+                    let wallet = self.mint_wallet(mint).await?;
+                    let still = self.unspent(&wallet, some).await;
+                    left += still.map_or_else(|_| worth(some), |still| worth(&still));
+                }
             }
         }
         Ok((amount, left))
@@ -197,6 +202,30 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
+    async fn two_devices_asking_at_once_leave_nothing_behind() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
+        let words = recovery::generate().unwrap();
+        let [owner, phone, tablet] = [(); 3].map(|()| Keys::generate().public_key().to_hex());
+        let folders = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let seed = |device: &str| wallet_seed(&words, &owner, device).unwrap();
+        let lost = open(folders[0].path(), &seed(&owner), &mint).await;
+        add(&lost, &mint, 64).await;
+        drop(lost);
+        let one = open(folders[1].path(), &seed(&phone), &mint).await;
+        let two = open(folders[2].path(), &seed(&tablet), &mint).await;
+        let (devices, mints) = ([owner.clone()], [mint.clone()]);
+        let (a, b) = tokio::join!(
+            one.collect_from_words(&words, &devices, &mints),
+            two.collect_from_words(&words, &devices, &mints)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!((a.left, b.left), (0, 0), "{a:?} {b:?}");
+        assert_eq!(holds(&one).await + holds(&two).await, a.amount + b.amount);
+        assert!(a.amount + b.amount > 55, "{a:?} {b:?}");
+    }
+
+    #[tokio::test]
     #[ignore = "requires MARKET_TEST_MINT_URL and MARKET_ESCROW_TEST_MINT, one owned fresh loopback CDK test mint"]
     async fn the_words_alone_bring_back_the_money_of_every_lost_device() {
         let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
@@ -229,6 +258,14 @@ mod tests {
             "{came:?} of {expected}"
         );
         assert_eq!(holds(&new).await, came.amount);
+        // The old device never made a backup. Looking is enough to see that its money moved, and no code is made of it.
+        let old = open(folders[0].path(), &seed(&owner), &mint).await;
+        assert!(holds(&old).await > 0);
+        assert!(old.send(&mint, 5).await.is_err());
+        let seen = old.snapshot(true).await.unwrap();
+        assert_eq!(seen.test_sats, 0);
+        assert!(seen.activity.iter().any(|row| row.kind == "used_elsewhere"));
+        drop(old);
         // Nothing is left behind, and the phone goes on paying with what came.
         let again = new
             .collect_from_words(&words, &devices, std::slice::from_ref(&mint))

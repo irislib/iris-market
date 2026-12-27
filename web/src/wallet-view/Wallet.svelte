@@ -4,6 +4,7 @@
   import {formFields} from '../dom.ts'
   import HandoffCode from '../orders-view/HandoffCode.svelte'
   import LostDevice from './LostDevice.svelte'
+  import BackupReminder from '../orders-view/BackupReminder.svelte'
   import {paymentCodeImage} from '../wallet/lightning-presentation.ts'
   import {mintName, type WalletView} from './state.svelte.ts'
 
@@ -17,6 +18,8 @@
   // What came of a press stands at the top, where somebody who scrolled down to the camera doesn't see it.
   let covered = $state(false)
   $effect(() => { if (view.ready && !view.shared) void w.wordsCoverMoney().then(value => { covered = value }) })
+  /** Money that the words bring back is worth writing them down for. */
+  const toLose = $derived.by(() => { void view; return covered && !view.shared && Number(w.wallet.balance) > 0 ? w.options.profile?.() : undefined })
   $effect(() => { const news = w.errorText ? problem : w.statusNote ? told : undefined; news?.scrollIntoView?.({block: 'nearest'}) })
 
   const submit = (action: (form: HTMLFormElement) => void) => (event: SubmitEvent) => { event.preventDefault(); action(event.currentTarget as HTMLFormElement) }
@@ -229,6 +232,7 @@
     <div class="wallet-actions"><button id="wallet-reclaim-confirm" class="button primary" disabled={view.disabled} onclick={() => void w.confirmReclaim()}>Take it back</button><button id="wallet-reclaim-cancel" class="button secondary" onclick={() => w.cancelReclaim()}>Cancel</button></div>
   </section>
   <div class="wallet-history" hidden={!!w.adding}>
+    {#if toLose && !w.adding}<BackupReminder owner={toLose.owner} backup={toLose.backup} copied={toLose.copied} covers={async () => covered} />{/if}
     <div class="wallet-history-head"><h3>Activity</h3><button id="wallet-refresh" class="text-button" disabled={view.disabled} onclick={() => void w.refresh()}>Refresh</button></div>
     <div id="wallet-history">{#each view.history as row (row.item.id)}<div class="wallet-history-row"><div><strong>{row.label}</strong><span class="small muted">{[row.detail, row.fee].filter(Boolean).join(' · ')}</span></div><div class="wallet-history-amount">{row.amount}{#if row.showToken}<button class="text-button" onclick={() => void w.showSavedToken(row.item.id)}>Show code</button>{/if}{#if row.reclaim}<button class="text-button" onclick={() => void w.reviewReclaim(row.item.id)}>Take back</button>{/if}{#if row.share}<button class="text-button" type="button" aria-label="Share payment note" onclick={() => w.sharePayment(row.item)}>Share</button>{/if}</div></div>{:else}{#if view.rendered}<p class="muted small">No payments yet.</p>{/if}{/each}</div>
   </div>

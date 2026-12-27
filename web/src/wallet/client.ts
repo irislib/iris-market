@@ -17,7 +17,7 @@ interface StoredPreview {quote:StoredQuote;inputs?:SerializedProof[];outputData:
 interface EscrowRecord {trade:string; terms:string; token?:string; direction?:'release'|'refund'; signed?:WireSwap}
 interface WalletOperation {/** Made room for another try because the mint held on to it. Nobody ever got its code. */aside?:boolean;/** Another copy of this wallet used the coins. */moved?:boolean;escrow?:EscrowRecord;id:string;type:OperationType;mint:string;amount:string;fee:string;state:OperationState;createdAt:number;sentAt?:number;error?:string;phase?:string;invoiceId?:string;parentPaymentId?:string;parentTokenId?:string;reclaimId?:string;capacityProofs?:number;capacityBytes?:number;swap?:SerializedSwapPreview;preview?:StoredPreview;quote?:StoredQuote;meltInputs?:SerializedProof[];token?:string}
 interface MintRecord {url:string;proofs:{proof:SerializedProof;state:ProofState;operationId?:string}[];counters:Record<string,number>}
-interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean;/** A copy of this wallet may be in use somewhere else. */backedUp?:boolean}
+interface WalletData {escrowRoot?:string;escrowVotes?:Record<string,EscrowRecord>;schema:1;seed:string;selectedMint:string;mints:MintRecord[];ops:WalletOperation[];invoices:{id:string;mint:string;amount:string;state:string;quote:StoredQuote}[];quotes:{id:string;mint:string;quote:StoredQuote}[];reviewRequired?:boolean}
 export interface WalletState {status:string;busy:boolean;error:string;password:boolean;selectedMint:string;balance:string;reviewRequired:boolean;mints:{url:string;supported:boolean;balance:string;reserved:string}[];invoices:{id:string;mint:string;request:string;amount:string;state:string;expiresAt:number}[];history:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;fee:string;state:OperationState;createdAt:number;canReclaim:boolean;collected?:boolean;/** Another copy of this wallet used it. */moved?:boolean;/** Set aside for another try. */aside?:boolean;/** What came in again of a payment that was taken back. */back?:string}[];pending:{id:string;mint:string;type:OperationType;escrow?:EscrowActivity;amount:string;state:'pending';canReclaim:boolean;error:string}[]}
 /** The key for a wallet that does not exist yet, when it comes from the person's words. */
 export interface NewWalletKey {seed:string;/** Protected orders are opened with the same key on every device of theirs. */escrowRoot:string}
@@ -376,8 +376,8 @@ export function createCashuWallet({ onChange = () => {}, newKey, vault = createV
     assertReady(); await reviewMints(data.mints);
     await commit(next => { next.reviewRequired = false; });
   };
-  /** Before a payment: whoever saved a backup may have used this money somewhere else since. */
-  const lookFirst = async (url:string) => { if (data.backedUp && !data.reviewRequired && mintData(url)) await reviewMints([mintData(url)]).catch(() => {}); };
+  /** Before a payment: with the twelve words or a backup, this money may have been used somewhere else since. */
+  const lookFirst = async (url:string) => { if (!data.reviewRequired && mintData(url)) await reviewMints([mintData(url)]).catch(() => {}); };
   const reviewMints = async (mints:MintRecord[], dropped?:WalletOperation) => {
     for (const mint of mints) {
       const wallet = await sdk(mint.url), ready = mint.proofs.filter(item => item.state === 'ready' || dropped && item.state === 'reserved' && item.operationId === dropped.id);
@@ -650,8 +650,8 @@ export function createCashuWallet({ onChange = () => {}, newKey, vault = createV
       for(const {id} of data.ops.filter(item=>item.type==='receive'&&!item.escrow&&!item.parentPaymentId&&item.state==='pending').slice(-limit))await attempt(operation(id),true).catch(()=>{});
       for(const {id} of data.ops.filter(item=>item.type==='send'&&item.state==='pending').slice(-limit))await attempt(operation(id),true,false).catch(()=>{});
       for(const parent of data.ops.filter(reclaimable).slice(-limit))await sdk(parent.mint).then(wallet=>foundSpent(parent,wallet,wallet.decodeToken(parent.token).proofs)).catch(()=>{});
-      // Whoever saved a backup may have opened this wallet somewhere else since.
-      if(data.backedUp)await review();
+      // Another device may have used this money since, with the twelve words or a backup.
+      await review();
       return publicState();
     }),
     /** What came in here for a used code: its amount, `false` when this wallet never took it, nothing while that is still open.
@@ -733,10 +733,10 @@ export function createCashuWallet({ onChange = () => {}, newKey, vault = createV
       await persistOperation(record); return attempt(record);
     }),
     refresh: () => serial(async () => { await review(); return publicState(); }),
-    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); let backup; try { backup = await encryptBackup(data, passphrase, backupIterations ? { iterations: backupIterations } : undefined); } catch (cause) { fail(cause.message); } await commit(next => { next.backedUp = true; }).catch(() => {}); return backup; }),
+    exportEncryptedBackup: passphrase => serial(async () => { assertReady(); await vault.flush(); let backup; try { backup = await encryptBackup(data, passphrase, backupIterations ? { iterations: backupIterations } : undefined); } catch (cause) { fail(cause.message); } return backup; }),
     importEncryptedBackup: (text, passphrase, { password: localPassword }:{password?:string} = {}) => serial(async () => {
       if ((await vault.status()).exists) fail('Restore a backup only in a browser with no existing wallet. Existing funds will never be overwritten.');
-      let imported; try { imported = validate(await decryptBackup(text, passphrase, backupIterations ? { iterations: backupIterations } : undefined)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true; imported.backedUp = true;
+      let imported; try { imported = validate(await decryptBackup(text, passphrase, backupIterations ? { iterations: backupIterations } : undefined)); } catch (cause) { fail(cause.message); } imported.reviewRequired = true;
       if (!imported.mints.length) imported.mints.push({ url: imported.selectedMint = developerMint || DEFAULT_MINT, proofs: [], counters: {} });
       // A stale snapshot must never reuse output counters advanced by the original wallet.
       // Existing proofs and pending outputs are complete recovery records, independent of this new seed.

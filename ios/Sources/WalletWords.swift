@@ -126,6 +126,11 @@ enum WalletWords {
         if outside.isEmpty { return "Your 12 words bring this money back. A backup file is one more way, and also keeps the list of payments." }
         return "Your 12 words don’t find the money kept by \(outside.joined(separator: " and ")). A backup file brings it back, so save a new one after you add or receive money."
     }
+    /// Why somebody writes the words down, naming only what they really bring back.
+    static func wordsBring(orders: Bool, money: Bool) -> String {
+        let things = ["name", "listings", "reviews"] + (orders ? ["orders"] : []) + (money ? ["money"] : [])
+        return "Nobody can reset it for you. Your 12 words bring back your \(things.dropLast().joined(separator: ", ")) and \(things.last!)." + (orders ? "" : " You can keep a locked copy of your orders online too.")
+    }
     static func backupOpens(words: Bool) -> String { "You can open it in the app or in a browser. The app opens it only for this profile, so keep your \(words ? "12 words" : "profile’s backup key") too." }
     /// What the twelve words brought from the person's other devices.
     static func fromWords(_ amount: String?, left: String?, silent: [String]) -> String {

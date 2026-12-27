@@ -121,21 +121,34 @@ test('a payment code counts once, however often and about whichever order it is 
 test('the first order reaches every device of a seller, also when their newest list of devices arrives late',async t=>{
   // Every version of the list stays on the servers, and a slow server can bring the older one first.
   const bus=relay(),held=[];
-  let lists=0,skew=-2000;Date.now=()=>realNow()+skew;
+  let seller,lists=0,slow=true,skew=-2000;Date.now=()=>realNow()+skew;
   const make=(delayLate=false)=>createMessaging({vault:createVault({backend:memory()}),getRelays:()=>['wss://fixture.invalid'],transportFactory:()=>{const own=bus.factory();return{...own,
-    subscribe:(filters,{onEvent})=>own.subscribe(filters,{onEvent:event=>delayLate&&event.kind===37368&&lists++?held.push(()=>onEvent(event)):onEvent(event)})};}});
+    subscribe:(filters,{onEvent})=>own.subscribe(filters,{onEvent:event=>delayLate&&slow&&event.kind===37368&&event.pubkey===seller&&lists++?held.push(()=>onEvent(event)):onEvent(event)})};}});
   const phone=make(),web=make(),buyer=make(true),orders=device=>device.state().orders?.length??0;
   t.after(async()=>{Date.now=realNow;for(const device of [phone,web,buyer])await device.destroy();});
-  await phone.createAccount();await wait(()=>phone.state().canSend);const seller=phone.state().ownerPubkey,key=phone.exportKey();
+  await phone.createAccount();await wait(()=>phone.state().canSend);seller=phone.state().ownerPubkey;const key=phone.exportKey(),phoneKey=phone.state().devicePubkey;
   // A list counts whole seconds, so the second one has to be newer.
   skew=0;await web.loginWithKey({key});await wait(()=>web.state().canSend);
-  await phone.destroy();
+  await wait(()=>bus.frames.some(e=>e.kind===30078&&e.pubkey===phoneKey));await phone.destroy();
   await buyer.createAccount();await wait(()=>buyer.state().canSend);lists=0;held.length=0;
+  const before=bus.frames.length;
   await buyer.requestOrder({id:seller+':lamp',author:seller,title:'Lamp',price:'10',currency:'EUR',side:'offer',status:'active'});
-  await wait(()=>bus.frames.some(e=>e.kind===1059||e.kind===1060));
-  await new Promise(resolve=>setTimeout(resolve,20));
-  while(held.length)held.shift()();
-  await wait(()=>orders(web)===1);assert.equal(web.state().conversations.length,1);
+  await wait(()=>bus.frames.slice(before).some(e=>e.kind===1059||e.kind===1060));
+  await wait(()=>held.length);await new Promise(resolve=>setTimeout(resolve,50));assert.equal(orders(web),0,'only the older list is known');
+  // The slow server answers now, and from here on in time.
+  slow=false;while(held.length)held.shift()();
+  await wait(()=>orders(web)===1&&web.state().conversations.length===1);
+});
+
+test('a list of devices that arrives while a message is still going out is not missed',async()=>{
+  const {createLateDevices}=await import('../src/messaging/late-devices.ts'),rows=new Map(),out=[];
+  const vault={get:async key=>structuredClone(rows.get(key)),put:async(key,value)=>rows.set(key,structuredClone(value)),del:async key=>rows.delete(key),list:async prefix=>[...rows.keys()].filter(key=>key.startsWith(prefix))};
+  const devices=[{identityPubkey:'phone',createdAt:10},{identityPubkey:'web',createdAt:900}],rumor={id:'order',created_at:1000,kind:14,content:'',tags:[],pubkey:'me'};
+  const late=createLateDevices({vault,now:()=>1000,devicesOf:()=>devices,current:()=>true,send:async(peer,message)=>{out.push([peer,message.id]);for(const device of devices)late.queued(message.id,device.identityPubkey);}});
+  // Only the phone was known when this message went out, and nobody announces the newer list a second time.
+  late.queued('order','phone');await late.check('seller');assert.deepEqual(out,[]);
+  await late.sent('seller',rumor);assert.deepEqual(out,[['seller','order']]);
+  await late.check('seller');assert.equal(out.length,1,'once');
 });
 
 test('messages from before a device joined never go to it by themselves',async()=>{
@@ -150,7 +163,7 @@ test('messages from before a device joined never go to it by themselves',async()
   allowed=false;await late.check('seller');assert.deepEqual(out,[],'cancelled meanwhile');allowed=true;
   // The page can be closed in between.
   late=open();await late.load();await late.check();assert.deepEqual(out,['first']);await late.check();assert.deepEqual(out,['first'],'once');
-  late.queued('brief','phone');await late.sent('seller',rumor('brief',1000,[['expiration','1100']]));assert.equal(rows.size,2);
+  for(const device of ['phone','web'])late.queued('brief',device);await late.sent('seller',rumor('brief',1000,[['expiration','1100']]));assert.equal(rows.size,2);
   at=1200;devices=[...devices,{identityPubkey:'tablet',createdAt:500}];await late.check();assert.deepEqual(out,['first','first']);assert.equal(rows.size,1,'a message that disappears is gone here, too');
   at+=24*60*60;await late.check();assert.equal(rows.size,0);
   for(let i=0;i<70;i++){at++;await late.sent('seller',rumor('m'+i,at));}assert.equal(rows.size,64);

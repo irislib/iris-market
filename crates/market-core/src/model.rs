@@ -565,6 +565,8 @@ pub enum Command {
         on: bool,
     },
     /// Finds the copies of the person's other devices.
+    /// This device keeps no copy of its own, and need not ask again.
+    DeclineServerCopy,
     LookForCopies,
     RemoveServerCopy {
         entry: String,

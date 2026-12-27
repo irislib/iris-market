@@ -22,6 +22,7 @@
   import {nameFor} from '../people.ts'
   import type {MoneyFound} from '../wallet/gone.ts'
   import type {OrdersState} from './state.svelte.ts'
+  import type {OrderView} from '../orders.ts'
 
   let {orders: s}: {orders: OrdersState} = $props()
   const {account, escrow, courier} = s
@@ -39,6 +40,7 @@
   let closing = $state('')
   /** The order whose payment someone is about to confirm by hand, and the one whose money could not be collected. */
   let confirming = $state(''), uncollected = $state('')
+  const confirmMoney = (order: OrderView, amount: string) => s.update(order, {payment: {...order.payment!, amount, status: 'received'}}, 'Payment confirmed')
   /** Everything the page shows, re-read from account data on each render. */
   const d = $derived.by(() => {
     void s.renders
@@ -96,7 +98,7 @@
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
     if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
-    if (onPay && next?.key.startsWith('cancelled-return')) add('Send back ' + due, () => { void onPay(source, {returning: true, round: s.takenBack(order)}) }, true)
+    if (onPay && next?.key.startsWith('cancelled-return')) add(s.returning(order) ? 'Finish sending it back' : 'Send back ' + due, () => { void onPay(source, {returning: true, round: s.takenBack(order)}) }, true)
     if (!order.escrowTradeId && role === 'seller' && !['requested', 'cancelled'].includes(order.status) && !order.payment) {
       const now = ['ask-payment', 'ask-late-payment', 'job-ask-price'].includes(step?.key)
       if (now && asking) add('Ask for ' + asking, () => s.ask(order, price!), true)
@@ -121,7 +123,7 @@
     const lost = next?.key === 'payment-gone' || next?.key === 'payment-other-order'
     if (lost) add('Ask to pay again', () => { void s.perform(async () => { await s.request(order, order.payment!.amount, order.payment!.mint); s.announce('Payment requested') }) }, true)
     // Confirming never takes the place of collecting: money that still waits can be taken back.
-    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (lost ? also : add)('Confirm payment received', () => { confirming = order.id }, next?.key === 'confirm-money')
+    if (paying && role === 'seller' && !collects && order.status !== 'cancelled') (lost ? also : add)('Confirm payment received', () => { if (money === 'taken') confirmMoney(order, s.amount(order)); else confirming = order.id }, next?.key === 'confirm-money')
     // A mistyped amount can be put right until the money arrives.
     if (paying && role === 'seller' && !collects && order.status !== 'cancelled' && next?.key !== 'confirm-money') also('Change the amount', () => { s.changeView('payment'); s.render() })
     if (paying && collects && uncollected === order.id && !s.busy) also('I already have this money', () => { confirming = order.id })
@@ -312,7 +314,7 @@
       <p class="small muted">{d.collects ? `It could not be collected here. Check your wallet first: until you collect it, ${from} can take it back.` : `Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.`}</p>
       <div class="order-actions">
         {@render action('Not yet', () => { confirming = '' }, true)}
-        {@render action('Yes, I have it', () => { confirming = ''; s.update(order, {payment: {...order.payment, amount: s.amount(order), status: 'received'}}, 'Payment confirmed') })}
+        {@render action('Yes, I have it', () => { confirming = ''; confirmMoney(order, s.amount(order)) })}
       </div>
     </section>
   {/if}

@@ -31,6 +31,9 @@ test('after the seller has the money, another code sent about the order changes 
   const at=(status,messages)=>directMoney({id:'o',status:'delivered',payment:{status}},true,messages,()=>true);
   assert.deepEqual(at('received',[about('paid','gone'),about('extra')]),{money:'taken'});
   assert.equal(at('requested',[about('paid','gone'),about('extra')]).message.id,'extra','before that it waits to be collected');
+  // Paid again after taking it back: the seller has the money, also once the order is cancelled.
+  const again=status=>directMoney({id:'o',status,payment:{status:'received'}},true,[about('first','kept'),about('again')],()=>true);
+  assert.deepEqual([again('accepted'),again('cancelled')],[{money:'taken'},{money:'taken'}]);
 });
 test('money that came back counts as what reached the wallet, and only for the person who has it',()=>{
   const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',about=(mine,money,came)=>({id:'m',text:code,mine,money,came,context:{order_id:'o'}});

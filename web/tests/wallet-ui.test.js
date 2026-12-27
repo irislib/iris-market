@@ -290,6 +290,16 @@ test('a payment that was cut off is remembered until the other person has it',as
  state.history=[];fail='';await pay();assert.equal(paymentUnfinished(id),true,'made, but not handed over');
  await pay(async()=>{});assert.equal(paymentUnfinished(id),false);
 });
+test('money taken back in the wallet before its code went out can pay the order again, as a payment of its own',async t=>{
+ const {paymentUnfinished,paymentStarted}=await import('../src/wallet/unfinished.ts'),id='order-payment:back:'+TEST_MINT+':16',delivered=[];
+ const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{previewReclaimToken:async()=>({mint:TEST_MINT,amount:'16',fee:'1',received:'15'}),reclaimToken:async()=>{Object.assign(state.history[0],{state:'cancelled',canReclaim:false});return{amount:'15'};}}});
+ paymentStarted(id);state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'complete',canReclaim:true,createdAt:1700000000});
+ await ui.open();await click(buttons(field('wallet-history')).find(el=>el.textContent==='Take back'));await click(field('wallet-reclaim-confirm'));
+ assert.equal(paymentUnfinished(id),false,'nothing is on its way any more');ui.hide();
+ await ui.payOrder(order('back'),async code=>delivered.push(code),()=>{});await settle();assert.match(field('wallet-order-pay').textContent,/^Pay /);
+ await click(field('wallet-order-pay'));if(!calls.send.length)await click(field('wallet-order-pay'));
+ assert.deepEqual(calls.send.map(call=>call.idempotencyKey),[id+':again1']);assert.equal(delivered.length,1);assert.equal(paymentUnfinished(id),false);
+});
 test('a payment that its service holds on to makes room for another try, and nobody is paid twice',async t=>{
  const id='order-payment:one:'+TEST_MINT+':16';let delivered,long=false;const aside=[];
  const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{recover:async()=>{throw Error(HELD);},setAside:async key=>{aside.push(key);if(long)state.history=[];return long;}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});

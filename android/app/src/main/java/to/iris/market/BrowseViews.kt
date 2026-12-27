@@ -380,7 +380,7 @@ private fun BrowseViewModeControl(
         Spacer(Modifier.height(5.dp))
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text(listing.displayPrice, fontSize=17.sp, fontWeight=FontWeight.Bold)
-            if(listing.side == "request" && !listing.isBitcoinOffer) Text(" budget", fontSize=11.sp,color=Muted)
+            if(listing.side == "request" && listing.price.isNotBlank() && !listing.isBitcoinOffer) Text(" budget", fontSize=11.sp,color=Muted)
         }
         listing.externalOrder?.let { Text(it.methods,color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis) }
         listing.escrow?.bitcoinTerms?.let { Text(it,color=Muted,style=MaterialTheme.typography.bodySmall) }

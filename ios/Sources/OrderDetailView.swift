@@ -140,6 +140,7 @@ struct OrderDetailView: View {
         case "close-listing": takingDown = true
         case "already-paid": store.archiveOrder(order) { if $0 { dismiss() } }
         case "confirm-payment", "confirm-collected": confirmingPayment = true
+        case "confirm-here": received(order, money(order))
         case "collect": collect(order)
         case "pay", "send-back": paying = OrderSelection(id: order.id)
         case "take-back": takeBack(order)
@@ -161,7 +162,7 @@ struct OrderDetailView: View {
     /// The delivery whose courier dropped out and still has this person's money.
     private func owedJob(_ order: MarketOrder) -> MarketOrder? { store.snapshot.orders.first { $0.id == order.courierOwes } }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "confirm-here", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }

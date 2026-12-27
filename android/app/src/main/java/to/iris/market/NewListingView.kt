@@ -38,6 +38,8 @@ internal class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     var side by mutableStateOf("offer")
     val files = mutableStateListOf<ListingDraftFile>()
     var title by mutableStateOf(if (kind.provider) "Escrow services" else kind.transport?.serviceTitle.orEmpty())
+    /** The name follows the choice until somebody writes their own. */
+    fun choose(choice: NativeTransportType) { transport = choice; if (title.isBlank() || NativeTransportType.entries.any { it.serviceTitle == title }) title = choice.serviceTitle }
     var price by mutableStateOf("")
     var currency by mutableStateOf(state.currency.uppercase().takeIf { it in listingCurrencies } ?: "EUR")
     /** Empty leaves it to messages with the buyer, 0 is free. */
@@ -196,7 +198,7 @@ internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhite
     if (draft.category == "Transport") {
         Text("Service type", fontWeight = FontWeight.Medium)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NativeTransportType.entries.forEach { choice -> FilterChip(draft.transport == choice, { draft.transport = choice }, label = { Text(choice.label) }, shape = CircleShape) }
+            NativeTransportType.entries.forEach { choice -> FilterChip(draft.transport == choice, { draft.choose(choice) }, label = { Text(choice.label) }, shape = CircleShape) }
             FilterChip(draft.transport == null, { draft.transport = null }, label = { Text("Other transport") }, shape = CircleShape)
         }
     }

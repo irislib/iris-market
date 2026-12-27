@@ -155,6 +155,8 @@ struct NewListingView: View {
                                 Text("Other transport").tag(Optional<NativeTransportType>.none)
                                 ForEach(NativeTransportType.allCases) { Text($0.label).tag(Optional($0)) }
                             }.accessibilityIdentifier("listingTransportType")
+                                // The name follows the choice until somebody writes their own.
+                                .onChange(of: transport) { now in if let now, title.isEmpty || NativeTransportType.allCases.contains(where: { $0.serviceTitle == title }) { title = now.serviceTitle } }
                         }
                         TextField(transport == nil ? "Location" : "Pickup area", text: $location, prompt: Text(transport == nil ? "Location, e.g. Lisbon, Portugal" : "City or area people see").foregroundColor(MarketTheme.muted)).labelsHidden().accessibilityIdentifier("listingLocation")
                         if !servesArea { PlaceSearchButton(value: MarketDeliveryPlace(label: location, address: location, coordinates: mapPoint)) { place in

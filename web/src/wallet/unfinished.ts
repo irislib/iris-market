@@ -17,6 +17,12 @@ function keep(next:string[]) {
   kept = next.slice(-LIMIT);
   try { if (kept.length) globalThis.localStorage.setItem(KEY, JSON.stringify(kept)); else globalThis.localStorage.removeItem(KEY); } catch { /* See above. */ }
 }
-export const paymentUnfinished = (name:string) => names().includes(name);
-export const paymentStarted = (name:string) => { if (!paymentUnfinished(name)) keep([...names(), name]); };
-export const paymentOver = (name:string) => { if (paymentUnfinished(name)) keep(names().filter(other => other !== name)); };
+/** Money that was taken back in the wallet, before its code reached anybody, still has to be paid. That payment has a name of its own. */
+export function openName(name:string, takenBack:(name:string)=>boolean) {
+  let open = name;
+  for (let next = 1; takenBack(open); next++) open = `${name}:again${next}`;
+  return open;
+}
+export const paymentUnfinished = (name:string) => names().some(other => other === name || other.startsWith(name + ':again'));
+export const paymentStarted = (name:string) => { if (!names().includes(name)) keep([...names(), name]); };
+export const paymentOver = (name:string) => { if (names().includes(name)) keep(names().filter(other => other !== name)); };

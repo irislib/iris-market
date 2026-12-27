@@ -8,6 +8,7 @@ struct OrderPaymentRequestView: View {
     @State private var amount: String
     @State private var chosen: String?
     @State private var more = false
+    @FocusState private var typing: Bool
     @ObservedObject private var mints = PaymentMints.shared
     private var mint: String { chosen ?? (order.testPriced ? mints.play : mints.preferred) }
     init(order: MarketOrder) {
@@ -28,7 +29,7 @@ struct OrderPaymentRequestView: View {
                 Section {
                     if !order.items.isEmpty, order.items.allSatisfy({ !$0.price.isEmpty }) { LabeledContent("Agreed price", value: order.formattedTotal) }
                     HStack {
-                        TextField("Amount", text: $amount).marketDecimalKeyboard().marketFont(size: 28, weight: .semibold).accessibilityIdentifier("paymentRequestAmount")
+                        TextField("Amount", text: $amount).marketDecimalKeyboard().marketFont(size: 28, weight: .semibold).accessibilityIdentifier("paymentRequestAmount").focused($typing)
                             .onChange(of: amount) { text in let digits = String(text.filter(\.isNumber).prefix(13)); if digits != text { amount = digits } }
                         Text(NativeWalletUnits.isTest(mint) ? "test sats" : "sats").foregroundStyle(MarketTheme.muted)
                     }
@@ -49,7 +50,7 @@ struct OrderPaymentRequestView: View {
                     }
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal()
-                .navigationTitle(changing ? "Change the amount" : "Request payment").marketInlineTitle().task { await mints.check() }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
+                .navigationTitle(changing ? "Change the amount" : "Request payment").marketInlineTitle().task { await mints.check() }.onAppear { if amount.isEmpty { typing = true } }.toolbar { ToolbarItem(placement: .cancellationAction) { MarketDoneButton(label: "Cancel") { dismiss() } } }
         }
     }
     static func patch(_ mint: String, _ sats: UInt64) -> [String: Any] { ["payment": ["mint": mint, "amount": String(sats), "unit": "sat", "status": "requested"]] }

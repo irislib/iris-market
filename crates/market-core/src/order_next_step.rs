@@ -765,7 +765,8 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
                     ..Money::Back.into()
                 });
             }
-            (Some(MoneyFound::Gone), true) | (Some(MoneyFound::Kept), false) => {
+            // What was taken back before says nothing about a newer payment that the seller confirmed.
+            (Some(MoneyFound::Gone) | None, true) | (Some(MoneyFound::Kept), false) => {
                 return Some(Money::Taken.into());
             }
             // There is nothing in it for the seller.
@@ -1083,7 +1084,13 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
                 if twice {
                     add("ask-again", "Ask to pay again", true, false);
                 }
-                add("confirm-payment", "Confirm payment received", now, twice);
+                // Money that this wallet took in needs no second question.
+                let id = if facts.money == Some(Money::Taken) {
+                    "confirm-here"
+                } else {
+                    "confirm-payment"
+                };
+                add(id, "Confirm payment received", now, twice);
                 // A mistyped amount can be put right until the money arrives.
                 if !now {
                     add("change-payment", "Change the amount", false, true);
@@ -1547,6 +1554,23 @@ mod tests {
         assert_eq!(found("received").money, Money::Taken);
         assert_eq!(found("received").refunded, None);
         assert_eq!(found("requested").message.as_deref(), Some("extra"));
+        // Paid again after taking it back: the seller has the money, also once the order is cancelled.
+        let again = [
+            message("first", "24", Some("kept")),
+            message("again", "24", None),
+        ];
+        let mut order = order("received");
+        assert_eq!(
+            direct_money(&order, true, &again).unwrap().money,
+            Money::Taken
+        );
+        order.status = OrderStatus::Cancelled;
+        let found = direct_money(&order, true, &again).unwrap();
+        assert_eq!((found.money, found.refunded), (Money::Taken, None));
+        assert_eq!(
+            cancelled_money(&order, true, Some(found.money), false),
+            Some("cancelled-owed")
+        );
     }
 
     #[test]
@@ -1700,6 +1724,13 @@ mod tests {
         assert!(waiting.contains(&("confirm-collected".into(), false, true)));
         let cash = ids("seller", json!({"payment":paid("requested")}), &none);
         assert!(cash.contains(&("confirm-payment".into(), false, false)));
+        let taken = Facts {
+            money: Some(Money::Taken),
+            ..Facts::default()
+        };
+        let here = ids("seller", json!({"payment":paid("requested")}), &taken);
+        assert!(here.iter().any(|a| a.0 == "confirm-here"));
+        assert!(!here.iter().any(|a| a.0 == "confirm-payment"));
         assert!(
             view("buyer", json!({"payment":paid("requested")}), &sent, false)
                 .0

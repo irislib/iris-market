@@ -492,6 +492,28 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
+    async fn a_payment_taken_back_in_the_wallet_can_be_paid_again() {
+        let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let one = open(first.path(), &generate_seed(), &mint).await;
+        let friend = open(second.path(), &generate_seed(), &mint).await;
+        add(&one, &mint, 128).await;
+        // The app was closed before the code went out, and its owner took the money back.
+        let review = one.preview_send(&mint, 24, "order").await.unwrap();
+        let pay = |fee| one.send_reviewed(&mint, 24, fee, "order");
+        let cut = pay(review.fee_sat).await.unwrap();
+        assert_eq!(pay(review.fee_sat).await.unwrap().token, cut.token);
+        assert!(one.reclaim(&mint, &cut.operation_id).await.unwrap() > 20);
+        let review = one.preview_send(&mint, 24, "order").await.unwrap();
+        assert!(!review.existing);
+        let paid = pay(review.fee_sat).await.unwrap();
+        assert_ne!(paid.token, cut.token);
+        assert_eq!(pay(review.fee_sat).await.unwrap().token, paid.token);
+        assert!(friend.receive(&cut.token, &mint).await.is_err());
+        assert!(friend.receive(&paid.token, &mint).await.unwrap().amount > 20);
+    }
+    #[tokio::test]
+    #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint"]
     async fn a_code_is_collected_at_the_first_try_after_another_copy_was_used() {
         let mint = std::env::var("MARKET_TEST_MINT_URL").unwrap();
         let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

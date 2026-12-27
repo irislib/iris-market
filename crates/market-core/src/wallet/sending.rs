@@ -80,6 +80,7 @@ impl Wallet {
         name: &str,
     ) -> Result<CashuSentPayment> {
         self.make_room().await?;
+        self.start_over(name).await?;
         let service = &self.service;
         let pay = || service.send_payment_token_reviewed(mint, amount, max_fee, name);
         self.pay_with(mint, amount, pay).await
@@ -115,6 +116,27 @@ impl Wallet {
             Err(error) => Err(self.explain_shortfall(mint, amount, error).await),
             paid => paid,
         }
+    }
+
+    /// Money that was taken back before its code reached anybody still has to be paid, under the same name.
+    pub(super) async fn start_over(&self, name: &str) -> Result<()> {
+        let mut plans = self.plans().await?;
+        let Some(operation) = plans
+            .get(name)
+            .and_then(|plan| plan["operation_id"].as_str())
+        else {
+            return Ok(());
+        };
+        let back = self.returned(operation).await?.is_some()
+            || (self.service.load_wallet_activity().await?.iter()).any(|entry| {
+                entry.operation_id.as_deref() == Some(operation)
+                    && entry.status == cashu_service::CashuWalletActivityStatus::Reclaimed
+            });
+        if back {
+            plans.remove(name);
+            self.save_plans(&plans).await?;
+        }
+        Ok(())
     }
 
     /// Runs something that asks the mint for new coins, so that they are found again when its answer gets lost.

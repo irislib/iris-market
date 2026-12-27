@@ -292,6 +292,25 @@ test('shared wallet pays orders via bridge and retries identical token on delive
   assert.equal(delivered[0], delivered[1]);
 });
 
+test('a saved payment whose money came back to this wallet is paid anew, and one that somebody has is only delivered', async (t) => {
+  let received = null;
+  const { ui, field, calls } = sharedFixture(t, { options: { isCodeUsed: async () => true }, clientOverrides: {
+    inspectToken: async () => ({ mintUrl: 'https://mint.coinos.io', unit: 'sat', memo: null, amountBits: 210, known: true, trusted: true, received }),
+  } });
+  const sale = order('ord-back', 'https://mint.coinos.io', '210'), delivered = [];
+  let fail = true;
+  const pay = async () => { await ui.payOrder(sale, async (code) => { delivered.push(code); if (fail) throw new Error('Relay disconnected'); }, () => {}); await settle(); await click(field('wallet-order-pay')); };
+  await pay();
+  assert.equal(calls.sendToken.length, 1);
+  await pay();
+  assert.equal(calls.sendToken.length, 1, 'somebody else may have it');
+  // Taken back in the wallet; an older amount need not be known.
+  received = { state: 'finalized' }; fail = false;
+  await pay();
+  assert.equal(calls.sendToken.length, 2);
+  assert.equal(delivered.length, 3);
+});
+
 test('the shared wallet collects a code by itself, and asks only about a service nobody here knows', async (t) => {
   const { ui, calls, field } = sharedFixture(t);
   let receivedDone = 0;

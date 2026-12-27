@@ -121,6 +121,12 @@ test('half a street name, before or after its number, suggests whole addresses n
   assert.deepEqual((await find('99 tapio')).map(place=>[place.name,place.type]),[['Tapionraitti','street'],['Tapiolantie','street']]);
 });
 
+test('a street that many towns have is found in the towns around, also when the catalog names only distant ones',async()=>{
+  const {readTile}=town(greater),helsinki=[24.94,60.17],distant=[street('Tapiolantie',27.12,62.62,'Suonenjoki'),street('Tapiolantie',28.19,61.06,'Lappeenranta')];
+  const streets=async query=>query.includes(',')?inTowns(query):distant;
+  assert.deepEqual(said(await findAddress(parseAddress('Tapiolantie 13'),{streets,readTile,near:helsinki})),['Tapiolantie 13, Espoo']);
+});
+
 test('a small street the catalog misses is suggested too, in the town its neighbours are in',async()=>{
   const {readTile}=town(greater),near=[24.805,60.176];
   // Helsinki is closer than Espoo as the crow flies.

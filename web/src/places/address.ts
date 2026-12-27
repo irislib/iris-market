@@ -58,7 +58,11 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
   const started=(names:string[])=>names.find(name=>` ${normalizeMapSearchText(name)}`.includes(` ${wanted}`));
   const search=async(query:string)=>(await streets(query)).filter(street=>street.class==='highway'&&named([street.name,...street.aliases??[]]));
   const inTown=address.town?await search(`${address.street}, ${address.town}`):[];
-  const around=town??(inTown.length?undefined:near),known=inTown.length||town?inTown:await search(address.street),suggested=inTown.length||known.length&&around?[]:await suggestions();
+  const around=town??(inTown.length?undefined:near),known=inTown.length||town?inTown:await search(address.street);
+  // The catalog names only a few streets of many with the same name, so the towns nearby are asked for theirs.
+  if(around&&!town&&known.length&&!known.some(street=>km([street.lng,street.lat],around)<LOCAL_KM))
+    known.push(...(await Promise.all((await townsAround(around)).map(place=>search(`${address.street}, ${place}`).catch(()=>[])))).flat());
+  const suggested=inTown.length||known.length&&around?[]:await suggestions();
   if(!active())return [];
   // A named town decides. Without one, the other end of the trip is the best hint.
   const far:Area[]=[],close:Area[]=[];

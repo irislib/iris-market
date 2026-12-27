@@ -12,7 +12,8 @@ import { courierListingType, isTransportService } from '../transport-type.ts';
 import { createDeliveryPlaceInput } from '../delivery-place-ui.ts';
 import type { DeliveryPlaceInputOptions } from '../service-area-view/place-state.svelte.ts';
 import { peopleLabel, type Coordinates, type DeliveryPlace, type OrderListing, type OrderView } from '../orders.ts';
-import { serviceAreaCenter } from '../service-area.ts';
+import { serviceAreaCenter, type ServiceAreas } from '../service-area.ts';
+import { townPoint } from '../places/address.ts';
 import { orderArrival } from '../order-arrival.ts';
 import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
@@ -271,10 +272,14 @@ export class OrdersState {
   /** What this person does or waits for next. */
   nextStep(order:OrderView) {
     const other = nameFor(this.peer(order)), step = orderNextStep(this.facts(order), this.role(order), other);
-    return this.paying(order) && /^pay(-|$)/.test(step?.key ?? '') && step?.yours ? {...step, title:`Finish paying ${other}`, detail:'Your payment was cut off before it reached them.'} : step;
+    if (!step?.yours) return step;
+    if (this.paying(order) && /^pay(-|$)/.test(step.key)) return {...step, title:`Finish paying ${other}`, detail:'Your payment was cut off before it reached them.'};
+    return this.returning(order) && step.key.startsWith('cancelled-return') ? {...step, title:`Finish sending ${other} their money back`, detail:'It was cut off before it reached them.'} : step;
   }
   /** Whether this browser started to pay for the order and the money has not reached the seller yet. */
   paying(order:OrderView) { return order.payment?.status === 'requested' && !order.escrowTradeId && this.role(order) === 'buyer' && paymentUnfinished(paymentName(order, {round:this.takenBack(order)})); }
+  /** The same for money of a cancelled order that goes back to the buyer. */
+  returning(order:OrderView) { return order.status === 'cancelled' && !order.escrowTradeId && !!order.payment && this.role(order) === 'seller' && paymentUnfinished(paymentName(order, {returning:true, round:this.takenBack(order)})); }
   /** People are going, not a parcel. Older apps don't say how many, but the listing may take only people. */
   rides(order:OrderView) {
     const job = order.deliveryRequest;
@@ -405,6 +410,10 @@ export class OrdersState {
     return input;
   }
   private usualArea():Coordinates|undefined {
+    // A driver goes where they work, which says more than where earlier orders went.
+    const service = this.view === 'review' && this.listing && isTransportService(this.listing) ? this.listing as {coordinates?:Coordinates|null; serviceAreas?:ServiceAreas|null; location?:string} : undefined;
+    const works = service && (service.serviceAreas?.pickup ? serviceAreaCenter(service.serviceAreas.pickup) : service.coordinates ?? townPoint((service.location ?? '').split(',')[0]));
+    if (works) return works;
     const places = [...this.orders()].sort((a, b) => b.createdAt - a.createdAt).flatMap(order => [order.deliverTo, ...order.shipment.stops]);
     const listed = (this.listing as {coordinates?:Coordinates|null}|null)?.coordinates, area = this.courier?.getListings().find(item => item.serviceAreas)?.serviceAreas.pickup;
     return places.find(place => place?.coordinates)?.coordinates ?? listed ?? (area && serviceAreaCenter(area));
@@ -534,7 +543,7 @@ export class OrdersState {
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
     const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
-    if (!order || !due || !look || !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
+    if (!order || !due || !look || !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|cancelled-take-back|cancelled-collect|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
     const {message, lost} = this.money(order), text = (message ?? lost)?.text ?? '';
     const now = Date.now();
     if (!text || (now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) return;

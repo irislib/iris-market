@@ -536,6 +536,7 @@ impl Wallet {
         let _guard = self.operation.lock().await;
         let mint = normalize_mint(mint, self.developer_mint.as_deref())?;
         Box::pin(self.look_first(&mint)).await;
+        self.start_over(request_id).await?;
         match self
             .service
             .preview_payment_token_reviewed(&mint, amount, request_id)

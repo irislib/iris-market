@@ -257,8 +257,10 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
     }
     reviewListing?.let { listing ->
         // A whole page, so that a stray swipe never throws away what was typed.
-        FullPage({ reviewListing = null }) {
-            OrderReview(state.latest(listing.id) ?: listing, state, model, busy, openProfile = { profileAuthor = it }) { id -> reviewListing = null; if (id != null) { orderId = id; tab = 3 } }
+        // Without an order, the listing is there again.
+        val leave = { id: String? -> reviewListing = null; if (id == null) selected = listing else { orderId = id; tab = 3 } }
+        FullPage({ leave(null) }) {
+            OrderReview(state.latest(listing.id) ?: listing, state, model, busy, openProfile = { profileAuthor = it }, close = leave)
         }
     }
     orderId?.let { id ->

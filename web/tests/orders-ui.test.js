@@ -959,6 +959,24 @@ test('a listing that closes while it is in the basket is named there, not ordere
     find(box(),'Remove').click();await settle();find(box(),'Remove').click();await settle();assert.equal(box(),null);assert.equal(basket.count(),0);
   }finally{f.cleanup();}
 });
+test('money on its way back to the buyer that was cut off is finished, not sent again',async()=>{
+  const {paymentStarted,paymentOver,paymentName}=await import('../src/wallet/unfinished.ts'),payment={amount:'10',mint:'https://testnut.cashu.space',status:'received'},name=paymentName({id:'job',payment},{returning:true});
+  const f=fixture({payment,onCollect:async()=>{}});
+  try{
+    f.job.status='cancelled';f.setState({ownerPubkey:seller});f.ui.open('job');await settle();assert(find(f.page,'Send back 10 test sats'));
+    paymentStarted(name);f.setState({});await settle();assert.match(f.page.querySelector('.order-next h3').textContent,/^Finish sending .* their money back$/);
+    find(f.page,'Finish sending it back').click();await settle();assert.equal(f.payments.at(-1).returning,true);
+    paymentOver(name);f.setState({});await settle();assert(find(f.page,'Send back 10 test sats'));
+  }finally{paymentOver(name);f.cleanup();}
+});
+test('a seller whose wallet has the money confirms it with one press',async()=>{
+  const f=fixture({payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{}});
+  try{
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'m1',mine:false,text:token(10),money:'kept',context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
+    assert.equal(f.page.querySelector('.order-next h3').textContent,'The money is in your wallet');
+    find(f.page,'Confirm payment received').click();await settle();assert(!find(f.page,'Do you have the money?'));assert.equal(f.updates.length,1);
+  }finally{f.cleanup();}
+});
 test('an order whose payment was cut off says so, on its page and in the list',async()=>{
   const {paymentStarted,paymentOver,paymentName}=await import('../src/wallet/unfinished.ts'),payment={amount:'10',mint:'https://testnut.cashu.space',status:'requested'},name=paymentName({id:'job',payment});
   const f=fixture({buyerView:true,payment,onCollect:async()=>{}});

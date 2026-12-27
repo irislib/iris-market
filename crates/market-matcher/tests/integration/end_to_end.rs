@@ -293,7 +293,7 @@ fn a_customer_hears_when_nobody_suitable_is_available() {
     customer.share(&helper, "request", request(Mode::Ride));
     courier_only.share(&helper, "offer", courier("ud9wr6"));
     let rules = Rules {
-        patience_seconds: 3,
+        patience_seconds: 0,
         ..Rules::default()
     };
     let mut matchmaker = Runner::open(home.path(), &secret(&keys), true, rules).unwrap();

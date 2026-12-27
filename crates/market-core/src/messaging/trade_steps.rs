@@ -28,6 +28,16 @@ pub struct Record {
     pub(super) created_at: u64,
     operation_id: EventId,
     step: Value,
+    #[serde(skip)]
+    deal_hash_cache: std::sync::OnceLock<String>,
+}
+
+impl Record {
+    pub(super) fn deal_hash(&self) -> &str {
+        self.deal_hash_cache
+            .get_or_init(|| invitation_hash(&self.step["deal"]))
+            .as_str()
+    }
 }
 
 fn shared_text(id: &EventId) -> String {
@@ -374,11 +384,17 @@ impl<'a> TradeStepIndex<'a> {
         deal: &'b Value,
     ) -> impl Fn(&str, &str, Option<&str>) -> bool + 'b {
         move |who, action, direction| {
+            let Some(expected) = deal[who]
+                .as_str()
+                .and_then(|hex| PublicKey::from_hex(hex).ok())
+            else {
+                return false;
+            };
             rows.iter().any(|r| {
                 let actor = if r.mine { self.owner } else { r.peer };
-                r.step["action"] == action
+                actor == expected
+                    && r.step["action"] == action
                     && direction.is_none_or(|way| r.step["direction"] == way)
-                    && deal[who] == actor.to_hex()
             })
         }
     }
@@ -527,7 +543,7 @@ impl Messaging {
                         let actor = if r.mine { this.owner } else { r.peer };
                         r.step["action"] == "invite"
                             && invite_matches(&r.step, &actor.to_hex(), &this.owner.to_hex())
-                            && invitation_hash(&r.step["deal"]) == step["deal_hash"]
+                            && step["deal_hash"].as_str() == Some(r.deal_hash())
                     })
                     .ok_or("Open the discussion for the trade you joined.")?;
                 let deal = &invitation.step["deal"];
@@ -596,6 +612,7 @@ impl Messaging {
                     created_at: ms / 1000,
                     operation_id,
                     step: step.clone(),
+                    deal_hash_cache: std::sync::OnceLock::new(),
                 });
                 this.state.pending_contact_messages.insert(
                     id.to_hex(),
@@ -688,6 +705,7 @@ impl Messaging {
                     created_at: rumor.created_at.as_secs(),
                     operation_id,
                     step,
+                    deal_hash_cache: std::sync::OnceLock::new(),
                 });
             }
             return;
@@ -728,7 +746,7 @@ impl Messaging {
                 }
                 let taker = if r.mine { &owner } else { &r.peer.to_hex() };
                 invite_matches(&r.step, taker, &peer)
-                    && invitation_hash(&r.step["deal"]) == join.step["deal_hash"]
+                    && join.step["deal_hash"].as_str() == Some(r.deal_hash())
                     && (action != "funded" || r.step["deal"]["funder"] == peer)
             });
             if !authorized {
@@ -785,6 +803,7 @@ impl Messaging {
             created_at: rumor.created_at.as_secs(),
             operation_id,
             step,
+            deal_hash_cache: std::sync::OnceLock::new(),
         });
     }
 }

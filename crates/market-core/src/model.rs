@@ -32,11 +32,12 @@ impl SearchTextCache {
             &listing.specs,
         )
             .hash(&mut hash);
-        let key = (hash.finish(), query.to_owned());
+        let text_hash = hash.finish();
         let mut cache = self.0.lock().unwrap();
-        if cache.key.as_ref() != Some(&key) {
+        let hit = matches!(&cache.key, Some((h, q)) if *h == text_hash && q.as_str() == query);
+        if !hit {
             *cache = SearchTextEvidence {
-                key: Some(key),
+                key: Some((text_hash, query.to_owned())),
                 ..Default::default()
             };
         }

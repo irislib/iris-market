@@ -41,7 +41,7 @@ async function native(extra={}) {
   assert(authorization&&invite);
   const input=join(dir,'input.json'),output=join(dir,'output.json');
   await writeFile(input,JSON.stringify({authorization,invite,...extra}));
-  const result=spawnSync('cargo',['test','--locked','-p','iris-market-core','--test','js_interop','javascript_runtime_wire_roundtrip','--','--ignored','--exact'],{cwd:root,encoding:'utf8',env:{...process.env,RUSTC_WRAPPER:'',CARGO_BUILD_JOBS:'2',MARKET_INTEROP_JS_INPUT:input,MARKET_INTEROP_RUST_OUTPUT:output,MARKET_INTEROP_DATA_DIR:join(dir,'native')}});
+  const result=spawnSync('cargo',['test','--locked','-p','iris-market-core','--test','integration','js_interop::javascript_runtime_wire_roundtrip','--','--ignored','--exact'],{cwd:root,encoding:'utf8',env:{...process.env,RUSTC_WRAPPER:'',CARGO_BUILD_JOBS:'2',MARKET_INTEROP_JS_INPUT:input,MARKET_INTEROP_RUST_OUTPUT:output,MARKET_INTEROP_DATA_DIR:join(dir,'native')}});
   assert.equal(result.status,0,`${result.stdout}\n${result.stderr}`);
   const value=JSON.parse(await readFile(output,'utf8'));
   await publish(value.authorization);await publish(value.invite);

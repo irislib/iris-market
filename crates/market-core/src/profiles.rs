@@ -89,6 +89,7 @@ pub struct Profiles {
     graph: SocialGraph,
     viewer: Option<String>,
     home_graph: std::sync::OnceLock<Arc<SocialGraph>>,
+    home_graph_gen: u64,
     connection_cache: RefCell<HashMap<String, (u32, usize)>>,
     home_relation_cache: RefCell<HashMap<String, (Option<u32>, usize)>>,
     bytes: usize,
@@ -96,6 +97,8 @@ pub struct Profiles {
     public_cache: Option<PublicEventCache>,
     public_cache_revision: u64,
     next_expiration: Option<u64>,
+    #[cfg(test)]
+    public_cache_reloads: usize,
 }
 impl Default for Profiles {
     fn default() -> Self {
@@ -106,6 +109,7 @@ impl Default for Profiles {
             graph: SocialGraph::new(DEFAULT_ROOT),
             viewer: None,
             home_graph: Default::default(),
+            home_graph_gen: 0,
             connection_cache: RefCell::default(),
             home_relation_cache: RefCell::default(),
             bytes: 0,
@@ -113,6 +117,8 @@ impl Default for Profiles {
             public_cache: None,
             public_cache_revision: 0,
             next_expiration: None,
+            #[cfg(test)]
+            public_cache_reloads: 0,
         }
     }
 }
@@ -128,6 +134,9 @@ impl Profiles {
     pub(crate) fn next_expiration(&self) -> Option<u64> {
         self.next_expiration
     }
+    pub(crate) fn home_graph_generation(&self) -> u64 {
+        self.home_graph_gen
+    }
     /// Called once before a snapshot. Expiry/deletion can remove visible edges
     /// without a new relay reply, while signed authority remains on disk.
     pub fn refresh_public_cache(&mut self) {
@@ -140,6 +149,10 @@ impl Profiles {
         if revision == self.public_cache_revision && self.next_expiration.is_none_or(|at| at > now)
         {
             return;
+        }
+        #[cfg(test)]
+        {
+            self.public_cache_reloads += 1;
         }
         self.public_cache_revision = revision;
         let mut graph_dirty = false;
@@ -157,25 +170,32 @@ impl Profiles {
                     self.parsed_metadata.remove(&key.0);
                 } else if key.1 == 3 {
                     graph_dirty = true;
+                    home_dirty = true;
                 } else if key.1 == 10000 {
                     home_dirty = true;
                 }
             }
             keep
         });
-        if home_dirty {
-            self.invalidate_home_graph();
-        }
         if let Some(cache) = backing {
-            for event in cache.profile_records(512).unwrap_or_default() {
+            for (event, size) in cache.profile_records_with_sizes(512).unwrap_or_default() {
                 let kind = event.kind.as_u16();
-                if matches!(self.ingest_inner(event, false, false), Ok(true)) && kind == 3 {
-                    graph_dirty = true;
+                let affects_home = (kind == 3 || kind == 10000)
+                    && self.event_affects_home_graph(&event.pubkey.to_hex(), &event);
+                if matches!(self.ingest_inner(event, false, false, Some(size)), Ok(true)) {
+                    if kind == 3 {
+                        graph_dirty = true;
+                    }
+                    if affects_home {
+                        home_dirty = true;
+                    }
                 }
             }
         }
         if graph_dirty {
-            self.rebuild_graph();
+            self.rebuild_graph_with_home(home_dirty);
+        } else if home_dirty {
+            self.invalidate_home_graph();
         }
         self.context_loaded = self
             .events
@@ -183,23 +203,28 @@ impl Profiles {
             .is_some_and(supported_contacts);
         self.next_expiration = self.events.values().filter_map(expiration).min();
     }
-    fn sync_public_cache(&mut self, prev_revision: u64, has_deletion: bool) {
+    pub(crate) fn sync_public_cache(
+        &mut self,
+        pre_revision: u64,
+        post_revision: u64,
+        has_deletion: bool,
+    ) {
         // A cache writer may finish outside the State mutex while this batch
-        // is being projected. Only acknowledge a revision after reading all
-        // its records, including deletions from other discovery requests.
-        let revision = self
+        // is being projected. Only acknowledge post_revision when no concurrent
+        // writer intervened before or after our commit and no deletion arrived.
+        let current_revision = self
             .public_cache
             .as_ref()
             .map(PublicEventCache::revision)
             .unwrap_or(0);
         if !has_deletion
-            && revision == prev_revision
-            && self.public_cache_revision == prev_revision
+            && self.public_cache_revision == pre_revision
+            && current_revision == post_revision
             && self
                 .next_expiration
                 .is_none_or(|at| at > crate::listing::now())
         {
-            self.public_cache_revision = revision;
+            self.public_cache_revision = post_revision;
             self.context_loaded = self
                 .events
                 .get(&(DEFAULT_ROOT.into(), 3))
@@ -211,21 +236,19 @@ impl Profiles {
     /// Public discovery alone writes the public cache. Private-peer hydration
     /// may use ingest(), but cannot reveal its peer set through persistent indexes.
     pub fn ingest_public(&mut self, event: Event) -> Result<bool> {
-        let prev_revision = self
-            .public_cache
-            .as_ref()
-            .map(PublicEventCache::revision)
-            .unwrap_or(0);
-        if let Some(cache) = &self.public_cache {
-            cache.ingest(&event)?;
-        }
+        let (pre_revision, post_revision) = if let Some(cache) = &self.public_cache {
+            let (_, pre, post) = cache.ingest_with_revision(&event)?;
+            (pre, post)
+        } else {
+            (0, 0)
+        };
         let is_deletion = event.kind == Kind::EventDeletion;
         let accepted = if matches!(event.kind.as_u16(), 0 | 3) {
             self.ingest(event)?
         } else {
             false
         };
-        self.sync_public_cache(prev_revision, is_deletion);
+        self.sync_public_cache(pre_revision, post_revision, is_deletion);
         Ok(accepted)
     }
     /// Ingest a batch of public records with one cache transaction and one graph rebuild.
@@ -233,21 +256,19 @@ impl Profiles {
         if events.is_empty() {
             return Ok(0);
         }
-        let prev_revision = self
-            .public_cache
-            .as_ref()
-            .map(PublicEventCache::revision)
-            .unwrap_or(0);
-        if let Some(cache) = &self.public_cache {
-            cache.ingest_batch(&events)?;
-        }
+        let (pre_revision, post_revision) = if let Some(cache) = &self.public_cache {
+            let (_, pre, post) = cache.ingest_batch_with_revision(&events)?;
+            (pre, post)
+        } else {
+            (0, 0)
+        };
         let has_deletion = events.iter().any(|e| e.kind == Kind::EventDeletion);
         let accepted = self.ingest_batch(
             events
                 .into_iter()
                 .filter(|e| matches!(e.kind.as_u16(), 0 | 3)),
         );
-        self.sync_public_cache(prev_revision, has_deletion);
+        self.sync_public_cache(pre_revision, post_revision, has_deletion);
         Ok(accepted)
     }
     pub fn metadata_event(&self, author: &str) -> Option<&Event> {
@@ -275,24 +296,38 @@ impl Profiles {
     pub fn ingest_batch(&mut self, events: impl IntoIterator<Item = Event>) -> usize {
         let mut accepted = 0;
         let mut graph_dirty = false;
+        let mut home_dirty = false;
         for event in events {
             let kind = event.kind.as_u16();
-            if matches!(self.ingest_inner(event, true, false), Ok(true)) {
+            let affects_home = (kind == 3 || kind == 10000)
+                && self.event_affects_home_graph(&event.pubkey.to_hex(), &event);
+            if matches!(self.ingest_inner(event, true, false, None), Ok(true)) {
                 accepted += 1;
                 if kind == 3 {
                     graph_dirty = true;
                 }
+                if affects_home {
+                    home_dirty = true;
+                }
             }
         }
         if graph_dirty {
-            self.rebuild_graph();
+            self.rebuild_graph_with_home(home_dirty);
+        } else if home_dirty {
+            self.invalidate_home_graph();
         }
         accepted
     }
     pub fn ingest(&mut self, event: Event) -> Result<bool> {
-        self.ingest_inner(event, true, true)
+        self.ingest_inner(event, true, true, None)
     }
-    fn ingest_inner(&mut self, event: Event, verify: bool, rebuild: bool) -> Result<bool> {
+    fn ingest_inner(
+        &mut self,
+        event: Event,
+        verify: bool,
+        rebuild: bool,
+        known_size: Option<usize>,
+    ) -> Result<bool> {
         let kind = event.kind.as_u16();
         if ![0, 3, 10000].contains(&kind)
             || event.created_at.as_secs() > crate::listing::now() + 600
@@ -306,7 +341,7 @@ impl Profiles {
         if previous == Some(&event) {
             return Ok(false);
         }
-        let size = event.as_json().len();
+        let size = known_size.unwrap_or_else(|| event.as_json().len());
         if size > MAX_EVENT_BYTES {
             bail!("Profile event is too large");
         }
@@ -336,6 +371,9 @@ impl Profiles {
         {
             bail!("Profile cache is full");
         }
+        let affects_home = rebuild
+            && (kind == 3 || kind == 10000)
+            && self.event_affects_home_graph(&key.0, &event);
         self.bytes = self.bytes - old_size + size;
         if let Some(at) = expiration(&event) {
             self.next_expiration = Some(self.next_expiration.map_or(at, |old| old.min(at)));
@@ -347,9 +385,8 @@ impl Profiles {
         }
         self.events.insert(key, event);
         if kind == 3 && rebuild {
-            self.rebuild_graph();
-        }
-        if kind == 10000 {
+            self.rebuild_graph_with_home(affects_home);
+        } else if kind == 10000 && affects_home {
             self.invalidate_home_graph();
         }
         if unsupported {
@@ -357,11 +394,31 @@ impl Profiles {
         }
         Ok(true)
     }
+    #[cfg(test)]
     pub(super) fn ingest_graph_list(&mut self, event: Event) -> Result<bool> {
-        if let Some(cache) = &self.public_cache {
-            cache.store_graph_list(&event)?;
+        let (pre_revision, post_revision) = if let Some(cache) = &self.public_cache {
+            let (_, pre, post) = cache.store_graph_list(&event)?;
+            (pre, post)
+        } else {
+            (0, 0)
+        };
+        let accepted = self.ingest(event)?;
+        self.sync_public_cache(pre_revision, post_revision, false);
+        Ok(accepted)
+    }
+    pub(super) fn ingest_graph_lists_batch(&mut self, events: Vec<Event>) -> Result<usize> {
+        if events.is_empty() {
+            return Ok(0);
         }
-        self.ingest(event)
+        let (pre_revision, post_revision) = if let Some(cache) = &self.public_cache {
+            let (_, pre, post) = cache.store_graph_lists_batch(&events)?;
+            (pre, post)
+        } else {
+            (0, 0)
+        };
+        let accepted = self.ingest_batch(events);
+        self.sync_public_cache(pre_revision, post_revision, false);
+        Ok(accepted)
     }
     pub(crate) fn set_viewer(&mut self, viewer: String) {
         if self.viewer.as_ref() != Some(&viewer) {
@@ -372,7 +429,25 @@ impl Profiles {
 
     fn invalidate_home_graph(&mut self) {
         self.home_graph.take();
+        self.home_graph_gen = self.home_graph_gen.wrapping_add(1);
         self.home_relation_cache.borrow_mut().clear();
+    }
+
+    fn event_affects_home_graph(&self, author: &str, event: &Event) -> bool {
+        let Some(hg) = self.home_graph.get() else {
+            return false;
+        };
+        if event.kind == Kind::MuteList {
+            return graph_event_changes_graph(hg, author, event);
+        }
+        if event.kind == Kind::ContactList {
+            if self.viewer.as_deref() == Some(author) {
+                return true;
+            }
+            return hg.get_follow_distance(author) < 1000
+                && graph_event_changes_graph(hg, author, event);
+        }
+        false
     }
 
     pub(super) fn home_root(&self) -> &str {
@@ -382,8 +457,10 @@ impl Profiles {
             .unwrap_or(DEFAULT_ROOT)
     }
 
-    fn rebuild_graph(&mut self) {
-        self.invalidate_home_graph();
+    fn rebuild_graph_with_home(&mut self, invalidate_home: bool) {
+        if invalidate_home {
+            self.invalidate_home_graph();
+        }
         self.connection_cache.borrow_mut().clear();
         let mut graph = SocialGraph::new(DEFAULT_ROOT);
         self.overlay_lists(&mut graph, false);
@@ -451,11 +528,15 @@ impl Profiles {
                             .expect("pinned public graph"),
                         )
                     });
-                if !self
-                    .events
-                    .values()
-                    .any(|e| matches!(e.kind, Kind::ContactList | Kind::MuteList))
-                {
+                let has_overlay = self.events.iter().any(|((author, _), e)| match e.kind {
+                    Kind::MuteList => graph_event_changes_graph(&BASE, author, e),
+                    Kind::ContactList => {
+                        BASE.get_follow_distance(author) < 1000
+                            && graph_event_changes_graph(&BASE, author, e)
+                    }
+                    _ => false,
+                });
+                if !has_overlay {
                     return std::sync::Arc::clone(&BASE);
                 }
                 BASE.as_ref().clone()
@@ -630,6 +711,20 @@ impl Profiles {
             coverage: "Observed public lists · up to 32 network lists, 64 follower candidates and 256 displayed people. Not a complete follower count or identity verification.".into(), loading: false, error: None,
         }
     }
+}
+fn graph_event_changes_graph(graph: &SocialGraph, author: &str, event: &Event) -> bool {
+    let previous_at = match event.kind {
+        Kind::ContactList => graph.get_follow_list_created_at(author),
+        Kind::MuteList => graph.get_mute_list_created_at(author),
+        _ => return false,
+    };
+    let head = graph.get_list_revision(author, u32::from(event.kind.as_u16()));
+    nostr_social_graph::accepts_list_revision(
+        previous_at,
+        head.as_ref(),
+        event.created_at.as_secs(),
+        &event.id.to_hex(),
+    )
 }
 fn supported_contacts(event: &Event) -> bool {
     event
@@ -1245,9 +1340,8 @@ mod tests {
         profiles.ingest_public(metadata(&alice, "Alice")).unwrap();
 
         // Pause one ingest_public call between persistence and projection.
-        let before_write = cache.revision();
         let bob_metadata = metadata(&bob, "Bob");
-        cache.ingest(&bob_metadata).unwrap();
+        let (_, pre_write, post_write) = cache.ingest_with_revision(&bob_metadata).unwrap();
         // An independent public query persists Alice's signed deletion while
         // the first call still owns the application state lock.
         let deletion = EventBuilder::new(Kind::EventDeletion, "")
@@ -1257,7 +1351,7 @@ mod tests {
             .unwrap();
         cache.ingest(&deletion).unwrap();
         profiles.ingest(bob_metadata).unwrap();
-        profiles.sync_public_cache(before_write, false);
+        profiles.sync_public_cache(pre_write, post_write, false);
         profiles.refresh_public_cache();
 
         assert!(
@@ -1270,5 +1364,44 @@ mod tests {
                 .metadata_event(&bob.public_key().to_hex())
                 .is_some()
         );
+    }
+
+    #[test]
+    fn sync_public_cache_incremental_hit_avoids_full_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PublicEventCache::open(&dir.path().join("public.sqlite")).unwrap();
+        let mut profiles = Profiles::from_public_cache(Some(cache.clone()));
+        let initial_reloads = profiles.public_cache_reloads;
+        let now = crate::listing::now();
+        let metadata = |keys: &Keys, name: &str| {
+            EventBuilder::new(Kind::Metadata, format!(r#"{{"name":"{name}"}}"#))
+                .custom_created_at(Timestamp::from(now - 5))
+                .sign_with_keys(keys)
+                .unwrap()
+        };
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let carol = Keys::generate();
+        assert!(profiles.ingest_public(metadata(&alice, "Alice")).unwrap());
+        assert_eq!(
+            profiles.public_cache_reloads, initial_reloads,
+            "single ingest_public must advance public_cache_revision without full reload"
+        );
+        assert_eq!(
+            profiles
+                .ingest_public_batch(vec![metadata(&bob, "Bob"), metadata(&carol, "Carol")])
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            profiles.public_cache_reloads, initial_reloads,
+            "batch ingest_public_batch must advance public_cache_revision without full reload"
+        );
+        // Subsequent refresh_public_cache must also be a no-op!
+        profiles.refresh_public_cache();
+        assert_eq!(profiles.public_cache_reloads, initial_reloads);
+        assert_eq!(profiles.person(&alice.public_key().to_hex()).name, "Alice");
+        assert_eq!(profiles.person(&bob.public_key().to_hex()).name, "Bob");
+        assert_eq!(profiles.person(&carol.public_key().to_hex()).name, "Carol");
     }
 }

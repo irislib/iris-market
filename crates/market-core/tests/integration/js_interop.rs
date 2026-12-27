@@ -1,5 +1,5 @@
 //! Opt-in, file-driven cross-language wire test. Uses no network and only synthetic identities.
-mod support;
+use crate::support;
 use iris_market_core::messaging::Messaging;
 use nostr::{Event, Keys};
 use serde::Deserialize;

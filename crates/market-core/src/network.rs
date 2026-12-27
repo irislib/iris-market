@@ -101,12 +101,18 @@ pub fn validate_relays(relays: &[String]) -> Result<()> {
 /// How far live and refreshed listings reach back, in seconds.
 const FEED_OVERLAP: u64 = 600;
 
-pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: Arc<AtomicBool>) {
+pub(crate) async fn run(
+    state: Arc<Mutex<State>>,
+    feed_notify: Arc<Notify>,
+    outbox_notify: Arc<Notify>,
+    stopped: Arc<AtomicBool>,
+) {
     tokio::spawn(run_public_outbox(
         state.clone(),
-        notify.clone(),
+        outbox_notify,
         stopped.clone(),
     ));
+    let notify = feed_notify;
     while !stopped.load(Ordering::Acquire) {
         let notified = notify.notified();
         tokio::pin!(notified);
@@ -114,7 +120,10 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         if stopped.load(Ordering::Acquire) {
             break;
         }
-        let relays = { state.lock().unwrap().settings.relays.clone() };
+        let (relays, browse_limit) = {
+            let s = state.lock().unwrap();
+            (s.settings.relays.clone(), s.browse_limit)
+        };
         if relays.is_empty() {
             state
                 .lock()
@@ -135,7 +144,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             }
         };
         let consumer = state.clone();
-        let filter = Filter::new().limit(300);
+        let filter = Filter::new().limit(browse_limit);
         let live_since = Timestamp::now();
         // The overlap joins bounded history with new live events, and lets in
         // sellers whose clock is behind or whose post waited for a connection.
@@ -143,8 +152,8 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             .subscribe(
                 listing::filters(filter.clone().since(live_since - FEED_OVERLAP)),
                 Arc::new(move |received| {
-                    if let Ok(prepared) = crate::store::PreparedListing::parse(
-                        received.event.as_event(),
+                    if let Ok(prepared) = crate::store::PreparedListing::parse_verified(
+                        &received.event,
                         listing::now(),
                     ) {
                         let mut s = consumer.lock().unwrap();
@@ -167,7 +176,9 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         if let Ok(report) = bus
             .query(
                 listing::filters(filter.until(live_since)),
-                QueryOptions { limit: Some(300) },
+                QueryOptions {
+                    limit: Some(browse_limit),
+                },
             )
             .await
         {
@@ -176,7 +187,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                 .events
                 .into_iter()
                 .filter_map(|event| {
-                    crate::store::PreparedListing::parse(event.event.as_event(), now).ok()
+                    crate::store::PreparedListing::parse_verified(&event.event, now).ok()
                 })
                 .collect();
             if !prepared.is_empty() {
@@ -206,12 +217,20 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             let request = state.lock().unwrap().buying_request;
             if request != buying_request {
                 buying_request = request;
-                backfill_buying(&bus, &state, &relays, request, &stopped).await;
+                backfill_buying(&bus, &state, &relays, request, browse_limit, &stopped).await;
             }
             let request = state.lock().unwrap().feed_request;
             if request != feed_request {
                 feed_request = request;
-                if refresh_feed(&bus, &state, &relays, feed_since - FEED_OVERLAP).await {
+                if refresh_feed(
+                    &bus,
+                    &state,
+                    &relays,
+                    feed_since - FEED_OVERLAP,
+                    browse_limit,
+                )
+                .await
+                {
                     feed_since = Timestamp::now();
                 }
             }
@@ -244,7 +263,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                                 })
                             })
                             .filter_map(|received| {
-                                crate::store::PreparedListing::parse(received.event.as_event(), now)
+                                crate::store::PreparedListing::parse_verified(&received.event, now)
                                     .ok()
                             })
                             .collect();
@@ -305,11 +324,15 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                     })
                     .collect();
                 if !matching.is_empty() {
+                    let has_deletion = matching.iter().any(|e| e.kind == Kind::EventDeletion);
                     // Verify and commit to disk outside the global state mutex so
                     // snapshots and UI commands stay responsive during metadata sync.
-                    let persisted = public_cache
+                    let cache_result = public_cache
                         .as_ref()
-                        .and_then(|cache| cache.ingest_batch(&matching).ok())
+                        .map(|cache| cache.ingest_batch_with_revision(&matching));
+                    let persisted = cache_result
+                        .as_ref()
+                        .and_then(|res| res.as_ref().ok().map(|(count, _, _)| *count))
                         .unwrap_or(0);
                     let mut s = state.lock().unwrap();
                     let accepted = s.profiles.ingest_batch(
@@ -317,7 +340,16 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                             .into_iter()
                             .filter(|event| event.kind == Kind::Metadata),
                     );
-                    s.profiles.refresh_public_cache();
+                    match cache_result {
+                        Some(Ok((_, pre_rev, post_rev))) => {
+                            s.profiles
+                                .sync_public_cache(pre_rev, post_rev, has_deletion);
+                        }
+                        Some(Err(_)) => {
+                            s.profiles.refresh_public_cache();
+                        }
+                        None => {}
+                    }
                     if accepted > 0 || persisted > 0 {
                         s.revision += 1;
                     }
@@ -357,10 +389,14 @@ async fn refresh_feed(
     state: &Arc<Mutex<State>>,
     relays: &[String],
     since: Timestamp,
+    limit: usize,
 ) -> bool {
-    let filter = Filter::new().since(since).limit(300);
+    let filter = Filter::new().since(since).limit(limit);
     let Ok(report) = bus
-        .query(listing::filters(filter), QueryOptions { limit: Some(300) })
+        .query(
+            listing::filters(filter),
+            QueryOptions { limit: Some(limit) },
+        )
         .await
     else {
         return false;
@@ -369,8 +405,8 @@ async fn refresh_feed(
     let prepared: Vec<_> = report
         .events
         .into_iter()
-        .take(300)
-        .filter_map(|event| crate::store::PreparedListing::parse(event.event.as_event(), now).ok())
+        .take(limit)
+        .filter_map(|event| crate::store::PreparedListing::parse_verified(&event.event, now).ok())
         .collect();
     let mut s = state.lock().unwrap();
     if s.settings.relays == relays && s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
@@ -387,6 +423,7 @@ async fn backfill_buying(
     state: &Arc<Mutex<State>>,
     relays: &[String],
     request: u64,
+    page_limit: usize,
     stopped: &AtomicBool,
 ) {
     let mut until = None;
@@ -403,7 +440,7 @@ async fn backfill_buying(
                 return;
             }
         }
-        let mut filter = Filter::new().limit(300);
+        let mut filter = Filter::new().limit(page_limit);
         if page == 0 {
             filter =
                 filter.custom_tag(nostr::SingleLetterTag::lowercase(nostr::Alphabet::K), "buy");
@@ -413,7 +450,12 @@ async fn backfill_buying(
         }
         let Ok(Ok(report)) = tokio::time::timeout_at(
             deadline,
-            bus.query(listing::filters(filter), QueryOptions { limit: Some(300) }),
+            bus.query(
+                listing::filters(filter),
+                QueryOptions {
+                    limit: Some(page_limit),
+                },
+            ),
         )
         .await
         else {
@@ -422,20 +464,27 @@ async fn backfill_buying(
         let count = report.events.len();
         let mut oldest = None;
         let now = listing::now();
-        let mut prepared = Vec::with_capacity(count.min(300));
+        let mut prepared = Vec::with_capacity(count.min(page_limit));
         let mut exceeded = false;
-        for received in report.events.into_iter().take(300) {
+        for received in report.events.into_iter().take(page_limit) {
             let event = received.event.as_event();
-            bytes = bytes.saturating_add(event.as_json().len());
-            if bytes > 8 * 1024 * 1024 {
-                exceeded = true;
-                break;
-            }
             oldest = Some(oldest.map_or(event.created_at.as_secs(), |at: u64| {
                 at.min(event.created_at.as_secs())
             }));
-            if let Ok(parsed) = crate::store::PreparedListing::parse(event, now) {
+            if let Ok(parsed) = crate::store::PreparedListing::parse_verified(&received.event, now)
+            {
+                bytes = bytes.saturating_add(parsed.raw.len());
+                if bytes > 8 * 1024 * 1024 {
+                    exceeded = true;
+                    break;
+                }
                 prepared.push(parsed);
+            } else {
+                bytes = bytes.saturating_add(event.as_json().len());
+                if bytes > 8 * 1024 * 1024 {
+                    exceeded = true;
+                    break;
+                }
             }
         }
         {
@@ -453,7 +502,7 @@ async fn backfill_buying(
         if page == 0 {
             continue;
         }
-        if count < 300 {
+        if count < page_limit {
             return;
         }
         let Some(oldest) = oldest else {
@@ -531,13 +580,12 @@ async fn run_private_inner(
             let mut s = state.lock().unwrap();
             let relays = s.settings.relays.clone();
             if let Some(m) = s.messaging.as_mut() {
-                let before: HashSet<_> = m.pending_outbound().into_iter().map(|e| e.id).collect();
+                let before_gen = m.outbox_generation();
                 if m.retry().is_err() {
                     // The protocol adapter preserves its journal on failure.
                     // Surface this below without including any private payload.
                 }
-                let after = m.pending_outbound();
-                let outbound_added = after.iter().any(|e| !before.contains(&e.id));
+                let outbound_added = m.outbox_generation() != before_gen;
                 (
                     relays,
                     m.subscriptions(),
@@ -574,45 +622,71 @@ async fn run_private_inner(
                 bus.client().shutdown().await;
             }
         }
-        for scope in scopes {
-            if stopped.load(Ordering::Acquire) {
-                break;
-            }
-            if connections.contains_key(&scope.scope) {
-                continue;
-            }
-            let Ok(bus) = RelayEventBus::new(relays.clone(), Duration::from_secs(4)).await else {
-                continue;
-            };
-            let receiver = state.clone();
-            let wake = notify.clone();
-            let subscription = bus
-                .subscribe(
-                    vec![scope.filter],
-                    Arc::new(move |q| {
-                        let mut s = receiver.lock().unwrap();
-                        if q.event.as_event().kind == Kind::Metadata {
-                            let event = q.event.as_event();
-                            if s.profiles.ingest(event.clone()).is_ok() {
-                                s.revision += 1;
-                                // Without a connection the last known name still shows.
-                                if let Some(messaging) = s.messaging.as_mut() {
-                                    let _ = messaging.remember_name(event);
+        let missing_scopes: Vec<_> = scopes
+            .into_iter()
+            .filter(|scope| !connections.contains_key(&scope.scope))
+            .collect();
+        if !missing_scopes.is_empty() && !stopped.load(Ordering::Acquire) {
+            let connect_slots = Arc::new(Semaphore::new(6));
+            let mut connect_jobs = tokio::task::JoinSet::new();
+            for scope in missing_scopes {
+                let relays = relays.clone();
+                let receiver = state.clone();
+                let wake = notify.clone();
+                let stopped = stopped.clone();
+                let slots = connect_slots.clone();
+                connect_jobs.spawn(async move {
+                    let Ok(_permit) = slots.acquire_owned().await else {
+                        return None;
+                    };
+                    if stopped.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    let Ok(bus) = RelayEventBus::new(relays, Duration::from_secs(4)).await else {
+                        return None;
+                    };
+                    if stopped.load(Ordering::Acquire) {
+                        bus.client().shutdown().await;
+                        return None;
+                    }
+                    let subscription = bus
+                        .subscribe(
+                            vec![scope.filter],
+                            Arc::new(move |q| {
+                                let mut s = receiver.lock().unwrap();
+                                if q.event.as_event().kind == Kind::Metadata {
+                                    let event = q.event.as_event();
+                                    if s.profiles.ingest(event.clone()).is_ok() {
+                                        s.revision += 1;
+                                        // Without a connection the last known name still shows.
+                                        if let Some(messaging) = s.messaging.as_mut() {
+                                            let _ = messaging.remember_name(event);
+                                        }
+                                    }
+                                } else if s.receive_private(q.event.as_event()) {
+                                    s.revision += 1;
+                                    wake.notify_waiters();
                                 }
-                            }
-                        } else if s.receive_private(q.event.as_event()) {
-                            s.revision += 1;
-                            wake.notify_waiters();
+                            }),
+                        )
+                        .await;
+                    match subscription {
+                        Ok(sub) => Some((scope.scope, bus, sub)),
+                        Err(_) => {
+                            bus.client().shutdown().await;
+                            None
                         }
-                    }),
-                )
-                .await;
-            match subscription {
-                Ok(sub) => {
-                    connections.insert(scope.scope, (bus, sub));
-                }
-                Err(_) => {
-                    bus.client().shutdown().await;
+                    }
+                });
+            }
+            while let Some(joined) = connect_jobs.join_next().await {
+                if let Ok(Some((scope_key, bus, sub))) = joined {
+                    if stopped.load(Ordering::Acquire) || !wanted.contains(&scope_key) {
+                        drop(sub);
+                        bus.client().shutdown().await;
+                    } else {
+                        connections.insert(scope_key, (bus, sub));
+                    }
                 }
             }
         }
@@ -916,29 +990,36 @@ async fn run_private_outbox_inner(
 
         let (has_messaging, relays, profile_name_required, mut pending) = {
             let mut s = state.lock().unwrap();
+            let mut accepted_ids = Vec::new();
             for (id, accepted, task_gen) in completed.drain(..) {
                 if in_flight.get(&id) == Some(&task_gen) {
                     in_flight.remove(&id);
                 }
                 if accepted {
-                    if s.messaging
-                        .as_mut()
-                        .is_some_and(|m| m.acknowledge_published(&id.to_hex()).is_ok())
-                    {
-                        s.revision += 1;
-                    }
+                    accepted_ids.push(id);
+                }
+            }
+            if !accepted_ids.is_empty() {
+                let hex_ids: Vec<String> = accepted_ids.iter().map(|id| id.to_hex()).collect();
+                if s.messaging
+                    .as_mut()
+                    .and_then(|m| m.acknowledge_published_batch(&hex_ids).ok())
+                    .is_some_and(|count| count > 0)
+                {
+                    s.revision += 1;
+                }
+                for id in accepted_ids {
                     retry_state.remove(&id);
                 }
             }
             let relays = s.settings.relays.clone();
             let profile_name_required = s.profile_name_required;
-            let Some(messaging) = s.messaging.as_mut() else {
+            let Some(messaging) = s.messaging.as_ref() else {
                 break;
             };
             let pending = if profile_name_required || relays.is_empty() {
                 Vec::new()
             } else {
-                let _ = messaging.retry();
                 messaging.pending_outbound()
             };
             (true, relays, profile_name_required, pending)
@@ -1456,7 +1537,7 @@ mod private_publish_tests {
         ));
 
         // 1. With relays.is_empty(), all loops check once and sleep on Notify with zero spin.
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(public_wakes.load(Ordering::Acquire), 1);
         assert_eq!(private_outbox_wakes.load(Ordering::Acquire), 1);
         assert_eq!(private_wakes.load(Ordering::Acquire), 1);
@@ -1514,7 +1595,7 @@ mod private_publish_tests {
             s.settings.relays = vec![url.clone()];
         }
         notify.notify_waiters();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         let idle_public = public_wakes.load(Ordering::Acquire);
         let idle_private_outbox = private_outbox_wakes.load(Ordering::Acquire);
         let idle_private = private_wakes.load(Ordering::Acquire);
@@ -1522,7 +1603,7 @@ mod private_publish_tests {
         assert!(idle_private_outbox >= 2);
         assert!(idle_private >= 2);
 
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(
             public_wakes.load(Ordering::Acquire),
             idle_public,
@@ -1582,9 +1663,9 @@ mod private_publish_tests {
         );
 
         // After draining, public outbox stays idle without spinning.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
         let post_public = public_wakes.load(Ordering::Acquire);
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(public_wakes.load(Ordering::Acquire), post_public);
 
         // 4. Enqueue private outbound events + Notify: wakes immediately and isolates each event

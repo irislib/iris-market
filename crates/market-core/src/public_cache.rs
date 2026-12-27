@@ -120,15 +120,19 @@ fn coordinate(event: &Event) -> Option<String> {
 fn supersedes(a: &Event, b: &Event) -> bool {
     a.created_at > b.created_at || a.created_at == b.created_at && a.id < b.id
 }
-fn validate(event: &Event) -> Result<String> {
-    let raw = event.as_json();
+fn validate_with_len(event: &Event, raw_len: usize) -> Result<()> {
     if !matches!(event.kind.as_u16(), 0 | 3 | 5 | 10000)
-        || raw.len() > MAX_EVENT_BYTES
+        || raw_len > MAX_EVENT_BYTES
         || event.created_at.as_secs() > crate::listing::now().saturating_add(300)
     {
         bail!("Record is outside public profile storage");
     }
     event.verify()?;
+    Ok(())
+}
+fn validate(event: &Event) -> Result<String> {
+    let raw = event.as_json();
+    validate_with_len(event, raw.len())?;
     Ok(raw)
 }
 pub(crate) fn current(event: &Event, now: u64) -> bool {
@@ -260,7 +264,7 @@ impl PublicEventCache {
                         bail!("Public cache exceeds its byte budget");
                     }
                     let event = Event::from_json(raw)?;
-                    validate(&event)?;
+                    validate_with_len(&event, size)?;
                     if event.id.to_hex() != id || coordinate(&event) != key {
                         bail!("Public cache row does not match its signature");
                     }
@@ -331,14 +335,22 @@ impl PublicEventCache {
         Ok(!cache.disabled && cache.allows(event, crate::listing::now()))
     }
     pub fn ingest(&self, event: &Event) -> Result<bool> {
+        Ok(self.ingest_with_revision(event)?.0)
+    }
+    pub(crate) fn ingest_with_revision(&self, event: &Event) -> Result<(bool, u64, u64)> {
         anyhow::ensure!(
             event.kind != Kind::MuteList,
             "Mute lists require graph-scoped ingestion"
         );
-        self.store_verified(event)
+        let raw = validate(event)?;
+        let (count, pre, post) = self.store_verified_batch(vec![(event.clone(), raw)])?;
+        Ok((count > 0, pre, post))
     }
     /// Persist a batch of verified public events in a single atomic transaction.
     pub fn ingest_batch(&self, events: &[Event]) -> Result<usize> {
+        Ok(self.ingest_batch_with_revision(events)?.0)
+    }
+    pub(crate) fn ingest_batch_with_revision(&self, events: &[Event]) -> Result<(usize, u64, u64)> {
         let mut validated = Vec::with_capacity(events.len());
         for event in events {
             if event.kind == Kind::MuteList {
@@ -351,14 +363,17 @@ impl PublicEventCache {
         self.store_verified_batch(validated)
     }
 
-    fn store_verified(&self, event: &Event) -> Result<bool> {
+    #[cfg(test)]
+    fn store_verified(&self, event: &Event) -> Result<(bool, u64, u64)> {
         let raw = validate(event)?;
-        Ok(self.store_verified_batch(vec![(event.clone(), raw)])? > 0)
+        let (count, pre, post) = self.store_verified_batch(vec![(event.clone(), raw)])?;
+        Ok((count > 0, pre, post))
     }
 
-    fn store_verified_batch(&self, validated: Vec<(Event, String)>) -> Result<usize> {
+    fn store_verified_batch(&self, validated: Vec<(Event, String)>) -> Result<(usize, u64, u64)> {
         if validated.is_empty() {
-            return Ok(0);
+            let rev = self.revision();
+            return Ok((0, rev, rev));
         }
         let mut cache = self
             .inner
@@ -367,6 +382,7 @@ impl PublicEventCache {
         if cache.disabled {
             bail!("Public cache is unavailable");
         }
+        let pre_revision = cache.revision;
         // Collapse duplicates and same-coordinate revisions in arrival order first.
         struct StagedRow {
             id: String,
@@ -458,7 +474,7 @@ impl PublicEventCache {
             staged.push(row);
         }
         if staged.is_empty() {
-            return Ok(0);
+            return Ok((0, pre_revision, pre_revision));
         }
         // A fixed, already allocated byte can be dirtied even when SQLite has
         // reached its page limit. It is cleared only after the durable commit.
@@ -485,27 +501,50 @@ impl PublicEventCache {
             cache.index_insert(row.id, row.key, row.raw.len(), row.event);
         }
         cache.disabled = false;
-        Ok(count)
+        Ok((count, pre_revision, cache.revision))
     }
     /// Signed public list bodies stay local. The ordinary event bus never replays mute lists.
-    pub(super) fn store_graph_list(&self, event: &Event) -> Result<bool> {
+    #[cfg(test)]
+    pub(super) fn store_graph_list(&self, event: &Event) -> Result<(bool, u64, u64)> {
         anyhow::ensure!(
             matches!(event.kind, Kind::ContactList | Kind::MuteList),
             "Expected a graph list"
         );
         self.store_verified(event)
     }
-    pub(super) fn profile_records(&self, limit: usize) -> Result<Vec<Event>> {
-        self.query_records(
+    pub(super) fn store_graph_lists_batch(&self, events: &[Event]) -> Result<(usize, u64, u64)> {
+        let mut validated = Vec::with_capacity(events.len());
+        for event in events {
+            anyhow::ensure!(
+                matches!(event.kind, Kind::ContactList | Kind::MuteList),
+                "Expected a graph list"
+            );
+            if let Ok(raw) = validate(event) {
+                validated.push((event.clone(), raw));
+            }
+        }
+        self.store_verified_batch(validated)
+    }
+    pub(super) fn profile_records_with_sizes(&self, limit: usize) -> Result<Vec<(Event, usize)>> {
+        self.query_records_with_sizes(
             &[Filter::new().kinds([Kind::Metadata, Kind::ContactList, Kind::MuteList])],
             limit,
             true,
         )
     }
     pub fn query_local(&self, filters: &[Filter], limit: usize) -> Result<Vec<Event>> {
-        self.query_records(filters, limit, false)
+        Ok(self
+            .query_records_with_sizes(filters, limit, false)?
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect())
     }
-    fn query_records(&self, filters: &[Filter], limit: usize, graph: bool) -> Result<Vec<Event>> {
+    fn query_records_with_sizes(
+        &self,
+        filters: &[Filter],
+        limit: usize,
+        graph: bool,
+    ) -> Result<Vec<(Event, usize)>> {
         if filters.len() > 64 {
             bail!("Public cache query exceeds its filter budget");
         }
@@ -517,33 +556,46 @@ impl PublicEventCache {
             return Ok(Vec::new());
         }
         let now = crate::listing::now();
-        let mut events: Vec<_> = cache
+        let mut candidates: Vec<(&String, &Event)> = cache
             .events
-            .values()
-            .filter(|event| (graph || event.kind != Kind::MuteList) && cache.allows(event, now))
-            .cloned()
+            .iter()
+            .filter(|(_, event)| {
+                (graph || event.kind != Kind::MuteList) && cache.allows(event, now)
+            })
             .collect();
-        events.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        candidates.sort_by(|(_, a), (_, b)| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        let cap = limit.min(MAX_COORDINATES + MAX_DELETIONS);
         let defaults = [Filter::new()];
         let filters = if filters.is_empty() {
             &defaults[..]
         } else {
             filters
         };
+        if filters.len() == 1 {
+            let filter = &filters[0];
+            let take = filter.limit.unwrap_or(usize::MAX).min(cap);
+            return Ok(candidates
+                .into_iter()
+                .filter(|(_, e)| filter.match_event(e, MatchEventOptions::new()))
+                .take(take)
+                .map(|(id, e)| (e.clone(), cache.sizes.get(id).copied().unwrap_or(0)))
+                .collect());
+        }
         let mut selected = std::collections::HashSet::new();
         for filter in filters {
-            for event in events
+            for (_, event) in candidates
                 .iter()
-                .filter(|e| filter.match_event(e, MatchEventOptions::new()))
+                .filter(|(_, e)| filter.match_event(e, MatchEventOptions::new()))
                 .take(filter.limit.unwrap_or(usize::MAX))
             {
                 selected.insert(event.id);
             }
         }
-        Ok(events
+        Ok(candidates
             .into_iter()
-            .filter(|e| selected.contains(&e.id))
-            .take(limit.min(MAX_COORDINATES + MAX_DELETIONS))
+            .filter(|(_, e)| selected.contains(&e.id))
+            .take(cap)
+            .map(|(id, e)| (e.clone(), cache.sizes.get(id).copied().unwrap_or(0)))
             .collect())
     }
 }

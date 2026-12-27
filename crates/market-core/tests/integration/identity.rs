@@ -300,24 +300,30 @@ fn one_silent_message_server_does_not_keep_a_new_profile_out() {
     use std::time::{Duration, Instant};
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let owner = nostr::Keys::generate().public_key();
+        let timeout = Duration::from_millis(800);
+        let grace = Duration::from_millis(150);
         let mut servers = vec![
             empty_server(Some(Duration::ZERO)).await,
-            empty_server(Some(Duration::from_millis(300))).await,
+            empty_server(Some(Duration::from_millis(40))).await,
             empty_server(None).await,
         ];
         let began = Instant::now();
-        let lists = iris_market_core::identity::fetch_authorization_complete(&servers, owner)
-            .await
-            .unwrap();
+        let lists = iris_market_core::identity::fetch_authorization_complete_with_timeout(
+            &servers, owner, timeout, grace,
+        )
+        .await
+        .unwrap();
         assert!(lists.is_empty());
-        assert!(began.elapsed() < Duration::from_secs(6));
+        assert!(began.elapsed() < Duration::from_secs(2));
 
         // Half is not most: a list on the others could be missed and then replaced.
         servers.push(empty_server(None).await);
         assert!(
-            iris_market_core::identity::fetch_authorization_complete(&servers, owner)
-                .await
-                .is_err()
+            iris_market_core::identity::fetch_authorization_complete_with_timeout(
+                &servers, owner, timeout, grace,
+            )
+            .await
+            .is_err()
         );
     });
 }

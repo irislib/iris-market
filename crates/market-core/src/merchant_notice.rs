@@ -294,7 +294,7 @@ impl Market {
             },
         )
         .map_err(anyhow::Error::msg)?;
-        self.notify.notify_waiters();
+        self.notify_notice();
         Ok("queued".into())
     }
 }

@@ -592,51 +592,128 @@ fn about(km: f64) -> String {
 const UNMATCHED: i64 = 1_000_000_000;
 
 /// The cheapest way to give everyone someone, instead of everyone the same best person.
+/// Decomposes the bipartite graph into connected components first so regional/disjoint
+/// subgraphs solve independently with identical global optimum and deterministic ordering.
 fn choose<'a>(rows: &'a [Row<'a>], providers: usize) -> Vec<Option<&'a Fit<'a>>> {
-    let active: Vec<usize> = (0..rows.len())
-        .filter(|row| !rows[*row].fits.is_empty())
-        .collect();
-    // Only providers someone could use get a column.
-    let mut column = vec![None; providers];
-    let mut columns = 0;
-    for fit in rows.iter().flat_map(|row| &row.fits) {
-        column[fit.provider].get_or_insert_with(|| {
-            columns += 1;
-            columns - 1
-        });
+    let mut chosen = vec![None; rows.len()];
+    if rows.is_empty() || providers == 0 {
+        return chosen;
     }
-    let mut costs = vec![UNMATCHED; active.len() * columns];
-    let place = |r: usize, c: usize| r * columns + c;
-    for (r, row) in active.iter().map(|row| &rows[*row]).enumerate() {
+    let mut provider_rows: Vec<Vec<usize>> = vec![Vec::new(); providers];
+    for (row_idx, row) in rows.iter().enumerate() {
         for fit in &row.fits {
-            if let Some(c) = column[fit.provider] {
-                costs[place(r, c)] = fit.cost - row.patience;
+            provider_rows[fit.provider].push(row_idx);
+        }
+    }
+    let mut visited_row = vec![false; rows.len()];
+    let mut visited_col = vec![false; providers];
+    let mut col_map = vec![usize::MAX; providers];
+    let mut comp_rows = Vec::new();
+    let mut comp_cols = Vec::new();
+    let mut row_queue = Vec::new();
+    let mut col_queue = Vec::new();
+
+    for start in 0..rows.len() {
+        if visited_row[start] || rows[start].fits.is_empty() {
+            continue;
+        }
+        comp_rows.clear();
+        comp_cols.clear();
+        row_queue.clear();
+        col_queue.clear();
+        visited_row[start] = true;
+        row_queue.push(start);
+        while !row_queue.is_empty() || !col_queue.is_empty() {
+            while let Some(r) = row_queue.pop() {
+                comp_rows.push(r);
+                for fit in &rows[r].fits {
+                    if !visited_col[fit.provider] {
+                        visited_col[fit.provider] = true;
+                        col_queue.push(fit.provider);
+                    }
+                }
+            }
+            while let Some(c) = col_queue.pop() {
+                comp_cols.push(c);
+                for &r in &provider_rows[c] {
+                    if !visited_row[r] {
+                        visited_row[r] = true;
+                        row_queue.push(r);
+                    }
+                }
             }
         }
-    }
-    // The column for each row, whichever side there are fewer of.
-    let mut picked = vec![None; active.len()];
-    if active.len() <= columns {
-        for (r, c) in assign(active.len(), columns, |r, c| costs[place(r, c)])
-            .into_iter()
-            .enumerate()
-        {
-            picked[r] = Some(c);
+        comp_rows.sort_unstable();
+        comp_cols.sort_unstable();
+        // Trivial 1-row component: pick cheapest fit, breaking ties by ascending provider index.
+        if comp_rows.len() == 1 {
+            let r = comp_rows[0];
+            chosen[r] = rows[r]
+                .fits
+                .iter()
+                .min_by_key(|fit| (fit.cost, fit.provider));
+            continue;
         }
-    } else {
-        for (c, r) in assign(columns, active.len(), |c, r| costs[place(r, c)])
-            .into_iter()
-            .enumerate()
-        {
-            picked[r] = Some(c);
+        // Trivial 1-provider component: pick cheapest (cost - patience) row, breaking ties by row index.
+        if comp_cols.len() == 1 {
+            let p = comp_cols[0];
+            let best = comp_rows
+                .iter()
+                .filter_map(|&r| {
+                    rows[r]
+                        .fits
+                        .iter()
+                        .find(|fit| fit.provider == p)
+                        .map(|fit| (fit.cost - rows[r].patience, r, fit))
+                })
+                .min_by_key(|(score, r, _)| (*score, *r));
+            if let Some((_, r, fit)) = best {
+                chosen[r] = Some(fit);
+            }
+            continue;
         }
-    }
-    let mut chosen = vec![None; rows.len()];
-    for (row, picked) in active.into_iter().zip(picked) {
-        chosen[row] = rows[row]
-            .fits
-            .iter()
-            .find(|fit| picked.is_some() && column[fit.provider] == picked);
+        let r_len = comp_rows.len();
+        let c_len = comp_cols.len();
+        for (local_c, &provider) in comp_cols.iter().enumerate() {
+            col_map[provider] = local_c;
+        }
+        let mut costs = vec![UNMATCHED; r_len * c_len];
+        let place = |r: usize, c: usize| r * c_len + c;
+        for (local_r, &row_idx) in comp_rows.iter().enumerate() {
+            let row = &rows[row_idx];
+            for fit in &row.fits {
+                let local_c = col_map[fit.provider];
+                costs[place(local_r, local_c)] = fit.cost - row.patience;
+            }
+        }
+        let mut picked = vec![None; r_len];
+        if r_len <= c_len {
+            for (r, c) in assign(r_len, c_len, |r, c| costs[place(r, c)])
+                .into_iter()
+                .enumerate()
+            {
+                picked[r] = Some(c);
+            }
+        } else {
+            for (c, r) in assign(c_len, r_len, |c, r| costs[place(r, c)])
+                .into_iter()
+                .enumerate()
+            {
+                picked[r] = Some(c);
+            }
+        }
+        for (&row_idx, picked_col) in comp_rows.iter().zip(picked) {
+            if let Some(local_c) = picked_col {
+                let provider = comp_cols[local_c];
+                chosen[row_idx] = rows[row_idx]
+                    .fits
+                    .iter()
+                    .find(|fit| fit.provider == provider);
+            }
+        }
+        for &provider in &comp_cols {
+            col_map[provider] = usize::MAX;
+        }
     }
     chosen
 }
@@ -741,6 +818,133 @@ mod tests {
             assert_eq!(distinct.len(), rows);
             let total: i64 = chosen.iter().enumerate().map(|(r, c)| costs[r][*c]).sum();
             assert_eq!(total, cheapest(&costs, 0, &mut vec![false; columns]));
+        }
+    }
+
+    fn choose_dense<'a>(rows: &'a [Row<'a>], providers: usize) -> Vec<Option<&'a Fit<'a>>> {
+        let active: Vec<usize> = (0..rows.len())
+            .filter(|row| !rows[*row].fits.is_empty())
+            .collect();
+        let mut column = vec![None; providers];
+        let mut columns = 0;
+        for fit in rows.iter().flat_map(|row| &row.fits) {
+            column[fit.provider].get_or_insert_with(|| {
+                columns += 1;
+                columns - 1
+            });
+        }
+        let mut costs = vec![UNMATCHED; active.len() * columns];
+        let place = |r: usize, c: usize| r * columns + c;
+        for (r, row) in active.iter().map(|row| &rows[*row]).enumerate() {
+            for fit in &row.fits {
+                if let Some(c) = column[fit.provider] {
+                    costs[place(r, c)] = fit.cost - row.patience;
+                }
+            }
+        }
+        let mut picked = vec![None; active.len()];
+        if active.len() <= columns {
+            for (r, c) in assign(active.len(), columns, |r, c| costs[place(r, c)])
+                .into_iter()
+                .enumerate()
+            {
+                picked[r] = Some(c);
+            }
+        } else {
+            for (c, r) in assign(columns, active.len(), |c, r| costs[place(r, c)])
+                .into_iter()
+                .enumerate()
+            {
+                picked[r] = Some(c);
+            }
+        }
+        let mut chosen = vec![None; rows.len()];
+        for (row, picked) in active.into_iter().zip(picked) {
+            chosen[row] = rows[row]
+                .fits
+                .iter()
+                .find(|fit| picked.is_some() && column[fit.provider] == picked);
+        }
+        chosen
+    }
+
+    #[test]
+    fn connected_component_choose_matches_dense_assignment() {
+        let dummy_req = Request {
+            id: "r".into(),
+            customer: "c".into(),
+            mode: Mode::Delivery,
+            pickup: [24.94, 60.17],
+            destination: [24.95, 60.18],
+            window: Window {
+                from: 100,
+                until: 200,
+            },
+            expires_at: 300,
+            offered: None,
+            waiting_since: 100,
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            seed
+        };
+        for round in 0..250 {
+            let n_rows = 2 + (round % 14);
+            let n_providers = 2 + ((round * 3) % 14);
+            let groups = 1 + (round % 4);
+            let mut rows = Vec::with_capacity(n_rows);
+            for r in 0..n_rows {
+                let mut fits = Vec::new();
+                // Cluster rows & providers into disconnected groups with varying densities,
+                // including empty rows, 1-row/1-col components, and Hall-violating components.
+                let group = r % groups;
+                for p in 0..n_providers {
+                    if p % groups != group {
+                        continue;
+                    }
+                    if (next() >> 58) < 20 {
+                        fits.push(Fit {
+                            provider: p,
+                            cost: ((next() >> 48) % 5000) as i64,
+                            km: 1.0,
+                            price: None,
+                        });
+                    }
+                }
+                rows.push(Row {
+                    request: &dummy_req,
+                    fits,
+                    patience: ((next() >> 54) % 500) as i64,
+                    why: Why::OthersFirst,
+                });
+            }
+            let fast = choose(&rows, n_providers);
+            let dense = choose_dense(&rows, n_providers);
+            let stats = |sol: &[Option<&Fit>]| -> (usize, i64) {
+                let mut used = HashSet::new();
+                let mut count = 0;
+                let mut score = 0;
+                for (r, fit) in sol.iter().enumerate() {
+                    if let Some(fit) = fit {
+                        assert!(used.insert(fit.provider), "duplicate provider assigned");
+                        assert!(
+                            rows[r].fits.iter().any(|f| f.provider == fit.provider),
+                            "assigned invalid edge"
+                        );
+                        count += 1;
+                        score += fit.cost - rows[r].patience;
+                    }
+                }
+                (count, score)
+            };
+            assert_eq!(stats(&fast), stats(&dense), "mismatch at round {round}");
+            // Repeatability check
+            let fast_again = choose(&rows, n_providers);
+            let ids = |sol: &[Option<&Fit>]| -> Vec<Option<usize>> {
+                sol.iter().map(|f| f.map(|fit| fit.provider)).collect()
+            };
+            assert_eq!(ids(&fast), ids(&fast_again));
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Bounded, resumable public discovery. Each relay/filter owns its own cursor.
 use crate::{State, listing};
-use nostr::{Event, Filter, JsonUtil, Kind, Timestamp};
+use nostr::{Filter, JsonUtil, Kind, Timestamp};
 use nostr_pubsub::{
     EventSource, HistoryCursor, HistoryPage, HistoryPageCompletion, HistoryPageStatus, QueryEvent,
     SOURCE_PRIORITY_RELAY, SourceId, VerifiedEvent,
@@ -43,9 +43,11 @@ impl WakeProbe {
 }
 
 const PAGE_SIZE: usize = 300;
+const DEFAULT_PAGE_TIMEOUT_MS: u64 = 2_000;
 const MAX_EVENTS: usize = 1800;
 const MAX_DELIVERIES: usize = 6000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+const COMMIT_BATCH: usize = 32;
 
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Status {
@@ -57,7 +59,6 @@ struct Entry {
     active: Option<HistoryPage>,
     done: bool,
 }
-#[derive(Default)]
 pub(crate) struct Discovery {
     generation: u64,
     attempt: u64,
@@ -65,12 +66,34 @@ pub(crate) struct Discovery {
     status: Status,
     cursors: HashMap<(String, String), Entry>,
     next_branch: HashMap<String, usize>,
+    page_timeout_ms: u64,
+    page_size: usize,
+}
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            attempt: 0,
+            stopped: false,
+            status: Status::default(),
+            cursors: HashMap::new(),
+            next_branch: HashMap::new(),
+            page_timeout_ms: DEFAULT_PAGE_TIMEOUT_MS,
+            page_size: PAGE_SIZE,
+        }
+    }
 }
 impl Discovery {
     pub fn status(&self) -> Status {
         self.status.clone()
     }
+    pub fn set_tuning(&mut self, page_timeout_ms: u64, page_size: usize) {
+        self.page_timeout_ms = page_timeout_ms.max(20);
+        self.page_size = page_size.clamp(1, PAGE_SIZE);
+    }
     pub fn restart(&mut self, generation: u64, has_query: bool) {
+        let page_timeout_ms = self.page_timeout_ms;
+        let page_size = self.page_size;
         *self = Self {
             generation,
             attempt: 1,
@@ -78,6 +101,8 @@ impl Discovery {
                 loading: has_query,
                 has_more: has_query,
             },
+            page_timeout_ms,
+            page_size,
             ..Self::default()
         };
     }
@@ -127,7 +152,8 @@ struct Budget {
     deliveries: usize,
     exhausted: bool,
 }
-fn ingest_locked(s: &mut State, budget: &mut Budget, event: &Event) {
+#[cfg(test)]
+fn ingest_locked(s: &mut State, budget: &mut Budget, event: &nostr::Event) {
     if budget.seen.contains(&event.id) {
         return;
     }
@@ -187,10 +213,10 @@ fn extend_spellings(tags: &mut Vec<String>, keys: &[String], observed: &Spelling
     }
 }
 
-fn filters(request: &Request, store: &crate::store::Store) -> Vec<Filter> {
+fn filters(request: &Request, store: &crate::store::Store, page_size: usize) -> Vec<Filter> {
     let base = Filter::new()
         .kind(Kind::Custom(listing::LISTING_KIND))
-        .limit(PAGE_SIZE);
+        .limit(page_size);
     let normalized = request.query.trim().to_lowercase();
     let mut tags = literal_tags(&normalized);
     let mut literals = vec![normalized.clone()];
@@ -213,19 +239,23 @@ fn filters(request: &Request, store: &crate::store::Store) -> Vec<Filter> {
     }
     result
 }
-fn order_filter() -> Filter {
+fn order_filter(page_size: usize) -> Filter {
     Filter::new()
         .kind(Kind::Custom(listing::P2P_KIND))
         .custom_tag(
             nostr::SingleLetterTag::lowercase(nostr::Alphabet::Z),
             "order",
         )
-        .limit(PAGE_SIZE)
+        .limit(page_size)
 }
 const ORDER_RELAY: &str = "wss://relay.mostro.network";
 
-fn sources(request: &Request, classifieds: &[Filter]) -> Vec<(String, Arc<Vec<Filter>>)> {
-    let latest = order_filter();
+fn sources(
+    request: &Request,
+    classifieds: &[Filter],
+    page_size: usize,
+) -> Vec<(String, Arc<Vec<Filter>>)> {
+    let latest = order_filter(page_size);
     let pending = latest.clone().custom_tag(
         nostr::SingleLetterTag::lowercase(nostr::Alphabet::S),
         "pending",
@@ -256,6 +286,7 @@ fn sources(request: &Request, classifieds: &[Filter]) -> Vec<(String, Arc<Vec<Fi
     }
     sources
 }
+#[cfg(test)]
 fn admit(
     state: &Arc<Mutex<State>>,
     request: &Request,
@@ -288,6 +319,68 @@ fn admit(
     }
     ingest_locked(&mut s, &mut budget, received.event.as_event());
 }
+
+fn admit_batch(
+    state: &Arc<Mutex<State>>,
+    request: &Request,
+    key: &(String, String),
+    page: &HistoryPage,
+    budget: &Mutex<Budget>,
+    batch: &mut Vec<(VerifiedEvent, Option<crate::store::PreparedListing>)>,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let mut s = state.lock().unwrap();
+    if !request.current(&s) {
+        batch.clear();
+        return;
+    }
+    let mut to_ingest = Vec::with_capacity(batch.len());
+    {
+        let mut budget = budget.lock().unwrap();
+        let Some(entry) = s.search_discovery.cursors.get_mut(key) else {
+            batch.clear();
+            return;
+        };
+        for (event, prepared) in batch.drain(..) {
+            budget.deliveries += 1;
+            if budget.deliveries > MAX_DELIVERIES {
+                budget.exhausted = true;
+                break;
+            }
+            let received = QueryEvent {
+                event,
+                source: EventSource::relay(key.0.clone()),
+                priority: SOURCE_PRIORITY_RELAY,
+            };
+            // Record this relay's raw verified page evidence BEFORE global cache dedup.
+            if !entry.cursor.observe(page.token, &received) {
+                continue;
+            }
+            let inner = received.event.as_event();
+            if budget.seen.contains(&inner.id) {
+                continue;
+            }
+            let raw_len = prepared
+                .as_ref()
+                .map_or_else(|| inner.as_json().len(), |p| p.raw.len());
+            budget.bytes = budget.bytes.saturating_add(raw_len);
+            if budget.bytes > MAX_BYTES || budget.seen.len() >= MAX_EVENTS {
+                budget.exhausted = true;
+                break;
+            }
+            budget.seen.insert(inner.id);
+            if let Some(prepared) = prepared {
+                to_ingest.push(prepared);
+            }
+        }
+    }
+    if !to_ingest.is_empty() && s.store.ingest_batch(to_ingest).unwrap_or(0) > 0 {
+        s.note_listings_changed();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn read_page(
     bus: &RelayEventBus,
@@ -297,6 +390,8 @@ async fn read_page(
     page: &HistoryPage,
     budget: &Mutex<Budget>,
     deadline: tokio::time::Instant,
+    page_timeout: Duration,
+    notify: &Notify,
     stopped: &AtomicBool,
 ) -> (HistoryPageCompletion, bool) {
     if !request.current(&state.lock().unwrap()) {
@@ -316,30 +411,93 @@ async fn read_page(
         return (HistoryPageCompletion::Partial, false);
     }
     let id = output.val;
-    let page_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(2));
+    let page_deadline = deadline.min(tokio::time::Instant::now() + page_timeout);
     let mut complete = HistoryPageCompletion::Partial;
     let mut unsupported = false;
+    let mut pending: Vec<(VerifiedEvent, Option<crate::store::PreparedListing>)> =
+        Vec::with_capacity(COMMIT_BATCH);
+    let handle_notification = |received: RelayPoolNotification,
+                               pending: &mut Vec<(
+        VerifiedEvent,
+        Option<crate::store::PreparedListing>,
+    )>,
+                               complete: &mut HistoryPageCompletion,
+                               unsupported: &mut bool|
+     -> bool {
+        match received {
+            RelayPoolNotification::Message {
+                message:
+                    RelayMessage::Event {
+                        subscription_id,
+                        event,
+                    },
+                ..
+            } if subscription_id.as_ref() == &id => {
+                if let Ok(verified) = VerifiedEvent::try_from(event.into_owned()) {
+                    let prepared =
+                        crate::store::PreparedListing::parse_verified(&verified, listing::now())
+                            .ok();
+                    pending.push((verified, prepared));
+                }
+                false
+            }
+            RelayPoolNotification::Message {
+                message: RelayMessage::EndOfStoredEvents(subscription_id),
+                ..
+            } if subscription_id.as_ref() == &id => {
+                *complete = HistoryPageCompletion::Complete;
+                true
+            }
+            RelayPoolNotification::Message {
+                message:
+                    RelayMessage::Closed {
+                        subscription_id, ..
+                    },
+                ..
+            } if subscription_id.as_ref() == &id => {
+                *unsupported = page.filter.search.is_some();
+                true
+            }
+            _ => false,
+        }
+    };
     loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if stopped.load(Ordering::Acquire)
             || !request.current(&state.lock().unwrap())
             || budget.lock().unwrap().exhausted
         {
             break;
         }
-        tokio::select! {
-            _=tokio::time::sleep_until(page_deadline)=>break,
-            _=tokio::time::sleep(Duration::from_millis(50))=>{},
-            received=notifications.recv()=>match received {
-                Ok(RelayPoolNotification::Message{message:RelayMessage::Event{subscription_id,event},..}) if subscription_id.as_ref()==&id => {
-                    if let Ok(event)=VerifiedEvent::try_from(event.into_owned()) {admit(state,request,key,page,budget,event);}
-                },
-                Ok(RelayPoolNotification::Message{message:RelayMessage::EndOfStoredEvents(subscription_id),..}) if subscription_id.as_ref()==&id=>{complete=HistoryPageCompletion::Complete;break;},
-                Ok(RelayPoolNotification::Message{message:RelayMessage::Closed{subscription_id,..},..}) if subscription_id.as_ref()==&id=>{unsupported=page.filter.search.is_some();break;},
-                Err(_)=>break,
-                _=>{}
+        let finished = tokio::select! {
+            _ = tokio::time::sleep_until(page_deadline) => true,
+            _ = &mut notified => false,
+            received = notifications.recv() => match received {
+                Ok(msg) => {
+                    let mut done = handle_notification(msg, &mut pending, &mut complete, &mut unsupported);
+                    while !done && pending.len() < COMMIT_BATCH {
+                        match notifications.try_recv() {
+                            Ok(msg) => {
+                                done = handle_notification(msg, &mut pending, &mut complete, &mut unsupported);
+                            }
+                            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    admit_batch(state, request, key, page, budget, &mut pending);
+                    done
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => false,
+                Err(_) => true,
             }
+        };
+        if finished {
+            break;
         }
     }
+    admit_batch(state, request, key, page, budget, &mut pending);
     bus.client().unsubscribe(&id).await;
     (complete, unsupported)
 }
@@ -352,6 +510,8 @@ async fn relay_window(
     budget: Arc<Mutex<Budget>>,
     slots: Arc<Semaphore>,
     deadline: tokio::time::Instant,
+    page_timeout: Duration,
+    notify: Arc<Notify>,
     stopped: Arc<AtomicBool>,
 ) {
     let Ok(bus) = RelayEventBus::new([relay.clone()], Duration::from_secs(2)).await else {
@@ -417,7 +577,16 @@ async fn relay_window(
         let permit = tokio::time::timeout_at(deadline, slots.acquire()).await;
         let outcome = if let Ok(Ok(_permit)) = permit {
             read_page(
-                &bus, &state, &request, &key, &page, &budget, deadline, &stopped,
+                &bus,
+                &state,
+                &request,
+                &key,
+                &page,
+                &budget,
+                deadline,
+                page_timeout,
+                &notify,
+                &stopped,
             )
             .await
         } else {
@@ -459,7 +628,7 @@ async fn run_inner(
             break;
         }
         wake_count.record();
-        let (request, current) = {
+        let (request, current, page_timeout, page_size) = {
             let s = state.lock().unwrap();
             let request = Request {
                 generation: s.search_request,
@@ -469,7 +638,12 @@ async fn run_inner(
                 terms: s.search_terms.clone(),
             };
             let current = request.current(&s);
-            (request, current)
+            (
+                request,
+                current,
+                Duration::from_millis(s.search_discovery.page_timeout_ms),
+                s.search_discovery.page_size,
+            )
         };
         if request.query.trim().is_empty()
             || request.relays.is_empty()
@@ -484,14 +658,14 @@ async fn run_inner(
             .as_ref()
             .is_none_or(|p| p.generation != request.generation || p.terms != request.terms)
         {
-            branches = Arc::new(filters(&request, &state.lock().unwrap().store));
+            branches = Arc::new(filters(&request, &state.lock().unwrap().store, page_size));
         }
         previous = Some(request.clone());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
         let budget = Arc::new(Mutex::new(Budget::default()));
         let slots = Arc::new(Semaphore::new(2));
         let mut jobs = tokio::task::JoinSet::new();
-        let sources = sources(&request, &branches);
+        let sources = sources(&request, &branches, page_size);
         for (relay, branches) in &sources {
             jobs.spawn(relay_window(
                 state.clone(),
@@ -501,6 +675,8 @@ async fn run_inner(
                 budget.clone(),
                 slots.clone(),
                 deadline,
+                page_timeout,
+                notify.clone(),
                 stopped.clone(),
             ));
         }
@@ -538,7 +714,7 @@ mod tests {
                 .kind(Kind::Custom(listing::LISTING_KIND))
                 .search("bitcoin"),
         ];
-        let plan = sources(&request, &regular);
+        let plan = sources(&request, &regular, PAGE_SIZE);
         let (_, orders) = plan.iter().find(|(url, _)| url == ORDER_RELAY).unwrap();
         assert_eq!(orders.len(), 2);
         assert!(orders.iter().all(|f| f.search.is_none() && serde_json::to_value(f).unwrap()["#z"][0]=="order"));
@@ -547,10 +723,10 @@ mod tests {
             "pending"
         );
         request.relays = vec!["wss://custom.example".into()];
-        let plan = sources(&request, &regular);
+        let plan = sources(&request, &regular, PAGE_SIZE);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].0, "wss://custom.example");
-        assert!(plan[0].1.contains(&regular[0]) && plan[0].1.contains(&order_filter()));
+        assert!(plan[0].1.contains(&regular[0]) && plan[0].1.contains(&order_filter(PAGE_SIZE)));
     }
 
     #[test]
@@ -584,7 +760,7 @@ mod tests {
             .ingest(&offer(now - 1, "Fine Art"), now, false)
             .unwrap();
         let _ = store.listings(&owner, now).unwrap();
-        let result = filters(&request, &store);
+        let result = filters(&request, &store, PAGE_SIZE);
         let json = |index: usize| serde_json::to_value(&result[index]).unwrap();
         assert_eq!(
             json(1)["#t"],
@@ -593,7 +769,7 @@ mod tests {
         assert_eq!(json(2)["search"], "fine art");
         assert_eq!(json(3)["#t"], serde_json::json!(["Prints", "prints"]));
         store.ingest(&offer(now, "Drawings"), now, false).unwrap();
-        let result = filters(&request, &store);
+        let result = filters(&request, &store, PAGE_SIZE);
         assert_eq!(
             serde_json::to_value(&result[1]).unwrap()["#t"],
             serde_json::json!(["art", "fine"])

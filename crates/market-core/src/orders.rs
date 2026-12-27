@@ -2746,6 +2746,13 @@ impl OrderBook {
     pub(crate) fn oldest_created_at(&self) -> Option<u64> {
         self.records.values().map(|r| r.order.created_at).min()
     }
+    #[cfg(test)]
+    pub(crate) fn backdate_for_test(&mut self, seconds: u64) {
+        for record in self.records.values_mut() {
+            record.order.created_at = record.order.created_at.saturating_sub(seconds);
+            record.order.updated_at = record.order.updated_at.saturating_sub(seconds);
+        }
+    }
     pub(crate) fn next_expiry(&self, at: u64) -> Option<u64> {
         self.records
             .values()

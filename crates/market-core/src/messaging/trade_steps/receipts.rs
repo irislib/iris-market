@@ -1,5 +1,5 @@
 //! Receipt hints for the inbox. Money actions always revalidate the full private journal.
-use super::{Record, invitation_hash, invite_matches};
+use super::{Record, invite_matches};
 use nostr::PublicKey;
 use std::collections::{HashMap, HashSet};
 
@@ -92,15 +92,15 @@ impl<'a> Receipts<'a> {
         }
         let d = &s["deal"];
         let id = s["trade_id"].as_str()?;
-        let digest = invitation_hash(d);
+        let digest = r.deal_hash();
         let key = |field: &str| PublicKey::from_hex(d[field].as_str()?).ok();
         let funder = key("funder")?;
         let beneficiary = key("beneficiary")?;
         let provider = key("provider")?;
         // Someone who had agreed can still back out, until the money is locked.
-        let paid = self.paid.contains(&(id, digest.as_str(), funder));
+        let paid = self.paid.contains(&(id, digest, funder));
         if [funder, beneficiary, provider].iter().any(|actor| {
-            let key = (id, digest.as_str(), *actor);
+            let key = (id, digest, *actor);
             self.declined.get(&key).is_some_and(|no| {
                 self.consented
                     .get(&key)
@@ -109,10 +109,10 @@ impl<'a> Receipts<'a> {
         }) {
             return Some("declined");
         }
-        let terms = self.approved.get(&(id, digest.as_str()))?;
+        let terms = self.approved.get(&(id, digest))?;
         let has = |action: &str, actor: PublicKey, direction: &str| {
             self.observed
-                .contains(&(id, digest.as_str(), *terms, action, actor, direction))
+                .contains(&(id, digest, *terms, action, actor, direction))
         };
         if !has("funded", funder, "") {
             return None;
@@ -130,7 +130,7 @@ impl<'a> Receipts<'a> {
                     || direction == "refund"
                         && d["refund_at"].as_u64().is_some_and(|end| {
                             self.refunded
-                                .get(&(id, digest.as_str(), *terms, funder))
+                                .get(&(id, digest, *terms, funder))
                                 .is_some_and(|at| *at > end)
                         }))
             {

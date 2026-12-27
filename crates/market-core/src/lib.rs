@@ -44,7 +44,7 @@ use anyhow::{Context, Result, bail, ensure};
 use model::*;
 use nostr::{Keys, SecretKey};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -104,6 +104,7 @@ pub(crate) struct State {
     /// Counts requests for a fresh list; `feed_order` also counts the answers that brought something.
     feed_request: u64,
     feed_order: u64,
+    browse_limit: usize,
     map_cells: Vec<String>,
     search_request: u64,
     search_terms: Vec<String>,
@@ -224,68 +225,6 @@ impl State {
             self.revision += 1;
         }
     }
-    fn snapshot_json(&mut self) -> Result<String> {
-        let now = listing::now();
-        let cache_rev = self
-            .public_cache
-            .as_ref()
-            .map(public_cache::PublicEventCache::revision)
-            .unwrap_or(0);
-        if let Some(cached) = &self.cached_snapshot
-            && cached.revision == self.revision
-            && cached.public_cache_revision == cache_rev
-            && now < cached.valid_until
-        {
-            return Ok(cached.json.clone());
-        }
-        let (view, valid_until) = self.build_snapshot(now)?;
-        let json = serde_json::to_string(&view)?;
-        self.cached_snapshot = Some(CachedSnapshot {
-            revision: self.revision,
-            public_cache_revision: cache_rev,
-            valid_until,
-            json: json.clone(),
-        });
-        Ok(json)
-    }
-    fn snapshot_json_if_changed(&mut self, since_revision: u64) -> Result<Option<String>> {
-        let now = listing::now();
-        let cache_rev = self
-            .public_cache
-            .as_ref()
-            .map(public_cache::PublicEventCache::revision)
-            .unwrap_or(0);
-        if let Some(cached) = &self.cached_snapshot
-            && cached.revision == self.revision
-            && cached.public_cache_revision == cache_rev
-            && now < cached.valid_until
-        {
-            return Ok((cached.revision != since_revision).then(|| cached.json.clone()));
-        }
-        let (view, valid_until) = self.build_snapshot(now)?;
-        let json = serde_json::to_string(&view)?;
-        let unchanged = self.revision == since_revision
-            && self
-                .cached_snapshot
-                .as_ref()
-                .is_some_and(|cached| cached.json == json);
-        if unchanged {
-            self.cached_snapshot = Some(CachedSnapshot {
-                revision: self.revision,
-                public_cache_revision: cache_rev,
-                valid_until,
-                json,
-            });
-            return Ok(None);
-        }
-        self.cached_snapshot = Some(CachedSnapshot {
-            revision: self.revision,
-            public_cache_revision: cache_rev,
-            valid_until,
-            json: json.clone(),
-        });
-        Ok(Some(json))
-    }
     fn snapshot(&mut self) -> Result<Snapshot> {
         Ok(self.build_snapshot(listing::now())?.0)
     }
@@ -400,39 +339,61 @@ impl State {
         let owner_hex = self.owner.to_hex();
         let (mut listings, next_listing_expiry) =
             self.store.listings_with_expiry(&owner_hex, now)?;
+        let listings_by_id: HashMap<&str, usize> = listings
+            .iter()
+            .enumerate()
+            .map(|(idx, l)| (l.id.as_str(), idx))
+            .collect();
         let mut saved_listings: Vec<_> = listings.iter().filter(|l| l.saved).cloned().collect();
         let saved_count = saved_listings.len();
         let in_basket = self.store.basket()?;
-        let mut gone: Vec<GoneListing> = Vec::new();
-        for id in in_basket.iter().map(|(id, _)| id).chain(self.opened.iter()) {
-            if listings.iter().any(|l| &l.id == id) || gone.iter().any(|gone| &gone.id == id) {
-                continue;
-            }
-            if let Ok(Some(listing)) = self.store.verified_listing(id, now)
-                && !listing.visible_at(now)
-            {
-                gone.push(GoneListing {
-                    id: id.clone(),
-                    title: listing.title,
-                    in_basket: in_basket.iter().any(|(kept, _)| kept == id),
-                });
+        let basket_ids: HashSet<&str> = in_basket.iter().map(|(id, _)| id.as_str()).collect();
+        let mut missing_gone_ids: Vec<&str> = Vec::new();
+        let mut seen_missing_gone: HashSet<&str> = HashSet::new();
+        for id in in_basket
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .chain(self.opened.iter().map(String::as_str))
+        {
+            if !listings_by_id.contains_key(id) && seen_missing_gone.insert(id) {
+                missing_gone_ids.push(id);
             }
         }
-        let mut opened: Vec<_> = listings
-            .iter()
-            .filter(|listing| self.opened.contains(&listing.id))
-            .cloned()
-            .collect();
+        let mut gone: Vec<GoneListing> = Vec::new();
+        if !missing_gone_ids.is_empty() {
+            let fetched_gone = self.store.verified_listings_batch(&missing_gone_ids, now)?;
+            for id in missing_gone_ids {
+                if let Some(listing) = fetched_gone.get(id)
+                    && !listing.visible_at(now)
+                {
+                    gone.push(GoneListing {
+                        id: id.to_owned(),
+                        title: listing.title.clone(),
+                        in_basket: basket_ids.contains(id),
+                    });
+                }
+            }
+        }
+        let opened_set: HashSet<&str> = self.opened.iter().map(String::as_str).collect();
+        let mut opened: Vec<_> = if opened_set.is_empty() {
+            Vec::new()
+        } else {
+            listings
+                .iter()
+                .filter(|listing| opened_set.contains(listing.id.as_str()))
+                .cloned()
+                .collect()
+        };
         // Lines nobody can order any more are named separately.
         let mut basket_lines: Vec<(Listing, u16)> = in_basket
             .into_iter()
             .filter_map(|(id, quantity)| {
-                listings
-                    .iter()
-                    .find(|l| l.id == id)
-                    .map(|l| (l.clone(), quantity))
+                listings_by_id
+                    .get(id.as_str())
+                    .map(|&idx| (listings[idx].clone(), quantity))
             })
             .collect();
+        drop(listings_by_id);
         let mut orders = self
             .messaging
             .as_ref()
@@ -461,7 +422,10 @@ impl State {
             home_linear_changed = self.home_linear.ingest_orders(&orders, &listings, now);
         }
         self.filter_and_rank_listings(&mut listings, now, home_linear_changed);
-        opened.retain(|open| !listings.iter().any(|listing| listing.id == open.id));
+        if !opened.is_empty() {
+            let visible_ids: HashSet<&str> = listings.iter().map(|l| l.id.as_str()).collect();
+            opened.retain(|open| !visible_ids.contains(open.id.as_str()));
+        }
         let used = orders::used(&orders, &owner_hex, now);
         // Whoever just dropped a trip comes last when somebody looks for the next one, and nobody books themselves.
         if !self.query.trim().is_empty() {
@@ -671,14 +635,16 @@ impl State {
             })
             .map(|sale| sale.order.id.clone())
             .collect();
+        let conv_by_id: HashMap<&str, &messaging::Conversation> = raw_conversations
+            .iter()
+            .map(|thread| (thread.id.as_str(), thread))
+            .collect();
         let mut owing: BTreeMap<String, (String, order_next_step::CourierMoney)> = BTreeMap::new();
         let owed = orders
             .iter()
             .filter(|job| job.role.as_deref() == Some("buyer"))
             .filter_map(|job| {
-                let thread = raw_conversations
-                    .iter()
-                    .find(|thread| thread.id == job.order.seller);
+                let thread = conv_by_id.get(job.order.seller.as_str()).copied();
                 let money = thread.and_then(|thread| {
                     order_next_step::direct_money(&job.order, true, &thread.messages)
                 });
@@ -713,6 +679,38 @@ impl State {
                 .map(|view| view.order.id.clone())
                 .collect(),
         };
+        // Index listings & batch-fetch missing order listings once (no N+1 SQLite lookups).
+        let active_listings_by_id: HashMap<&str, &Listing> = saved_listings
+            .iter()
+            .chain(listings.iter())
+            .map(|l| (l.id.as_str(), l))
+            .collect();
+        let mut missing_order_listing_ids: Vec<&str> = Vec::new();
+        for view in &orders {
+            let needs_image = view
+                .order
+                .items
+                .first()
+                .is_some_and(|item| item.image.is_none());
+            let needs_people = view
+                .order
+                .delivery_request
+                .as_ref()
+                .is_some_and(|job| job.passengers.is_none() && job.collection.is_none());
+            if (needs_image || needs_people)
+                && let Some(item) = view.order.items.first()
+                && !active_listings_by_id.contains_key(item.id.as_str())
+            {
+                missing_order_listing_ids.push(item.id.as_str());
+            }
+        }
+        let fetched_order_listings = if missing_order_listing_ids.is_empty() {
+            HashMap::new()
+        } else {
+            self.store
+                .verified_listings_batch(&missing_order_listing_ids, now)
+                .unwrap_or_default()
+        };
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
             view.display_image = view.order.items.first().and_then(|item| {
@@ -720,22 +718,26 @@ impl State {
                     .as_deref()
                     .and_then(|url| signer.url(url, 160, 160, true))
                     .or_else(|| {
-                        listings
-                            .iter()
-                            .chain(saved_listings.iter())
-                            .find(|listing| listing.id == item.id)
+                        active_listings_by_id
+                            .get(item.id.as_str())
                             .and_then(|listing| listing.image_url.clone())
                     })
                     .or_else(|| {
-                        self.store
-                            .verified_listing(&item.id, now)
-                            .ok()
-                            .flatten()
-                            .and_then(|listing| listing.image_url)
-                            .and_then(|url| signer.url(&url, 160, 160, true))
+                        fetched_order_listings
+                            .get(&item.id)
+                            .and_then(|listing| listing.image_url.as_deref())
+                            .and_then(|url| signer.url(url, 160, 160, true))
                     })
             });
-            self.guide_order(view, &raw_conversations, &known, trade_index.as_ref(), now);
+            self.guide_order(
+                view,
+                &conv_by_id,
+                &known,
+                trade_index.as_ref(),
+                &active_listings_by_id,
+                &fetched_order_listings,
+                now,
+            );
             if let [item] = view.order.items.as_slice()
                 && on_sale.contains(&item.id)
             {
@@ -768,6 +770,8 @@ impl State {
                         .convert(&item.price, &item.currency, &self.settings.currency, now);
             }
         }
+        drop(conv_by_id);
+        drop(active_listings_by_id);
         let conversations = raw_conversations
             .into_iter()
             .filter(|c| {
@@ -943,28 +947,36 @@ struct Known {
 
 impl State {
     /// People are going, not a parcel. Older apps don't say how many, but the listing may take only people.
-    fn takes_people(&self, order: &orders::Order, now: u64) -> bool {
+    fn takes_people(
+        &self,
+        order: &orders::Order,
+        active_listings: &HashMap<&str, &Listing>,
+        fetched_listings: &HashMap<String, Listing>,
+    ) -> bool {
         let Some(job) = &order.delivery_request else {
             return false;
         };
         job.passengers.is_some()
             || job.collection.is_none()
                 && order.items.first().is_some_and(|item| {
-                    let found = self.store.verified_listing(&item.id, now);
-                    found
-                        .ok()
-                        .flatten()
-                        .is_some_and(|listing| orders::only_people(&listing))
+                    active_listings
+                        .get(item.id.as_str())
+                        .copied()
+                        .or_else(|| fetched_listings.get(&item.id))
+                        .is_some_and(orders::only_people)
                 })
     }
     /// Fills in what this person does or waits for next, from the order, its messages and its payment, and the
     /// buttons for it.
+    #[allow(clippy::too_many_arguments)]
     fn guide_order(
         &self,
         view: &mut orders::OrderView,
-        conversations: &[messaging::Conversation],
+        conversations: &HashMap<&str, &messaging::Conversation>,
         known: &Known,
         trade_index: Option<&messaging::TradeStepIndex<'_>>,
+        active_listings: &HashMap<&str, &Listing>,
+        fetched_listings: &HashMap<String, Listing>,
         now: u64,
     ) {
         let Some(role) = view.role.clone() else {
@@ -987,7 +999,7 @@ impl State {
         } = trade_index
             .map(|index| index.protected_payment(order, view.other_device))
             .unwrap_or_default();
-        let thread = conversations.iter().find(|thread| &thread.id == peer);
+        let thread = conversations.get(peer.as_str()).copied();
         let direct =
             thread.and_then(|thread| order_next_step::direct_money(order, buyer, &thread.messages));
         let mut money = direct.as_ref().map(|direct| direct.money);
@@ -1044,7 +1056,7 @@ impl State {
             money,
             asks_more: view.agreed_sats.is_some(),
             cost: order_next_step::Cost::of(order),
-            ride: self.takes_people(order, now),
+            ride: self.takes_people(order, active_listings, fetched_listings),
             declined: view.declined,
             left: view.left,
             reported: view.reported,
@@ -1104,12 +1116,52 @@ impl State {
 pub struct Market {
     state: Arc<Mutex<State>>,
     runtime: Mutex<Option<Runtime>>,
-    notify: Arc<Notify>,
+    public_feed_notify: Arc<Notify>,
+    public_outbox_notify: Arc<Notify>,
+    reconcile_notify: Arc<Notify>,
+    search_notify: Arc<Notify>,
+    private_notify: Arc<Notify>,
+    notice_notify: Arc<Notify>,
     stopped: Arc<AtomicBool>,
     /// Locked copies of the photos in this profile's messages.
     private_files: std::path::PathBuf,
 }
 impl Market {
+    pub(crate) fn notify_public_feed(&self) {
+        self.public_feed_notify.notify_waiters();
+    }
+    pub(crate) fn notify_public_outbox(&self) {
+        self.public_outbox_notify.notify_waiters();
+    }
+    pub(crate) fn notify_search(&self) {
+        self.search_notify.notify_waiters();
+    }
+    pub(crate) fn notify_private(&self) {
+        self.private_notify.notify_waiters();
+    }
+    pub(crate) fn notify_notice(&self) {
+        self.notice_notify.notify_waiters();
+    }
+    fn notify_all(&self) {
+        self.public_feed_notify.notify_waiters();
+        self.public_outbox_notify.notify_waiters();
+        self.reconcile_notify.notify_waiters();
+        self.search_notify.notify_waiters();
+        self.private_notify.notify_waiters();
+        self.notice_notify.notify_waiters();
+    }
+    #[doc(hidden)]
+    pub fn set_search_tuning_for_test(&self, page_timeout_ms: u64, page_size: usize) {
+        self.state
+            .lock()
+            .unwrap()
+            .search_discovery
+            .set_tuning(page_timeout_ms, page_size);
+    }
+    #[doc(hidden)]
+    pub fn set_browse_limit_for_test(&self, limit: usize) {
+        self.state.lock().unwrap().browse_limit = limit.clamp(1, 300);
+    }
     pub fn push_snapshot(&self) -> Result<String> {
         let state = self.state.lock().unwrap();
         let snapshot = if state.profile_name_required || state.demo {
@@ -1146,6 +1198,26 @@ impl Market {
             None,
             demo,
         )
+    }
+    #[doc(hidden)]
+    pub fn open_with_browse_limit_for_test(
+        data_dir: &Path,
+        secret: &str,
+        browse_limit: usize,
+    ) -> Result<Self> {
+        let keys = Keys::new(SecretKey::parse(secret).context("Invalid profile secret")?);
+        store::protect_dir(data_dir)?;
+        let mut state = Self::build_state(
+            data_dir,
+            data_dir,
+            keys.public_key(),
+            Some(keys.clone()),
+            keys,
+            None,
+            false,
+        )?;
+        state.browse_limit = browse_limit.clamp(1, 300);
+        Self::start_market(data_dir, state, false)
     }
     /// Isolated UI acceptance uses fresh, disposable identities and one explicit loopback relay.
     pub fn open_local_test_profile(data_dir: &Path, secret: &str, relay: &str) -> Result<Self> {
@@ -1279,9 +1351,18 @@ impl Market {
             authorization,
             demo,
         )?;
+        Self::start_market(private_data_dir, state, demo)
+    }
+
+    fn start_market(private_data_dir: &Path, state: State, demo: bool) -> Result<Self> {
         let rates_notify = state.rates_notify.clone();
         let state = Arc::new(Mutex::new(state));
-        let notify = Arc::new(Notify::new());
+        let public_feed_notify = Arc::new(Notify::new());
+        let public_outbox_notify = Arc::new(Notify::new());
+        let reconcile_notify = Arc::new(Notify::new());
+        let search_notify = Arc::new(Notify::new());
+        let private_notify = Arc::new(Notify::new());
+        let notice_notify = Arc::new(Notify::new());
         let stopped = Arc::new(AtomicBool::new(false));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1289,25 +1370,30 @@ impl Market {
             .build()?;
         if !demo {
             runtime.spawn(rates::run(state.clone(), rates_notify, stopped.clone()));
-            runtime.spawn(network::run(state.clone(), notify.clone(), stopped.clone()));
+            runtime.spawn(network::run(
+                state.clone(),
+                public_feed_notify.clone(),
+                public_outbox_notify.clone(),
+                stopped.clone(),
+            ));
             runtime.spawn(public_reconcile::run(
                 state.clone(),
-                notify.clone(),
+                reconcile_notify.clone(),
                 stopped.clone(),
             ));
             runtime.spawn(search_discovery::run(
                 state.clone(),
-                notify.clone(),
+                search_notify.clone(),
                 stopped.clone(),
             ));
             runtime.spawn(merchant_notice::deliver_pending(
                 state.clone(),
                 stopped.clone(),
-                notify.clone(),
+                notice_notify.clone(),
             ));
             runtime.spawn(network::run_private(
                 state.clone(),
-                notify.clone(),
+                private_notify.clone(),
                 stopped.clone(),
             ));
         }
@@ -1317,7 +1403,12 @@ impl Market {
         Ok(Self {
             state,
             runtime: Mutex::new(Some(runtime)),
-            notify,
+            public_feed_notify,
+            public_outbox_notify,
+            reconcile_notify,
+            search_notify,
+            private_notify,
+            notice_notify,
             stopped,
             private_files: private_data_dir.join("private-files"),
         })
@@ -1496,6 +1587,7 @@ impl Market {
             buying_request: 0,
             feed_request: 0,
             feed_order: 0,
+            browse_limit: 300,
             map_cells: Vec::new(),
             search_request: 0,
             search_terms: Vec::new(),
@@ -1602,13 +1694,94 @@ impl Market {
     }
 
     pub fn snapshot(&self) -> Result<String> {
-        self.state.lock().unwrap().snapshot_json()
+        let now = listing::now();
+        let (view, valid_until, rev, cache_rev) = {
+            let mut s = self.state.lock().unwrap();
+            let cache_rev = s
+                .public_cache
+                .as_ref()
+                .map(public_cache::PublicEventCache::revision)
+                .unwrap_or(0);
+            if let Some(cached) = &s.cached_snapshot
+                && cached.revision == s.revision
+                && cached.public_cache_revision == cache_rev
+                && now < cached.valid_until
+            {
+                return Ok(cached.json.clone());
+            }
+            let (view, valid_until) = s.build_snapshot(now)?;
+            let rev = s.revision;
+            (view, valid_until, rev, cache_rev)
+        };
+        let json = serde_json::to_string(&view)?;
+        let mut s = self.state.lock().unwrap();
+        let current_cache_rev = s
+            .public_cache
+            .as_ref()
+            .map(public_cache::PublicEventCache::revision)
+            .unwrap_or(0);
+        if s.revision == rev && current_cache_rev == cache_rev {
+            s.cached_snapshot = Some(CachedSnapshot {
+                revision: rev,
+                public_cache_revision: cache_rev,
+                valid_until,
+                json: json.clone(),
+            });
+        }
+        Ok(json)
     }
     pub fn snapshot_if_changed(&self, since_revision: u64) -> Result<Option<String>> {
-        self.state
-            .lock()
-            .unwrap()
-            .snapshot_json_if_changed(since_revision)
+        let now = listing::now();
+        let (view, valid_until, rev, cache_rev) = {
+            let mut s = self.state.lock().unwrap();
+            let cache_rev = s
+                .public_cache
+                .as_ref()
+                .map(public_cache::PublicEventCache::revision)
+                .unwrap_or(0);
+            if let Some(cached) = &s.cached_snapshot
+                && cached.revision == s.revision
+                && cached.public_cache_revision == cache_rev
+                && now < cached.valid_until
+            {
+                return Ok((cached.revision != since_revision).then(|| cached.json.clone()));
+            }
+            let (view, valid_until) = s.build_snapshot(now)?;
+            let rev = s.revision;
+            (view, valid_until, rev, cache_rev)
+        };
+        let json = serde_json::to_string(&view)?;
+        let mut s = self.state.lock().unwrap();
+        let current_cache_rev = s
+            .public_cache
+            .as_ref()
+            .map(public_cache::PublicEventCache::revision)
+            .unwrap_or(0);
+        let unchanged = rev == since_revision
+            && s.revision == rev
+            && s.cached_snapshot
+                .as_ref()
+                .is_some_and(|cached| cached.json == json);
+        if s.revision == rev && current_cache_rev == cache_rev {
+            if unchanged {
+                s.cached_snapshot = Some(CachedSnapshot {
+                    revision: rev,
+                    public_cache_revision: cache_rev,
+                    valid_until,
+                    json,
+                });
+                return Ok(None);
+            }
+            s.cached_snapshot = Some(CachedSnapshot {
+                revision: rev,
+                public_cache_revision: cache_rev,
+                valid_until,
+                json: json.clone(),
+            });
+        } else if unchanged {
+            return Ok(None);
+        }
+        Ok(Some(json))
     }
     pub fn command(&self, request: &str) -> Result<String> {
         if request.len() > 128 * 1024 {
@@ -1651,9 +1824,10 @@ impl Market {
             .map_err(anyhow::Error::msg)?;
             if matches!(command, Command::AcknowledgeOrderPickup { .. }) {
                 state.revision += 1;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             let mut view = state.snapshot()?;
+            drop(state);
             view.handoff_pass = Some(pass);
             return Ok(serde_json::to_string(&view)?);
         }
@@ -1679,6 +1853,7 @@ impl Market {
             return self.snapshot();
         };
         let mut view = state.snapshot()?;
+        drop(state);
         // The current filters may hide it, and its owner still wants to see it.
         view.published = view
             .listings
@@ -1810,7 +1985,7 @@ impl Market {
                 if !s.search_terms.is_empty() {
                     s.search_discovery.more();
                 }
-                self.notify.notify_waiters();
+                self.notify_search();
             }
             Command::ApplyLocalCuration {
                 id,
@@ -1861,7 +2036,7 @@ impl Market {
                     s.local_curation = None;
                     if side == "request" {
                         s.buying_request += 1;
-                        self.notify.notify_waiters();
+                        self.notify_public_feed();
                     }
                 }
                 s.network_only = network_only;
@@ -1882,7 +2057,7 @@ impl Market {
                 let generation = s.search_request;
                 let has_query = s.can_discover_search();
                 s.search_discovery.restart(generation, has_query);
-                self.notify.notify_waiters();
+                self.notify_search();
             }
             Command::SetMapArea { mut cells } => {
                 if cells.len() > 256
@@ -1899,19 +2074,19 @@ impl Market {
                 cells.dedup();
                 if cells != s.map_cells {
                     s.map_cells = cells;
-                    self.notify.notify_waiters();
+                    self.notify_public_feed();
                 }
             }
             Command::ContinueSearch => {
                 if s.can_discover_search() {
                     s.search_discovery.more();
-                    self.notify.notify_waiters();
+                    self.notify_search();
                 }
             }
             Command::CancelSearch => {
                 s.cancel_remote_ai();
                 s.search_discovery.stop();
-                self.notify.notify_waiters();
+                self.notify_search();
             }
             Command::SetSort { sort } => {
                 if !["suggested", "newest"].contains(&sort.as_str()) {
@@ -1996,7 +2171,7 @@ impl Market {
                 for (listing, _) in &lines {
                     s.record_home_signal(listing, home_linear::MarketSignalKind::Order, None, now);
                 }
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::UpdateProfile { name } => {
                 anyhow::ensure!(!s.demo, "Leave Preview to create your profile");
@@ -2058,7 +2233,7 @@ impl Market {
                 }
                 s.profile_name_required = false;
                 s.status = "Profile saved".into();
-                self.notify.notify_waiters();
+                self.notify_all();
             }
             Command::SaveCollection {
                 identifier,
@@ -2080,7 +2255,7 @@ impl Market {
                 if let Some(feed) = &s.profile_listings {
                     feed.collection_changed();
                 }
-                self.notify.notify_waiters();
+                self.notify_public_outbox();
             }
             Command::Publish { mut draft } => {
                 if s.demo {
@@ -2138,7 +2313,7 @@ impl Market {
                 s.note_opened(&id);
                 s.just_published = Some(id);
                 s.status = "Saved · publishing".into();
-                self.notify.notify_waiters();
+                self.notify_public_outbox();
             }
             Command::Close { id } => {
                 if s.demo {
@@ -2173,7 +2348,7 @@ impl Market {
                     s.listings_generation = s.listings_generation.wrapping_add(1);
                     s.rates_notify.notify_one();
                 }
-                self.notify.notify_waiters();
+                self.notify_public_outbox();
             }
             Command::Edit { id, change } => {
                 if s.demo {
@@ -2195,11 +2370,12 @@ impl Market {
                     s.listings_generation = s.listings_generation.wrapping_add(1);
                     s.rates_notify.notify_one();
                 }
-                self.notify.notify_waiters();
+                self.notify_public_outbox();
             }
             Command::Refresh => {
                 if !s.demo {
-                    if s.can_discover_search() {
+                    let discover_search = s.can_discover_search();
+                    if discover_search {
                         s.search_discovery.more();
                     }
                     if s.side == "request" {
@@ -2208,7 +2384,10 @@ impl Market {
                     s.feed_request += 1;
                     s.feed_order += 1;
                     s.status = "Refreshing".into();
-                    self.notify.notify_waiters();
+                    self.notify_public_feed();
+                    if discover_search {
+                        self.notify_search();
+                    }
                 }
             }
             Command::InitializeCurrency { currency } => {
@@ -2265,7 +2444,7 @@ impl Market {
                 s.search_discovery.restart(generation, has_query);
                 s.status = "Settings saved".into();
                 s.rates_notify.notify_waiters();
-                self.notify.notify_waiters();
+                self.notify_all();
                 if changed_relays {
                     Self::cancel_followers(&mut s);
                     if let Some(feed) = s.profile_listings.take() {
@@ -2303,14 +2482,14 @@ impl Market {
                     .context("Leave Preview to react")?
                     .toggle_reaction(&peer_id, &message_id, &emoji)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::MarkMessagesRead { message_ids } => {
                 if let Some(messaging) = s.messaging.as_mut() {
                     messaging
                         .mark_messages_read(&message_ids)
                         .map_err(anyhow::Error::msg)?;
-                    self.notify.notify_waiters();
+                    self.notify_private();
                 }
             }
             Command::SetPushEnabled { enabled } => {
@@ -2333,7 +2512,7 @@ impl Market {
                     .context("Private storage unavailable")?
                     .set_retention(policy)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::ShareHistory { device, share } => {
                 s.messaging
@@ -2341,7 +2520,7 @@ impl Market {
                     .context("Private storage unavailable")?
                     .share_history(&device, share)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::SetChatTimer { peer_id, seconds } => {
                 anyhow::ensure!(
@@ -2353,7 +2532,7 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .set_chat_timer(&peer_id, seconds)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::SendMessage {
                 peer_id,
@@ -2365,7 +2544,7 @@ impl Market {
                     .context("Leave Preview to send messages")?
                     .send_with_context(&peer_id, &text, context)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::PrivateMatch { action } => {
                 let item =
@@ -2380,7 +2559,7 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .matching_action(action, item.as_ref())
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::SetFriendPostPolicy { policy } => {
                 s.messaging
@@ -2394,7 +2573,7 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .request_friend_post(helper, request)?;
                 s.status = "Private posting request queued".into();
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::AcceptFriendPost { id, vouches } => {
                 let draft = s
@@ -2433,7 +2612,7 @@ impl Market {
                     }
                 }
                 s.status = "Friend post accepted".into();
-                self.notify.notify_waiters();
+                self.notify_public_outbox();
             }
             Command::DeclineFriendPost { id } => {
                 let State {
@@ -2463,7 +2642,7 @@ impl Market {
                     .context("Sign in to use escrow")?
                     .send_trade_step(peers, operation_id, step)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::ProposeEscrow {
                 listing_id,
@@ -2476,7 +2655,7 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .propose_escrow(&event, trade_id, terms)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::AcceptEscrow {
                 peer_id,
@@ -2494,7 +2673,7 @@ impl Market {
                     .context("Private messaging unavailable")?
                     .accept_escrow(&peer_id, proposal_id, &event)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::RateEscrowProvider {
                 peer_id,
@@ -2572,7 +2751,7 @@ impl Market {
                     None,
                     listing::now(),
                 );
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::RequestDelivery {
                 source_order_id,
@@ -2588,7 +2767,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .book_delivery(&source_order_id, &listing, destination, pickup, note)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::ShowOrderHandoff { .. }
             | Command::AcknowledgeOrderPickup { .. }
@@ -2601,7 +2780,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .confirm_order_pickup(&order_id)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::VerifyPickupReceipt { order_id, receipt } => {
                 s.messaging
@@ -2609,7 +2788,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .verify_pickup_receipt(&order_id, &receipt)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::VerifyOrderHandoff {
                 order_id,
@@ -2621,7 +2800,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .verify_order_handoff(&order_id, kind, &pass)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::SendOrderPaymentToken { order_id, token } => {
                 s.messaging
@@ -2629,7 +2808,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .send_order_payment_token(&order_id, &token)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::PaymentStarted {
                 order_id,
@@ -2673,7 +2852,7 @@ impl Market {
                     .context("Private orders unavailable")?
                     .update_order(&order_id, patch)
                     .map_err(anyhow::Error::msg)?;
-                self.notify.notify_waiters();
+                self.notify_private();
             }
             Command::ArchiveOrder { order_id, archived } => {
                 s.messaging
@@ -2765,7 +2944,8 @@ impl Market {
         let keys = s.owner_keys.clone().context("Profile signer unavailable")?;
         let relays = s.settings.relays.clone();
         let state = self.state.clone();
-        let notify = self.notify.clone();
+        let public_outbox_notify = self.public_outbox_notify.clone();
+        let private_notify = self.private_notify.clone();
         let stopped = self.stopped.clone();
         s.approving_chat_device = true;
         s.error = None;
@@ -2800,7 +2980,8 @@ impl Market {
             s.revision += 1;
             drop(s);
             if succeeded {
-                notify.notify_waiters();
+                public_outbox_notify.notify_waiters();
+                private_notify.notify_waiters();
             }
         });
         Ok(())
@@ -2987,7 +3168,7 @@ impl Market {
         s.error = None;
         s.status = "Private conversation opened".into();
         s.revision += 1;
-        self.notify.notify_waiters();
+        self.notify_private();
         Ok(())
     }
     fn accept_invite(&self, invite: &str) -> Result<()> {
@@ -3009,7 +3190,7 @@ impl Market {
         }
         .into();
         s.revision += 1;
-        self.notify.notify_waiters();
+        self.notify_private();
         Ok(())
     }
 
@@ -3075,7 +3256,7 @@ impl Market {
             s.search_discovery.more();
         }
         s.revision += 1;
-        self.notify.notify_waiters();
+        self.notify_search();
         Ok(true)
     }
 
@@ -3297,7 +3478,7 @@ impl Market {
                 session.cancel();
             }
         }
-        self.notify.notify_waiters();
+        self.notify_all();
         if let Some(runtime) = self.runtime.lock().unwrap().take() {
             runtime.shutdown_background();
         }
@@ -3613,6 +3794,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local performance harness"]
     fn perf_baseline_snapshot_and_ingest() {
         use std::time::Instant;
         let dir = tempfile::tempdir().unwrap();
@@ -3821,6 +4003,66 @@ mod tests {
             .unwrap()
             .valid_until = 0;
         assert!(app.snapshot_if_changed(next_rev).unwrap().is_none());
+
+        // Expiring listing: cached snapshot caps valid_until at expires_at,
+        // Save invalidates cache, and evaluating at expires_at removes it without sleeping.
+        let seller = Keys::generate();
+        let now = listing::now();
+        let expiring = Draft {
+            coordinates: None,
+            title: "Short-lived lamp".into(),
+            description: "Expires soon".into(),
+            side: "offer".into(),
+            price: "15".into(),
+            currency: "EUR".into(),
+            delivery_cost: String::new(),
+            location: "Helsinki".into(),
+            category: "Home".into(),
+            tags: Vec::new(),
+            escrow: None,
+            service_areas: None,
+            image_url: None,
+            photos: Vec::new(),
+            expires_at: Some(now + 10),
+        };
+        {
+            let mut s = app.state.lock().unwrap();
+            s.network_only = false;
+            s.revision += 1;
+        }
+        app.ingest_event(&listing::build(&seller, &expiring, "soon", now, false).unwrap())
+            .unwrap();
+        let before = app.snapshot().unwrap();
+        assert_eq!(before, app.snapshot().unwrap());
+        let id = format!("{}:soon", seller.public_key().to_hex());
+        let before_val: serde_json::Value = serde_json::from_str(&before).unwrap();
+        assert!(
+            before_val["listings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["id"] == id)
+        );
+        let valid_until = app
+            .state
+            .lock()
+            .unwrap()
+            .cached_snapshot
+            .as_ref()
+            .unwrap()
+            .valid_until;
+        assert!(valid_until <= now + 10);
+        let saved = app
+            .command(&serde_json::json!({"type":"save","id":id}).to_string())
+            .unwrap();
+        assert_ne!(saved, before);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap()["saved_count"],
+            1
+        );
+        let (expired_view, _) = app.state.lock().unwrap().build_snapshot(now + 10).unwrap();
+        assert!(!expired_view.listings.iter().any(|l| l.id == id));
+        assert_eq!(expired_view.saved_count, 0);
         app.shutdown();
     }
 }

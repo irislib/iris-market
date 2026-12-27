@@ -72,15 +72,23 @@ fn release(lock: &File) {
 
 /// Publishes the record that lets people write to this profile privately, unless it has one.
 fn approve(market: &Market) -> Result<()> {
-    let waiting = || Ok::<_, anyhow::Error>(state(market)?["needs_chat_device_approval"] == true);
-    if !waiting()? {
+    let initial = state(market)?;
+    if initial["needs_chat_device_approval"] != true {
         return Ok(());
     }
+    let mut last_rev = initial["revision"].as_u64().unwrap_or(0);
     command(market, json!({"type":"approve_chat_device"}))?;
     let deadline = Instant::now() + APPROVAL_WAIT;
-    while waiting()? {
-        if let Some(error) = state(market)?["error"].as_str() {
-            bail!("{error}");
+    loop {
+        if let Some(json) = market.snapshot_if_changed(last_rev)? {
+            let current: Value = serde_json::from_str(&json)?;
+            last_rev = current["revision"].as_u64().unwrap_or(last_rev);
+            if current["needs_chat_device_approval"] != true {
+                return Ok(());
+            }
+            if let Some(error) = current["error"].as_str() {
+                bail!("{error}");
+            }
         }
         ensure!(
             Instant::now() < deadline,
@@ -88,7 +96,6 @@ fn approve(market: &Market) -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
 }
 
 /// What one pass did, or would do in a dry run. Safe to print or log.
@@ -104,6 +111,8 @@ pub struct Outcome {
 /// The parts of the profile a matchmaker looks at.
 #[derive(Deserialize)]
 struct View {
+    #[serde(default)]
+    revision: u64,
     private_matching: Option<Mailbox>,
     profile: Option<Profile>,
     profile_listings: Option<Page>,
@@ -143,6 +152,8 @@ pub struct Runner {
     lock: File,
     known: BTreeMap<String, Known>,
     look_up_at: BTreeMap<String, u64>,
+    last_revision: Option<u64>,
+    last_mailbox: Option<Mailbox>,
     rules: Rules,
     send: bool,
 }
@@ -163,6 +174,8 @@ impl Runner {
             lock,
             known: BTreeMap::new(),
             look_up_at: BTreeMap::new(),
+            last_revision: None,
+            last_mailbox: None,
             rules,
             send,
         })
@@ -171,8 +184,7 @@ impl Runner {
     /// Reads the mailbox once and does whatever is due.
     pub fn pass(&mut self) -> Result<Outcome> {
         let mailbox = self
-            .view()?
-            .private_matching
+            .mailbox()?
             .context("Private matching is off. Set up this profile first")?;
         self.read_pages(&mailbox);
         let mut desk = self.desk.clone();
@@ -201,6 +213,19 @@ impl Runner {
 
     fn view(&self) -> Result<View> {
         serde_json::from_str(&self.market.snapshot()?).context("Could not read this profile")
+    }
+
+    fn mailbox(&mut self) -> Result<Option<Mailbox>> {
+        let changed = match self.last_revision {
+            Some(rev) => self.market.snapshot_if_changed(rev)?,
+            None => Some(self.market.snapshot()?),
+        };
+        if let Some(json) = changed {
+            let view: View = serde_json::from_str(&json).context("Could not read this profile")?;
+            self.last_revision = Some(view.revision);
+            self.last_mailbox = view.private_matching;
+        }
+        Ok(self.last_mailbox.clone())
     }
 
     fn keep(&mut self, desk: Desk) -> Result<()> {
@@ -290,8 +315,9 @@ impl Runner {
     fn read_page(&self, peer: &str) -> Result<Known> {
         command(&self.market, json!({"type":"load_profile","author":peer}))?;
         let deadline = Instant::now() + PAGE_WAIT;
+        let mut view = self.view()?;
+        let mut last_rev = view.revision;
         let (page, profile) = loop {
-            let view = self.view()?;
             let page = view
                 .profile_listings
                 .filter(|page| page.author == peer)
@@ -299,7 +325,21 @@ impl Runner {
             if !page.loading || Instant::now() >= deadline {
                 break (page, view.profile);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(100)));
+            loop {
+                if let Some(json) = self.market.snapshot_if_changed(last_rev)? {
+                    view = serde_json::from_str(&json).context("Could not read this profile")?;
+                    last_rev = view.revision;
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    view = self.view()?;
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
         };
         command(&self.market, json!({"type":"close_profile","author":peer}))?;
         ensure!(

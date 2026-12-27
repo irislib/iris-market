@@ -209,6 +209,7 @@ impl Messaging {
                     inner_id: None,
                 },
             );
+            self.bump_outbox_generation();
             return self.alias_send(chat, HELLO);
         }
         let early = std::mem::take(&mut alias.early);
@@ -449,6 +450,7 @@ impl Messaging {
                 inner_id: Some(id),
             },
         );
+        self.bump_outbox_generation();
         Ok(())
     }
 
@@ -554,6 +556,10 @@ impl Messaging {
 
     pub(super) fn alias_outbound(&self) -> impl Iterator<Item = Event> + '_ {
         self.state.aliases.outbox.values().map(|q| q.event.clone())
+    }
+
+    pub(super) fn has_alias_outbound(&self, event_id: &str) -> bool {
+        self.state.aliases.outbox.contains_key(event_id)
     }
 
     /// Returns whether the event belonged to an alias.
@@ -691,10 +697,7 @@ mod tests {
         }
     }
 
-    fn web_interop(core_accepts: bool) {
-        let Some(mut web) = WebPeer::start() else {
-            return;
-        };
+    fn web_interop(web: &mut WebPeer, core_accepts: bool) {
         let dir = tempfile::tempdir().unwrap();
         let mut core = Messaging::open(dir.path(), Keys::generate()).unwrap();
         let end = now() + 3600;
@@ -733,7 +736,7 @@ mod tests {
             }
             last
         };
-        exchange(&mut core, &mut web, &reply);
+        exchange(&mut core, web, &reply);
         let texts = |core: &Messaging| -> Vec<String> {
             core.conversations()
                 .into_iter()
@@ -745,11 +748,11 @@ mod tests {
         assert_eq!(texts(&core), [HELLO]);
 
         let reply = web.ask(serde_json::json!({"op":"send","text":"Written on the web"}));
-        exchange(&mut core, &mut web, &reply);
+        exchange(&mut core, web, &reply);
         assert!(texts(&core).contains(&"Written on the web".to_owned()));
 
         core.send(&id, "Written in the core").unwrap();
-        let state = exchange(&mut core, &mut web, &serde_json::json!({"events":[]}));
+        let state = exchange(&mut core, web, &serde_json::json!({"events":[]}));
         assert_eq!(state["connected"], true);
         let seen: Vec<_> = state["texts"]
             .as_array()
@@ -798,13 +801,12 @@ mod tests {
     }
 
     #[test]
-    fn core_accepts_a_web_alias_and_both_can_write() {
-        web_interop(true);
-    }
-
-    #[test]
-    fn web_accepts_a_core_alias_and_both_can_write() {
-        web_interop(false);
+    fn core_and_web_aliases_interoperate_in_both_directions() {
+        let Some(mut web) = WebPeer::start() else {
+            return;
+        };
+        web_interop(&mut web, true);
+        web_interop(&mut web, false);
     }
 
     #[test]

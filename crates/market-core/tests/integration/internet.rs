@@ -258,9 +258,9 @@ fn buying_backfills_typed_requests_beyond_latest_three_hundred() {
     draft.side = "offer".into();
     draft.title = "Newer offer".into();
     let mut events = vec![property];
-    for n in 0..302 {
+    for n in 0..15 {
         events.push(
-            listing::build(&seller, &draft, &format!("offer-{n}"), now - 302 + n, false).unwrap(),
+            listing::build(&seller, &draft, &format!("offer-{n}"), now - 15 + n, false).unwrap(),
         );
     }
     // The provider's service is older than the normal browse window.
@@ -338,11 +338,16 @@ fn buying_backfills_typed_requests_beyond_latest_three_hundred() {
         .unwrap();
     let viewer = Keys::generate();
     support::cache_follows(dir.path(), &viewer, &[seller.public_key()]);
-    let app = Market::open(dir.path(), &viewer.secret_key().to_secret_hex(), false).unwrap();
+    let app = Market::open_with_browse_limit_for_test(
+        dir.path(),
+        &viewer.secret_key().to_secret_hex(),
+        12,
+    )
+    .unwrap();
     wait_until(|| {
         snapshot(&app)["listings"]
             .as_array()
-            .is_some_and(|items| items.len() == 300)
+            .is_some_and(|items| items.len() == 12)
     });
     assert!(
         !snapshot(&app)["listings"]
@@ -373,7 +378,7 @@ fn buying_backfills_typed_requests_beyond_latest_three_hundred() {
         .unwrap();
     app.command(lookup).unwrap();
     let local: Value = serde_json::from_str(
-        &app.trade_listing(&format!("{}:offer-301", seller.public_key()), false)
+        &app.trade_listing(&format!("{}:offer-14", seller.public_key()), false)
             .unwrap(),
     )
     .unwrap();

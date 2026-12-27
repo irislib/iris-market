@@ -165,6 +165,9 @@ impl Wallet {
         }
     }
     pub(super) async fn escrow_funding_activity(&self) -> Result<Vec<super::Activity>> {
+        if let Some(cached) = self.escrow_activity_cache.lock().await.as_ref() {
+            return Ok(cached.clone());
+        }
         let db = self.escrow_db().await?;
         let mut activity = Vec::new();
         for id in db.kv_list("iris_market", "escrow").await? {
@@ -188,6 +191,7 @@ impl Wallet {
                 });
             }
         }
+        *self.escrow_activity_cache.lock().await = Some(activity.clone());
         Ok(activity)
     }
     /// Remembers how much of a payment that was taken back came in: the wallet itself only knows what was sent.
@@ -206,9 +210,20 @@ impl Wallet {
     /// Money that came back is not money that was earned.
     pub(super) async fn name_returned(&self, activity: &mut [super::Activity]) -> Result<()> {
         let db = self.escrow_db().await?;
-        let refunds = db.kv_list("iris_market", "refunds").await?;
+        let refunds: HashSet<String> = db
+            .kv_list("iris_market", "refunds")
+            .await?
+            .into_iter()
+            .collect();
+        let returned_ids: HashSet<String> = db
+            .kv_list("iris_market", "returned")
+            .await?
+            .into_iter()
+            .collect();
         for row in activity {
-            if let Some(id) = &row.operation_id {
+            if let Some(id) = &row.operation_id
+                && returned_ids.contains(id)
+            {
                 row.back = self.returned(id).await?;
                 // It came back although the answer got lost.
                 if row.back.is_some() {
@@ -351,6 +366,7 @@ impl Wallet {
             .await?
             .kv_write("iris_market", "escrow", id, &bytes)
             .await?;
+        *self.escrow_activity_cache.lock().await = None;
         Ok(())
     }
     /// Call only on an explicit user action with a locally accepted trade.

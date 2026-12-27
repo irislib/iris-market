@@ -59,6 +59,7 @@ fn unhex(value: &str) -> Result<Vec<u8>> {
 }
 
 /// Reverify the immutable local snapshot outside the application state lock.
+#[cfg(test)]
 fn records(events: &[Event], window: Window) -> Result<Vec<Record>> {
     ensure!(
         events.len() <= MAX_RECORDS,
@@ -178,6 +179,7 @@ fn accepts_graph_list(graph: &nostr_social_graph::SocialGraph, event: &Event) ->
     )
 }
 
+#[cfg(test)]
 async fn reconcile(
     url: &str,
     local: &[Event],
@@ -413,7 +415,9 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
     let mut graph_cursors = HashMap::new();
     let mut due = Instant::now() + Duration::from_secs(3);
     loop {
-        tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = notify.notified() => {} }
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if stopped.load(Ordering::Acquire) {
             return;
         }
@@ -423,15 +427,16 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             cursor = 0;
             graph_cursors.clear();
             due = Instant::now() + Duration::from_secs(3);
+        }
+        if relays.is_empty() {
+            notified.await;
             continue;
         }
         if Instant::now() < due {
+            tokio::select! { _ = tokio::time::sleep_until(due) => {}, _ = &mut notified => {} }
             continue;
         }
         due = Instant::now() + INTERVAL;
-        if relays.is_empty() {
-            continue;
-        }
         let url = &relays[cursor % relays.len()];
         cursor = cursor.wrapping_add(1);
         capabilities.retain(|relay, _| relays.contains(relay));
@@ -453,7 +458,7 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
             since: until.saturating_sub(HISTORY_SECONDS),
             until,
         };
-        let snapshot = state.lock().unwrap().store.reconciliation_snapshot(
+        let snapshot = state.lock().unwrap().store.reconciliation_records(
             window.since,
             window.until,
             MAX_RECORDS,
@@ -461,20 +466,35 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
         );
         let current =
             || !stopped.load(Ordering::Acquire) && state.lock().unwrap().settings.relays == relays;
-        let admit = |event| {
-            let mut state = state.lock().unwrap();
-            if stopped.load(Ordering::Acquire) || state.settings.relays != relays {
-                return Ok(false);
-            }
-            let changed = state.store.ingest(&event, listing::now(), false)?;
-            if changed {
-                state.note_listings_changed();
-            }
-            Ok(changed)
-        };
         // Unsupported, offline and incomplete rounds never suppress normal REQ browsing.
         if let Ok(snapshot) = snapshot {
-            let _ = reconcile(url, &snapshot, window, admit, current).await;
+            let mut prepared = Vec::new();
+            let round = Round {
+                filter: Filter::new().kind(Kind::Custom(listing::LISTING_KIND)),
+                snapshot,
+                window,
+            };
+            let _ = fetch_missing(
+                url,
+                round,
+                |event| {
+                    if let Ok(item) = crate::store::PreparedListing::parse(&event, listing::now()) {
+                        prepared.push(item);
+                    }
+                    Ok(true)
+                },
+                current,
+            )
+            .await;
+            if !prepared.is_empty() {
+                let mut s = state.lock().unwrap();
+                if !stopped.load(Ordering::Acquire)
+                    && s.settings.relays == relays
+                    && s.store.ingest_batch(prepared).unwrap_or(0) > 0
+                {
+                    s.note_listings_changed();
+                }
+            }
         }
 
         let (owner, graph) = {
@@ -503,21 +523,32 @@ pub(crate) async fn run(state: Arc<Mutex<State>>, notify: Arc<Notify>, stopped: 
                 && s.profiles.home_root() == root
         };
         let current = || active(&state.lock().unwrap());
-        let admit = |event: Event| {
-            if !accepts_graph_list(&graph, &event) {
-                return Ok(false);
-            }
+        let mut graph_events = Vec::new();
+        let _ = fetch_missing(
+            url,
+            round,
+            |event: Event| {
+                if accepts_graph_list(&graph, &event) {
+                    graph_events.push(event);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            },
+            current,
+        )
+        .await;
+        if !graph_events.is_empty() {
             let mut s = state.lock().unwrap();
-            if !active(&s) {
-                return Ok(false);
-            }
-            let changed = s.profiles.ingest_graph_list(event)?;
-            if changed {
+            if active(&s)
+                && s.profiles
+                    .ingest_graph_lists_batch(graph_events)
+                    .unwrap_or(0)
+                    > 0
+            {
                 s.revision += 1;
             }
-            Ok(changed)
-        };
-        let _ = fetch_missing(url, round, admit, current).await;
+        }
     }
 }
 

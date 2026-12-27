@@ -10,6 +10,7 @@ mod guest_network;
 mod home_linear;
 mod identity;
 mod internet;
+mod js_interop;
 mod listing_tags;
 mod literal_search;
 mod local_ai;

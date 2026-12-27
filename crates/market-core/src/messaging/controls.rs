@@ -694,6 +694,42 @@ impl Messaging {
     pub(super) fn reactions_for(&self, peer: &str, target: &str) -> Vec<Reaction> {
         self.reactions_for_with_owner(peer, target, &self.owner.to_hex())
     }
+    pub(super) fn reaction_index(&self, owner: &str) -> HashMap<(&str, &str), Vec<Reaction>> {
+        if self.state.controls.heads.is_empty() {
+            return HashMap::new();
+        }
+        let mut grouped: HashMap<(&str, &str), BTreeMap<&str, Reaction>> = HashMap::new();
+        for (key, head) in &self.state.controls.heads {
+            if head.emoji.is_empty() {
+                continue;
+            }
+            let mut parts = key.splitn(3, ':');
+            let (Some(peer), Some(target), Some(author)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if author != peer && author != owner {
+                continue;
+            }
+            let entry = grouped
+                .entry((peer, target))
+                .or_default()
+                .entry(head.emoji.as_str())
+                .or_insert_with(|| Reaction {
+                    emoji: head.emoji.clone(),
+                    count: 0,
+                    reacted_by_me: false,
+                });
+            entry.count += 1;
+            entry.reacted_by_me |= author == owner;
+        }
+        grouped
+            .into_iter()
+            .map(|(k, map)| (k, map.into_values().collect()))
+            .collect()
+    }
+    #[cfg(test)]
     pub(super) fn reactions_for_with_owner(
         &self,
         peer: &str,
@@ -703,20 +739,38 @@ impl Messaging {
         if self.state.controls.heads.is_empty() {
             return Vec::new();
         }
-        let mut result: BTreeMap<String, Reaction> = BTreeMap::new();
+        let mut result: BTreeMap<&str, Reaction> = BTreeMap::new();
+        let mut stack = [0u8; 256];
         for author in [peer, owner] {
-            if let Some(head) = self
-                .state
-                .controls
-                .heads
-                .get(&head_key(peer, target, author))
-                .filter(|head| !head.emoji.is_empty())
-            {
-                let reaction = result.entry(head.emoji.clone()).or_insert(Reaction {
-                    emoji: head.emoji.clone(),
-                    count: 0,
-                    reacted_by_me: false,
-                });
+            let needed = peer.len() + target.len() + author.len() + 2;
+            let head = if needed <= stack.len() {
+                let mut pos = 0;
+                stack[pos..pos + peer.len()].copy_from_slice(peer.as_bytes());
+                pos += peer.len();
+                stack[pos] = b':';
+                pos += 1;
+                stack[pos..pos + target.len()].copy_from_slice(target.as_bytes());
+                pos += target.len();
+                stack[pos] = b':';
+                pos += 1;
+                stack[pos..pos + author.len()].copy_from_slice(author.as_bytes());
+                pos += author.len();
+                let key = std::str::from_utf8(&stack[..pos]).expect("valid utf8");
+                self.state.controls.heads.get(key)
+            } else {
+                self.state
+                    .controls
+                    .heads
+                    .get(&head_key(peer, target, author))
+            };
+            if let Some(head) = head.filter(|head| !head.emoji.is_empty()) {
+                let reaction = result
+                    .entry(head.emoji.as_str())
+                    .or_insert_with(|| Reaction {
+                        emoji: head.emoji.clone(),
+                        count: 0,
+                        reacted_by_me: false,
+                    });
                 reaction.count += 1;
                 reaction.reacted_by_me |= author == owner;
             }

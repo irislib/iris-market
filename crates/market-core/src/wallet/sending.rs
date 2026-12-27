@@ -69,7 +69,6 @@ struct Used {
 struct Open {
     name: String,
     operation: uuid::Uuid,
-    amount: u64,
     coins: Vec<Proof>,
 }
 impl Open {
@@ -326,6 +325,7 @@ impl Wallet {
         }
         held.retain(|plan| !plan.aside());
         if !over.is_empty() || !held.is_empty() {
+            let _kv_guard = self.kv_update.lock().await;
             let mut plans = self.plans().await?;
             plans.retain(|name, _| over.iter().all(|(plan, _)| plan.name != *name));
             // Their codes never left this wallet, so the same payment can go out with other coins.
@@ -362,6 +362,7 @@ impl Wallet {
         if gone == 0 {
             return Ok(());
         }
+        let _kv_guard = self.kv_update.lock().await;
         let mut used = self.used_elsewhere().await?;
         used.push(Used {
             mint: mint.into(),
@@ -403,19 +404,33 @@ impl Wallet {
     }
     /// Money that a mint holds on to is not gone, so the list of activity shows it.
     pub(super) async fn held_activity(&self) -> Result<Vec<Activity>> {
+        let plans = self.plans().await?;
+        let has_aside = plans.iter().any(|(name, plan)| {
+            name.starts_with(ASIDE) && plan["token"].is_null() && plan["reclaiming"] != true
+        });
+        if !has_aside {
+            return Ok(Vec::new());
+        }
+        let db = self.escrow_db().await?;
         let mut rows = Vec::new();
         for mint in self.known_mints().await? {
-            let held = self.open_plans(&mint).await?;
-            for plan in held.into_iter().filter(Open::aside) {
-                let db = self.escrow_db().await?;
-                let saga = db.get_saga(&plan.operation).await?;
+            for (name, plan) in &plans {
+                if !name.starts_with(ASIDE)
+                    || plan["mint_url"] != mint
+                    || !plan["token"].is_null()
+                    || plan["reclaiming"] == true
+                {
+                    continue;
+                }
+                let operation: uuid::Uuid = serde_json::from_value(plan["operation_id"].clone())?;
+                let saga = db.get_saga(&operation).await?;
                 rows.push(Activity {
-                    id: format!("held-{}", plan.operation),
+                    id: format!("held-{operation}"),
                     kind: "held".into(),
                     status: "pending".into(),
                     test_only: super::test_mint(&mint),
                     mint: mint.clone(),
-                    amount: plan.amount,
+                    amount: plan["amount_sat"].as_u64().unwrap_or_default(),
                     fee: None,
                     created_at: saga.map_or(0, |saga| saga.created_at),
                     operation_id: None,
@@ -474,7 +489,6 @@ impl Wallet {
             Ok(Open {
                 name,
                 operation,
-                amount: plan["amount_sat"].as_u64().unwrap_or_default(),
                 coins,
             })
         })

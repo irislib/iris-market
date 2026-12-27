@@ -110,7 +110,7 @@ pub fn clear_empty_native_wallet(
     let runtime = wallet_runtime()?;
     once_released(|| {
         let (path, seed, finished) = (path.clone(), seed.clone(), finished_trades.clone());
-        on_worker(&runtime, async move {
+        on_worker(runtime, async move {
             wallet::clear_empty_wallet(&path, &seed, &finished).await
         })
     })
@@ -119,12 +119,20 @@ pub fn clear_empty_native_wallet(
 pub struct MarketWallet {
     owner_public_key: String,
     inner: Arc<Wallet>,
-    runtime: tokio::runtime::Runtime,
 }
-// Keep one service, runtime, and operation lock per native wallet. The service retains
+// Keep one service and operation lock per native wallet. The service retains
 // its exclusive filesystem lock against other processes until the last handle closes.
 static OPEN_WALLETS: LazyLock<Mutex<HashMap<PathBuf, Weak<MarketWallet>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+// Share one multi-thread worker runtime with 4 MiB stacks across all wallet handles.
+static WALLET_RUNTIME: LazyLock<Result<tokio::runtime::Runtime, String>> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(4 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())
+});
 
 #[uniffi::export]
 impl MarketWallet {
@@ -151,12 +159,11 @@ impl MarketWallet {
         let runtime = wallet_runtime()?;
         let inner = once_released(|| {
             let (path, seed) = (path.clone(), seed.clone());
-            on_worker(&runtime, async move { Wallet::open(&path, &seed).await })
+            on_worker(runtime, async move { Wallet::open(&path, &seed).await })
         })?;
         let wallet = Arc::new(Self {
             owner_public_key,
             inner: Arc::new(inner),
-            runtime,
         });
         wallets.insert(path, Arc::downgrade(&wallet));
         Ok(wallet)
@@ -271,13 +278,8 @@ fn once_released<T>(
     }
 }
 
-fn wallet_runtime() -> Result<tokio::runtime::Runtime, MarketError> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_stack_size(4 * 1024 * 1024)
-        .enable_all()
-        .build()
-        .map_err(error)
+fn wallet_runtime() -> Result<&'static tokio::runtime::Runtime, MarketError> {
+    WALLET_RUNTIME.as_ref().map_err(error)
 }
 /// Native UI executors can have a 512 KiB stack, too small for wallet operations.
 /// Every one runs on a wallet worker with its own larger stack.
@@ -300,7 +302,7 @@ impl MarketWallet {
         E: std::fmt::Display + Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
-        on_worker(&self.runtime, operation(Arc::clone(&self.inner)))
+        on_worker(wallet_runtime()?, operation(Arc::clone(&self.inner)))
     }
     fn json<T, E, F>(&self, operation: impl FnOnce(Arc<Wallet>) -> F) -> Result<String, MarketError>
     where

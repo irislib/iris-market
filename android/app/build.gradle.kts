@@ -14,7 +14,8 @@ val prepareCompactSearch by tasks.registering(Exec::class) {
     outputs.dir(compactAssets)
     commandLine("node", source.resolve("build.mjs"), compactAssets.get().asFile.resolve("compact-search"))
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+// A release also checks the packaged files with lint, which reads this folder.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") || it.name.contains("lint", ignoreCase = true) }.configureEach {
     dependsOn(prepareCompactSearch)
 }
 

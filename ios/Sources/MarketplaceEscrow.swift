@@ -413,17 +413,8 @@ private struct EscrowWeb {
         func begin() -> WKWebView {
             let config=WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
-            // Keep active in-flight order requests and checkouts unthrottled while letting idle/background panels sleep.
-            if #available(iOS 17.0, macOS 14.0, *) {
-                switch mode {
-                case .request:
-                    config.preferences.inactiveSchedulingPolicy = .none
-                case .page, .inline where checkout != nil:
-                    config.preferences.inactiveSchedulingPolicy = .none
-                default:
-                    break
-                }
-            }
+            // A payment must not stop halfway because another window covers this one. That goes for every panel: the one on an order locks and releases money.
+            if #available(iOS 17.0, macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
             config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"escrow")
             let view=EscrowPageView(frame:.zero,configuration:config)
             if mode == .inline {

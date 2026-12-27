@@ -477,3 +477,7 @@ object OrderHistory {
         return rows.joinToString("\r\n") { row -> row.joinToString(",") { cell(it) } } + "\r\n"
     }
 }
+
+/** What is new about an order, whoever wrote it: a courier writes in another conversation than the shop. */
+internal fun List<Conversation>.updatesOf(order: String, read: Set<String>): List<String> =
+    asSequence().flatMap { it.messages }.filter { it.unread && it.update && it.orderId == order && it.id !in read }.map { it.id }.take(256).toList()

@@ -1521,13 +1521,8 @@ extension MarketStore {
     /// An open order shows its updates, so they are no longer new in Messages either.
     func readOrderUpdates(_ orderID: String) {
         guard ready, !demo else { return }
-        let messages: [MarketMessage]
-        if let order = snapshot.orders.first(where: { $0.id == orderID }) {
-            let peer = order.other(snapshot.publicKey)
-            messages = snapshot.conversations.first(where: { $0.id == peer })?.messages ?? []
-        } else {
-            messages = snapshot.conversations.flatMap(\.messages)
-        }
+        // Also those of a courier, who writes in another conversation.
+        let messages = snapshot.conversations.lazy.flatMap(\.messages)
         var ids: [String] = []
         for message in messages where message.orderId == orderID && message.update == true && message.unread == true {
             if !orderUpdatesRead.contains(message.id) {

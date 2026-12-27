@@ -73,19 +73,11 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     val session = remember(owner, order.id) { NativeWalletSession(model, owner) }
     val wallet by session.state.collectAsStateWithLifecycle()
     DisposableEffect(session) { onDispose { session.close() } }
-    // An open order shows its updates, so they are no longer new in Messages either.
+    // An open order shows its updates, also those of a courier, so they are no longer new in Messages either.
     val read = remember(owner, order.id) { mutableSetOf<String>() }
     val peerConversation = remember(state.conversations, other) { state.conversations.firstOrNull { it.id == other } }
-    LaunchedEffect(owner, order.id, peerConversation) {
-        val ids = buildList {
-            val messages = peerConversation?.messages ?: return@buildList
-            for (message in messages) {
-                if (message.unread && message.update && message.orderId == order.id && message.id !in read) {
-                    add(message.id)
-                    if (size >= 256) break
-                }
-            }
-        }
+    LaunchedEffect(owner, order.id, state.conversations) {
+        val ids = state.conversations.updatesOf(order.id, read)
         if (ids.isNotEmpty() && !state.demo) { read += ids; model.markMessagesRead(ids) { if (!it) read -= ids.toSet() } }
     }
     val scope = rememberCoroutineScope()

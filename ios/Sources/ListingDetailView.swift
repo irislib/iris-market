@@ -113,13 +113,13 @@ struct ListingDetailView: View {
         readAccumulatedMs = min(45_000, readAccumulatedMs + max(0, Date().timeIntervalSince(started) * 1_000))
         readResumedAt = nil
     }
-    private func beginRead(for current: MarketListing) {
+    private func beginRead(id: String, mine: Bool) {
         finishRead()
-        guard !current.id.isEmpty, !current.mine else { return }
-        readListingID = current.id
+        guard !id.isEmpty, !mine else { return }
+        readListingID = id
         readAccumulatedMs = 0
         readResumedAt = scenePhase == .active ? Date() : nil
-        store.recordListingView(current.id)
+        store.recordListingView(id)
     }
     private func finishRead() {
         pauseReadTimer()
@@ -255,7 +255,7 @@ struct ListingDetailView: View {
                 .onChange(of: quoteAvailable) { available in if !available { closeListing() } }
                 .onAppear {
                     updateFormattedDescription(for: current)
-                    beginRead(for: current)
+                    beginRead(id: current.id, mine: current.mine)
                     if current.variationGroupID != nil { store.loadVariations(current.id) }
                 }
                 .onChange(of: current.description) { _ in updateFormattedDescription(for: current) }
@@ -268,7 +268,7 @@ struct ListingDetailView: View {
                         store.closeVariations(groupID)
                     }
                 }
-                .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(for: current) } }
+                .onChange(of: current.id) { nextID in if nextID != readListingID { beginRead(id: nextID, mine: current.mine) } }
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         if !readListingID.isEmpty && readResumedAt == nil { readResumedAt = Date() }

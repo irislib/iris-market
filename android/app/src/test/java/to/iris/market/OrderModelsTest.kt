@@ -104,6 +104,12 @@ class OrderModelsTest {
         assertNull(order().copy(moneyMessage = "text").money(chats))
         assertNull(order().copy(moneyMessage = "gone").money(chats))
     }
+    @Test fun anOpenOrderReadsTheCouriersUpdatesToo() {
+        fun update(id: String, order: String = "order", unread: Boolean = true, update: Boolean = true) = Message(id, "", false, order, unread = unread, update = update)
+        val chats = listOf(Conversation("seller", "", listOf(update("accepted"), update("seen", unread = false), update("words", update = false), update("elsewhere", "other"))),
+            Conversation("courier", "", listOf(update("on the way"), update("asked already"))))
+        assertEquals(listOf("accepted", "on the way"), chats.updatesOf("order", setOf("asked already")))
+    }
     @Test fun onlyTheSellerOfACancelledOrderSendsMoneyBack() {
         val cancelled = order("cancelled").copy(nextStep = OrderNextStep("cancelled-return", true, "", ""))
         assertTrue(cancelled.returnsMoney("seller"))

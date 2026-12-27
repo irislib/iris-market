@@ -21,6 +21,7 @@ import { setupHeaderMenu, setupStickyHeader } from './menu.ts';
 import { COUNTRY_CODES, createShippingResolver, matchesShippingDestination } from './shipping.ts';
 import { createSocialRootController } from './social-root.ts';
 import { registerPwa } from './pwa.ts';
+import { loadNewest, watchMissingParts } from './missing-part.ts';
 import { getPublicRuntime, closePublicRuntimes } from './nostr-runtime.ts';
 import { usesDefaultPublicRelays, privateRelaySelection } from './public-relays.ts';
 import { art } from './art.ts';
@@ -85,6 +86,13 @@ function scheduleAfterLoadIdle(task: () => void, timeout = 5000, fallbackMs = 15
   };
 }
 const cancelPwaRegister = scheduleAfterLoadIdle(() => { void registerPwa(); });
+watchMissingParts({reload:()=>location.reload(),ask:()=>{
+  if(document.querySelector('.missing-part'))return;
+  const note=document.createElement('div'),again=document.createElement('button');
+  note.className='toast missing-part';note.setAttribute('role','status');note.append('Part of the page didn’t load.',again);
+  again.type='button';again.textContent='Reload';again.onclick=()=>{again.disabled=true;void loadNewest();};
+  document.body.append(note);
+}});
 const $=byId;
 const bitcoinOrders=createBitcoinOrderFeed(()=>{scheduleRender();showShared()});
 const params=new URLSearchParams(location.search);

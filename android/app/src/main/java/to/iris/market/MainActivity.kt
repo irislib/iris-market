@@ -246,8 +246,10 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
             selected = null
         }
         val variations = state.listingVariations?.takeIf { it.groupId == listing.variationGroupId && it.choices.isNotEmpty() }
-        MarketSheet({ selected = null }) {
-            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = { selected = null })
+        // Whoever opened it with “Book again” and booked nothing is back at that order.
+        val leave = { selected = null; model.bookAgain?.let { orderId = it; tab = 3 }; model.bookAgain = null }
+        MarketSheet(leave) {
+            ListingDetail(listing, state.demo, model, busy, person=state.people[listing.author], variations=variations, onSelectVariation={ selected = it }, openProfile={ profileAuthor=it; selected=null }, buy={ reviewListing=listing; selected=null }, viewBasket={ selected = null; transport = null; tab = 3 }, justPublished = listing.id == liveListing, close = leave)
         }
     }
     profileAuthor?.let { author ->

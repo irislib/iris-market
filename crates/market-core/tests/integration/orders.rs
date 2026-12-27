@@ -1092,15 +1092,150 @@ fn an_order_that_another_device_paid_is_not_paid_again() {
     m.found_money(&returned[0], MoneyFound::Gone, None, None)
         .unwrap();
     // Having it once is enough, and the seller can still take the other one back.
-    let one_open = Some((Twice::Returned, 1));
-    assert_eq!(seen(&b, true), (Money::Returned, one_open));
-    assert_eq!(seen(&m, false), (Money::Returning, one_open));
+    assert_eq!(
+        seen(&b, true),
+        (Money::Returned, Some((Twice::Returned, 1)))
+    );
+    assert_eq!(
+        seen(&m, false),
+        (Money::Returning, Some((Twice::ReturnedOne, 1)))
+    );
     m.found_money(&returned[1], MoneyFound::Kept, Some(8), None)
         .unwrap();
     assert_eq!(seen(&m, false), (Money::Returned, None));
-    b.found_money(&returned[1], MoneyFound::Kept, Some(8), None)
+    // The buyer hears that this one was taken back, and does not wait for it any more.
+    exchange(&mut b, &mut m);
+    assert_eq!(seen(&b, true), (Money::Returned, None));
+    let chat = |who: &Messaging| who.conversations()[0].messages.clone();
+    let told = |m: &&iris_market_core::messaging::Message| m.text == "Took the money back.";
+    assert_eq!(chat(&b).iter().filter(told).count(), 2, "the payment, too");
+}
+
+/// A seller collects on one device. The code that the others still show holds nothing any more, unless there are two.
+#[test]
+fn a_payment_collected_on_another_device_is_not_offered_again() {
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let id = b.request_order(&listing(&mk), 1, "").unwrap();
+    exchange(&mut b, &mut m);
+    let due =
+        |status: &str| json!({"payment":{"mint":mint,"amount":"8","unit":"sat","status":status}});
+    m.update_order(&id, json!({"status":"accepted"})).unwrap();
+    m.update_order(&id, due("requested")).unwrap();
+    exchange(&mut b, &mut m);
+    b.send_order_payment_token(&id, &named_token(8, mint, "first"))
         .unwrap();
-    assert_eq!(seen(&b, true).1, Some((Twice::ReturnedBoth, 0)));
+    exchange(&mut b, &mut m);
+    let shown = |who: &Messaging| -> Vec<String> {
+        let threads = who.conversations();
+        let all = threads.iter().flat_map(|thread| &thread.messages);
+        all.filter_map(|message| Some(message.cashu.as_ref()?.status.clone()))
+            .collect()
+    };
+    assert_eq!(shown(&m), ["unverified"]);
+    // This device never collected it. The word that it came is all it has, as from the other device.
+    m.update_order(&id, due("received")).unwrap();
+    assert_eq!(shown(&m), ["received"]);
+    exchange(&mut b, &mut m);
+    assert_eq!(shown(&b), ["gone"], "the buyer reads that it was collected");
+    b.send_order_payment_token(&id, &named_token(8, mint, "second"))
+        .or_else(|_| {
+            let about = iris_market_core::conversation_context::MessageContext {
+                thread_id: id.split_once(':').unwrap().1.into(),
+                order_id: Some(id.clone()),
+                listing: None,
+            };
+            let code = named_token(8, mint, "second");
+            b.send_with_context(&mk.public_key().to_hex(), &code, Some(about))
+        })
+        .unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(
+        shown(&m),
+        ["unverified", "unverified"],
+        "one of them is still there"
+    );
+}
+
+/// Two devices of a seller each sent the money back, and each took it back again before it heard of the other. Then it
+/// is still owed, and everybody can see that.
+#[test]
+fn money_that_was_taken_back_twice_is_still_owed() {
+    use iris_market_core::{
+        conversation_context::MessageContext,
+        messaging::MoneyFound,
+        order_next_step::{Money, direct_money, twice},
+    };
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let id = b.request_order(&listing(&mk), 1, "").unwrap();
+    exchange(&mut b, &mut m);
+    let due =
+        |status: &str| json!({"payment":{"mint":mint,"amount":"8","unit":"sat","status":status}});
+    m.update_order(&id, json!({"status":"accepted"})).unwrap();
+    m.update_order(&id, due("requested")).unwrap();
+    m.update_order(&id, due("received")).unwrap();
+    m.update_order(&id, json!({"status":"cancelled"})).unwrap();
+    exchange(&mut b, &mut m);
+    let refunds = ["here", "there"].map(|secret| named_token(8, mint, secret));
+    for code in &refunds {
+        let about = MessageContext {
+            thread_id: id.split_once(':').unwrap().1.into(),
+            order_id: Some(id.clone()),
+            listing: None,
+        };
+        m.send_with_context(&bk.public_key().to_hex(), code, Some(about))
+            .unwrap();
+    }
+    exchange(&mut b, &mut m);
+    let seen = |who: &Messaging, buyer: bool| {
+        let orders = who.orders();
+        let view = orders.iter().find(|o| o.order.id == id).unwrap();
+        let messages = &who.conversations()[0].messages;
+        let money = direct_money(&view.order, buyer, messages).map(|direct| direct.money);
+        (money, twice(&view.order, buyer, messages).is_some())
+    };
+    let ids = m.conversations()[0].messages.clone();
+    let ids = refunds.each_ref().map(|code| {
+        let sent = |m: &&iris_market_core::messaging::Message| {
+            m.cashu.as_ref().is_some_and(|paid| paid.token == *code)
+        };
+        ids.iter().find(sent).unwrap().id.clone()
+    });
+    // The other device's word comes here after the mint said that the code was used.
+    m.found_money(&refunds[0], MoneyFound::Gone, None, None)
+        .unwrap();
+    assert_eq!(seen(&m, false), (Some(Money::Returning), true));
+    m.found_money(&refunds[1], MoneyFound::Kept, Some(8), None)
+        .unwrap();
+    assert_eq!(seen(&m, false), (Some(Money::Returned), false));
+    m.update_order(&id, json!({"tookBack":[ids[0]]})).unwrap();
+    assert_eq!(seen(&m, false), (None, false));
+    // The buyer finds both codes used, before or after they hear why.
+    b.found_money(&refunds[0], MoneyFound::Gone, None, None)
+        .unwrap();
+    b.found_money(&refunds[1], MoneyFound::Gone, None, None)
+        .unwrap();
+    assert_eq!(seen(&b, true), (Some(Money::ReturnedElsewhere), false));
+    exchange(&mut b, &mut m);
+    assert_eq!(seen(&b, true), (None, false));
+    // Somebody can only say this about their own messages.
+    b.update_order(&id, json!({"tookBack":[ids[0]]})).unwrap();
+    let order = &b.orders()[0].order;
+    assert_eq!(order.took_back.buyer, ids[..1]);
+    assert_eq!(order.took_back.seller.len(), 2);
+    assert!(b.update_order(&id, json!({"tookBack":["short"]})).is_err());
+    assert!(b.update_order(&id, json!({"tookBack":[]})).is_err());
 }
 
 #[test]

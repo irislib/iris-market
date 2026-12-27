@@ -56,7 +56,7 @@ private fun MarketModel.draft(key: String, new: () -> OrderDraft): OrderDraft {
 }
 private fun MarketModel.forgetDraft(key: String) { orderDrafts.remove("${state.value.publicKey}:$key") }
 
-@Composable private fun ReceivingChoice(value: Receiving, delivery: DeliveryCost?) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+@Composable private fun ReceivingChoice(value: Receiving, delivery: DeliveryCost?, used: OrderDeliveryPlace?) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("Delivery or pickup", style = MaterialTheme.typography.titleMedium)
     (OrderFulfillment.entries + null).forEach { choice ->
         Row(Modifier.fillMaxWidth().selectable(choice == value.fulfillment, role = Role.RadioButton) { value.fulfillment = choice }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -66,7 +66,7 @@ private fun MarketModel.forgetDraft(key: String) { orderDrafts.remove("${state.v
     val reveal = remember { BringIntoViewRequester() }
     LaunchedEffect(value.tries) { if (value.tries > 0) reveal.bringIntoView() }
     if (value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY) Column(Modifier.bringIntoViewRequester(reveal), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PrivateDeliveryPlaceField(value.place) { value.place = it }
+        PrivateDeliveryPlaceField(value.place, placeNear(used?.coordinates)) { value.place = it }
         if (value.missing && value.deliverTo == null) Text("Add your delivery address, or choose another way to get your order.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
     value.fulfillment?.checkoutNote?.let { Text(if (value.fulfillment == OrderFulfillment.MERCHANT_DELIVERY && delivery == null) "$it Agree on the delivery cost with them in messages." else it, color = Muted, style = MaterialTheme.typography.bodySmall) }
@@ -136,8 +136,8 @@ private const val MOST_PEOPLE = 20
         if (either) CargoChoice(cargo) { cargo = it }
         if (riding) NumberStepper("How many people are going?", people, MOST_PEOPLE, "ridePeople", if (people == 1) "1 person" else "$people people") { people = it }
         MarketField(note, { note = it.take(2000) }, if (listing.isTransport) "When, and anything they should know · optional" else "Note · optional", lines = 3)
-        if (listing.isTransport) { PrivateDeliveryPlaceField(pickup) { pickup = it }; PrivateDeliveryPlaceField(destination) { destination = it } }
-        if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost)
+        if (listing.isTransport) { PrivateDeliveryPlaceField(pickup, placeNear(destination.coordinates, listing)) { pickup = it }; PrivateDeliveryPlaceField(destination, placeNear(pickup.coordinates, listing)) { destination = it } }
+        if (listing.isGoodsOffer) ReceivingChoice(receiving, listing.deliveryCost, state.used.delivery)
         delivery?.takeUnless { it.free }?.let { TotalWithDelivery(listing.totalWith(it, quantity)) }
         if (offersEscrow) OrderPaymentChoiceView(payment, listing, quantity, delivery, state, openProfile)
         if (!offersEscrow || !payment.undecided) OrderPaymentTiming(protected, listing.isTransport, direct = !offersEscrow && !state.demo)
@@ -197,7 +197,7 @@ private const val MOST_PEOPLE = 20
                 group.total?.let { Text(it.formatted, style = MaterialTheme.typography.titleLarge) }
             }
             UserRow(state.person(seller), "Seller")
-            if (goods) ReceivingChoice(receiving, group.deliveryCost)
+            if (goods) ReceivingChoice(receiving, group.deliveryCost, state.used.delivery)
             if (delivery != null && !delivery.free) group.deliveredTotal?.let { TotalWithDelivery(it.formatted) }
             MarketField(note, { note = it.take(2000) }, "Note · optional", lines = 3)
             val several = !state.demo && group.items.size > 1

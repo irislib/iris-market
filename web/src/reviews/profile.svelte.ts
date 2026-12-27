@@ -1,5 +1,5 @@
 import {getEventHash} from 'nostr-tools/pure'
-import {buildReviewDraft, cachedReviews, effectiveReviews, loadReviews, mergeReviews, parseReview, rememberReview, reviewSummary} from '../reviews.ts'
+import {buildReviewDraft, cachedReviews, effectiveReviews, loadReviews, mergeReviews, parseReview, rememberReview, reviewLabel, reviewSummary} from '../reviews.ts'
 import type {PublishReview, Review, ReviewAccount, ReviewQuery} from '../reviews.ts'
 
 export interface ReviewSummaryView {label: string; count: number}
@@ -57,7 +57,7 @@ export class ProfileReviews {
   ownReview(owner: string | undefined) { return effectiveReviews(this.reviews).find(review => review.author === owner) }
   summary(): ReviewSummaryView {
     const value = reviewSummary(this.reviews)
-    return {count: value.count, label: value.count ? `★ ${value.average.toFixed(1)} · ${value.count} ${value.count === 1 ? 'review' : 'reviews'}` : '0 reviews'}
+    return {count: value.count, label: reviewLabel(value) || '0 reviews'}
   }
   private draw() { this.version++; this.onSummary(this.summary()) }
 

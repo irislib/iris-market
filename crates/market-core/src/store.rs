@@ -356,6 +356,8 @@ struct WarmListingIndex {
 
 pub struct Store {
     db: Connection,
+    /// Whoever queues a public event wakes the sender, so that nothing waits for the next restart.
+    outbox_wake: Arc<tokio::sync::Notify>,
     verified_listings: RefCell<VerifiedListings>,
     warm_listings: RefCell<Option<WarmListingIndex>>,
     verified_collections: RefCell<HashMap<String, collections::VerifiedCollection>>,
@@ -394,6 +396,7 @@ impl Store {
         collections::schema(&db)?;
         Ok(Self {
             db,
+            outbox_wake: Arc::default(),
             verified_collections: RefCell::default(),
             verified_listings: RefCell::default(),
             warm_listings: RefCell::default(),
@@ -552,6 +555,7 @@ impl Store {
             params![event.id.to_hex(), event.as_json()],
         )?;
         tx.commit()?;
+        self.outbox_wake.notify_waiters();
         Ok(())
     }
     pub fn exchange_rates(&self) -> Result<crate::rates::RateBook> {
@@ -697,6 +701,9 @@ impl Store {
                 .execute(params![contact.id.to_hex(), contact.as_json()])?;
         }
         tx.commit()?;
+        if outgoing || contact.is_some() {
+            self.outbox_wake.notify_waiters();
+        }
         self.verified_listings.borrow_mut().insert_verified(
             &prepared.raw,
             prepared.kind,
@@ -1286,6 +1293,7 @@ impl Store {
             params![event.id.to_hex(), event.as_json()],
         )?;
         tx.commit()?;
+        self.outbox_wake.notify_waiters();
         Ok(())
     }
     pub fn queue_event(&self, event: &Event) -> Result<()> {
@@ -1294,7 +1302,11 @@ impl Store {
             "INSERT OR REPLACE INTO outbox VALUES (?1,?2)",
             params![event.id.to_hex(), event.as_json()],
         )?;
+        self.outbox_wake.notify_waiters();
         Ok(())
+    }
+    pub(crate) fn outbox_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.outbox_wake.clone()
     }
     pub fn pending(&self) -> Result<Vec<Event>> {
         let mut stmt = self.db.prepare_cached("SELECT raw FROM outbox LIMIT 100")?;

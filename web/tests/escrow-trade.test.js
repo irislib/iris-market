@@ -731,6 +731,12 @@ test('whoever asked for something agrees twice before paying more than their bud
   await E.send(p.api(seller),seller,id,deal,{action:'invite',deal});
   const view=await screenOf(p,buyer,{answers:{listing:()=>asked}});await view.until(/That’s about €10\.00, more than your budget of €5\.00/);
   await view.press(/^Accept trade$/);assert.match(view.host.textContent,/Pay 50 sats, about €10\.00, though your budget is €5\.00\?/);view.page.close();
+  // Without a rate today nobody can compare them, which is no reason to lock money without a word.
+  const blind={...asked,sats_estimate:undefined},q=threePeople(),same=E.dealFromListing(blind,seller,provider,mint,50,{refund_at:soon()});let rate=blind;
+  await E.send(q.api(seller),seller,id,same,{action:'invite',deal:same});
+  const unsure=await screenOf(q,buyer,{answers:{listing:()=>rate}});await unsure.until(/Your budget is €5\.00\. Today’s exchange rate isn’t available, so check what 50 sats is worth before you accept\./);
+  await unsure.press(/^Accept trade$/);assert.match(unsure.host.textContent,/Pay 50 sats with a budget of €5\.00\?/);assert(!q.log.some(r=>r.from===buyer&&r.step.action==='join'));
+  await unsure.press(/^Accept anyway$/);assert(q.log.some(r=>r.from===buyer&&r.step.action==='join'));unsure.page.close();
 });
 test('whoever offers something for a budget in euros sees what their sats are worth',async()=>{
   const {settle}=await import('./support/dom.mjs');await import('../../shared/escrow/screen.js');const host=document.createElement('div');

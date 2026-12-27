@@ -7,7 +7,13 @@ import type {Order, OrderRecord} from './orders.ts';
 export type Clocks = Record<string, number>;
 const HEX = /^[a-f0-9]{64}$/, CLOCK = /^[a-f0-9]{64}:[a-f0-9]{64}$/;
 const MAX_CLOCKS = 64;
+export const MAX_TOOK_BACK = 20;
 const RANK = ['requested', 'accepted', 'in-transit', 'delivered', 'cancelled'];
+
+/** Taking money back can't be undone, so what any device knows about it stays. */
+export function addTookBack(order:Order, role:'buyer' | 'seller', ids:readonly string[] = []) {
+  if (ids.length) order.tookBack = {...order.tookBack, [role]:[...new Set([...(order.tookBack?.[role] ?? []), ...ids])].slice(-MAX_TOOK_BACK)};
+}
 
 /** Every step gives an order a new identity, so two devices see which orders differ. */
 export const orderKey = (id:string, clocks:Clocks) =>
@@ -81,6 +87,7 @@ export function mergeOrderCopy(known:OrderRecord | undefined, copy:OrderRecord):
   const mine = {...known, order:{...known.order, shipment}};
   const {order, stranded} = behind(copy.clocks, known.clocks) ? join(mine, copy) : {order:structuredClone(copy.order), stranded:copy.stranded};
   if (location) order.shipment.location = location;
+  for (const role of ['buyer', 'seller'] as const) for (const {order:{tookBack}} of [known, copy]) addTookBack(order, role, tookBack?.[role]);
   const {cancelledBy = copy.cancelledBy, declined = copy.declined, left = copy.left, reported = copy.reported, terminalAt = copy.terminalAt,
     sourceOrderId = copy.sourceOrderId, deliveryOrderId = copy.deliveryOrderId, stranded:_, ...rest} = known;
   return {...rest, order, clocks:later(known.clocks, copy.clocks),

@@ -72,7 +72,11 @@ test('a search that failed is tried again by itself',async t=>{
  let searches=0,away=true;const ui=createDeliveryPlaceInput({label:'Delivery',title:'Delivery address',plain:true,searchPlaces:async()=>{searches++;if(away)throw Error('Offline');return [house('Helsinginkatu 12')];}});
  const input=find(ui,'Delivery address or meeting point');input.value='Helsinginkatu 12';fire(input,'input');
  find(ui,'Find on the map, to follow the delivery').click();await tick(t);const failed='Place search unavailable. You can enter the address yourself.';assert(find(ui,failed));
- away=false;t.mock.timers.tick(3000);await tick(t);assert.equal(searches,2);assert(find(ui,'Helsinginkatu 12 · Helsinki'));assert(!find(ui,failed));ui.destroy();
+ away=false;t.mock.timers.tick(3000);await tick(t);assert.equal(searches,2);assert(find(ui,'Helsinginkatu 12 · Helsinki'));assert(!find(ui,failed));assert(!find(ui,'Try again'));
+ // Whoever doesn't want to wait, or came back after it gave up, presses once.
+ away=true;input.value='Helsinginkatu 13';fire(input,'input');find(ui,'Find on the map, to follow the delivery').click();await tick(t);
+ for(const wait of [3000,10000,30000,60000]){t.mock.timers.tick(wait);await tick(t);}
+ assert.equal(searches,6);assert(find(ui,failed));away=false;find(ui,'Try again').click();await tick(t);assert.equal(searches,7);assert(!find(ui,'Try again'));ui.destroy();
 });
 test('a home address says when the map knows the street but not the door',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

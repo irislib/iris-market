@@ -4,13 +4,13 @@ import type { UnsignedEvent } from 'nostr-tools';
 import {courierListingType,isTransportService} from './transport-type.ts';
 import {localTestMint} from './wallet/mints.ts';
 import {DELIVER_TO,LOCATION_TTL,isCurrent} from './live-delivery.ts';
-import {mergeOrderCopy,orderKey,readOrderCopy,shareOrder} from './order-copies.ts';
+import {addTookBack,MAX_TOOK_BACK,mergeOrderCopy,orderKey,readOrderCopy,shareOrder} from './order-copies.ts';
 import type {Copies} from './messaging/device-sync.ts';
 import type { Vault } from './messaging/vault.ts';
 import {PICKUP_ACK,PICKUP_RECEIPT,parsePickupQR,pickupActive,pickupContext,pickupRole,pickupTag,readPickupTag,receiptQR,signCollection,signRelease,verifyPickup,type PickupContext,type PickupProof,type PickupView,type PickupRole} from './pickup-receipt.ts';
 import {checkId,createRecipientKey,expectedHandoffs,recipientKey,signHandoff,verifyHandoff,type HandoffAction,type HandoffKey,type HandoffKeys,type HandoffKind} from './order-handoff.ts';
 
-import {MAX_ITEMS, peopleLabel, goodsCheckout, offersOrderEscrow, type Coordinates, type DeliveryPlace, type DeliveryRequest, type Fulfillment, type Order, type OrderEscrow, type OrderItem, type OrderListing, type OrderPatch, type OrderPayment, type OrderRequestOptions, type OrderStatus, type OrderView, type PickupAuthorization, type Shipment, type ShipmentStop, type StopStatus} from './order-types.ts';
+import {MAX_ITEMS, peopleLabel, goodsCheckout, offersOrderEscrow, type Coordinates, type DeliveryPlace, type DeliveryRequest, type Fulfillment, type Order, type OrderEscrow, type OrderItem, type OrderListing, type OrderPatch, type OrderPayment, type OrderRequestOptions, type OrderStatus, type OrderView, type PickupAuthorization, type Shipment, type ShipmentStop, type StopStatus, type TookBack} from './order-types.ts';
 export {MAX_ITEMS, peopleLabel, goodsCheckout, offersOrderEscrow, type Coordinates, type DeliveryPlace, type DeliveryRequest, type Fulfillment, type Order, type OrderEscrow, type OrderItem, type OrderListing, type OrderPatch, type OrderPayment, type OrderRequestOptions, type OrderStatus, type OrderView, type PickupAuthorization, type Shipment, type ShipmentStop, type StopStatus} from './order-types.ts';
 
 /** `id` is the replaceable listing address; `eventId` pins the exact signed revision that was ordered. */
@@ -21,7 +21,7 @@ const orderImage=(url:unknown):url is string=>{
 };
 const MAX_MISSING = 20;
 type EnvelopeBase={v:1;id:string;opId:string;seq:number;at:number;routeId?:string;snapshot?:Order};
-export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
+export type OrderEnvelope=EnvelopeBase&({action:'request';payload:Order}|{action:'payment';payload:OrderPayment}|{action:'took-back';payload:{messages:string[]}}|{action:'pickup';payload:PickupAuthorization|null}|{action:'status';payload:{status:OrderStatus}}|{action:'route';payload:Shipment}|{action:'stop';payload:{stopId:string;status:StopStatus}}|{action:'location';payload:{stopId:string;coordinates:Coordinates;destination?:Coordinates}|null});
 type SavedPickup={proof:PickupProof;key:string};
 type PickupMatch={record:OrderRecord;ctx:PickupContext};
 export type OrderRecord={order:Order;terminalAt?:number;cancelledBy?:string;/** Turned down before it was accepted. */declined?:true;/** Cancelled when it was already on its way. */left?:true;/** It had left with a courier who then cancelled, and nobody else has it since. */stranded?:true;/** Delivered, as somebody else than the buyer said. */reported?:true;pickup?:SavedPickup;pickupHistory?:SavedPickup[];checkedHandoffs?:string[];clocks:Record<string,number>;archived:boolean;sourceOrderId?:string;deliveryOrderId?:string};
@@ -126,7 +126,7 @@ function validateSnapshot(raw:unknown,options:OrderValidationOptions={}):Order {
   if(value.deliverTo!==undefined && value.fulfillment!=='merchant-delivery')fail('Only an order the seller delivers has a delivery address.');
   if(value.deliveryCost!==undefined && (value.fulfillment!=='merchant-delivery' || !validDeliveryCost(value.deliveryCost)))fail('Invalid delivery cost.');
   if(value.recipientHandoff!==undefined && !value.fulfillment && !value.deliveryRequest?.collection)fail('Recipient handoff requires a goods order or a booked delivery.');
-  return {...escrow,...(value.deliveryCost!==undefined?{deliveryCost:{price:value.deliveryCost.price,currency:value.deliveryCost.currency}}:{}),...(value.deliverTo!==undefined?{deliverTo:deliveryPlace(value.deliverTo)}:{}),...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
+  return {...escrow,...(value.deliveryCost!==undefined?{deliveryCost:{price:value.deliveryCost.price,currency:value.deliveryCost.currency}}:{}),...(value.deliverTo!==undefined?{deliverTo:deliveryPlace(value.deliverTo)}:{}),...(value.recipientHandoff!==undefined?{recipientHandoff:recipientKey(value.recipientHandoff,buyer,seller)}:{}),...(value.fulfillment?{fulfillment:value.fulfillment}:{}),...(value.payment!==undefined?{payment:validatePayment(value.payment,options)}:{}),...tookBack(value.tookBack),...(value.deliveryRequest!==undefined?{deliveryRequest:deliveryRequest(value.deliveryRequest)}:{}),...(value.pickupAuthorization!==undefined?{pickupAuthorization:pickupAuthorization(value.pickupAuthorization,buyer,seller)}:{}),id:value.id,buyer,seller,items,note:text(value.note??'',2000,'note',true),status:value.status,createdAt:value.createdAt,updatedAt:value.updatedAt,shipment:shipment(value.shipment),routeId:typeof value.routeId==='string'?text(value.routeId,36,'route ID',true):''};
 }
 // Older apps leave out how many people ride when they send the booking back, so that is not compared.
 const immutable = (order:Order) => JSON.stringify([order.id,order.buyer,order.seller,order.items,order.note,order.createdAt,order.deliveryRequest&&{...order.deliveryRequest,passengers:undefined},order.escrowTradeId,order.escrowProvider]);
@@ -143,10 +143,20 @@ export function decodeOrder(rumor:Pick<OrderRumor,'kind'|'tags'>):OrderEnvelope|
 }
 export const isPickupMessage=(rumor:Pick<OrderRumor,'tags'>)=>rumor?.tags?.some(t=>t[0]===PICKUP_ACK || t[0]===PICKUP_RECEIPT)===true;
 export const isOrderMessage = (rumor:Pick<OrderRumor,'tags'>) => rumor?.tags?.some(tag=>tag[0]===ORDER_TAG) === true;
+const messageIds = (value:unknown):string[] => {
+  const ids=value as string[];
+  if(!Array.isArray(ids)||!ids.length||ids.length>MAX_TOOK_BACK||ids.some(id=>typeof id!=='string'||!HEX.test(id)))fail('Invalid payment messages.');
+  return [...new Set(ids)];
+};
+const tookBack = (value:unknown):{tookBack?:TookBack} => {
+  const {buyer,seller}=(value??{}) as TookBack;
+  return buyer||seller?{tookBack:{...(buyer?{buyer:messageIds(buyer)}:{}),...(seller?{seller:messageIds(seller)}:{})}}:{};
+};
 export const orderMessageText = (event:OrderEnvelope, order:Order) => {
   const title=order.items.length>1?`${order.items[0].title} and ${order.items.length-1} more`:order.items[0].title;
   if(event.action==='request')return `Order requested: ${order.items.map(item=>`${item.quantity} × ${item.title}`).join(', ')}${order.deliveryRequest?.passengers?`, ${peopleLabel(order.deliveryRequest.passengers)}`:''}${order.note?`\n${order.note}`:''}`;
   if(event.action==='payment')return event.payload.status==='received'?'Payment confirmed.':event.payload.missing?.length?'Asked to pay again.':'Payment requested.';
+  if(event.action==='took-back')return 'Took the money back.';
   if(event.action==='pickup')return event.payload?`A courier will pick up: ${title}.`:`No courier is booked now: ${title}.`;
   if(event.action==='route')return `${order.deliveryRequest?.passengers?'Trip':'Delivery'} details updated for ${title}.`;
   const ride=!!order.deliveryRequest?.passengers,who=ride?'driver':'courier';
@@ -195,7 +205,7 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
   if(!record){
     if(event.action==='request'){
       const order=snapshot(event.payload);
-      if(order.id!==event.id||order.buyer!==sender||![order.buyer,order.seller].includes(owner)||order.status!=='requested'||order.shipment.stops.length||order.shipment.trackingUrl||order.routeId||order.pickupAuthorization||order.payment)fail('Invalid order request.');
+      if(order.id!==event.id||order.buyer!==sender||![order.buyer,order.seller].includes(owner)||order.status!=='requested'||order.shipment.stops.length||order.shipment.trackingUrl||order.routeId||order.pickupAuthorization||order.payment||order.tookBack)fail('Invalid order request.');
       record={order,clocks:{},archived:false};
     }else if(event.action==='route'){
       const order=snapshot(event.snapshot);
@@ -218,6 +228,7 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     const further=()=>{
       if(['requested','accepted','in-transit'].includes(current.status)&&statusValues.indexOf(current.status)>statusValues.indexOf(order.status)&&!leftWithFormer(order,current))setMoving(record,current.status);
     };
+    addTookBack(order,role as 'buyer'|'seller',current.tookBack?.[role as 'buyer'|'seller']);
     if(role==='seller'){
       if(current.payment&&order.payment?.status!=='received')order.payment=current.payment;
       if(!terminal(order)){
@@ -243,6 +254,9 @@ export function applyOrderEnvelope(previous:OrderRecord|undefined, event:OrderEn
     const next=payment(event.payload);
     if(order.payment?.status==='received'&&JSON.stringify(order.payment)!==JSON.stringify(next))fail('Received payment cannot change.');
     order.payment=next;
+  }else if(event.action==='took-back'){
+    if(role==='courier')fail('Only the buyer and the seller send money for this order.');
+    addTookBack(order,role as 'buyer'|'seller',messageIds(event.payload?.messages));
   }else if(event.action==='pickup'){
     if(sender!==deliveryOrganizer(order)||!['accepted','in-transit'].includes(order.status))fail('Only the designated delivery organizer can authorize pickup on an accepted order.');
     if(event.payload && [order.buyer,order.seller].includes(event.payload.courierPubkey))fail('Choose an independent delivery service.');
@@ -443,7 +457,8 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     if(next.blocked.length>4096)fail('The private delivery queue is full.');
     if(next.jobs.length+peers.length>MAX_JOBS)fail('Too many order updates are waiting to sync.');
     const content=orderMessageText(event,record.order);
-    for(const peer of peers){
+    // A courier has no part in the money between the buyer and the seller.
+    for(const peer of event.action==='took-back'?peers.filter(peer=>[record.order.buyer,record.order.seller].includes(peer)):peers){
       const shared=copy(event);
       if(shared.snapshot && ![record.order.buyer,record.order.seller].includes(peer)){
         delete shared.snapshot.escrowTradeId;
@@ -786,6 +801,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     update(id:string,patch:OrderPatch){
       if(!patch||typeof patch!=='object')fail('Choose an order update.');
       if('payment' in patch)return local(id,'payment',payment(patch.payment));
+      if('tookBack' in patch)return local(id,'took-back',{messages:messageIds(patch.tookBack)});
       if('pickupAuthorization' in patch)return local(id,'pickup',patch.pickupAuthorization===null?null:pickupAuthorization(patch.pickupAuthorization));
       if('location' in patch)return local(id,'location',patch.location===null?null:{stopId:text(patch.location.stopId,80,'stop ID'),coordinates:coordinates(patch.location.coordinates)});
       if('stopId' in patch)return local(id,'stop',{stopId:text(patch.stopId,80,'stop ID'),status:patch.status});

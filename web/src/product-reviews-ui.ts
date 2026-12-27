@@ -1,8 +1,18 @@
+import '../reviews.css'
 import {flushSync, mount, unmount} from 'svelte'
 import {element} from './dom.ts'
 import {productReviewTarget} from './product-reviews.ts'
 import ProductPanel from './reviews/ProductPanel.svelte'
 import {ProductReviews, type ProductReviewOptions} from './reviews/product.svelte.ts'
+import type {ReviewPanelOptions} from './reviews/profile.svelte.ts'
+import {setupProfileReviews} from './reviews-ui.ts'
+
+/** A trip or a request is as good as the person behind it, so their reviews say more than reviews of the listing. */
+export function setupAuthorReviews(options: ReviewPanelOptions) {
+  const panel = setupProfileReviews(options)
+  panel.element.classList.add('product-reviews')
+  return {element: panel.element, start: async () => {}, refresh: async () => panel.refresh(), destroy: () => panel.close()}
+}
 
 /** Read-only product recommendations. Seller/profile ratings have a separate projection. */
 export function setupProductReviews(options: ProductReviewOptions) {

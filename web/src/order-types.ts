@@ -22,6 +22,8 @@ export interface OrderPayment {
   /** Messages whose payment the seller says never reached them, so the buyer pays again. */
   missing?: string[];
 }
+/** Payment messages whose sender took the money back. Each side speaks only for what it sent itself. */
+export interface TookBack {buyer?: string[]; seller?: string[]}
 export interface OrderEscrow {escrowTradeId?: string; escrowProvider?: string}
 export interface OrderRequestOptions extends OrderEscrow {
   quantity?: number; note?: string; deliveryRequest?: DeliveryRequest; fulfillment?: Fulfillment; deliverTo?: DeliveryPlace;
@@ -31,7 +33,7 @@ export interface OrderRequestOptions extends OrderEscrow {
 /** `deliverTo` is where the seller should bring the order; only the buyer and the seller ever see it here. */
 export interface Order extends OrderEscrow {
   /** What the seller charges to bring it, from the listing. None means they agree on it. */
-  deliveryCost?: DeliveryCost; deliverTo?: DeliveryPlace; recipientHandoff?: HandoffKey; payment?: OrderPayment; deliveryRequest?: DeliveryRequest; fulfillment?: Fulfillment; pickupAuthorization?: PickupAuthorization; id: string; buyer: string; seller: string; items: OrderItem[]; note: string; status: OrderStatus; createdAt: number; updatedAt: number; shipment: Shipment; routeId: string;
+  deliveryCost?: DeliveryCost; deliverTo?: DeliveryPlace; recipientHandoff?: HandoffKey; payment?: OrderPayment; tookBack?: TookBack; deliveryRequest?: DeliveryRequest; fulfillment?: Fulfillment; pickupAuthorization?: PickupAuthorization; id: string; buyer: string; seller: string; items: OrderItem[]; note: string; status: OrderStatus; createdAt: number; updatedAt: number; shipment: Shipment; routeId: string;
 }
 export interface OrderView extends Order {
   previousPickupReceipts?: {reference: string; collectedAt: number; confirmedAt: number}[];
@@ -60,4 +62,4 @@ export function goodsCheckout(listing: CheckoutListing) {
 export function offersOrderEscrow(listing: CheckoutListing) {
   return listing.escrow?.trade === 'goods' && listing.side === 'offer' && !listing.externalOrder && listing.status !== 'sold' && (!listing.expiration || listing.expiration > Date.now() / 1000);
 }
-export type OrderPatch = {payment: OrderPayment} | {pickupAuthorization: PickupAuthorization | null} | {status: OrderStatus} | {shipment: Shipment} | {stopId: string; status: StopStatus} | {location: {coordinates: Coordinates; stopId: string} | null};
+export type OrderPatch = {payment: OrderPayment} | {tookBack: string[]} | {pickupAuthorization: PickupAuthorization | null} | {status: OrderStatus} | {shipment: Shipment} | {stopId: string; status: StopStatus} | {location: {coordinates: Coordinates; stopId: string} | null};

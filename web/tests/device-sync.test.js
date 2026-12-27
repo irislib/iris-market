@@ -151,10 +151,14 @@ test('two devices that both moved an order on end up with the same one', () => {
   const a = record({status:'accepted', updatedAt:200}, {[`${ME}:${MY_PHONE}`]:1, [`${OTHER}:${THEIR_PHONE}`]:1});
   const b = record({status:'cancelled', updatedAt:200}, {[`${ME}:${MY_PHONE}`]:1, [`${ME}:${MY_LAPTOP}`]:1});
   b.cancelledBy = ME; b.terminalAt = 200;
+  a.order.tookBack = {buyer:['a']}; b.order.tookBack = {buyer:['b', 'a'], seller:['c']};
   const one = mergeOrderCopy(a, structuredClone(b)), two = mergeOrderCopy(b, structuredClone(a));
   assert.deepEqual(one, two);
   assert.equal(one.order.status, 'cancelled');
   assert.equal(one.cancelledBy, ME);
+  assert.deepEqual([one.order.tookBack.buyer.toSorted(), one.order.tookBack.seller], [['a', 'b'], ['c']], 'nobody forgets money that was taken back');
+  const older = structuredClone(b); delete older.order.tookBack; older.clocks[`${OTHER}:${THEIR_PHONE}`] = 4;
+  assert.deepEqual(mergeOrderCopy(b, older).order.tookBack, b.order.tookBack, 'also when an older app hands it on');
   assert.equal(orderKey(one.order.id, one.clocks), orderKey(two.order.id, two.clocks));
   assert.equal(mergeOrderCopy(one, a), undefined, 'nothing new');
   // A device that has not heard yet that the courier dropped out does not send the parcel off again.

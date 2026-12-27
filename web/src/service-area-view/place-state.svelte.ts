@@ -36,6 +36,8 @@ export interface DeliveryPlaceInputOptions {
 export class DeliveryPlaceState {
   point = $state.raw<Coordinates | undefined>()
   status = $state('')
+  /** The search got no answer, which the person can try again. */
+  failed = $state(false)
   suggestions = $state.raw<{label: string; choose: () => void}[]>([])
   locateBusy = $state(false)
   /** There is an address to look for. */
@@ -108,7 +110,7 @@ export class DeliveryPlaceState {
     this.options.onDraftChange?.(this.draft(this.input.value.trim()), !!this.point && this.rough)
     if (this.input.value.trim()) this.options.onChange?.(this.read())
   }
-  cancelSearch() { this.searchTicket++; clearTimeout(this.timer); this.suggestions = [] }
+  cancelSearch() { this.searchTicket++; clearTimeout(this.timer); this.suggestions = []; this.failed = false }
 
   choose = (next: Coordinates) => { this.town = undefined; this.place(next, false) }
   private place(next: Coordinates, rough: boolean) {
@@ -161,10 +163,12 @@ export class DeliveryPlaceState {
 
   private search(delay: number, tries = 0) {
     if (this.destroyed) return
+    const failed = this.failed
     this.cancelSearch()
     const input = this.input, text = input.value.trim()
     if (text.length < 2) return
     if (!tries) this.status = 'Searching places…'
+    this.failed = failed && !!tries
     const ticket = this.searchTicket, active = () => !this.destroyed && ticket === this.searchTicket
     this.timer = setTimeout(async () => {
       try {
@@ -173,6 +177,7 @@ export class DeliveryPlaceState {
           ? await this.options.searchPlaces(input.value, hint)
           : await (await this.loadSource()).search(input.value, hint)
         if (!active()) return
+        this.failed = false
         // Without a map there is no way to move a pin, so only a house will do.
         const results = this.plain ? found.filter(place => place.type === 'house') : found
         // One house where the text says needs no question. The text stays as typed, with its flat number.
@@ -195,6 +200,7 @@ export class DeliveryPlaceState {
         }))
       } catch {
         if (!active()) return
+        this.failed = true
         this.status = 'Place search unavailable. You can enter the address yourself.'
         // A connection that was away for a moment needs no second try by hand.
         if (tries < SEARCH_AGAIN.length) this.search(SEARCH_AGAIN[tries], tries + 1)

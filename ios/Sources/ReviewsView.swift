@@ -4,6 +4,29 @@ struct MarketReview: Decodable, Identifiable {
     let id: String, author: String, body: String
     let rating: Double, ratingMax: Int, updatedAt: UInt64
     let person: MarketPerson
+    /// “★ 4.8 · 12 reviews” about somebody.
+    static func summary(_ reviews: [MarketReview]) -> String {
+        let stars = reviews.filter { $0.ratingMax == 5 }
+        guard !stars.isEmpty else { return "No reviews yet" }
+        return String(format: "★ %.1f · ", stars.map(\.rating).reduce(0, +) / Double(stars.count)) + (stars.count == 1 ? "1 review" : "\(stars.count) reviews")
+    }
+}
+/// What others say about somebody, in one line. For a choice between people.
+struct PersonRating: View {
+    @EnvironmentObject private var store: MarketStore
+    let target: String
+    @State private var line: String?
+    var body: some View {
+        Text(line ?? "Looking for reviews…").font(.caption).foregroundStyle(MarketTheme.muted)
+            .task(id: target) {
+                for refresh in [false, true] {
+                    let found = try? await store.loadReviews(target: target, product: false, refresh: refresh)
+                    guard !Task.isCancelled else { return }
+                    if let found, refresh || !found.isEmpty { line = MarketReview.summary(found) }
+                }
+                if line == nil { line = "Reviews unavailable" }
+            }
+    }
 }
 struct ReviewsView: View {
     @EnvironmentObject private var store: MarketStore
@@ -22,7 +45,7 @@ struct ReviewsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button { expanded.toggle() } label: {
-                    HStack { Text(product && reviews.isEmpty ? "No reviews of this item yet" : reviews.count == 1 ? "1 review" : "\(reviews.count) reviews"); if !reviews.isEmpty { Image(systemName: expanded ? "chevron.up" : "chevron.down") } }
+                    HStack { Text(!product ? MarketReview.summary(reviews) : reviews.isEmpty ? "No reviews of this item yet" : reviews.count == 1 ? "1 review" : "\(reviews.count) reviews"); if !reviews.isEmpty { Image(systemName: expanded ? "chevron.up" : "chevron.down") } }
                 }.buttonStyle(.plain).font(.headline)
                 Spacer()
                 if !product && target != store.snapshot.publicKey && store.snapshot.canSign && !store.demo {

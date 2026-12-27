@@ -40,6 +40,13 @@ import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Where an address probably is when its text names no town: the other end of the trip, or where the driver works. */
+internal fun placeNear(other: List<Double>?, listing: Listing? = null): String = JSONObject().apply {
+    (other ?: listing?.coordinates?.takeIf { listing.serviceAreas == null })?.let { put("point", JSONArray(it)) }
+    if (other == null) listing?.serviceAreas?.let { runCatching { put("area", JSONObject(it).getJSONObject("pickup")) } }
+    listing?.location?.takeIf(String::isNotBlank)?.let { put("town", it) }
+}.toString()
+
 private fun trustedPrivatePlace(url:String?):Boolean=runCatching {
     val uri=Uri.parse(url ?: return false)
     uri.scheme=="https" && uri.host=="market.iris.to" && uri.port==-1 && uri.userInfo==null && uri.path in setOf("/native-map","/native-map.html") && uri.getQueryParameter("mode")=="place"
@@ -48,26 +55,27 @@ private fun trustedPrivatePlace(url:String?):Boolean=runCatching {
 private class PrivatePlaceBridge {
     var web:WebView?=null
     var current:String?=null
+    var near:String?=null
     var changed:(String?)->Unit={}
     var locate:(String)->Unit={}
     var ready by mutableStateOf(false)
     var closed=false
     var navigation=0
     @JavascriptInterface fun placeReady(){web?.post {if(!closed&&trustedPrivatePlace(web?.url)){ready=true;send()}}}
-    private var near=false
+    private var approximate=false
     /** Comes before the place it is about. */
-    @JavascriptInterface fun placeApproximate(value:Boolean){web?.post {near=value}}
+    @JavascriptInterface fun placeApproximate(value:Boolean){web?.post {approximate=value}}
     @JavascriptInterface fun placeChanged(raw:String){if(raw.toByteArray(Charsets.UTF_8).size>4096)return;web?.post {
         if(!closed&&trustedPrivatePlace(web?.url))runCatching {
             val value=if(raw=="null")null else JSONObject(raw).also { require(it.keys().asSequence().all {key->key in setOf("label","address","coordinates")});val place=OrderDeliveryPlace.parse(it);require(place.label.length<=120&&place.address.length<=500);place.coordinates?.let {point->require(point.size==2&&point.all(Double::isFinite)&&kotlin.math.abs(point[0])<=180&&kotlin.math.abs(point[1])<=90)} }.toString()
-            current=value;changed(if(near&&value!=null)JSONObject(value).put("approximate",true).toString() else value)
+            current=value;changed(if(approximate&&value!=null)JSONObject(value).put("approximate",true).toString() else value)
         }
     }}
     @JavascriptInterface fun requestLocation(id:String){if(id.isEmpty()||id.length>20||!id.all(Char::isDigit))return;web?.post {if(!closed&&ready&&trustedPrivatePlace(web?.url))locate.invoke(id)}}
     fun send(){
         if(!closed&&ready&&trustedPrivatePlace(web?.url)){
             val payload=current?.let {runCatching {JSONObject(it).toString()}.getOrNull()} ?: "null"
-            web?.evaluateJavascript("window.marketPlace?.setValue($payload);",null)
+            web?.evaluateJavascript("window.marketPlace?.setNear?.(${near?.let {JSONObject(it).toString()} ?: "null"});window.marketPlace?.setValue($payload);",null)
         }
     }
     fun location(id:String,point:JSONArray?){if(!closed&&ready&&trustedPrivatePlace(web?.url))web?.evaluateJavascript("window.marketPlace?.setLocation(${JSONObject.quote(id)},${point ?: "null"});",null)}
@@ -75,11 +83,11 @@ private class PrivatePlaceBridge {
 
 /** One explicit fix for a local coverage draft; no route messages or background watch. */
 @SuppressLint("SetJavaScriptEnabled")
-@Composable fun PrivatePlaceMapEditor(value:String?,change:(String?)->Unit,close:()->Unit) {
+@Composable fun PrivatePlaceMapEditor(value:String?,change:(String?)->Unit,near:String?=null,close:()->Unit) {
     val context=LocalContext.current
     // What the place is for. Choosing one changes its label.
     val title=remember {runCatching {JSONObject(value.orEmpty())}.getOrNull()?.let {place->place.optString("label").takeUnless {it.isBlank()||it=="Meeting point"||it==place.optString("address")}} ?: "Choose a place"}
-    val bridge=remember {PrivatePlaceBridge().also {it.current=value}}
+    val bridge=remember {PrivatePlaceBridge().also {it.current=value;it.near=near}}
     val latestChange by rememberUpdatedState(change)
     val handler=remember {Handler(Looper.getMainLooper())}
     val manager=remember {context.getSystemService(Context.LOCATION_SERVICE) as LocationManager}
@@ -150,7 +158,7 @@ private class PrivatePlaceBridge {
 /** Names a map point that has no address yet. */
 private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Locale.ROOT, point[1], point[0])
 
-@Composable fun PrivateDeliveryPlaceField(value: OrderDeliveryPlace, change: (OrderDeliveryPlace) -> Unit) {
+@Composable fun PrivateDeliveryPlaceField(value: OrderDeliveryPlace, near: String? = null, change: (OrderDeliveryPlace) -> Unit) {
     val focus = LocalFocusManager.current
     // What the field said when the map point was chosen.
     var named by remember { mutableStateOf<String?>(null) }
@@ -175,7 +183,7 @@ private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Local
             if (value.approximate) Text("Near this address. The map doesn’t know the number, so move the pin to the door.", style = MaterialTheme.typography.bodySmall)
             else Text("On the map", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
-        PlaceSearchButton(value, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") {
+        PlaceSearchButton(value, near = near, title = if (missing) "Find it on the map" else if (found) "Change on the map" else "Search places") {
             // The field keeps its own name; the map only fills in where it is.
             named = it.address; change(it.copy(label = value.label))
         }
@@ -184,13 +192,13 @@ private fun pointName(point: List<Double>) = "%.4f, %.4f".format(java.util.Local
 }
 
 /** Search for a town, address or meeting point, then choose it on the map. Typed words stay until something is chosen. */
-@Composable internal fun PlaceSearchButton(value: OrderDeliveryPlace, enabled: Boolean = true, title: String = "Search places", choose: (OrderDeliveryPlace) -> Unit) {
+@Composable internal fun PlaceSearchButton(value: OrderDeliveryPlace, enabled: Boolean = true, title: String = "Search places", near: String? = null, choose: (OrderDeliveryPlace) -> Unit) {
     var draft by remember { mutableStateOf<OrderDeliveryPlace?>(null) }
     val start = value.copy(label = value.label.ifBlank { "Meeting point" })
     TextButton({ draft = start }, enabled = enabled) { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text(title) }
     draft?.let { open ->
         PrivatePlaceMapEditor(JSONObject().put("label", open.label).put("address", open.address).apply { open.coordinates?.let { put("coordinates", JSONArray(it)) } }.toString(),
-            { raw -> if (raw != null) runCatching { OrderDeliveryPlace.parse(JSONObject(raw)) }.onSuccess { draft = it } }) {
+            { raw -> if (raw != null) runCatching { OrderDeliveryPlace.parse(JSONObject(raw)) }.onSuccess { draft = it } }, near) {
             draft = null
             // A map point alone is enough: it is named by its coordinates when no address was typed.
             val point = open.coordinates

@@ -90,7 +90,7 @@
     // Money sent straight to somebody stays the sender's until it is collected.
     const move = (task: () => Promise<unknown>, done: string) => () => { void s.perform(async () => { await task(); s.announce(done) }) }
     if (owes) {
-      const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund'}[owes.money]
+      const back = cashuTokens(s.money(owes.job).message?.text ?? '')[0], label = {asked: 'Pay the courier', owed: 'Get your money from the courier', 'take-back': 'Take back what you paid the courier', 'sent-back': 'Collect the courier’s refund', twice: 'Take one payment back'}[owes.money]
       if (back && onTakeBack && owes.money === 'take-back') add(label, move(() => onTakeBack(back, owes.job), 'The money is back in your wallet'))
       else if (back && onCollect && owes.money === 'sent-back') add(label, move(() => onCollect(back, owes.job), 'The money is in your wallet'))
       // Nothing but the payment is left to do on that delivery's own page.
@@ -98,10 +98,12 @@
       else add(label, () => s.showDetail(owes.job), owes.money === 'asked')
     }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
-    if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
+    const twice = s.twice(order)
+    // Nobody has to take money back that is on its way, unless it went out twice: then the step asks for it.
+    if (token && onTakeBack && next?.key === 'wait-collect') (twice.mine ? add : also)('Take back ' + due, move(() => onTakeBack(token, source), twice.mine ? 'One payment is back in your wallet' : 'The money is back in your wallet'))
     if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => s.collect(token, source), 'The money is in your wallet'), true)
-    const twice = s.twice(order), extra = twice.mine && next?.key !== 'wait-collect' ? twice.open[0] : undefined, spare = cashuTokens(extra?.text ?? '')[0]
-    if (extra && spare && onTakeBack) also('Take back ' + inMoney(s.worthOf(order, extra.text, role === 'seller')), move(() => onTakeBack(spare, source), 'The money is back in your wallet'))
+    const extra = twice.mine && next?.key !== 'wait-collect' ? twice.open[0] : undefined, spare = cashuTokens(extra?.text ?? '')[0]
+    if (extra && spare && onTakeBack) add('Take back ' + inMoney(s.worthOf(order, extra.text, role === 'seller')), move(() => onTakeBack(spare, source), 'One payment is back in your wallet'))
     const unsent = s.unsent(order)
     if (unsent.length && onBringBack) {
       // Older versions did not keep the amount.

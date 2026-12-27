@@ -13,7 +13,22 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 internal data class MarketReview(val id:String,val author:String,val body:String,val rating:Double,val ratingMax:Int,val person:PublicPerson) {
-    companion object { fun parse(raw:String):List<MarketReview> {val rows=JSONArray(raw);return (0 until rows.length()).map {val r=rows.getJSONObject(it);MarketReview(r.getString("id"),r.getString("author"),r.getString("body"),r.getDouble("rating"),r.getInt("ratingMax"),PublicPerson.parse(r.getJSONObject("person")))}} }
+    companion object { fun parse(raw:String):List<MarketReview> {val rows=JSONArray(raw);return (0 until rows.length()).map {val r=rows.getJSONObject(it);MarketReview(r.getString("id"),r.getString("author"),r.getString("body"),r.getDouble("rating"),r.getInt("ratingMax"),PublicPerson.parse(r.getJSONObject("person")))}}
+        /** “★ 4.8 · 12 reviews” about somebody. */
+        fun summary(reviews:List<MarketReview>):String {
+            val stars=reviews.filter {it.ratingMax==5}
+            return if(stars.isEmpty())"No reviews yet" else "★ %.1f · ".format(stars.sumOf {it.rating}/stars.size)+if(stars.size==1)"1 review" else "${stars.size} reviews"
+        }
+    }
+}
+/** What others say about somebody, in one line. For a choice between people. */
+@Composable internal fun PersonRating(target:String,model:MarketModel) {
+    var line by remember(target){mutableStateOf<String?>(null)}
+    LaunchedEffect(target) {
+        for(refresh in listOf(false,true)) runCatching {model.loadReviews(target,false,refresh)}.onSuccess {if(refresh||it.isNotEmpty())line=MarketReview.summary(it)}
+        if(line==null)line="Reviews unavailable"
+    }
+    Text(line?:"Looking for reviews…",color=Muted,style=MaterialTheme.typography.bodySmall)
 }
 @Composable internal fun ReviewsView(target:String,model:MarketModel,product:Boolean=false) {
     val state by model.state.collectAsStateWithLifecycle()
@@ -35,7 +50,7 @@ internal data class MarketReview(val id:String,val author:String,val body:String
     val own=reviews.firstOrNull {it.author==state.publicKey&&it.ratingMax==5}
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            TextButton(onClick={expanded=!expanded}) {Text(if (product&&reviews.isEmpty()) "No reviews of this item yet" else if (reviews.size==1) "1 review" else "${reviews.size} reviews")}
+            TextButton(onClick={expanded=!expanded}) {Text(if (!product) MarketReview.summary(reviews) else if (reviews.isEmpty()) "No reviews of this item yet" else if (reviews.size==1) "1 review" else "${reviews.size} reviews")}
             if(!product&&target!=state.publicKey&&state.canSign&&!state.demo) TextButton(onClick={
                 writing=!writing;expanded=true;failed=false
                 if(writing) {rating=own?.rating?.toInt()?:0;body=own?.body.orEmpty()}

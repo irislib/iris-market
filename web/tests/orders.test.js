@@ -357,6 +357,24 @@ test('later seller snapshots recover skipped payment updates without allowing bu
  const forged={...rollback,action:'status',payload:{status:'cancelled'},snapshot:{...current,payment:{...term,amount:'999',status:'received'}}};
  assert.equal(applyOrderEnvelope(record,forged,buyer,seller,1800000000).record.order.payment.amount,'125');
 });
+test('taking money back is told to the other person and to their own devices, for what they sent themselves',async()=>{
+ const {a,b,c,id}=await participants(),ids=['a','b','c'].map(letter=>letter.repeat(64)),told=who=>who.book.state()[0].tookBack;
+ await b.book.update(id,{status:'cancelled'});await a.book.receive(rumorFor(b.book,'status'),seller);
+ // The order is over, and its money still moves.
+ const waiting=b.book.jobs().filter(job=>job.recipient===courier).length;
+ await b.book.update(id,{tookBack:[ids[0]]});assert.deepEqual(b.book.jobs().filter(job=>job.action==='took-back').map(job=>job.recipient),[buyer],'no business of the courier');
+ assert.equal(b.book.jobs().filter(job=>job.recipient===courier).length,waiting,'and what the courier waits for still goes out');
+ assert.equal(rumorFor(b.book,'took-back').content,'Took the money back.');
+ await a.book.receive(rumorFor(b.book,'took-back'),seller);assert.deepEqual(told(a),{seller:[ids[0]]});
+ // One that got lost comes with the next word.
+ await b.book.update(id,{tookBack:[ids[1]]});await b.book.update(id,{tookBack:[ids[2]]});await a.book.receive(rumorFor(b.book,'took-back'),seller);
+ assert.deepEqual(told(a),{seller:ids});await a.book.update(id,{tookBack:[ids[0]]});assert.deepEqual(told(a),{seller:ids,buyer:[ids[0]]});
+ const forged=eventFor(a.book,'took-back');forged.snapshot.tookBack={seller:['d'.repeat(64)],buyer:[ids[1]]};
+ const record={order:b.book.state()[0],clocks:{},archived:false};assert.deepEqual(applyOrderEnvelope(record,forged,buyer,seller,1800000000).record.order.tookBack,{seller:ids,buyer:[ids[1],ids[0]]});
+ for(const messages of [undefined,[],['short'],[1],Array(21).fill(ids[0])])assert.throws(()=>applyOrderEnvelope(record,{...forged,payload:{messages}},buyer,seller,1800000000),/Invalid payment messages/);
+ assert.throws(()=>applyOrderEnvelope({order:{...c.book.state()[0]},clocks:{},archived:false},forged,courier,courier,1800000000));
+ const request=eventFor(a.book,'request');assert.throws(()=>applyOrderEnvelope(undefined,{...request,payload:{...request.payload,tookBack:{seller:ids}}},buyer,seller,1800000000),/Invalid order request/);
+});
 test('later buyer snapshots recover pickup authorization and seller snapshots cannot forge it',async()=>{
  const {a,b,id}=await privatePickup();
  const auth={courierPubkey:courier,reference:'collection-code'};

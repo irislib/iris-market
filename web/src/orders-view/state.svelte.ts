@@ -52,6 +52,8 @@ export interface OrdersOptions {
   /** Shows who else offers this, after the one they booked cancelled. */
   onFindOther?:(words:string)=>void;
   onListing?:(id:string)=>void;
+  /** What others say about somebody, in one line. Empty when nobody wrote anything. */
+  ratingOf?:(pubkey:string)=>Promise<string>;
   account:ReturnType<typeof import('../account-ui.ts').setupAccount>;
   isPreview?:()=>boolean;
   onProfile?:(key:string)=>void;
@@ -279,8 +281,8 @@ export class OrdersState {
     const role = this.role(order), buyer = role === 'buyer';
     if (!buyer && role !== 'seller') return {open:[]};
     for (const back of [true, false]) {
-      const {open, both} = sentTwice(order, buyer, this.payments(order), (text, refund) => this.pays(text, order.payment!, refund), back);
-      if (open.length || both) return {kind: `${back ? 'returned' : 'paid'}${both ? '-both' : ''}` as Twice, open, mine: buyer !== back};
+      const {open, both, one} = sentTwice(order, buyer, this.payments(order), (text, refund) => this.pays(text, order.payment!, refund), back);
+      if (open.length || both) return {kind: `${back ? 'returned' : 'paid'}${both ? '-both' : one ? '-one' : ''}` as Twice, open, mine: buyer !== back};
     }
     return {open:[]};
   }
@@ -435,7 +437,7 @@ export class OrdersState {
     let found:{job:OrderView; money:CourierMoney}|undefined, paid = found;
     for (const job of jobs) {
       if (this.role(job) !== 'buyer') continue;
-      const money = courierMoney({...job, money: this.money(job).money});
+      const money = courierMoney({...job, money: this.money(job).money, twice: this.twice(job).kind});
       if (money === 'asked') return {job, money};
       if (money === 'sent' || money === 'paid') paid ??= {job, money};
       else if (money) found ??= {job, money};
@@ -757,7 +759,9 @@ export class OrdersState {
     const news = order && this.messages(order).filter(message => message.context?.order_id === order.id && containsCashu(message.text)).at(-1)?.id;
     const stage = order && JSON.stringify([order.id, order.status, order.payment?.status, order.payment?.amount, news]);
     // The next step says it already.
-    const told = this.error === MONEY_GONE && order && ['payment-gone', 'payment-other-order', 'wait-confirm', 'pay-again', 'cancelled-unclear'].includes(this.nextStep(order)?.key ?? '');
+    const key = order && this.error === MONEY_GONE ? this.nextStep(order)?.key ?? '' : '';
+    // Another device of theirs was a moment quicker when the money is with them all the same.
+    const told = !!order && this.error === MONEY_GONE && (order.payment?.status === 'received' || /^refunded/.test(key) || ['payment-gone', 'payment-other-order', 'wait-confirm', 'pay-again', 'cancelled-unclear'].includes(key) || /-one$/.test(this.twice(order).kind ?? ''));
     if (told || stage && this.errorStage && stage !== this.errorStage) { this.error = ''; this.errorStage = undefined; }
     else this.errorStage = stage;
   }

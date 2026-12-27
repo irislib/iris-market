@@ -156,6 +156,9 @@ pub struct Message {
     /// The code in it was sent for more than one order, and pays another one of them.
     #[serde(skip)]
     pub other_order: bool,
+    /// Its sender said that they took the money back.
+    #[serde(skip)]
+    pub took_back: bool,
 }
 
 impl Message {
@@ -1180,7 +1183,7 @@ impl Messaging {
             if !this.contact_recipient_ready(peer) {
                 let message_id = rumor.id.as_ref().ok_or("Private message identity is unavailable")?.to_hex();
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
-                return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, other_order:false, reactions:Vec::new(), update:false, read:false });
+                return this.append(&id, Message { expires_at, id:message_id, took_back:false, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, other_order:false, reactions:Vec::new(), update:false, read:false });
             }
             let result = this.send_out(peer, rumor)?;
             let effects = result.effects;
@@ -1200,6 +1203,7 @@ impl Messaging {
                     cashu: None,
                     money: None,
                     came: None, refund: false, other_order: false,
+ took_back: false,
                 reactions: Vec::new(),
                 update: false,
                 read: false,
@@ -1526,6 +1530,21 @@ impl Messaging {
             if message.order_id.is_none() {
                 message.context.take_if(names_order);
             }
+            // The word of whoever sent it counts more than a guess at what became of it, but not more than money
+            // that is here.
+            let here = !message.mine && message.money == Some(MoneyFound::Kept);
+            let order = (message.order_id.as_ref()).and_then(|id| self.state.orders.get(id));
+            message.took_back = !here
+                && order.is_some_and(|order| {
+                    order.took_back(&message.id, (order.buyer == mine) == message.mine)
+                });
+            if message.took_back {
+                message.money = Some(if message.mine {
+                    MoneyFound::Kept
+                } else {
+                    MoneyFound::Gone
+                });
+            }
         }
         conversation
             .messages
@@ -1534,15 +1553,17 @@ impl Messaging {
         let mut settled = std::collections::HashSet::new();
         // The same code sent again holds no more money.
         let mut codes = std::collections::HashSet::new();
-        for message in &mut conversation.messages {
+        // The only code a buyer sent about each order, if there is just one.
+        let mut only_code: HashMap<String, Option<usize>> = HashMap::new();
+        for (index, message) in conversation.messages.iter_mut().enumerate() {
             if message.mine
                 && message.delivery == "pending"
                 && message.expires_at.is_some_and(|t| t <= at)
             {
                 message.delivery = "failed".into();
             }
-            if let Some(index) = reactions {
-                message.reactions = index
+            if let Some(reactions) = reactions {
+                message.reactions = reactions
                     .get(&(conversation.id.as_str(), message.id.as_str()))
                     .cloned()
                     .unwrap_or_default();
@@ -1592,6 +1613,23 @@ impl Messaging {
             {
                 payment.status = "again".into();
             }
+            if let (Some(_), false, Some(id)) = (&message.cashu, message.mine, &message.order_id) {
+                (only_code.entry(id.clone()))
+                    .and_modify(|only| *only = None)
+                    .or_insert(Some(index));
+            }
+        }
+        // The seller collected it on another of their devices, so there is nothing to open here.
+        for (id, index) in only_code {
+            let message = index.and_then(|index| conversation.messages.get_mut(index));
+            if let Some(message) = message
+                && message.money.is_none()
+                && let Some(payment) = &mut message.cashu
+                && (self.state.orders.get(&id))
+                    .is_some_and(|order| order.seller == mine && order.has_received(payment))
+            {
+                payment.status = "received".into();
+            }
         }
     }
 
@@ -1621,6 +1659,7 @@ impl Messaging {
                     came: None,
                     refund: false,
                     other_order: false,
+                    took_back: false,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -1666,6 +1705,7 @@ impl Messaging {
                     came: None,
                     refund: false,
                     other_order: false,
+                    took_back: false,
                     escrow: None,
                     reactions: vec![],
                     update: false,
@@ -2388,6 +2428,7 @@ impl Messaging {
                     (!before, other, message_sort_millis(message))
                 })
                 .map(|message| message.id.clone());
+            let mut back: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for thread in this.state.conversations.values_mut() {
                 for message in &mut thread.messages {
                     // What is known to be in the wallet stays known, whatever a later try says.
@@ -2400,9 +2441,22 @@ impl Messaging {
                         && (message.mine || came_with.as_ref() == Some(&message.id));
                     message.money = Some(if kept { found } else { MoneyFound::Gone });
                     message.came = came.filter(|_| kept);
+                    if let Some(id) = message.order_id.as_ref().filter(|_| kept && message.mine) {
+                        back.entry(id.clone()).or_default().push(message.id.clone());
+                    }
                 }
             }
-            Ok(())
+            if back.is_empty() {
+                return Ok(());
+            }
+            // Nobody else can tell money that was taken back from money that was collected: the mint only says that
+            // it is gone.
+            let (owner, device) = (this.owner.to_hex(), this.keys.public_key().to_hex());
+            for (id, messages) in back {
+                let patch = serde_json::json!({ "tookBack": messages });
+                let _ = (this.state.orders).update(&id, patch, &owner, &device, now());
+            }
+            this.prepare_order_threads()
         })
     }
 
@@ -2480,6 +2534,7 @@ impl Messaging {
                         came: None,
                         refund: false,
                         other_order: false,
+                        took_back: false,
                         reactions: Vec::new(),
                         update: true,
                         read: false,
@@ -3151,6 +3206,7 @@ impl Messaging {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
             reactions: Vec::new(),
             update,
             read: false,
@@ -3598,6 +3654,7 @@ mod chronology_tests {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
             reactions: Vec::new(),
             update: false,
             read: false,

@@ -174,7 +174,7 @@ extension MarketSnapshot {
     var unreadThreads: Int {
         conversations.reduce(0) { count, conversation in
             var latestUnread: [String: Bool] = [:]
-            for message in conversation.messages where !message.mine && (message.unread == true || message.cashu?.status != "kept") {
+            for message in conversation.messages where !message.mine && (message.unread == true || message.cashu?.collected != true) {
                 latestUnread[message.threadKey] = (message.unread == true)
             }
             return count + latestUnread.values.reduce(0) { $0 + ($1 ? 1 : 0) }
@@ -342,6 +342,8 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     /// Location words, or a note that the listing has a map area without words.
     /// The kind of thing it is, as the listing page names it.
     var kindLabel: String { categoryKey == "transport" ? transportType?.offer ?? category : category }
+    /// A trip or a request is as good as the person behind it, so their reviews say more than reviews of the listing.
+    var aboutPerson: Bool { side == "request" || isTransportService }
     var placeLabel: String { location.isEmpty ? (coordinates != nil || serviceAreas != nil ? "On the map" : "Anywhere") : location }
     var formattedPrice: String {
         if let order = externalOrder { return order.amounts.joined(separator: "–") + " " + currency }
@@ -495,7 +497,7 @@ struct MarketMessageContext: Codable, Hashable {
 }
 extension Array where Element == MarketMessage {
     /// Money that was collected on the order page says nothing about the words before it.
-    var hasUnread: Bool { last { !$0.mine && ($0.unread == true || $0.cashu?.status != "kept") }?.unread == true }
+    var hasUnread: Bool { last { !$0.mine && ($0.unread == true || $0.cashu?.collected != true) }?.unread == true }
 }
 
 /// A locked photo or file in a private message.
@@ -526,6 +528,12 @@ struct MarketMessage: Decodable, Identifiable, Hashable {
     var words: String {
         guard cashu != nil else { return text == Self.code ? "Payment" : text.replacingOccurrences(of: Self.code, with: "payment code") }
         return text.replacingOccurrences(of: Self.code, with: " ").split(separator: " ").joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// The newest message in a list of chats. What became of an order may have come about by itself.
+    var preview: String {
+        let line = line
+        guard mine, !line.isEmpty else { return line }
+        return update == true ? (line == "Took the money back." ? "You took the money back." : line) : "You: " + line
     }
     /// One line for a list of chats.
     var line: String {

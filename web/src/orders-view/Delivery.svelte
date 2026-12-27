@@ -32,6 +32,12 @@
   function rank(author: string) { return dropped.includes(author) ? 3 : s.usedCourier(author) ? 0 : isConnected(author) ? 1 : 2 }
 
   const service = $derived(offers.find(value => value.id === selectedId))
+  /** Looked up for the one that was picked, as a list of strangers would ask for everybody’s. */
+  let ratings = $state<Record<string, string>>({})
+  $effect(() => {
+    const author = service?.author
+    if (author && !(author in ratings)) void s.options.ratingOf?.(author).then(line => { ratings[author] = line || 'No reviews yet' }, () => {})
+  })
   function editor(anchor: HTMLElement, input: typeof places[number]) {
     anchor.before(input.element)
     return {destroy() { input.destroy(); input.element.remove() }}
@@ -67,7 +73,7 @@
             <strong>{s.price(value)}</strong>
             <span class="small muted">{value.title} · {dropped.includes(value.author) ? 'Couldn’t do it last time' : s.usedCourier(value.author) ? 'Delivered for you before' : isConnected(value.author) ? 'In your network' : s.askedCourier(value.author) ? 'Asked before' : 'New to you'}</span>
           </button>
-          {#if service?.id === value.id}<button type="button" class="text-button" onclick={() => s.openProfile(value.author)}>View profile</button>{/if}
+          {#if service?.id === value.id}<button type="button" class="text-button" onclick={() => s.openProfile(value.author)}>{ratings[value.author] ? ratings[value.author] + ' · ' : ''}View profile</button>{/if}
         </div>
       {/each}
     </div>

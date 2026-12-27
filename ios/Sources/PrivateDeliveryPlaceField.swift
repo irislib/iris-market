@@ -1,7 +1,22 @@
 import SwiftUI
 
+/// Where an address probably is when its text names no town: the other end of the trip, or where the driver works.
+struct PlaceNear: Encodable, Equatable {
+    var point: [Double]?
+    var area: MarketAreaGeometry?
+    var town: String?
+    init(_ point: [Double]?) { self.point = point }
+    /// The other end of the trip says more than where the driver works.
+    init(_ other: MarketDeliveryPlace, or listing: MarketListing) {
+        point = other.coordinates ?? (listing.serviceAreas == nil ? listing.coordinates : nil)
+        area = other.coordinates == nil ? listing.serviceAreas?.pickup : nil
+        town = listing.location.isEmpty ? nil : listing.location
+    }
+}
+
 struct PrivateDeliveryPlaceField: View {
     @Binding var place: MarketDeliveryPlace
+    var near: PlaceNear? = nil
     @FocusState private var typing: Bool
     /// What the field said when the map point was chosen.
     @State private var named: String?
@@ -29,7 +44,7 @@ struct PrivateDeliveryPlaceField: View {
             }
             let missing = place.coordinates == nil && !place.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // Otherwise the keyboard comes back when the map closes.
-            PlaceSearchButton(value: place, opens: { typing = false }, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
+            PlaceSearchButton(value: place, near: near, opens: { typing = false }, title: missing ? "Find it on the map" : place.coordinates != nil ? "Change on the map" : "Search places") { found in
                 // The field keeps its own name; the map only fills in where it is.
                 let label = place.label
                 place = found; place.label = label; named = found.address
@@ -45,6 +60,7 @@ func marketPointName(_ point: [Double]) -> String { point.count == 2 ? String(fo
 /// A searchable place draft. Manual text stays editable; only an explicit map selection is applied.
 struct PlaceSearchButton: View {
     var value: MarketDeliveryPlace?
+    var near: PlaceNear? = nil
     var opens: () -> Void = {}
     var title = "Search places"
     let onSelect: (MarketDeliveryPlace) -> Void
@@ -64,7 +80,7 @@ struct PlaceSearchButton: View {
             guard var draft, MarketShipment.validCoordinates(draft.coordinates) || !draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             if draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let point = draft.coordinates { draft.address = marketPointName(point) }
             onSelect(draft)
-        }) { PrivatePlaceMapEditor(place: $draft).marketSheetScope() }
+        }) { PrivatePlaceMapEditor(place: $draft, near: near).marketSheetScope() }
     }
 }
 
@@ -74,6 +90,7 @@ import CoreLocation
 /// An isolated private meeting-point draft. No account or order identifier enters the map.
 struct PrivatePlaceMapEditor: View {
     @Binding var place: MarketDeliveryPlace?
+    var near: PlaceNear? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var title = "Choose a place"
     @State private var failed = false
@@ -82,7 +99,7 @@ struct PrivatePlaceMapEditor: View {
     var body: some View {
         MarketNavigationContainer {
             ZStack {
-                PrivatePlaceMapContent(place: $place, retry: retry, onReady: { loading = false }, onFailure: { failed = true })
+                PrivatePlaceMapContent(place: $place, near: near, retry: retry, onReady: { loading = false }, onFailure: { failed = true })
                 if failed { MarketMapUnavailable { failed = false; loading = true; retry += 1 } } else if loading { MarketMapLoading() }
             }.navigationTitle(title)
                 // What the place is for. Choosing one changes its label.
@@ -94,6 +111,7 @@ struct PrivatePlaceMapEditor: View {
 
 private struct PrivatePlaceMapContent: MarketMapRepresentable {
     @Binding var place: MarketDeliveryPlace?
+    let near: PlaceNear?
     let retry: Int
     let onReady: () -> Void
     let onFailure: () -> Void
@@ -121,7 +139,7 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
     }
     private func update(_ context: Context) {
         let coordinator = context.coordinator
-        coordinator.changed = { place = $0 }; coordinator.loaded = onReady; coordinator.failure = onFailure
+        coordinator.changed = { place = $0 }; coordinator.loaded = onReady; coordinator.failure = onFailure; coordinator.near = near
         coordinator.update(place: place, dark: scheme == .dark, retry: retry)
     }
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, CLLocationManagerDelegate {
@@ -129,6 +147,7 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
         var changed: ((MarketDeliveryPlace?) -> Void)?
         var loaded: (() -> Void)?
         var failure: (() -> Void)?
+        var near: PlaceNear?
         private var place: MarketDeliveryPlace?
         private var dark = false, ready = false, closed = false
         private var retry = -1
@@ -154,7 +173,8 @@ private struct PrivatePlaceMapContent: MarketMapRepresentable {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             var sent = place; sent?.approximate = nil
             guard let raw = try? encoder.encode(sent), let json = String(data: raw, encoding: .utf8) else { return }
-            web?.evaluateJavaScript("window.marketPlace?.setValue(\(json));window.marketPlace?.setDark(\(dark));", completionHandler: nil)
+            let hint = near.flatMap { try? encoder.encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+            web?.evaluateJavaScript("window.marketPlace?.setNear?.(\(hint));window.marketPlace?.setValue(\(json));window.marketPlace?.setDark(\(dark));", completionHandler: nil)
         }
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url),

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {window,settle} from './support/dom.mjs';
 import {flushSync} from 'svelte';
+import {getEncodedToken} from '@cashu/cashu-ts';
 
 // Surfaces dispatch DOM events into happy-dom nodes.
 globalThis.Event=window.Event;
@@ -104,6 +105,13 @@ test('locked and ready profiles show unlock, devices and receipt settings',async
   byText(settings,'Offer escrow services').click();assert.equal(offered,1);
 });
 
+test('orders of the same thing from the same person are told apart by when they were made',async()=>{
+  const now=Math.floor(Date.now()/1000),order=(id,createdAt,title='Lamp')=>({id,buyer:peer,seller:owner,items:[{title}],status:'accepted',createdAt});
+  const messages=['a','b','c'].map((id,n)=>({id:'m'+id,text:'Hello',mine:false,createdAt:now-n,delivery:'received',reactions:[],context:{order_id:id}}));
+  const {api}=setup({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:false,conversations:[{pubkey:peer,messages}],orders:[order('a',now-86400*3),order('b',now-86400*2),order('c',now,'Chair')]});await api.restored;await settle();
+  await api.showInbox();const titles=[...inboxSurface().querySelectorAll('.chat-thread-title')].map(node=>node.textContent);
+  assert.equal(titles[2],'Order · Chair');assert.match(titles[0],/^Order · Lamp · .*\d/);assert.match(titles[1],/^Order · Lamp · .*\d/);assert.notEqual(titles[0],titles[1]);
+});
 test('Messages lists threads, marks unread, shows queued delivery and sends without waiting on relays',async()=>{
   const now=Math.floor(Date.now()/1000);
   const conversations=[{pubkey:peer,messages:[
@@ -176,6 +184,22 @@ test('a message that was begun is there again after a reload, for this person an
   let calls;({text,calls}=await open());assert.equal(text.value,'Is it st');
   text.value='Is it still there?';text.dispatchEvent(new Event('input',{bubbles:true}));inboxSurface().querySelector('#chat-send').requestSubmit();await settle();
   assert.deepEqual(calls.at(-1),['send',peer,'Is it still there?']);assert.equal(kept.size,0);
+});
+
+test('a payment collected on another device is not offered again, and taking money back names who did it',async()=>{
+  const now=Math.floor(Date.now()/1000),context={thread_id:'lamp',order_id:peer+':lamp'};
+  const order=status=>({id:context.order_id,buyer:peer,seller:owner,status:'accepted',items:[],shipment:{stops:[]},payment:{mint:'https://testnut.cashu.space',amount:'8',unit:'sat',status}});
+  const row=(id,text,extra={})=>({id,text,mine:false,createdAt:now,delivery:'received',reactions:[],context,...extra});
+  const state=(status,messages)=>({...base,status:'ready',ownerPubkey:owner,canSign:true,canSend:true,orders:[order(status)],conversations:[{pubkey:peer,messages}]});
+  const code=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{amount:8,id:'009a1f293253e41e',secret:'aa',C:'02'+'11'.repeat(32)}]});
+  const {api}=setup(state('received',[row('paid',code)]));await api.restored;await settle();
+  await api.showMessages();const inbox=inboxSurface();inbox.querySelector('#chat-list .chat-row').click();
+  for(let i=0;i<40&&!inbox.querySelector('.chat-token');i++)await settle();
+  assert.match(inbox.querySelector('.chat-token').textContent,/Collected/);
+  assert(!/Open in wallet/.test(inbox.querySelector('.chat-token').textContent));
+  const other=setup(state('received',[row('back','Took the money back.',{mine:true,system:true,orderId:context.order_id})]));await other.api.restored;await settle();
+  await other.api.showMessages();
+  assert.equal(inboxSurface().querySelector('.chat-row-preview').textContent,'You took the money back.');
 });
 
 test('Messages puts the newest conversation first, says what it is about and leads back to the list',async()=>{

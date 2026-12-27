@@ -324,6 +324,7 @@ fn a_device_that_was_off_catches_up_and_payment_strings_stay_where_they_are() {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
         };
         if text == "still going out" {
             message.delivery = "pending".into();

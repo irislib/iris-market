@@ -19,6 +19,18 @@ test('private place bridge isolates draft data and clears native coordinates aft
     win.dispatchEvent(new Event('pagehide'));assert.equal(destroyed,1);api.setValue(place);assert.equal(values.length,1);
   }finally{delete globalThis.window;delete globalThis.document;}
 });
+test('the app says where an address probably is, before the address',()=>{
+  const win=new EventTarget();win.webkit={messageHandlers:{marketMap:{postMessage(){}}}};let near;const asked=[];
+  globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};
+  try{
+    const api=mountNativePlace({createPicker:options=>{near=options.near;return{element:{},rename(){},showMap(){},searchAddress(){asked.push(near());},setValue(){},destroy(){}};}});
+    api.setNear({point:[24.94,60.17],town:'Tampere'});api.setValue({label:'Pickup',address:'Mannerheimintie 5'});assert.deepEqual(asked,[[24.94,60.17]]);
+    const area={type:'Polygon',coordinates:[[[24,60],[26,60],[26,62],[24,62],[24,60]]]};
+    api.setNear({area,town:'Tampere'});assert.deepEqual(near(),[25,61]);
+    api.setNear({town:'Tampere, Finland'});assert(Math.abs(near()[0]-23.76)<.1&&Math.abs(near()[1]-61.5)<.1);
+    for(const nothing of [null,{},{point:[500,0]},{area:{type:'Point'}},{town:'Nosuchtown'}]){api.setNear(nothing);assert.equal(near(),undefined);}
+  }finally{delete globalThis.window;delete globalThis.document;}
+});
 test('a place that is only near the address says so without troubling installed apps',()=>{
   const ios=[],android=[];let change;
   const mount=win=>{globalThis.window=win;globalThis.document={documentElement:{dataset:{}},getElementById:()=>({replaceWith(){}}),querySelectorAll:()=>[]};

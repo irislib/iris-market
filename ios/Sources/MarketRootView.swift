@@ -126,7 +126,7 @@ struct MarketRootView: View {
             .sheet(isPresented: $wallet) { WalletView().marketSheetScope() }
             .sheet(isPresented: $transport) { CourierWorkspaceView().marketSheetScope() }
             .sheet(isPresented: $compose, onDismiss: showPublished) { NewListingView(published: $published).marketListingEditorSheetScope() }
-            .sheet(item: $selected) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders).marketSheetScope() }
+            .sheet(item: $selected, onDismiss: backToOrder) { listing in ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders).marketSheetScope() }
             .onAppear { openPushRoute() }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
             .onChange(of: store.lookFor) { _ in openSearch() }
@@ -185,7 +185,7 @@ struct MarketRootView: View {
             NavigationStack {
                 Group {
                     if let listing = selected {
-                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil })
+                        ListingDetailView(listing: listing, justPublished: listing.id == liveID, toOrders: $toOrders, desktopSearch: desktopSearchBar, onDesktopBack: { selected = nil; backToOrder() })
                     } else {
                         switch tab {
                         case .browse: BrowseView(selected: $selected, query: searchText, side: $browseSide, photoFilter: $photoFilter, desktopSearch: desktopSearchBar)
@@ -299,6 +299,11 @@ struct MarketRootView: View {
         #endif
         compose = false; transport = false; wallet = false; aiSettings = false
         tab = .browse; selected = listing
+    }
+    /// Whoever opened a listing with “Book again” and booked nothing is back at that order.
+    private func backToOrder() {
+        guard selected == nil, let id = store.leaveBooking() else { return }
+        tab = .orders; store.activeOrderID = id
     }
     private func openPushRoute() {
         guard scenePhase == .active, store.ready, !store.demo, store.snapshot.profileNameRequired != true, let route = store.pushRoute else { return }

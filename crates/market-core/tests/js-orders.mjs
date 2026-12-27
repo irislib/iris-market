@@ -67,6 +67,13 @@ try {
   await waitFor(()=>app.state().orders.find(o=>o.id===order.id)?.shipment.stops.length===1);
   assert.equal(app.state().orders[0].shipment.stops[0].address,'Private synthetic address');
   assert(routed.outgoing.every(e=>!JSON.stringify(e).includes('Private synthetic address')));
+  // Both write the same word for money that somebody took back.
+  await native({expected_order:order.id,order_patch:{tookBack:['a'.repeat(64)]}});
+  await waitFor(()=>app.state().orders[0].tookBack?.seller?.length===1);
+  const beforeWord=frames.length;await app.updateOrder(order.id,{tookBack:['b'.repeat(64)]});
+  await waitFor(()=>app.state().orders[0].sync==='sent');
+  const told=await native({incoming:frames.slice(beforeWord).filter(e=>[1059,1060].includes(e.kind)),expected_order:order.id});
+  assert.deepEqual(told.orders[0].tookBack,{buyer:['b'.repeat(64)],seller:['a'.repeat(64)]});
   const provider=getPublicKey(generateSecretKey()),tradeId='5'.repeat(64);
   const listing={id:`${initial.owner_public_key}:protected`,author:initial.owner_public_key,title:'Escrow pickup',price:'12',currency:'SATS',side:'offer',escrow:{trade:'goods'}};
   const selection={escrowTradeId:tradeId,escrowProvider:provider,fulfillment:'pickup'};

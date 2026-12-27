@@ -40,6 +40,9 @@ private struct InboxContextTitles {
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .joined(separator: ", ")
         }
+        // Orders of the same thing from the same person differ by when they were made.
+        let same = Dictionary(grouping: snapshot.orders) { [$0.buyer, $0.seller, orders[$0.id] ?? ""] }
+        for group in same.values where group.count > 1 { for order in group where orders[order.id]?.isEmpty == false { orders[order.id]! += " · " + messageMoment(order.createdAt) } }
         orderTitles = orders
 
         var listings: [String: String] = [:]
@@ -196,7 +199,7 @@ struct InboxView: View {
                                     if isPrivateMatch(thread.conversation.id) {
                                         PrivateMatchRow(title: thread.conversation.name, subtitle: thread.messages.last?.line ?? "No messages")
                                     } else {
-                                    UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.line ?? "No messages", size: 48)
+                                    UserRow(person: store.snapshot.people[thread.conversation.id] ?? .unnamed(thread.conversation.id), subtitle: thread.messages.last?.preview ?? "No messages", size: 48)
                                     }
                                     if grouping == "threads" && !isPrivateMatch(thread.conversation.id) { Text(titles.title(for: thread.context)).marketFont(size: 12).foregroundStyle(MarketTheme.muted).lineLimit(1).padding(.leading, 60) }
                                 }

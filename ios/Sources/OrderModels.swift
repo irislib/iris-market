@@ -226,6 +226,8 @@ struct MarketNextStep: Decodable, Hashable {
     let protected: Bool?
     /// Shown next to a protected payment too, whose card doesn’t say it.
     var apart: Bool? = nil
+    /// It says why money that this person tried to move is gone.
+    var gone: Bool? = nil
 }
 /// A button the core offers for this order now.
 struct MarketOrderAction: Decodable, Hashable, Identifiable {
@@ -456,11 +458,14 @@ struct CashuPayment: Decodable, Hashable {
     var formattedAmount: String { amount + " " + (["sat", "sats"].contains(unit.lowercased()) ? (isTestMoney ? "test sat" : "sat") + (amount == "1" ? "" : "s") : unit.uppercased()) }
     var mintLabel: String { URL(string: mint)?.host ?? "Mint" }
     /// A wallet found that the money is here, or that somebody used the code, or the same code came before.
-    var used: Bool { ["kept", "gone", "again"].contains(status) }
+    var used: Bool { ["kept", "received", "gone", "again"].contains(status) }
+    /// It is with this person already, on this device or another one.
+    var collected: Bool { ["kept", "received"].contains(status) }
     /// What a person should know about the money in a payment message.
     func state(mine: Bool, refund: Bool = false) -> String {
         switch status {
         case "kept": return mine ? "You took it back" : "In your wallet"
+        case "received": return "Collected"
         case "gone": return mine ? "Collected" : "Already collected, or taken back"
         case "again": return mine ? "You sent this code before, so it holds no new money." : "The same code as before, so it holds no new money."
         default: return mine ? "Sent. Whoever gets it still has to collect it." : refund ? "Your money back from the cancelled order. Open it in your wallet to keep it." : "Open it in your wallet to keep the money."

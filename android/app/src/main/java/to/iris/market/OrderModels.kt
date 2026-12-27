@@ -92,9 +92,11 @@ internal fun addressContinues(typed: String, named: String): Boolean {
     /** A protected payment's own card already says this. */
     val protected: Boolean = false,
     /** Shown next to a protected payment too, whose card doesn’t say it. */
-    val apart: Boolean = false) {
+    val apart: Boolean = false,
+    /** It says why money that this person tried to move is gone. */
+    val gone: Boolean = false) {
     companion object {
-        fun parse(value: JSONObject) = OrderNextStep(value.optString("key"), value.optBoolean("yours"), value.optString("title"), value.optString("detail"), value.optBoolean("protected"), value.optBoolean("apart"))
+        fun parse(value: JSONObject) = OrderNextStep(value.optString("key"), value.optBoolean("yours"), value.optString("title"), value.optString("detail"), value.optBoolean("protected"), value.optBoolean("apart"), value.optBoolean("gone"))
     }
 }
 /** A button the core offers for this order now. */

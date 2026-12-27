@@ -60,6 +60,9 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        if changed && outgoing {
+            self.outbox_wake.notify_waiters();
+        }
         Ok(changed)
     }
     pub(crate) fn ingest_collection_deletion(&mut self, event: &Event, at: u64) -> Result<bool> {

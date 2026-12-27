@@ -3,7 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 
 export interface NotificationItem { id: string; mine?: boolean; createdAt?: number }
 export interface NotificationStream { id: string; items: NotificationItem[] }
-export interface NotificationConversation { pubkey: string; messages: Array<NotificationItem & {orderId?: string; read?: boolean; text?: string; money?: string}> }
+export interface NotificationConversation { pubkey: string; messages: Array<NotificationItem & {orderId?: string; context?: {order_id?: string}; read?: boolean; text?: string; money?: string}> }
 interface ReadMarker { at: number; ids: string[] }
 interface MarkerFile { version: 1; streams: Record<string, ReadMarker> }
 type MarkerStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -13,10 +13,18 @@ const hash = (value: string) => bytesToHex(sha256(encoder.encode(value))).slice(
 const digest = /^[a-f0-9]{32}$/;
 const browserStorage = (): MarkerStorage | undefined => { try { return globalThis.localStorage; } catch { return undefined; } };
 
-/** Nothing but money, which is in this person's wallet already: there is nothing left to read. */
-const collected = (message: {text?: string; money?: string}) => message.money === 'kept' && /^\s*cashu[AB][A-Za-z0-9_=-]+\s*$/.test(message.text ?? '');
-export function conversationNotifications(conversations: NotificationConversation[] = []): NotificationStream[] {
-  return conversations.map(conversation => ({ id: conversation.pubkey, items: conversation.messages.filter(message => !message.read && !collected(message)).map(({id,mine,createdAt}) => ({id,mine,createdAt})) }));
+/** Nothing but money. */
+const justMoney = (message: {text?: string}) => /^\s*cashu[AB][A-Za-z0-9_=-]+\s*$/.test(message.text ?? '');
+/** Money that is with this person already leaves nothing to read, also when another of their devices collected it for an order. */
+export function conversationNotifications(conversations: NotificationConversation[] = [], orders: Array<{id: string; seller: string; payment?: {status?: string}}> = [], owner?: string): NotificationStream[] {
+  const paid = new Set(orders.filter(order => order.seller === owner && order.payment?.status === 'received').map(order => order.id));
+  return conversations.map(({pubkey, messages}) => {
+    const about = (message: typeof messages[number]) => !message.mine && justMoney(message) && message.context?.order_id && paid.has(message.context.order_id) ? message.context.order_id : undefined;
+    const codes = new Map<string, number>();
+    if (paid.size) for (const message of messages) { const id = about(message); if (id) codes.set(id, (codes.get(id) ?? 0) + 1); }
+    const collected = (message: typeof messages[number]) => message.money === 'kept' && justMoney(message) || codes.size > 0 && !message.money && codes.get(about(message) ?? '') === 1;
+    return { id: pubkey, items: messages.filter(message => !message.read && !collected(message)).map(({id,mine,createdAt}) => ({id,mine,createdAt})) };
+  });
 }
 /** Only authenticated incoming summaries count. GPS updates are not chat messages. */
 export function orderNotifications(conversations: NotificationConversation[] = [], orders: Array<{id:string;archived?:boolean}> = []): NotificationStream[] {

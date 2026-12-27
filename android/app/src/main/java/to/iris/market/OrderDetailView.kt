@@ -38,7 +38,6 @@ private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment",
     "confirm-collected", "confirm-here", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "book-again", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
-private val SILENT_WALLET_ERROR_KEYS = setOf("payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear")
 private val ARRIVAL_ACTIVE_STATUSES = setOf("accepted", "in-transit")
 
 /** Delay until the next ETA refresh tick, or null when no active timer should run. */
@@ -95,6 +94,8 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     // What went wrong was about the order as it was then.
     val news = remember(peerConversation, order.id) { peerConversation?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id }
     LaunchedEffect(order.status, order.payment?.status, order.payment?.amount, news) { error = null; session.forgetError() }
+    // What the next step has said once must not come back when the step moves on.
+    LaunchedEffect(order.nextStep?.gone, wallet.error, wallet.busy) { if (order.nextStep?.gone == true && wallet.error.isNotBlank()) session.forgetError() }
     fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
     fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
     fun archive() { error = null; model.orderCommand(JSONObject().put("type", "archive_order").put("order_id", order.id).put("archived", !order.archived), close) { error = it } }
@@ -282,9 +283,9 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
         if (step == null) StepBody()
         if (order.status == "delivered" && participant && !state.demo) ReviewsView(other, model)
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
-        if (tookBack != null && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
+        if (tookBack != null && money == null) Text("What you took back is in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
-        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in SILENT_WALLET_ERROR_KEYS })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.gone != true })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
             paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." },
             differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }
@@ -466,7 +467,7 @@ internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
     var error by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         PageHeader("Pickup address", "Cancel", close)
-        PrivateDeliveryPlaceField(place, { place = it })
+        PrivateDeliveryPlaceField(place, placeNear(state.used.pickup?.coordinates)) { place = it }
         Text("Only ${if (order.isPickup) "the buyer sees" else "the buyer and their courier see"} this. Add opening hours or directions to the same line.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Save address", Modifier.testTag("savePickupAddress"), enabled = !busy && !state.demo && place.address.isNotBlank()) {

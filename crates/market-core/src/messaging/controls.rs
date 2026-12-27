@@ -810,6 +810,7 @@ mod tests {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
             reactions: Vec::new(),
             update: false,
             read: false,

@@ -321,14 +321,16 @@
           if(a.low)note.setAttribute('role','alert');box.append(note);
         }
         // Whoever asked for something named a budget, and pays what the other person entered.
-        const over=!selling&&!provider&&t.asked?.high, budget=over&&(t.asked.inSats?amount(t.asked.price,d.mint):money(t.asked.price,t.asked.currency));
+        const over=!selling&&!provider&&t.asked?.high, unknown=!selling&&!provider&&t.asked?.price>0&&!t.asked.sats, budget=(over||unknown)&&(t.asked.inSats?amount(t.asked.price,d.mint):money(t.asked.price,t.asked.currency));
         const value=over&&t.asked.worth?money(t.asked.worth,t.asked.currency):'';
         if(over){const note=node('p',(value?'That’s about '+value+', more':'That’s more')+' than your budget of '+budget+'.','esc-error');note.setAttribute('role','alert');box.append(note);}
+        else if(unknown)box.append(caption('Your budget is '+budget+'. Today’s exchange rate isn’t available, so check what '+total+' is worth before you accept.'));
         const accept=async()=>{const s=await fresh();if(s.declined)throw Error('This trade was declined.');await E.join(call,me,s);};
         if(provider && context.canProvide===false)box.append(caption('Open this on a device that stores your profile key to accept it.'));
         else if(!context.mints.includes(d.mint))box.append(caption('Your wallet can’t use the mint in this trade. Ask for another one.'));
         else if(a?.low||unsure)ask(box,'accept',{label:order_?of('Accept order','Accept job'):'Accept trade',question:a.unknown?'Accept '+total+' for this?':'Accept '+total+(a.worth?', about '+money(a.worth,a.currency)+',':'')+' for something you priced at '+price+'?',confirm:'Accept anyway',secondary:a.low,action:accept});
         else if(over)ask(box,'accept',{label:'Accept trade',question:'Pay '+total+(value?', about '+value+',':'')+' though your budget is '+budget+'?',confirm:'Accept anyway',secondary:true,action:accept});
+        else if(unknown)ask(box,'accept',{label:'Accept trade',question:'Pay '+total+' with a budget of '+budget+'?',confirm:'Accept anyway',action:accept});
         else box.append(button(provider?'Accept':order_?of('Accept order','Accept job'):'Accept trade',accept));
         if(!inline || provider)ask(box,'decline',{label:'Decline',question:'Decline this trade?',confirm:'Decline',action:decline,secondary:true});
         return box;
@@ -572,7 +574,7 @@
         t.cancelled=!t.token && linked?.status==='cancelled'?{by:linked.cancelled_by,declined:linked.declined===true}:null;
         if(linked?.elsewhere && linked.status!=='requested' && !t.joins[context.owner])t.elsewhere=true;
         // Whoever posted the listing must see how the money compares with what it says, before and after it is locked.
-        if((context.owner===t.d.beneficiary || context.owner===t.d.funder && t.d.maker===t.d.funder) && !t.d.fiat && seen.asked===undefined)seen.asked=await E.asked(call,t.d).catch(()=>undefined);
+        if((context.owner===t.d.beneficiary || context.owner===t.d.funder && t.d.maker===t.d.funder) && !t.d.fiat && (seen.asked===undefined || seen.asked?.price && !seen.asked.sats))seen.asked=await E.asked(call,t.d).catch(()=>undefined);
         t.asked=seen.asked;
         if(seen.price===undefined)seen.price=await call('price',{key:t.d.provider}).catch(()=>null);
         if(t.elsewhere && t.token && context.owner===t.d.funder && !seen.sameKey)seen.sameKey=await E.sameKey(call,context.owner,t).then(()=>true,()=>false);

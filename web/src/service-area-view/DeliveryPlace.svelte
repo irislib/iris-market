@@ -14,6 +14,7 @@
   <button class="text-button" type="button" hidden={!p.point} onclick={() => p.clear()}>Clear map point</button>
 </div>
 <p class="small muted" role="status">{p.status}</p>
+{#if p.failed}<button class="text-button" type="button" onclick={p.searchAddress}>Try again</button>{/if}
 <details bind:this={p.details} ontoggle={p.openMap} hidden={p.plain}>
   <summary>Map</summary>
   <p class="small muted">Choose a point, or move the map and use its center.</p>

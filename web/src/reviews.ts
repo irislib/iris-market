@@ -79,6 +79,8 @@ export function mergeReviews(...groups:Review[][]):Review[] {
 /** One voice per signed author, even when that author creates several subjects. */
 export function effectiveReviews(reviews:Review[]):Review[] {const authors=new Map<string,Review>();for(const review of mergeReviews(reviews)){const old=authors.get(review.author);if(!old||newer(review,old))authors.set(review.author,review);}return [...authors.values()];}
 export function reviewSummary(reviews:Review[]) {const effective=effectiveReviews(reviews);return {count:effective.length,average:effective.length?effective.reduce((sum,review)=>sum+review.rating,0)/effective.length:0};}
+/** “★ 4.8 · 12 reviews”, or nothing when nobody wrote one. */
+export function reviewLabel({count,average}:{count:number;average:number}) {return count?`★ ${average.toFixed(1)} · ${count} ${count===1?'review':'reviews'}`:'';}
 export function cachedReviews(target:string,pending:Event[]=[]):Review[] {
   reviewTarget(target);const queued:Review[]=[];
   for(const event of pending.slice(0,128))try{queued.push({...parseReview(event,target),delivery:'queued'});}catch{}

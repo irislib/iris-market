@@ -137,6 +137,10 @@ private class InboxContextTitles(
                 val title = order.items.map { it.title.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
                 if (title.isNotEmpty()) orders[order.id] = title
             }
+            // Orders of the same thing from the same person differ by when they were made.
+            state.orders.groupBy { Triple(it.buyer, it.seller, orders[it.id]) }.forEach { (key, same) ->
+                if (same.size > 1 && key.third != null) for (order in same) orders[order.id] = "${key.third} · ${messageMoment(order.createdAt)}"
+            }
             val listings = HashMap<String, String>(state.listings.size + (state.savedListings?.size ?: 0) + (state.profileListings?.listings?.size ?: 0))
             for (listing in state.listings) {
                 val title = listing.title.trim()
@@ -268,7 +272,7 @@ private class InboxContextTitles(
                     Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         if(isPrivateMatch(c.id)) PrivateMatchRow(c.name,thread.messages.lastOrNull()?.line ?: "No messages")
-                        else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.line ?: "No messages",47.dp)
+                        else UserRow(state.people[c.id] ?: PublicPerson.unnamed(c.id),thread.messages.lastOrNull()?.preview ?: "No messages",47.dp)
                         if(groupByThreads&&!isPrivateMatch(c.id))Text(contextTitles.titleFor(thread.context),color=Muted,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(start=59.dp))
                     }
                     Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(top=3.dp)) {

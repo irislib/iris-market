@@ -1,3 +1,4 @@
+import '../reviews.css'
 import {flushSync, mount, unmount} from 'svelte'
 import {element} from './dom.ts'
 import ProfilePanel from './reviews/ProfilePanel.svelte'

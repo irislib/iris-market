@@ -7,6 +7,8 @@ import {createChatPickerState} from '../chat-picker-state.ts'
 import {visibleChatMessageIds} from '../chat-visibility.ts'
 import {configuredLocalTestMint} from '../wallet/mints.ts'
 import {groupMessageThreads, messageThreadKey, type MessageContext} from '../message-context.ts'
+import type {OrderView} from '../order-types.ts'
+import {dateTime} from '../orders-view/format.ts'
 import type {Surface} from '../surface.ts'
 import type {DeviceHistory} from '../messaging/device-sync.ts'
 import {createProfileWithOptionalName} from '../profile-setup.ts'
@@ -61,12 +63,14 @@ export type InboxView = {
   person: null | {pubkey: string; order?: {id: string; label: string}; listingNote?: string; noticeOnly: boolean; timer?: {seconds: number | null; label: string; disabled: boolean; description: string}}
   messages: any[]; empty: boolean; sendHidden: boolean; canSend: boolean; status: string; nearBottom: boolean; history?: DeviceHistory
 }
+const TOOK_BACK_LINE = 'Took the money back.'
 /** The newest message in one line. Money in a message is named, never shown as a code. */
 function messagePreview(message?: {text?: string; mine?: boolean; system?: boolean}) {
   if (!message) return ''
   const text = parsePaymentNote(message.text) ? 'Payment' : containsCashu(message.text) ? 'Payment' : filesInWords(copiedPayment(String(message.text ?? ''))).replace(/\s+/g, ' ').trim().slice(0, 160)
   // What became of an order may have come about by itself, such as money that went back.
-  return text && message.mine && !message.system ? 'You: ' + text : text
+  if (!text || !message.mine) return text
+  return !message.system ? 'You: ' + text : text === TOOK_BACK_LINE ? 'You took the money back.' : text
 }
 const MAX_PHOTO_URLS = 32
 const LOOK_AGAIN_MS = 60_000
@@ -219,7 +223,7 @@ export class AccountController {
   syncUnread() {
     const visible = readingSurface(this.inbox)
     const visibleIds = this.area ? visibleChatMessageIds(this.inbox, this.area) : []
-    this.unread.update(this.state.status === 'ready' && !this.preview ? this.state.ownerPubkey : null, conversationNotifications(this.state.conversations), visible ? this.selected : null, visibleIds)
+    this.unread.update(this.state.status === 'ready' && !this.preview ? this.state.ownerPubkey : null, conversationNotifications(this.state.conversations, this.state.orders, this.state.ownerPubkey), visible ? this.selected : null, visibleIds)
   }
   private orderUpdatesRead = new Set<string>()
   /** An open order shows its updates, so they are no longer new here. What people typed stays unread. */
@@ -273,8 +277,15 @@ export class AccountController {
     this.headerIdentity.render(state)
   }
 
+  /** Orders of the same thing from the same person differ by when they were made. */
   contextTitle(context?: MessageContext) {
-    if (context?.order_id) { const title = this.state.orders?.find(o => o.id === context.order_id)?.items.map(i => i.title).join(', '); return title ? `Order · ${title}` : 'Order' }
+    if (context?.order_id) {
+      const named = (order: OrderView) => order.items.map(i => i.title).join(', ')
+      const order = this.state.orders?.find(o => o.id === context.order_id), title = order && named(order)
+      if (!order || !title) return 'Order'
+      const more = this.state.orders!.some(o => o.id !== order.id && o.buyer === order.buyer && o.seller === order.seller && named(o) === title)
+      return `Order · ${title}${more ? ` · ${dateTime(order.createdAt)}` : ''}`
+    }
     return context?.listing ? (this.options.listingTitle(context.listing) || 'Listing inquiry') : 'Conversation'
   }
 
@@ -345,8 +356,10 @@ export class AccountController {
   /** Rendered rows may act only while their render is current. */
   /** The seller confirms in the order that a payment arrived; the message itself never says so. Another code in the same chat is not that payment. */
   async collected(message: {id: string; mine: boolean; context?: {order_id?: string}}): Promise<MoneyFound | undefined> {
-    const id = message.mine && message.context?.order_id, order = id && this.state.orders?.find(order => order.id === id), paid = order && order.payment
-    if (!paid || paid.status !== 'received' || order.buyer !== this.state.ownerPubkey) return
+    const id = message.context?.order_id, order = id && this.state.orders?.find(order => order.id === id), paid = order && order.payment
+    if (!paid || paid.status !== 'received' || order[message.mine ? 'buyer' : 'seller'] !== this.state.ownerPubkey) return
+    // The seller collected the only code there is on another of their devices.
+    if (!message.mine) return this.state.conversations?.find(thread => thread.pubkey === order.buyer)?.messages.filter(item => !item.mine && item.context?.order_id === id && containsCashu(item.text)).length === 1 ? 'gone' : undefined
     const sent = this.state.conversations?.find(thread => thread.pubkey === order.seller)?.messages.filter(item => item.mine && item.context?.order_id === id && item.money !== 'kept' && containsCashu(item.text)) ?? []
     for (const item of sent) {
       if ((await cashuParts(item.text)).some(part => part.type === 'cashu' && part.amount === paid.amount && part.mint === paid.mint.replace(/\/+$/, ''))) return item.id === message.id ? 'gone' : undefined

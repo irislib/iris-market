@@ -23,14 +23,14 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,backup,current,satsFor}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,backup,current,satsFor,ratingOf}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup,note)=>{deliveries.push({id,service,destination,pickup,note});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,current,satsFor,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onListing,onSale,onTakeDown,current,satsFor,ratingOf,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
   return{ui,page,job,account,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){try{globalThis.sessionStorage?.clear();}catch{}window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
@@ -223,6 +223,16 @@ test('ordinary buyer order books a separate courier after reviewing private dest
     assert.equal(f.deliveries.length,1);assert.equal(f.deliveries[0].note,'A heavy lamp');assert.equal(f.deliveries[0].id,'job');assert.equal(f.deliveries[0].service.author,courier);assert.equal(f.deliveries[0].destination.address,'A private meeting point');assert.equal(geo.calls.length,0);
   }finally{f.cleanup();}
 });
+test('what others say about a courier is looked up for the one that was picked, once',async()=>{
+  const finn='e'.repeat(64),service=(id,author)=>({id,author,title:'Parcel delivery '+id,side:'offer',category:'transport',tags:['parcel'],price:'8',currency:'TESTSAT'}),asked=[];
+  const f=fixture({buyerView:true,offers:[service('one',finn),service('two',courier)],ratingOf:async key=>{asked.push(key);return key===finn?'★ 4.5 · 2 reviews':'';}});
+  const pick=async n=>{f.page.querySelectorAll('.order-service-option')[n].click();await settle();return f.page.querySelector('.order-service-row.chosen .text-button').textContent;};
+  try{
+    f.ui.open('job');find(f.page,'Book a courier').click();assert.deepEqual(asked,[]);
+    const lines=[await pick(0),await pick(1),await pick(0)];assert.deepEqual(lines.slice(0,2).sort(),['No reviews yet · View profile','★ 4.5 · 2 reviews · View profile'].sort());
+    assert.equal(lines[2],lines[0]);assert.equal(asked.length,2);
+  }finally{f.cleanup();}
+});
 test('after a driver or courier cancels, the trip is filled in again and they come last',async()=>{
   const finn='e'.repeat(64),service=(id,author)=>({id,author,title:'Parcel delivery '+id,side:'offer',category:'transport',tags:['parcel'],price:'8',currency:'TESTSAT'});
   const f=fixture({buyerView:true,offers:[service('one',finn),service('two',courier)]}),at=Math.floor(Date.now()/1000);
@@ -246,6 +256,15 @@ test('an old problem goes away once the order moves on, and stays while nothing 
     f.setState({});await settle();assert(problem(),'nothing about the order changed');
     arrives('m2');await settle();assert.equal(problem(),undefined,'another payment came');
     await collect();f.job.status='cancelled';f.setState({});await settle();assert.equal(problem(),undefined,'the order is cancelled');
+  }finally{f.cleanup();}
+});
+test('money that another device of theirs has already collected is no problem once the order says it came',async()=>{
+  const {MONEY_GONE}=await import('../src/wallet/gone.ts');
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{f.job.payment={...f.job.payment,status:'received'};throw Error(MONEY_GONE);}});
+  try{
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'m1',text:token(10),mine:false,context:{order_id:'job'}}]}]});f.ui.open('job');await settle();
+    find(f.page,'Collect 10 test sats').click();await settle();f.setState({});await settle();
+    assert(find(f.page,'Payment received'));assert.equal(find(f.page,MONEY_GONE),undefined);
   }finally{f.cleanup();}
 });
 test('payment uses the normal order action and keeps test funds visibly distinct',()=>{
@@ -937,6 +956,33 @@ test('somebody who paid from two devices can take one payment back',async()=>{
   }finally{f.cleanup();}
 });
 
+test('one of two payments that is gone is explained instead of shown as a problem',async()=>{
+  const {MONEY_GONE}=await import('../src/wallet/gone.ts');
+  const text=token(10),other=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:10,secret:'another ten',C:'02'+'11'.repeat(32)}]}),context={order_id:'job'};let gone=false;
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onTakeBack:async()=>{gone=true;show();throw Error(MONEY_GONE);}});
+  const show=()=>f.setState({conversations:[{pubkey:seller,messages:[{id:'a',mine:true,text,context},{id:'b',mine:true,text:other,context,...(gone?{money:'gone'}:{})}]}]});
+  try{
+    f.job.shipment.stops=[];show();f.ui.open('job');await settle();
+    const card=()=>f.page.querySelector('.order-next');
+    [...card().querySelectorAll('button')].find(button=>button.textContent==='Take back 10 test sats').click();await settle();show();await settle();
+    assert.match(card().textContent,/one payment is gone\. If you took it back on your other device, leave the other one/);assert.equal(find(f.page,MONEY_GONE),undefined);
+    assert([...card().querySelectorAll('button')].some(button=>button.textContent==='Take back 10 test sats'),'the other one can still come back');
+  }finally{f.cleanup();}
+});
+
+test('the order says when its courier was paid twice, and leads to where one payment comes back',async()=>{
+  const text=token(8),other=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:8,secret:'another eight',C:'02'+'11'.repeat(32)}]});
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'received'},onTakeBack:async()=>{}});
+  try{
+    Object.assign(f.job,{fulfillment:'merchant-delivery',deliveryOrderId:'drive',shipment:{stops:[]}});
+    const drive={...f.job,id:'drive',buyer:seller,seller:courier,fulfillment:undefined,deliveryOrderId:undefined,sourceOrderId:'job',status:'accepted',payment:{amount:'8',mint:'https://testnut.cashu.space',status:'requested'},deliveryRequest:{pickup:{address:'Shop'},destination:{address:'Home'}}};
+    const paid=(id,code)=>({id,mine:true,text:code,context:{order_id:'drive'}}),show=async(...messages)=>{f.setState({ownerPubkey:seller,orders:[f.job,drive],conversations:[{pubkey:courier,messages}]});f.ui.open('job');await settle();return f.page.querySelector('.order-next').textContent;};
+    assert.doesNotMatch(await show(paid('a',text)),/twice/);
+    assert.match(await show(paid('a',text),paid('b',other)),/You paid the courier twice, from two devices/);
+    find(f.page,'Take one payment back').click();await settle();assert(find(f.page,'Take back 8 test sats'));
+  }finally{f.cleanup();}
+});
+
 test('a seller who sent the money back from two devices can take one payment back, and the buyer collects one',async()=>{
   const taken=[],text=token(9),other=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:10,secret:'another ten',C:'02'+'11'.repeat(32)}]}),f=fixture({payment:{amount:'10',mint:'https://testnut.cashu.space',status:'received'},onTakeBack:async code=>{taken.push(code);},onCollect:async()=>{}});
   const show=async(owner,...messages)=>{f.setState({ownerPubkey:owner,conversations:[{pubkey:owner===seller?buyer:seller,messages:messages.map(([id,words,money])=>({id,mine:owner===seller,text:words,context:{order_id:'job'},createdAt:5,money}))}]});f.ui.open('job');await settle();return f.page.textContent;};
@@ -947,6 +993,10 @@ test('a seller who sent the money back from two devices can take one payment bac
     find(f.page,'Take back 9 test sats').click();await settle();assert.deepEqual(taken,[text]);
     assert.doesNotMatch(await show(seller,['a',other],['b',text,'kept']),/twice/);
     assert.match(await show(seller,['a',other,'gone'],['b',text,'gone']),/both payments were collected/);assert(!f.page.textContent.includes('Take back'));
+    // Both were taken back at the same moment: the money is still owed, and both people read that.
+    const told=async(owner,...rows)=>{f.setState({ownerPubkey:owner,conversations:[{pubkey:owner===seller?buyer:seller,messages:rows.map(([id,words])=>({id,mine:owner===seller,text:words,context:{order_id:'job'},createdAt:5,money:owner===seller?'kept':'gone',tookBack:true}))}]});f.ui.open('job');await settle();return f.page.querySelector('.order-next h3').textContent;};
+    assert.match(await told(seller,['a',other],['b',text]),/^Send .* their money back$/);assert(find(f.page,'Send back 10 test sats'));
+    assert.match(await told(buyer,['a',other],['b',text]),/ has your money$/);
     assert.match(await show(buyer,['a',other],['b',text]),/sent the money twice by mistake/);assert(find(f.page,'Collect 9 test sats'));
     assert.match(await show(buyer,['a',other,'kept'],['b',text]),/sent the money twice by mistake/);assert(!f.page.textContent.includes('Collect 9'),'one is enough');
     assert.match(await show(buyer,['a',other,'kept'],['b',text,'kept']),/you have both payments/);

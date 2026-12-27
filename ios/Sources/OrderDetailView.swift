@@ -72,6 +72,8 @@ struct OrderDetailView: View {
                 .onChange(of: currentMoney?.token) { token in if let token, token != tookBack { tookBack = nil } }
                 // What went wrong was about the order as it was then.
                 .onChange(of: stage(for: order)) { _ in if !wallet.busy { wallet.error = nil } }
+                // What the next step has said once must not come back when the step moves on.
+                .onChange(of: order?.nextStep?.gone == true && wallet.error != nil && !wallet.busy) { if $0 { wallet.error = nil } }
                 .onAppear { store.readOrderUpdates(orderID) }
                 .onChange(of: store.snapshot.revision) { _ in store.readOrderUpdates(orderID) }
         }
@@ -242,9 +244,9 @@ struct OrderDetailView: View {
             if order.status == "delivered" && participant && !store.demo { ReviewsView(target: other) }
             if order.sync == "queued" { Text("Update saved. Waiting to reach the other people in this order.").marketFont(size: 12).foregroundStyle(MarketTheme.muted) }
             MarketInlineError()
-            if tookBack != nil && money(order) == nil { Text("The money is back in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
+            if tookBack != nil && money(order) == nil { Text("What you took back is in your wallet.").marketFont(size: 14).foregroundStyle(MarketTheme.muted).accessibilityIdentifier("tookBack") }
             // The next step says it already when the money is gone.
-            if let error = wallet.error, !["payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear"].contains(order.nextStep?.key) { Text(error).marketFont(size: 13).foregroundStyle(.red) }
+            if let error = wallet.error, order.nextStep?.gone != true { Text(error).marketFont(size: 13).foregroundStyle(.red) }
             if order.escrowTradeId == nil, let payment = order.payment { orderPayment(payment, order: order) }
             arrival(order)
             VStack(alignment: .leading, spacing: 14) {
@@ -481,7 +483,7 @@ struct OrderPickupPlaceView: View {
         MarketNavigationContainer {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    PrivateDeliveryPlaceField(place: $place)
+                    PrivateDeliveryPlaceField(place: $place, near: PlaceNear(store.snapshot.used?.pickup?.coordinates))
                     Text("Only \(order.isPickup ? "the buyer sees" : "the buyer and their courier see") this. Add opening hours or directions to the same line.").marketFont(size: 13).foregroundStyle(MarketTheme.muted)
                     if let error { Text(error).marketFont(size: 13).foregroundStyle(.red) }
                     MarketInlineError()

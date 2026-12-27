@@ -147,6 +147,39 @@ pub struct OrderPayment {
     pub missing: Vec<String>,
 }
 const MAX_MISSING: usize = 20;
+const MAX_TOOK_BACK: usize = 20;
+/// Payment messages whose sender took the money back. Each side speaks only for what it sent itself.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TookBack {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buyer: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seller: Vec<String>,
+}
+impl TookBack {
+    fn is_empty(&self) -> bool {
+        self.buyer.is_empty() && self.seller.is_empty()
+    }
+    fn valid(&self) -> bool {
+        [&self.buyer, &self.seller]
+            .iter()
+            .all(|ids| ids.len() <= MAX_TOOK_BACK && ids.iter().all(|id| hex(id)))
+    }
+    /// Taking money back can't be undone, so what any device knows about it stays.
+    fn add(&mut self, buyer: bool, ids: &[String]) {
+        let known = if buyer {
+            &mut self.buyer
+        } else {
+            &mut self.seller
+        };
+        for id in ids {
+            if !known.contains(id) {
+                known.push(id.clone());
+            }
+        }
+        known.drain(..known.len().saturating_sub(MAX_TOOK_BACK));
+    }
+}
 /// Mints keep a small fee from each payment, so somebody who has only the money they were paid
 /// cannot send all of it back. This much is still the whole refund.
 pub fn least_refund(amount: u64) -> u64 {
@@ -246,6 +279,8 @@ pub struct Order {
     pub escrow: OrderEscrow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment: Option<OrderPayment>,
+    #[serde(default, skip_serializing_if = "TookBack::is_empty")]
+    pub took_back: TookBack,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_request: Option<DeliveryRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +309,15 @@ impl Order {
                     .iter()
                     .map(|cost| (cost.price.as_str(), cost.currency.as_str(), 1)),
             )
+    }
+    /// Whether the person who sent this message said that they took its money back.
+    pub(crate) fn took_back(&self, message: &str, from_buyer: bool) -> bool {
+        let told = if from_buyer {
+            &self.took_back.buyer
+        } else {
+            &self.took_back.seller
+        };
+        told.iter().any(|id| id == message)
     }
     /// The seller has confirmed that this money arrived.
     pub(crate) fn has_received(&self, paid: &crate::messaging::CashuPayment) -> bool {
@@ -636,6 +680,14 @@ fn payment(mut value: OrderPayment, developer_mint: Option<&str>) -> Result<Orde
     value.amount = amount.to_string();
     Ok(value)
 }
+fn message_ids(value: Value) -> Result<Vec<String>> {
+    let ids: Vec<String> = parse(value)?;
+    require(
+        (1..=MAX_TOOK_BACK).contains(&ids.len()) && ids.iter().all(|id| hex(id)),
+        "Invalid payment messages",
+    )?;
+    Ok(ids)
+}
 fn delivery_place(value: &DeliveryPlace) -> Result<()> {
     require(
         text(&value.label, 120, true)
@@ -835,6 +887,7 @@ fn order_item(listing: &crate::model::Listing, quantity: u16, now: u64) -> Resul
 }
 fn snapshot_with_mint(mut value: Order, developer_mint: Option<&str>) -> Result<Order> {
     value.escrow.validate(&value.buyer, &value.seller)?;
+    require(value.took_back.valid(), "Invalid payment messages")?;
     if let Some(handoff) = &value.recipient_handoff {
         handoff.validate()?;
         require(
@@ -1037,6 +1090,7 @@ fn apply_with_mint(
                     && order.shipment.tracking_url.is_none()
                     && order.route_id.is_empty()
                     && order.payment.is_none()
+                    && order.took_back.is_empty()
                     && order.pickup_authorization.is_none(),
                 "Invalid order request",
             )?;
@@ -1096,6 +1150,11 @@ fn apply_with_mint(
             immutable(order, &current),
             "Delivery update changed the order",
         )?;
+        if sender_role == "buyer" {
+            order.took_back.add(true, &current.took_back.buyer);
+        } else {
+            order.took_back.add(false, &current.took_back.seller);
+        }
         let further = |record: &mut Record| {
             let order = &record.order;
             if !current.status.terminal()
@@ -1163,6 +1222,14 @@ fn apply_with_mint(
                 "Received payment cannot change",
             )?;
             order.payment = Some(next);
+        }
+        "took-back" => {
+            require(
+                matches!(sender_role, "buyer" | "seller"),
+                "Only the buyer and the seller send money for this order",
+            )?;
+            let ids = message_ids(event.payload["messages"].clone())?;
+            order.took_back.add(sender_role == "buyer", &ids);
         }
         "pickup" => {
             require(
@@ -1444,6 +1511,7 @@ fn message_text(event: &Envelope, order: &Order) -> String {
                 "Payment requested.".into()
             }
         }
+        "took-back" => "Took the money back.".into(),
         "pickup" if event.payload.is_null() => format!("No courier is booked now: {title}."),
         "pickup" => format!("A courier will pick up: {title}."),
         "route" => format!("{trip} details updated for {title}."),
@@ -1913,6 +1981,7 @@ impl OrderBook {
                 fulfillment,
                 escrow,
                 payment: None,
+                took_back: TookBack::default(),
                 pickup_authorization: None,
                 delivery_request: delivery,
                 id: format!("{owner}:{}", Uuid::new_v4()),
@@ -1968,6 +2037,7 @@ impl OrderBook {
                 fulfillment,
                 escrow: OrderEscrow::default(),
                 payment: None,
+                took_back: TookBack::default(),
                 pickup_authorization: None,
                 delivery_request: None,
                 id: format!("{owner}:{}", Uuid::new_v4()),
@@ -2137,6 +2207,11 @@ impl OrderBook {
                     parse(value.clone())?,
                     self.developer_mint.as_deref()
                 )?),
+            )
+        } else if let Some(value) = patch.get("tookBack") {
+            (
+                "took-back",
+                json!({"messages": message_ids(value.clone())?}),
             )
         } else if let Some(value) = patch.get("pickupAuthorization") {
             if !value.is_null() {
@@ -2536,7 +2611,12 @@ impl OrderBook {
         )?;
         let mut jobs = Vec::new();
         let mut ephemeral = Vec::new();
-        for peer in peers {
+        // A courier has no part in the money between the buyer and the seller.
+        let party = |peer: &String| [&record.order.buyer, &record.order.seller].contains(&peer);
+        for peer in peers
+            .into_iter()
+            .filter(|peer| action != "took-back" || party(peer))
+        {
             let mut shared = event.clone();
             if peer != record.order.seller
                 && peer != record.order.buyer

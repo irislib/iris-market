@@ -1365,6 +1365,8 @@ final class MarketStore: ObservableObject {
         bookedAgain = order.id; activeOrderID = nil; openNext = listing
         return true
     }
+    /// The finished order to go back to when nothing was booked again.
+    func leaveBooking() -> String? { defer { bookedAgain = nil }; return bookedAgain }
     /// What is known of the trip that a form is for.
     func tripBefore(_ listing: MarketListing) -> (trip: MarketDeliveryRequest?, note: String?) {
         if let again = snapshot.orders.first(where: { $0.id == bookedAgain && $0.items.first?.id == listing.id }) { return (again.deliveryRequest, nil) }

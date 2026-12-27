@@ -332,6 +332,7 @@ impl Messaging {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
         });
         alias.messages.sort_by_key(message_sort_millis);
         Ok(())
@@ -441,6 +442,7 @@ impl Messaging {
             came: None,
             refund: false,
             other_order: false,
+            took_back: false,
         });
         self.state.aliases.outbox.insert(
             event.id.to_hex(),

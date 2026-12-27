@@ -22,6 +22,9 @@ pub struct NextStep {
     /// Shown next to a protected payment too, whose card doesn't say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apart: bool,
+    /// It says why money that this person tried to move is gone, so nothing else has to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// Something this person can do with the order now. The apps show the button and carry it out.
@@ -131,15 +134,22 @@ pub enum Unsent {
 #[serde(rename_all = "kebab-case")]
 pub enum Twice {
     Paid,
+    /// One of them is gone, and nobody has said why.
+    PaidOne,
     PaidBoth,
     Returned,
+    ReturnedOne,
     ReturnedBoth,
 }
 
 impl Twice {
     /// This person sent it twice, and can still take one payment back.
     fn is_open_for(self, buyer: bool) -> bool {
-        self == if buyer { Twice::Paid } else { Twice::Returned }
+        match self {
+            Twice::Paid | Twice::PaidOne => buyer,
+            Twice::Returned | Twice::ReturnedOne => !buyer,
+            Twice::PaidBoth | Twice::ReturnedBoth => false,
+        }
     }
 }
 
@@ -357,6 +367,8 @@ pub enum CourierMoney {
     TakeBack,
     /// The courier sent it back, and it waits to be collected.
     SentBack,
+    /// It went out twice, and one payment can be taken back.
+    Twice,
     /// On its way to the courier.
     Sent,
     /// The courier said that they have it, and brings the order.
@@ -372,6 +384,7 @@ pub fn courier_money(
     job: &Order,
     money: Option<Money>,
     unsent: Option<Unsent>,
+    twice: Option<Twice>,
 ) -> Option<CourierMoney> {
     let facts = Facts {
         money,
@@ -379,7 +392,7 @@ pub fn courier_money(
         ..Facts::default()
     };
     let paid = (job.payment.as_ref()).is_some_and(|due| due.status == PaymentStatus::Received);
-    match usual_key(job, "buyer", facts)? {
+    let found = match usual_key(job, "buyer", facts)? {
         "pay" | "pay-again" => Some(CourierMoney::Asked),
         "cancelled-owed" | "cancelled-unclear" => Some(CourierMoney::Owed),
         "cancelled-take-back" | "cancelled-unsent" => Some(CourierMoney::TakeBack),
@@ -387,7 +400,15 @@ pub fn courier_money(
         "wait-collect" | "wait-confirm" => Some(CourierMoney::Sent),
         _ if paid && job.status != OrderStatus::Cancelled => Some(CourierMoney::Paid),
         _ => None,
-    }
+    };
+    let extra = twice.is_some_and(|twice| twice.is_open_for(true));
+    found.map(|money| {
+        if extra && money.settled() {
+            CourierMoney::Twice
+        } else {
+            money
+        }
+    })
 }
 impl Facts {
     /// The money that still says something about the order. An earlier payment that the buyer took back says nothing
@@ -419,10 +440,12 @@ fn twice_note(role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
     let pays = matches!(step, "pay" | "pay-no-place" | "pay-more") && facts.unsent.is_none();
     Some(match (facts.twice, buyer) {
         (Some(Twice::Paid), true) => "paid-twice",
-        (Some(Twice::Paid), false) => "paid-twice-seller",
+        (Some(Twice::PaidOne), true) => "paid-twice-one",
+        (Some(Twice::Paid | Twice::PaidOne), false) => "paid-twice-seller",
         (Some(Twice::PaidBoth), true) => "paid-twice-gone",
         (Some(Twice::PaidBoth), false) => "paid-twice-kept",
-        (Some(Twice::Returned), true) => "returned-twice",
+        (Some(Twice::Returned | Twice::ReturnedOne), true) => "returned-twice",
+        (Some(Twice::ReturnedOne), false) => "returned-twice-one",
         (Some(Twice::Returned), false) => "returned-twice-seller",
         (Some(Twice::ReturnedBoth), true) => "returned-twice-kept",
         (Some(Twice::ReturnedBoth), false) => "returned-twice-gone",
@@ -442,6 +465,7 @@ fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<
             CourierMoney::Owed => "courier-owes",
             CourierMoney::TakeBack => "courier-take-back",
             CourierMoney::SentBack => "courier-sent-back",
+            CourierMoney::Twice => "courier-twice",
         });
     }
     let books = match order.fulfillment {
@@ -772,6 +796,10 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             .find(|message| message.money == Some(MoneyFound::Kept));
         for message in sent(!buyer).filter(|message| here.is_none_or(|here| here.id == message.id))
         {
+            // Whoever took it back never returned it.
+            if message.took_back {
+                continue;
+            }
             if message.is_payment_copy() {
                 // Another device of this person sent the refund, or got it.
                 if !buyer {
@@ -836,6 +864,9 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     }
     let mut gone = None;
     for message in sent(buyer).filter(whole) {
+        if !open && !buyer && message.took_back {
+            continue;
+        }
         if lost(message) {
             match (open, buyer) {
                 (false, true) => return Some(Money::Taken.into()),
@@ -884,7 +915,9 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
     // Another device of this person got the message without the code in it.
     let copy = sent(true).find(|message| buyer && message.is_payment_copy())?;
     Some(
-        if lost(copy) {
+        if copy.took_back {
+            Money::Back
+        } else if lost(copy) {
             Money::Taken
         } else {
             Money::Elsewhere
@@ -925,6 +958,8 @@ pub struct SentTwice<'a> {
     pub open: Vec<&'a Message>,
     /// None is left to take back.
     pub both: bool,
+    /// Another one is gone, and nobody has said why.
+    pub one: bool,
 }
 
 /// What the buyer paid more than once, or with `back` what the seller sent back more than once.
@@ -953,11 +988,12 @@ pub fn sent_twice<'a>(
             && about.is_some_and(|context| context.order_id.as_ref() == Some(&order.id))
             && !due.missing.contains(&message.id);
         // This person took it back, or the other one did.
-        let undone = match message.money {
-            Some(MoneyFound::Kept) => mine,
-            Some(MoneyFound::Gone) => !mine && !back,
-            None => false,
-        };
+        let undone = message.took_back
+            || match message.money {
+                Some(MoneyFound::Kept) => mine,
+                Some(MoneyFound::Gone) => !mine && !back,
+                None => false,
+            };
         // Another device's payment can come here without the code in it.
         let counts = message.is_payment_copy()
             || message.cashu.as_ref().is_some_and(|code| {
@@ -990,7 +1026,11 @@ pub fn sent_twice<'a>(
         } else {
             found(MoneyFound::Kept).count() > 1
         };
-        return SentTwice { open, both };
+        return SentTwice {
+            open,
+            both,
+            one: false,
+        };
     };
     // One that is gone may have been taken back on another device before this one went out.
     let counts = |message: &&&Message| {
@@ -1006,7 +1046,13 @@ pub fn sent_twice<'a>(
     if !paid.iter().any(|message| counts(&message)) {
         open.clear();
     }
-    SentTwice { open, both: false }
+    // The seller confirmed the one that is gone.
+    let gone = paid.iter().any(|m| m.money == Some(MoneyFound::Gone));
+    SentTwice {
+        one: mine && gone && !open.is_empty() && (back || !received),
+        open,
+        both: false,
+    }
 }
 
 /// What an order says about money that went out twice, and the payments that can still be taken back.
@@ -1017,11 +1063,13 @@ pub fn twice<'a>(
 ) -> Option<(Twice, Vec<&'a Message>)> {
     [true, false].into_iter().find_map(|back| {
         let found = sent_twice(order, buyer, messages, back);
-        let kind = match (back, found.both) {
-            (true, true) => Twice::ReturnedBoth,
-            (false, true) => Twice::PaidBoth,
-            (true, false) => Twice::Returned,
-            (false, false) => Twice::Paid,
+        let kind = match (back, found.both, found.one) {
+            (true, true, _) => Twice::ReturnedBoth,
+            (false, true, _) => Twice::PaidBoth,
+            (true, _, true) => Twice::ReturnedOne,
+            (false, _, true) => Twice::PaidOne,
+            (true, ..) => Twice::Returned,
+            (false, ..) => Twice::Paid,
         };
         (found.both || !found.open.is_empty()).then_some((kind, found.open))
     })
@@ -1184,6 +1232,7 @@ pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option
     }
     if let Some(twice) = twice_note(role, key, &facts).and_then(|key| words(key, other)) {
         step.detail = format!("{} {}", step.detail, twice.detail);
+        step.gone |= twice.gone;
     }
     Some(step)
 }
@@ -1197,6 +1246,16 @@ fn words(key: &str, other: &str) -> Option<NextStep> {
         detail: step.detail.replace("{other}", other),
         protected: step.protected,
         apart: step.apart,
+        gone: matches!(
+            key,
+            "payment-gone"
+                | "payment-other-order"
+                | "wait-confirm"
+                | "pay-again"
+                | "cancelled-unclear"
+                | "paid-twice-one"
+                | "returned-twice-one"
+        ),
     })
 }
 
@@ -1306,6 +1365,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         let (id, label) = match money {
             CourierMoney::Asked => ("open-owed", "Pay the courier"),
             CourierMoney::Owed => ("open-owed", "Get your money from the courier"),
+            CourierMoney::Twice => ("open-owed", "Take one payment back"),
             CourierMoney::TakeBack => ("take-back-owed", "Take back what you paid the courier"),
             _ => ("collect-owed", "Collect the courier’s refund"),
         };
@@ -1732,6 +1792,7 @@ mod tests {
                         "owed" => CourierMoney::Owed,
                         "take-back" => CourierMoney::TakeBack,
                         "sent-back" => CourierMoney::SentBack,
+                        "twice" => CourierMoney::Twice,
                         "sent" => CourierMoney::Sent,
                         "paid" => CourierMoney::Paid,
                         other => panic!("{other}"),

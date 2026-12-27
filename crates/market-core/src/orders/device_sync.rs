@@ -136,6 +136,7 @@ impl OrderBook {
             }
             let mut record = known.clone();
             let location = record.order.shipment.location.take();
+            let told = [record.order.took_back.clone(), order.took_back.clone()];
             (record.order, record.stranded) = if behind(&shared.clocks, &known.clocks) {
                 join(
                     (&record.order, &known.clocks, known.stranded),
@@ -145,6 +146,10 @@ impl OrderBook {
                 (order, shared.stranded)
             };
             record.order.shipment.location = location;
+            for told in told {
+                record.order.took_back.add(true, &told.buyer);
+                record.order.took_back.add(false, &told.seller);
+            }
             for (key, seq) in std::mem::take(&mut shared.clocks) {
                 let mine = record.clocks.entry(key).or_default();
                 *mine = seq.max(*mine);
@@ -311,11 +316,19 @@ mod tests {
         till.take(&shop);
         shop.status(&id, "accepted");
         till.status(&id, "cancelled");
+        let took_back = |side: &mut Side, letter: &str| {
+            let patch = json!({"tookBack": [letter.repeat(64)]});
+            let (owner, device) = (side.owner.clone(), side.device.clone());
+            side.book.update(&id, patch, &owner, &device, NOW).unwrap();
+        };
+        took_back(&mut shop, "a");
+        took_back(&mut till, "b");
         let mut other = Side::new(&shop.owner);
         other.take(&till);
         assert_eq!((other.take(&shop), shop.take(&till)), (1, 1));
         assert_eq!(shop.view().order, other.view().order);
         assert_eq!(shop.view().order.status, OrderStatus::Cancelled);
+        assert_eq!(shop.view().order.took_back.seller.len(), 2);
         assert_eq!(shop.entries(), other.entries());
         assert_eq!((shop.take(&other), other.take(&shop)), (0, 0));
         drop(phone);

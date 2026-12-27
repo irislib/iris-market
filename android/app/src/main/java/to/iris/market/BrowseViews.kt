@@ -568,7 +568,7 @@ private fun BrowseViewModeControl(
         }
         Spacer(Modifier.height(22.dp));HorizontalDivider(color=Line);Spacer(Modifier.height(21.dp))
         if(listing.externalOrder!=null) Text(listing.description)
-        else { ListingDescription(reading.text[1]); ReviewsView(listing.reviewAddress,model,product=true) }
+        else { ListingDescription(reading.text[1]); ReviewsView(if(listing.aboutPerson)listing.author else listing.reviewAddress,model,product=!listing.aboutPerson) }
         Spacer(Modifier.height(24.dp))
         if(demo) Text("Sample listing · Preview stays on this device.",color=Muted,style=MaterialTheme.typography.bodySmall)
         else if(listing.mine) Text(if(listing.delivery == "queued") "Your listing · Waiting to send" else if(listing.delivery == "failed") "Your listing · Not sent" else "Your listing",color=Muted,style=MaterialTheme.typography.bodySmall)

@@ -133,6 +133,8 @@ import to.iris.market.core.secretKeyBackup
     /** Location words, or a note that the listing has a map area without words. */
     /** The kind of thing it is, as the listing page names it. */
     val kindLabel: String get() = if (category.trim().equals("transport", ignoreCase = true)) NativeTransportType.classify(tags)?.offer ?: category else category
+    /** A trip or a request is as good as the person behind it, so their reviews say more than reviews of the listing. */
+    val aboutPerson: Boolean get() = side == "request" || isTransport
     val placeLabel: String get() = location.ifBlank { if (coordinates != null || serviceAreas != null) "On the map" else "" }
     val displayPrice: String get() {
         externalOrder?.let { return it.amounts.joinToString("–") + " " + currency }
@@ -226,6 +228,8 @@ private val MULTI_SPACE = Regex(" +")
 @Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val refund: Boolean = false, val files: List<MessageFile> = emptyList()) {
     /** What the person wrote. A payment beside it is shown by itself. */
     val words:String get()=if(cashu!=null)text.replace(CODE," ").replace(MULTI_SPACE," ").trim() else if(text==CODE)"Payment" else text.replace(CODE,"payment code")
+    /** The newest message in a list of chats. What became of an order may have come about by itself. */
+    val preview:String get()=if(!mine||line.isEmpty())line else if(!update)"You: $line" else if(line=="Took the money back.")"You took the money back." else line
     /** One line for a list of chats. */
     val line:String get() {
         if(text.isNotEmpty()||files.isEmpty())return if(text==CODE)"Payment"+cashu?.let {" · "+it.displayAmount}.orEmpty() else text.replace(CODE,"payment code").lines().filter(String::isNotBlank).joinToString(" · ")
@@ -235,7 +239,7 @@ private val MULTI_SPACE = Regex(" +")
     val threadKey:String get()=orderId?.let { "order:$it" }?:context?.key?:"general"
 }
 /** The newest message from the other person has not been opened. Money that was collected on the order page says nothing about the words before it. */
-internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine&&(it.unread||it.cashu?.status!="kept")}?.unread==true
+internal val List<Message>.hasUnread:Boolean get()=lastOrNull {!it.mine&&(it.unread||it.cashu?.collected!=true)}?.unread==true
 @Immutable data class Conversation(val id: String, val name: String, val messages: List<Message>,val timerSeconds:Long?=null)
 @Immutable data class SearchDiscoveryStatus(val loading: Boolean, val hasMore: Boolean)
 @Immutable data class PersonalHomeSummary(

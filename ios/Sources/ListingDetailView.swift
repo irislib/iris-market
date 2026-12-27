@@ -203,7 +203,7 @@ struct ListingDetailView: View {
                             Text(fields[1]).marketFont(size: 16).lineSpacing(6).foregroundStyle(MarketTheme.ink.opacity(0.90)).textSelection(.enabled)
                         }
                     }
-                    if current.externalOrder == nil { ReviewsView(target: current.reviewAddress, product: true) }
+                    if current.externalOrder == nil { ReviewsView(target: current.aboutPerson ? current.author : current.reviewAddress, product: !current.aboutPerson) }
                     if let relevance = current.relevance { Label(relevance.reason, systemImage: "sparkles").marketFont(size: 13).foregroundStyle(MarketTheme.green).padding(15).frame(maxWidth: .infinity, alignment: .leading).background(MarketTheme.mint.opacity(0.4), in: RoundedRectangle(cornerRadius: 16)) }
                     MarketInlineError()
                     if !gone && store.snapshot.settings.escrowUi && current.escrow != nil && (current.isBitcoinOffer || current.side == "request") && !current.mine && !store.demo {

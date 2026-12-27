@@ -648,10 +648,13 @@ impl State {
                 let money = thread.and_then(|thread| {
                     order_next_step::direct_money(&job.order, true, &thread.messages)
                 });
+                let twice = thread
+                    .and_then(|thread| order_next_step::twice(&job.order, true, &thread.messages));
                 let owes = order_next_step::courier_money(
                     &job.order,
                     money.map(|direct| direct.money),
                     job.cut_off,
+                    twice.map(|(kind, _)| kind),
                 )?;
                 Some((job.source_order_id.clone()?, (job.order.id.clone(), owes)))
             });
@@ -1358,9 +1361,9 @@ impl Market {
 
     fn start_market(private_data_dir: &Path, state: State, demo: bool) -> Result<Self> {
         let rates_notify = state.rates_notify.clone();
+        let public_outbox_notify = state.store.outbox_wake();
         let state = Arc::new(Mutex::new(state));
         let public_feed_notify = Arc::new(Notify::new());
-        let public_outbox_notify = Arc::new(Notify::new());
         let reconcile_notify = Arc::new(Notify::new());
         let search_notify = Arc::new(Notify::new());
         let private_notify = Arc::new(Notify::new());
@@ -2316,6 +2319,8 @@ impl Market {
                 s.just_published = Some(id);
                 s.status = "Saved · publishing".into();
                 self.notify_public_outbox();
+                // A first listing also names where buyers can write to.
+                self.notify_private();
             }
             Command::Close { id } => {
                 if s.demo {
@@ -2387,6 +2392,8 @@ impl Market {
                     s.feed_order += 1;
                     s.status = "Refreshing".into();
                     self.notify_public_feed();
+                    // Lost message connections are tried again at once too.
+                    self.notify_private();
                     if discover_search {
                         self.notify_search();
                     }
@@ -2615,6 +2622,7 @@ impl Market {
                 }
                 s.status = "Friend post accepted".into();
                 self.notify_public_outbox();
+                self.notify_private();
             }
             Command::DeclineFriendPost { id } => {
                 let State {
@@ -3692,7 +3700,12 @@ mod tests {
             "this device is not approved yet"
         );
         let approval = roster(&[device.public_key()], time);
+        let sender = app.public_outbox_notify.clone();
+        let woken = sender.notified();
+        tokio::pin!(woken);
+        assert!(!woken.as_mut().enable());
         assert!(state.receive_private(&approval));
+        assert!(woken.enable(), "it goes out now, not after a restart");
         let queued = contacts(&state);
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].pubkey, device.public_key());

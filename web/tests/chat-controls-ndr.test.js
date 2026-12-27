@@ -106,6 +106,13 @@ test('a payment code counts once, however often and about whichever order it is 
   await a.send(bob,one,orders[0]);await a.send(bob,turned,orders[1]);await wait(()=>got().length===6);
   await b.foundMoney(one,'kept','9',orders[0].order_id);await b.foundMoney(turned,'kept','9',orders[1].order_id);
   assert.deepEqual(money().slice(4),[['kept','9'],['gone',undefined]],'the wallet has the coins, but only once');
+  // Whoever takes their money back says so, and nobody has to guess who has it.
+  const mine='cashuBtakenBackForTests',sent=()=>got().at(-1);
+  await a.send(bob,mine,orders[0]);await wait(()=>got().length===7);assert.equal(sent().money,undefined);
+  await a.foundMoney(mine,'kept','10');await wait(()=>sent().tookBack);
+  assert.equal(sent().money,'gone');assert(b.state().orders.find(order=>order.id===orders[0].order_id).tookBack.buyer.includes(sent().id));
+  assert.equal(b.state().conversations.find(c=>c.pubkey===alice).messages.filter(m=>m.text==='Took the money back.').length,1);
+  await a.foundMoney(mine,'kept','10');assert.equal(a.state().orders.find(order=>order.id===orders[0].order_id).tookBack.buyer.length,1,'once is enough');
 });
 
 test('the first order reaches every device of a seller, also when their newest list of devices arrives late',async t=>{

@@ -70,13 +70,13 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         PageHeader("Book a courier", "Cancel", close)
-        if (merchant) PrivateDeliveryPlaceField(pickup) { draft.pickup = it }
+        if (merchant) PrivateDeliveryPlaceField(pickup, placeNear(destination.coordinates)) { draft.pickup = it }
         else merchantStop?.let { stop ->
             Text("Pickup", style = MaterialTheme.typography.titleMedium)
             Text(stop.address)
             if (stop.coordinates != null) ShipmentMapView(JSONObject().put("stops", JSONArray().put(JSONObject().put("id", "pickup").put("label", "Pickup").put("coordinates", JSONArray(stop.coordinates)))).toString(), Modifier.fillMaxWidth().height(180.dp))
         }
-        PrivateDeliveryPlaceField(destination) { draft.destination = it }
+        PrivateDeliveryPlaceField(destination, placeNear(if (merchant) pickup.coordinates else merchantStop?.coordinates)) { draft.destination = it }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(carried, { draft.carried = it }, Modifier.fillMaxWidth().testTag("courierCarries"), label = { Text("What they carry") }, maxLines = 4, shape = RoundedCornerShape(14.dp))
             Text("Only the courier you choose sees this. Add how big or heavy it is.", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -86,7 +86,7 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
             Text(if (merchant) "No couriers found yet. You can also deliver it yourself and mark the order as on the way." else "No couriers found yet. Ask the seller to deliver it, or try again later.", color = Muted)
             OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "refresh")) }) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Look again") }
         }
-        services.forEach { choice -> CourierChoice(choice, state, droppedSet, couriersSet, choice.id == selected) { selected = choice.id } }
+        services.forEach { choice -> CourierChoice(choice, state, model, droppedSet, couriersSet, choice.id == selected) { selected = choice.id } }
         Text(if (merchant) "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." else "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Review delivery request", Modifier.testTag("reviewCourierRequest"), enabled = !busy && allowed && service != null) {
@@ -96,7 +96,7 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
     }
 }
 
-@Composable private fun CourierChoice(service: Listing, state: MarketSnapshot, dropped: Set<String>, couriers: Set<String>, selected: Boolean, choose: () -> Unit) = Surface(
+@Composable private fun CourierChoice(service: Listing, state: MarketSnapshot, model: MarketModel, dropped: Set<String>, couriers: Set<String>, selected: Boolean, choose: () -> Unit) = Surface(
     Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = choose), color = White, shape = RoundedCornerShape(17.dp)
 ) {
     val connection = state.people[service.author]?.connection
@@ -112,6 +112,7 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
             Text(service.title, fontWeight = FontWeight.SemiBold)
             Text(listOf(state.person(service.author).displayName, service.displayPrice).filter(String::isNotBlank).joinToString(" · "), color = Muted, style = MaterialTheme.typography.bodyMedium)
             Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(15.dp), tint = Muted); Spacer(Modifier.width(5.dp)); Text(note, color = Muted, style = MaterialTheme.typography.bodySmall) }
+            if (selected) PersonRating(service.author, model)
         }
         RadioButton(selected, onClick = null)
     }

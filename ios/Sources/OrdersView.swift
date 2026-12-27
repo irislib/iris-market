@@ -377,7 +377,7 @@ private struct FulfillmentPicker: View {
             // The system cuts off a second line in this button.
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         if selection == .merchantDelivery {
-            PrivateDeliveryPlaceField(place: $deliverTo).onAppear {
+            PrivateDeliveryPlaceField(place: $deliverTo, near: PlaceNear(store.snapshot.used?.delivery?.coordinates)).onAppear {
                 guard deliverTo.address.isEmpty, let place = store.snapshot.used?.delivery else { return }
                 deliverTo.address = place.address; deliverTo.coordinates = place.coordinates
             }
@@ -455,7 +455,7 @@ struct OrderReviewView: View {
                     TextField(listing.isTransportService ? "When, and anything they should know · optional" : "Note · optional", text: $note, axis: .vertical).lineLimit(3...6).padding(16).background(MarketTheme.surface, in: RoundedRectangle(cornerRadius: 16)).accessibilityIdentifier("orderNote")
                         .onChange(of: note) { value in if value.count > 2000 { note = String(value.prefix(2000)) } }
                     if listing.isTransportService {
-                        PrivateDeliveryPlaceField(place: $pickup).id("receiving").onAppear {
+                        PrivateDeliveryPlaceField(place: $pickup, near: PlaceNear(destination, or: listing)).id("receiving").onAppear {
                             // Somebody else is looked for after a driver or courier dropped out, so the trip is known.
                             guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.tripBefore(listing).trip else { return }
                             pickup.address = trip.pickup.address; pickup.coordinates = trip.pickup.coordinates
@@ -463,7 +463,7 @@ struct OrderReviewView: View {
                             people = min(trip.passengers ?? 1, MarketDeliveryRequest.mostPeople); if either { cargo = trip.passengers == nil ? "A parcel" : "People" }
                             if note.isEmpty { note = store.tripBefore(listing).note ?? "" }
                         }
-                        PrivateDeliveryPlaceField(place: $destination)
+                        PrivateDeliveryPlaceField(place: $destination, near: PlaceNear(pickup, or: listing))
                     }
                     if listing.hasGoodsFulfillment { FulfillmentPicker(selection: $fulfillment, deliverTo: $deliverTo, missing: addressMissing, cost: listing.deliveryCharge) }
                     if let delivery, !delivery.free { TotalWithDelivery(total: delivery.total(MarketOrderItem(id: listing.id, title: listing.title, price: listing.price, currency: listing.currency, quantity: quantity), each: listing.displayPrice.map { MarketOrderDisplayPrice(amount: $0.amount, currency: $0.currency, stale: $0.stale) })) }

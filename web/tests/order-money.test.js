@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {askedLess,askedMore,directMoney,leastRefund,missingMoney,paysOther,takenBack, sentTwice} from '../src/order-money.ts';
+import {afterTakingBack,askedLess,askedMore,directMoney,leastRefund,missingMoney,paysOther,takenBack,sentTwice,toldTakenBack} from '../src/order-money.ts';
 
 test('a refund may be smaller by a payment fee, with the same limits as on the phones',()=>{
   for(const [amount,least] of [[1,1],[10,1],[13,1],[24,12],[1000,980],[1000000,999800]])assert.equal(leastRefund(amount),least,String(amount));
@@ -115,4 +115,26 @@ test('money that went out twice is told from money that was taken back and sent 
   // Whoever has the money back is done, also when more of it came.
   const back=directMoney({id:'o',status:'cancelled',payment:{status:'received'}},true,[money('a',10,'kept',false),money('b',12,undefined,false)],()=>true);
   assert.equal(back.money,'returned');
+});
+
+test('whoever sent money says that they took it back, so nobody takes it for collected',()=>{
+  const buyer='b',seller='s',raw=(id,mine,money)=>({id,text:'cashuB'+Buffer.from(id.repeat(20)).toString('base64url'),mine,money,createdAt:10,context:{order_id:'o'}});
+  const at=(owner,tookBack,status,due,...messages)=>{
+    const told=toldTakenBack([{buyer,seller,...(tookBack?{tookBack}:{})}],owner).get(owner===buyer?seller:buyer),seen=messages.map(message=>afterTakingBack(message,told)),order={id:'o',status,payment:{status:due}};
+    return [directMoney(order,owner===buyer,seen,()=>true).money,sentTwice(order,owner===buyer,seen,()=>true,status==='cancelled').open.map(message=>message.id).join()];
+  };
+  const refunds=(owner,tookBack,...money)=>at(owner,tookBack,'cancelled','received',...money.map((state,index)=>raw('xy'[index],owner===seller,state)));
+  // The seller's other device only finds the code used, and must not take the second one back as well.
+  assert.deepEqual(refunds(seller,undefined,undefined,'gone'),['returned','x']);
+  assert.deepEqual(refunds(seller,{seller:['y']},undefined,'gone'),['returning','']);assert.deepEqual(refunds(seller,{seller:['y']},undefined,undefined),['returning','']);
+  // When both were taken back at the same moment, both devices and the buyer know that the money is still owed.
+  for(const money of [['kept','gone'],['gone','kept']])assert.deepEqual(refunds(seller,{seller:['y','x']},...money),[undefined,'']);
+  assert.deepEqual(refunds(buyer,{seller:['x','y']},'gone','gone'),[undefined,'']);assert.deepEqual(refunds(buyer,undefined,'gone','gone'),['returned-elsewhere','']);
+  // Nobody can say it for the other person, and money in the wallet is in the wallet.
+  assert.deepEqual(refunds(seller,{buyer:['x','y']},'gone','gone'),['returned','']);assert.equal(refunds(buyer,{seller:['x']},'kept')[0],'returned');
+  // A payment that the buyer took back is not on its way to the seller, also on their other device.
+  assert.equal(at(buyer,undefined,'accepted','requested',raw('x',true,'gone'))[0],'taken');assert.equal(at(buyer,{buyer:['x']},'accepted','requested',raw('x',true,'gone'))[0],'back');
+  assert.equal(at(buyer,{buyer:['x']},'accepted','requested',{...raw('x',true),text:'Cashu payment'})[0],'back');assert.equal(at(buyer,undefined,'accepted','requested',{...raw('x',true),text:'Cashu payment'})[0],'elsewhere');
+  assert.equal(at(seller,{buyer:['x']},'accepted','requested',raw('x',false))[0],'gone','the seller can ask for it again');assert.equal(at(seller,{buyer:['x']},'cancelled','requested',raw('x',false,'gone'))[0],undefined);
+  assert.equal(toldTakenBack([{buyer,seller,tookBack:{buyer:['x']}}],'courier').size,0);
 });

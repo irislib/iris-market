@@ -26,6 +26,7 @@ import { authorizeSignerDevice, fetchSignerRoster, installDeviceKey, prepareSign
 import {createChatControls,applyChatControl,messageReactions,deliveryRank,type ReceiptPreferences,type ReactionSummary,type ChatControlMeta} from './chat-controls.ts';
 import { marketplaceToolEnabled } from '../marketplace-flags.ts';
 import { createOrderBook, isOrderMessage, isPickupMessage } from '../orders.ts';
+import { afterTakingBack, toldTakenBack } from '../order-money.ts';
 import type { Event, UnsignedEvent, VerifiedEvent } from 'nostr-tools';
 import type { NostrPublishContext, Rumor, OnEventMeta, UserRecord } from 'nostr-double-ratchet';
 import type { Vault } from './vault.ts';
@@ -37,7 +38,7 @@ import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, Orde
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
 interface AccountRecord {owner:string;mode:AccountMode;deviceSecret:number[];ownerSecret?:number[];proof?:VerifiedEvent;installed?:boolean;freshOwner?:boolean;displayName?:string;profileEvent?:VerifiedEvent}
-export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;/** How much of it reached this wallet, after fees. */came?:string;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
+export interface ChatMessage {id:string;text:string;mine:boolean;createdAt:number;createdAtMs?:number;expiresAt?:number;/** From before this device joined: history, never news. */read?:true;/** What became of the money in it, once this device has found out. */money?:MoneyFound;/** How much of it reached this wallet, after fees. */came?:string;/** Its sender said that they took the money back. */tookBack?:true;delivery:'queued'|'sent'|'delivered'|'seen'|'received'|'failed';reactions?:ReactionSummary[];_chat?:ChatControlMeta;orderId?:string;context?:MessageContext;system?:boolean}
 export interface MessagingState {/** Whether this person's other devices have, or lack, earlier orders and messages. */deviceHistory?:DeviceHistory;retention:Retention;chatTimers:Record<string,Timer>;tradeSteps:ReturnType<ReturnType<typeof createMarketTrades>["rows"]>;receiptPreferences:ReceiptPreferences;status:string;error:string;password:boolean;ownerPubkey?:string;devicePubkey?:string;displayName?:string;pendingPublic:number;chatStatus:string;profileEvent?:VerifiedEvent;pendingListings:VerifiedEvent[];pendingReviews:VerifiedEvent[];pendingCollections:VerifiedEvent[];orders:OrderView[];canSend:boolean;canSign:boolean;mode?:AccountMode;needsLogin:boolean;devices:{pubkey:string;current:boolean}[];conversations:{pubkey:string;messages:ChatMessage[]}[]}
 type AccountSigner=(event:UnsignedEvent)=>Event|Promise<Event>;
 interface BrowserSigner {getPublicKey():Promise<string>;signEvent:AccountSigner}
@@ -154,11 +155,11 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   let accountNotices:ReturnType<typeof merchantNotices>;
   let messageWrites = Promise.resolve(),lastChatMs=0;
   let history:DeviceHistorySync,openingHistory:Promise<void>,waitingForgotten=false;
-  const conversationViewCache = new Map<string, { messagesRef: ChatMessage[]; retentionRef: Retention; owner: string | undefined; nextExpiry: number; view: { pubkey: string; messages: ChatMessage[] } }>();
-  const projectConversation = (pubkey: string, messages: ChatMessage[], currentNow: number) => {
+  const conversationViewCache = new Map<string, { messagesRef: ChatMessage[]; retentionRef: Retention; owner: string | undefined; told: string; nextExpiry: number; view: { pubkey: string; messages: ChatMessage[] } }>();
+  const projectConversation = (pubkey: string, messages: ChatMessage[], currentNow: number, takenBack?: ReadonlySet<string>) => {
     const owner = account?.owner;
-    const cached = conversationViewCache.get(pubkey);
-    if (cached && cached.messagesRef === messages && cached.retentionRef === retention && cached.owner === owner && currentNow < cached.nextExpiry) {
+    const cached = conversationViewCache.get(pubkey), told = [...(takenBack ?? [])].join();
+    if (cached && cached.messagesRef === messages && cached.retentionRef === retention && cached.owner === owner && cached.told === told && currentNow < cached.nextExpiry) {
       return cached.view;
     }
     let nextExpiry = Infinity;
@@ -172,7 +173,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if (message.delivery === 'queued' && message.expiresAt !== undefined && message.expiresAt > currentNow && message.expiresAt < nextExpiry) {
         nextExpiry = message.expiresAt;
       }
-      const { _chat, ...rest } = message;
+      const { _chat, ...rest } = afterTakingBack(message, takenBack);
       projectedMessages.push({
         ...rest,
         delivery: message.delivery === 'queued' && message.expiresAt <= currentNow ? 'failed' : message.delivery,
@@ -180,7 +181,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       });
     }
     const view = { pubkey, messages: projectedMessages };
-    conversationViewCache.set(pubkey, { messagesRef: messages, retentionRef: retention, owner, nextExpiry, view });
+    conversationViewCache.set(pubkey, { messagesRef: messages, retentionRef: retention, owner, told, nextExpiry, view });
     return view;
   };
   const canSend = () => status === 'ready' && authorizationChecked && runtime?.getState().isCurrentDeviceRegistered === true;
@@ -189,8 +190,9 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     if (conversationViewCache.size > conversations.size) {
       for (const key of conversationViewCache.keys()) if (!conversations.has(key)) conversationViewCache.delete(key);
     }
+    const orderViews = orders?.state() ?? [], told = toldTakenBack(orderViews, account?.owner);
     const projectedConversations: { pubkey: string; messages: ChatMessage[] }[] = [];
-    for (const [pubkey, messages] of conversations) projectedConversations.push(projectConversation(pubkey, messages, currentNow));
+    for (const [pubkey, messages] of conversations) projectedConversations.push(projectConversation(pubkey, messages, currentNow, told.get(pubkey)));
     return { retention:{...retention},chatTimers:structuredClone(chatTimers),status, error, password: !!savedStatus?.password,
       ownerPubkey: account?.owner, devicePubkey: runtime?.getState().currentDevicePubkey ?? (account?.deviceSecret ? getPublicKey(Uint8Array.from(account.deviceSecret)) : undefined),
       tradeSteps:tradeBook?.rows(false)??[],deviceHistory:history?.view(),
@@ -200,7 +202,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       pendingListings: [...publicQueue.values()].filter(event => [30402,38383].includes(event.kind)).map(event => structuredClone(event)),
       pendingCollections: [...publicQueue.values()].filter(event => event.kind === COLLECTION_KIND).map(event => structuredClone(event)),
       pendingReviews: [...publicQueue.values()].filter(event => event.kind === REVIEW_KIND).map(event => structuredClone(event)),
-      orders: orders?.state() ?? [],
+      orders: orderViews,
       canSend: canSend(),
       canSign: !!signer && status === 'ready', mode: account?.mode, needsLogin: status === 'locked' && !account?.ownerSecret,
       devices: runtime?.getState().registeredDevices.map(device => ({ pubkey: device.identityPubkey,
@@ -1238,14 +1240,19 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
      * sent the same code twice, only the message it was collected from says so, and the others are used up. */
     async foundMoney(token:string,found:MoneyFound,came?:string,orderId?:string) {
       requireReady();if(!token)return;
+      const back=new Map<string,string[]>();
       await changeChats(()=>{
         // What is known to be in the wallet stays known, whatever a later try says.
         const codes=codesFromOthers(token).sort((a,b)=>messageMilliseconds(a)-messageMilliseconds(b));
         const cameWith=codes.find(row=>row.money==='kept')??codes.find(row=>orderId&&row.context?.order_id===orderId)??codes[0];
         const now=(row:ChatMessage):MoneyFound=>found==='kept'&&(row.mine||row.id===cameWith?.id)?'kept':'gone';
         const about=(row:ChatMessage)=>row.money!=='kept'&&holdsMoney(row.text,token)&&row.money!==now(row);
+        for(const row of [...conversations.values()].flat())if(row.mine&&row.context?.order_id&&now(row)==='kept'&&about(row))back.set(row.context.order_id,[...(back.get(row.context.order_id)??[]),row.id]);
         return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:now(row),...(now(row)==='kept'&&came?{came}:{})}:row)]));
       });
+      // Nobody else can tell money that was taken back from money that was collected: the mint only says that it is gone.
+      for(const [id,ids] of back)if(orders.state().some(order=>order.id===id&&(order.buyer===account.owner||order.seller===account.owner)))await orders.update(id,{tookBack:ids}).catch(()=>{});
+      if(back.size)scheduleBackground();
       notify();
     },
     async archiveOrder(id, archived=true) { requireReady();return orders.archive(id,archived); },

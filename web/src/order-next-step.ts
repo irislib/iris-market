@@ -5,10 +5,10 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}` | `archive-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped' | `paid-twice${string}` | `returned-twice${string}` | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-twice' | 'courier-gone' | 'courier-dropped' | `paid-twice${string}` | `returned-twice${string}` | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
 /** `asked`: the courier waits for payment. The others are about one who cancelled. */
-export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'sent'|'paid';
+export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'twice'|'sent'|'paid';
 export type NextStepKey = Exclude<StepKey, QuestionKey | NoteKey>;
 /** Where money sent straight to the seller is now, as far as this device knows:
  * sent and not collected, the same but its code is on another of the buyer's devices, collected though not confirmed (the
@@ -27,7 +27,7 @@ export function openOrFree({items, deliveryCost}:{items:readonly {price?:string}
   const prices = [...items, ...(deliveryCost ? [deliveryCost] : [])].map(line => /^\d+(\.\d+)?$/.test(line.price?.trim() ?? '') ? Number(line.price) : undefined);
   return prices.includes(undefined) ? 'open' : prices.length && prices.every(price => price === 0) ? 'free' : undefined;
 }
-export type Twice = 'paid'|'paid-both'|'returned'|'returned-both';
+export type Twice = 'paid'|'paid-one'|'paid-both'|'returned'|'returned-one'|'returned-both';
 export interface OrderFacts {
   status:string; fulfillment?:string; escrowTradeId?:string;
   /** Something is wrong with a protected payment: tell or wait for help, money back asked, money on its way back or there,
@@ -37,7 +37,7 @@ export interface OrderFacts {
    * its way at this moment, or another. */
   unsent?:'due'|'moving'|'other';
   /** Two devices paid for it, or sent the money back, at the same moment. One of the payments can still be taken back,
-   * unless both were collected. */
+   * unless both were collected. With `-one`, one of them is gone, and nobody has said why. */
   twice?:Twice;
   /** A payment for this order used money that had gone to another one. */
   reused?:boolean;
@@ -117,9 +117,9 @@ export function saleOver(order:OrderFacts, role:string):NoteKey|undefined {
 }
 /** Whoever booked a courier reads on the order too when that courier waits for money, or cancelled and still has some. */
 export function courierMoney(job:OrderFacts):CourierMoney|undefined {
-  const key = usualKey(job, 'buyer');
+  const key = usualKey(job, 'buyer'), twice = job.twice === 'paid' || job.twice === 'paid-one';
   return key === 'pay' || key === 'pay-again' ? 'asked' : key === 'cancelled-owed' || key === 'cancelled-unclear' ? 'owed' : key === 'cancelled-take-back' || key === 'cancelled-unsent' ? 'take-back' : key === 'cancelled-collect' ? 'sent-back'
-    : key === 'wait-collect' || key === 'wait-confirm' ? 'sent' : job.payment?.status === 'received' && job.status !== 'cancelled' ? 'paid' : undefined;
+    : key === 'wait-collect' || key === 'wait-confirm' ? twice ? 'twice' : 'sent' : job.payment?.status === 'received' && job.status !== 'cancelled' ? twice ? 'twice' : 'paid' : undefined;
 }
 /** What the order says about a payment that was started here and never reached the other person. */
 export function unsentNote(order:OrderFacts, step?:NextStepKey):NoteKey|undefined {
@@ -134,8 +134,10 @@ export function twiceNote(order:OrderFacts, role:string, step?:NextStepKey):Note
   if (!buyer && role !== 'seller') return;
   switch (order.twice) {
     case 'paid': return buyer ? 'paid-twice' : 'paid-twice-seller';
+    case 'paid-one': return buyer ? 'paid-twice-one' : 'paid-twice-seller';
     case 'paid-both': return buyer ? 'paid-twice-gone' : 'paid-twice-kept';
     case 'returned': return buyer ? 'returned-twice' : 'returned-twice-seller';
+    case 'returned-one': return buyer ? 'returned-twice' : 'returned-twice-one';
     case 'returned-both': return buyer ? 'returned-twice-kept' : 'returned-twice-gone';
   }
   if (buyer && order.reused && !order.unsent && (step === 'pay' || step === 'pay-no-place' || step === 'pay-more')) return 'paid-other';

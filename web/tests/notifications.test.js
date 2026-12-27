@@ -74,6 +74,16 @@ test('order summaries only notify authenticated known orders, ignore own changes
   assert.deepEqual(conversationNotifications([{pubkey:'buyer',messages:[paid('a','cashuBtest','kept'),paid('b','cashuBtest'),paid('c','For the lamp: cashuBtest','kept'),paid('e','cashuBtest','gone')]}])[0].items.map(item=>item.id),['b','c','e']);
 });
 
+test('a payment that another device of the seller collected is no news either',()=>{
+  const code=(id,order,text='cashuBtest')=>({...incoming(id),text,context:{order_id:order}}),order=(id,status,seller='me')=>({id,seller,payment:{status}});
+  const left=(messages,orders)=>conversationNotifications([{pubkey:'buyer',messages}],orders,'me')[0].items.map(item=>item.id);
+  assert.deepEqual(left([code('a','lamp')],[order('lamp','received')]),[]);
+  assert.deepEqual(left([code('a','lamp')],[order('lamp','requested')]),['a'],'not collected yet');
+  assert.deepEqual(left([code('a','lamp')],[order('lamp','received','somebody')]),['a'],'another seller');
+  assert.deepEqual(left([code('a','lamp','For the lamp: cashuBtest')],[order('lamp','received')]),['a'],'words came with it');
+  assert.deepEqual(left([code('a','lamp'),code('b','lamp')],[order('lamp','received')]),['a','b'],'one of the two is still there');
+});
+
 test('storage failure and malformed existing records keep session read state usable',()=>{
   for(const local of [{getItem:()=>'{bad',setItem(){}},{getItem:()=>null,setItem(){throw Error('quota');}}]){
     const tracker=createUnreadTracker({kind:'messages',storage:local});tracker.update('owner',[stream('friend',incoming('a'))]);tracker.read('friend');assert.equal(tracker.count(),0);

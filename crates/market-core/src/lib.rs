@@ -1000,8 +1000,8 @@ impl State {
             money = Some(order_next_step::Money::OtherOrder);
         }
         let twice = thread
-            .map(|thread| order_next_step::paid_twice(order, buyer, &thread.messages))
-            .unwrap_or_default();
+            .filter(|_| buyer || role == "seller")
+            .and_then(|thread| order_next_step::twice(order, buyer, &thread.messages));
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
         let asked = order
@@ -1027,7 +1027,7 @@ impl State {
             (owes.filter(|(_, money)| !money.settled())).map(|(job, _)| job.clone());
         let facts = order_next_step::Facts {
             unsent: view.cut_off,
-            extra: !twice.is_empty(),
+            twice: twice.as_ref().map(|(kind, _)| *kind),
             reused: thread.is_some_and(|thread| {
                 let id = Some(&view.order.id);
                 let mut sent = thread.messages.iter();
@@ -1069,9 +1069,11 @@ impl State {
         view.protected_pay = pay;
         (view.money_message, view.refunded) =
             direct.map_or((None, None), |direct| (direct.message, direct.refunded));
-        if buyer {
-            let extra = twice.first().map(|message| message.id.clone());
-            view.money_message = view.money_message.take().or(extra);
+        // Whoever sent it twice can take one payment back.
+        if let Some((_, open)) = &twice {
+            let extra = open.iter().find(|message| message.mine);
+            view.money_message =
+                (view.money_message.take()).or(extra.map(|message| message.id.clone()));
         }
         // What came back earlier is not what is waiting now.
         if facts.unsettled(&view.order, role == "buyer") != facts.money {

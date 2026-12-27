@@ -75,7 +75,7 @@
         {/each}
         {#if deliveryCostOf(group.items.map(item => item.listing))}<p class="small muted">{deliveryLabel(deliveryCostOf(group.items.map(item => item.listing))!, value => s.price(value))}, if the seller brings it</p>{/if}
         {#if group.items.length > 1}<p class="order-basket-row order-basket-total"><span>Total</span><span>{orderPrice({items: group.items.map(item => ({...item.listing, quantity: item.quantity}))}, value => s.price(value))}</span></p>{/if}
-        <button type="button" class="button primary" onclick={() => s.checkoutBasket(group.seller)}>Request order</button>
+        <button type="button" class="button primary" onclick={() => s.checkoutBasket(group.seller)}>Check out</button>
       </div>
     {/each}
   </section>

@@ -240,7 +240,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect")
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect") || actions.any { it.id == "take-back" }
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
@@ -410,8 +410,9 @@ enum class OrderList(val label: String) {
         /** What waits for this person, or else the latest activity. */
         fun first(orders: List<MarketOrder>, owner: String): OrderList {
             val latest = orders.filter { !it.archived }.maxWithOrNull(compareBy({ it.waitsForMe }, { it.updatedAt })) ?: return PURCHASES
-            return listOf(PURCHASES, SALES, TRANSPORT).firstOrNull { it.contains(latest, owner) } ?: PURCHASES
+            return holding(latest, owner) ?: PURCHASES
         }
+        fun holding(order: MarketOrder, owner: String): OrderList? = listOf(PURCHASES, SALES, TRANSPORT).firstOrNull { it.contains(order, owner) }
     }
 }
 

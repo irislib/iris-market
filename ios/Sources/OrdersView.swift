@@ -24,6 +24,13 @@ struct OrdersView: View {
     @State private var newService: MarketListing?
     @State private var askForBackup = false
     @State private var earning: OrderSelection?
+    /// Shows the list that the open order is in.
+    private func followOpened() -> Bool {
+        let owner = store.snapshot.publicKey
+        guard let order = store.snapshot.orders.first(where: { $0.id == store.activeOrderID }) else { return false }
+        if !section.contains(order, owner: owner), let list = [MarketOrderList.purchases, .sales, .deliveries].first(where: { $0.contains(order, owner: owner) }) { section = list }
+        return true
+    }
     private var jobsAvailable: Bool {
         // Someone who only buys or sells never sees this list. Settings offers the service.
         !store.demo && (store.snapshot.settings.escrowUi && store.snapshot.escrowDefault == nil || !store.snapshot.escrowJobs.isEmpty)
@@ -122,9 +129,12 @@ struct OrdersView: View {
                 // A waiting basket keeps Purchases open.
                 guard (store.snapshot.basket ?? []).isEmpty else { return }
                 if section == .purchases, waits(.escrow, owner), !store.snapshot.orders.contains(where: \.waitsForMe) { section = .escrow; return }
+                // Closing an order that was just sent leaves its own list behind it.
+                if followOpened() { return }
                 guard section == .purchases, let latest = store.snapshot.orders.filter({ !$0.archived }).max(by: { ($0.waitsForMe ? 1 : 0, $0.updatedAt) < ($1.waitsForMe ? 1 : 0, $1.updatedAt) }) else { return }
                 if let list = [MarketOrderList.purchases, .sales, .deliveries].first(where: { $0.contains(latest, owner: owner) }) { section = list }
             }
+            .onChange(of: store.activeOrderID) { _ in _ = followOpened() }
             .marketPage(isPresented: $offerService, onDismiss: { newService = published; published = nil }) { NewListingView(providerService: true, published: $published).marketListingEditorSheetScope() }
             .marketPage(item: $newService) { ListingDetailView(listing: $0).marketSheetScope() }
             .marketPage(item: $earning) { value in CourierWorkspaceView(section: value.id).marketSheetScope() }
@@ -417,9 +427,9 @@ struct OrderReviewView: View {
     private var riding: Bool { either ? cargo == "People" : listing.transportType == .passenger }
     /// More than what the page filled in from earlier orders.
     private var typed: Bool {
-        let used = store.snapshot.used
-        return note != (listing.isTransportService ? used?.note ?? "" : "") || ![used?.trip?.pickup.address, ""].contains(pickup.address)
-            || ![used?.trip?.destination.address, ""].contains(destination.address) || ![used?.delivery?.address, ""].contains(deliverTo.address)
+        let used = store.snapshot.used, before = store.tripBefore(listing)
+        return note != (listing.isTransportService ? before.note ?? "" : "") || ![before.trip?.pickup.address, ""].contains(pickup.address)
+            || ![before.trip?.destination.address, ""].contains(destination.address) || ![used?.delivery?.address, ""].contains(deliverTo.address)
     }
     private var submitLabel: String {
         if protected && payment.choosesProvider { return payment.nextTitle }
@@ -447,11 +457,11 @@ struct OrderReviewView: View {
                     if listing.isTransportService {
                         PrivateDeliveryPlaceField(place: $pickup).id("receiving").onAppear {
                             // Somebody else is looked for after a driver or courier dropped out, so the trip is known.
-                            guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.snapshot.used?.trip else { return }
+                            guard pickup.address.isEmpty, destination.address.isEmpty, let trip = store.tripBefore(listing).trip else { return }
                             pickup.address = trip.pickup.address; pickup.coordinates = trip.pickup.coordinates
                             destination.address = trip.destination.address; destination.coordinates = trip.destination.coordinates
                             people = min(trip.passengers ?? 1, MarketDeliveryRequest.mostPeople); if either { cargo = trip.passengers == nil ? "A parcel" : "People" }
-                            if note.isEmpty { note = store.snapshot.used?.note ?? "" }
+                            if note.isEmpty { note = store.tripBefore(listing).note ?? "" }
                         }
                         PrivateDeliveryPlaceField(place: $destination)
                     }

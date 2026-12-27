@@ -65,7 +65,7 @@
           <button type="button" class="order-service-option" data-order-action disabled={s.busy} aria-pressed={service?.id === value.id} onclick={() => { selectedId = value.id }}>
             <span hidden use:place={() => createUserRow(value.author, {size: 40})}></span>
             <strong>{s.price(value)}</strong>
-            <span class="small muted">{value.title} · {dropped.includes(value.author) ? 'Couldn’t do it last time' : s.usedCourier(value.author) ? 'Delivered for you before' : isConnected(value.author) ? 'In your network' : 'New to you'}</span>
+            <span class="small muted">{value.title} · {dropped.includes(value.author) ? 'Couldn’t do it last time' : s.usedCourier(value.author) ? 'Delivered for you before' : isConnected(value.author) ? 'In your network' : s.askedCourier(value.author) ? 'Asked before' : 'New to you'}</span>
           </button>
           {#if service?.id === value.id}<button type="button" class="text-button" onclick={() => s.openProfile(value.author)}>View profile</button>{/if}
         </div>

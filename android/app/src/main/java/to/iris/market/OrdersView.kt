@@ -35,7 +35,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun OrdersView(state: MarketSnapshot, model: MarketModel, busy: Boolean, openTransport: (CourierSection) -> Unit = {}, offerEscrow: () -> Unit = {}, openProfile: (String) -> Unit = {}, openOrder: (String) -> Unit) {
+@Composable fun OrdersView(state: MarketSnapshot, model: MarketModel, busy: Boolean, openTransport: (CourierSection) -> Unit = {}, offerEscrow: () -> Unit = {}, openProfile: (String) -> Unit = {}, opened: String? = null, openOrder: (String) -> Unit) {
     val owner = state.publicKey
     // Someone who only buys or sells never sees escrow jobs. Settings offers the service.
     val showJobs = !state.demo && (state.escrowUi && state.escrowDefault == null || state.escrowJobs.isNotEmpty())
@@ -46,6 +46,8 @@ import org.json.JSONObject
         else -> OrderList.first(state.orders, owner)
     }) }
     LaunchedEffect(showJobs) { if (!showJobs && tab == OrderList.ESCROW) tab = OrderList.PURCHASES }
+    // Closing an order, such as one that was just sent, leaves its list behind it.
+    LaunchedEffect(opened) { state.orders.firstOrNull { it.id == opened && !tab.contains(it, owner) }?.let { order -> OrderList.holding(order, owner)?.let { tab = it } } }
     var period by remember { mutableStateOf(OrderPeriod.ALL) }
     val sectionOrders = remember(state.orders, tab, owner) { state.orders.filter { tab.contains(it, owner) }.sortedByDescending { it.updatedAt } }
     val orders = remember(sectionOrders, tab, period) { if (tab.history) sectionOrders.filter { period.includes(it.createdAt) } else sectionOrders }

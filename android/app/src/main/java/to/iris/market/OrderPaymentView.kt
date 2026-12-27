@@ -78,7 +78,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
         LaunchedEffect(wallet.busy) { if (existing && !wallet.busy && wallet.error.isBlank() && finishes()) pay() }
         MarketButton(if (existing) "Finish the payment" else if (returning) "Send back " + money(amount) else "Pay " + money(review.optLong("max_total_sat", amount + fee)), Modifier.testTag("payOrder"), enabled = !wallet.busy) { pay() }
     } else if (missing != null) {
-        Text("You need ${money(missing)} more, payment fee included.", Modifier.testTag("payMissing"))
+        Text("You need ${money(missing)} more, payment fee included." + if (returning) " If you collected their payment on another device, send it back from there." else "", Modifier.testTag("payMissing"))
         if (wallet.usedElsewhere) Text(WalletWords.ELSEWHERE_USED, color = Muted)
         MarketButton("Add money", enabled = !wallet.busy) { addMoney(missing) }
     }

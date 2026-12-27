@@ -44,7 +44,7 @@ struct NativeOrderPaymentView: View {
                                 pay(review)
                             }.buttonStyle(PrimaryButton()).disabled(wallet.busy || store.snapshot.publicKey != owner || payment.mint != approvedMint || payment.amount != approvedAmount)
                         } else {
-                            if let missing = wallet.missing { Text("You need \(display(missing, mint: payment.mint)) more, payment fee included.").accessibilityIdentifier("payMissing"); if wallet.usedElsewhere { Text(WalletWords.elsewhereUsed).foregroundStyle(MarketTheme.muted) }; Button("Add money") { wallet.clear(); needed = MoneyNeeded(mint: payment.mint, sats: missing) }.buttonStyle(PrimaryButton()).disabled(wallet.busy) }
+                            if let missing = wallet.missing { Text("You need \(display(missing, mint: payment.mint)) more, payment fee included.\(returning ? " If you collected their payment on another device, send it back from there." : "")").accessibilityIdentifier("payMissing"); if wallet.usedElsewhere { Text(WalletWords.elsewhereUsed).foregroundStyle(MarketTheme.muted) }; Button("Add money") { wallet.clear(); needed = MoneyNeeded(mint: payment.mint, sats: missing) }.buttonStyle(PrimaryButton()).disabled(wallet.busy) }
                             else if wallet.error != nil { Button("Try again") { review(payment, paid) }.buttonStyle(PrimaryButton(dark: false)).disabled(wallet.busy) }
                             else { HStack { ProgressView().controlSize(.small); Text("Checking your wallet…").foregroundStyle(MarketTheme.muted) } }
                         }

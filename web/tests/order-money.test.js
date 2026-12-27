@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {askedLess,askedMore,directMoney,leastRefund,missingMoney,paysOther,takenBack} from '../src/order-money.ts';
+import {askedLess,askedMore,directMoney,leastRefund,missingMoney,paysOther,takenBack, sentTwice} from '../src/order-money.ts';
 
 test('a refund may be smaller by a payment fee, with the same limits as on the phones',()=>{
   for(const [amount,least] of [[1,1],[10,1],[13,1],[24,12],[1000,980],[1000000,999800]])assert.equal(leastRefund(amount),least,String(amount));
@@ -92,4 +92,27 @@ test('a code that was sent for two orders pays one of them, and the other still 
   assert.deepEqual(other([order('a')],[chat,sent('a','gone')]),['for-a'],'somebody else had it before');
   assert.deepEqual(other([order('a','received')],[chat,sent('a','gone')]),['chat'],'the seller says it came');
   assert.deepEqual(other([order('a')],[{...chat,given:false},sent('a')]),[],'the same seller, before the order');
+});
+
+test('money that went out twice is told from money that was taken back and sent again',()=>{
+  const money=(id,createdAt,state,mine=true)=>({id,text:'cashuB'+Buffer.from(id.repeat(20)).toString('base64url'),mine,createdAt,money:state,context:{order_id:'o'}});
+  const at=(status,due,buyer,back,...messages)=>{const {open,both}=sentTwice({id:'o',status,payment:{status:due}},buyer,messages,()=>true,back);return both?'both':open.map(message=>message.id).join();};
+  for(const [status,buyer,back] of [['accepted',true,false],['cancelled',false,true]]){
+    const see=(...messages)=>at(status,'requested',buyer,back,...messages);
+    assert.equal(see(money('a',10)),'');assert.equal(see(money('a',10),money('b',12)),'b,a');
+    // This device took it back before, or another one did.
+    assert.equal(see(money('a',10,'kept'),money('b',12)),'');assert.equal(see(money('a',10,'gone'),money('b',900)),'','taken back elsewhere, and sent again');
+    assert.equal(see(money('a',10,'gone'),money('b',12)),'b');
+    assert.equal(see(money('a',10,'gone'),money('b',12,'gone')),'both');assert.equal(see(money('a',10,'gone'),money('b',900,'gone')),'');
+    // The other person has both only when they are in this wallet.
+    const got=(...messages)=>at(status,'received',!buyer,back,...messages.map(message=>({...message,mine:false})));
+    assert.equal(got(money('a',10),money('b',900)),'b,a');assert.equal(got(money('a',10,'kept'),money('b',900)),'b');
+    assert.equal(got(money('a',10,'kept'),money('b',900,'kept')),'both');assert.equal(got(money('a',10,'kept'),money('b',12,'gone')),'');
+  }
+  // The seller confirmed one, so the other one is too much, however late it came.
+  assert.equal(at('accepted','received',true,false,money('a',10,'gone'),money('b',900)),'b');
+  assert.equal(at('cancelled','requested',true,false,money('a',10),money('b',12)),'','a cancelled order asks for all of it back');
+  // Whoever has the money back is done, also when more of it came.
+  const back=directMoney({id:'o',status:'cancelled',payment:{status:'received'}},true,[money('a',10,'kept',false),money('b',12,undefined,false)],()=>true);
+  assert.equal(back.money,'returned');
 });

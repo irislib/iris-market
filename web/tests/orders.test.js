@@ -288,6 +288,11 @@ test('separate delivery uses exact private peers, collection reference, and loca
  assert.equal(b.book.state()[0].pickupAuthorization.courierPubkey,courier);
  assert.equal(c.book.state()[0].deliveryRequest.collection.reference,b.book.state()[0].pickupAuthorization.reference);
  assert.equal(c.book.state()[0].sourceOrderId,undefined);assert.equal(b.book.state()[0].deliveryRequest,undefined);
+ // The buyer's other device gets both messages, and finds out what the courier is for.
+ const other=await book(buyer,{device:'d'.repeat(64)});for(const [sent,from] of [[rumorFor(a.book,'request',seller),buyer],[rumorFor(b.book,'route',buyer),seller]])assert(await other.book.receive(sent,from));for(const sent of [auth,request])assert(await other.book.receive(sent,buyer));
+ assert(other.book.state().every(order=>!order.deliveryOrderId&&!order.sourceOrderId));assert.equal(await other.book.followDeliveries(),true);
+ assert.equal(other.book.state().find(order=>order.id===id).deliveryOrderId,delivery.id);assert.equal(other.book.state().find(order=>order.id===delivery.id).sourceOrderId,id);
+ assert.equal(await other.book.followDeliveries(),false);
  await assert.rejects(b.book.update(id,{pickupAuthorization:{courierPubkey:courier,reference:'bad'}}),/designated delivery organizer/);
  await assert.rejects(b.book.requestDelivery(id,transport,destination),/your accepted/);
  await assert.rejects(a.book.requestDelivery(id,transport,destination),/already/);

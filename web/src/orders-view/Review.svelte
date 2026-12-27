@@ -30,7 +30,7 @@
   /** Somebody who takes both has to know what to come with. */
   const either = service && courierListingType(listing) === 'both'
   /** Somebody looking for another driver has said this before. */
-  const dropped = service ? s.dropped() : undefined, before = dropped?.trip
+  const dropped = service ? s.tripBefore() : undefined, before = dropped?.trip
   let cargo = $state<string | undefined>(!either ? undefined : typed?.cargo ?? (before ? before.passengers ? 'People' : 'A parcel' : undefined))
   /** A minibus. Whoever needs more agrees on it in messages. */
   const mostPeople = 20

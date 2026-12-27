@@ -237,22 +237,24 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
     }
     return best;
   }
-  /** The map does not know every number: then it is between its neighbours, when enough of them agree. */
+  /** The map misses many numbers: then it is between its neighbours, or beside a very close one, when they agree. */
   function between(lines:Line[],houses:House[]) {
     const number=parseInt(address.number,10),neighbours:{n:number;at:Point;street:string}[]=[];
     for(const house of houses) {
-      const n=parseInt(house.number,10);
+      const n=middleNumber(house.number);
       if(!(Math.abs(n-number)<=30))continue;
       const fit=belongs(house,lines);
       if(fit&&fit.score<=JOIN_METERS)neighbours.push({n,at:house.at,street:fit.street});
     }
     neighbours.sort((a,b)=>Math.abs(a.n-number)-Math.abs(b.n-number));
     const low=neighbours.find(house=>house.n<=number),high=neighbours.find(house=>house.n>number);
-    if(!low||!high)return null;
-    const part=(number-low.n)/(high.n-low.n),at=[0,1].map(i=>Number((low.at[i]+(high.at[i]-low.at[i])*part).toFixed(6))) as Point;
-    // Plots are some ten metres a number. A neighbour far off that means the numbers here are not understood.
-    const agree=neighbours.slice(0,6).every(house=>km(house.at,at)*1000<=80+15*Math.abs(house.n-number));
-    return agree&&neighbours.length>2?{street:low.street,at}:null;
+    const inside=low&&high&&(neighbours.length>2||high.n-low.n<=10),beside=neighbours[0]&&Math.abs(neighbours[0].n-number)<=4?neighbours[0]:null;
+    if(!inside&&!beside)return null;
+    const part=inside?(number-low.n)/(high.n-low.n):0;
+    const at=inside?[0,1].map(i=>Number((low.at[i]+(high.at[i]-low.at[i])*part).toFixed(6))) as Point:beside!.at;
+    // A city block takes up to some 25 metres a number. A neighbour far off that means the numbers here are not understood.
+    const agree=neighbours.slice(0,6).every(house=>km(house.at,at)*1000<=80+25*Math.abs(house.n-number));
+    return agree?{street:(inside?low:beside!).street,at}:null;
   }
 }
 const NUMBER_FIRST=new Set(['United States','Canada','United Kingdom','Ireland','Australia','New Zealand','France','South Africa','India','Singapore','Philippines']);
@@ -263,6 +265,11 @@ export function writtenAddress(street:string,number:string,context:string[]=[]):
 /** The same, with the flat number somebody typed after the house number. */
 export function suggestedAddress(name:string,{number,flat}:TypedAddress):string {
   return !flat?name:name.endsWith(number)?`${name} ${flat}`:`${name}, ${flat}`;
+}
+/** “23-27” is one long house: its middle. */
+function middleNumber(house:string):number {
+  const [,from,to]=/^(\d+)\s*[-–]\s*(\d+)$/.exec(house)??[],first=parseInt(house,10);
+  return from&&+to>+from&&+to-+from<20?(+from+ +to)/2:first;
 }
 /** 1 for the same number, 2 for “12 A” when “12” was typed or the reverse, 3 for a range around it, else 0. */
 function sameHouse(candidate:string,wanted:string):number {

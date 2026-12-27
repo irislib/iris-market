@@ -2310,6 +2310,38 @@ impl OrderBook {
         }
         Ok(())
     }
+    /// Which order a courier's job is for stays on the device that booked it, as the courier isn't told. This person's
+    /// other devices know it by the pickup, which both of them name.
+    fn link_deliveries(&mut self, owner: &str) {
+        let found: Vec<_> = (self.records.iter())
+            .filter_map(|(id, record)| {
+                let pickup = record.order.pickup_authorization.as_ref()?;
+                let open = record.delivery_order_id.is_none()
+                    && record.order.delivery_organizer() == Some(owner);
+                let (job, _) = self.records.iter().filter(|_| open).find(|(_, job)| {
+                    let booked = job.order.delivery_request.as_ref();
+                    let about = booked.and_then(|job| job.collection.as_ref());
+                    job.source_order_id.is_none()
+                        && job.order.buyer == owner
+                        && job.order.seller == pickup.courier_pubkey
+                        && job.order.status != OrderStatus::Cancelled
+                        && about.is_some_and(|about| {
+                            about.reference == pickup.reference
+                                && about.merchant == record.order.seller
+                        })
+                })?;
+                Some((id.clone(), job.clone()))
+            })
+            .collect();
+        for (id, job) in found {
+            if let Some(record) = self.records.get_mut(&id) {
+                record.delivery_order_id = Some(job.clone());
+            }
+            if let Some(record) = self.records.get_mut(&job) {
+                record.source_order_id = Some(id);
+            }
+        }
+    }
     /// The person who booked a courier has both the goods order and the
     /// courier's job. Their app passes the courier's progress on to the goods
     /// order, and frees it for another courier when one drops out. When the parcel was
@@ -2317,6 +2349,7 @@ impl OrderBook {
     /// also calls off its courier, unless they already have it.
     pub(crate) fn follow_deliveries(&mut self, owner: &str, device: &str, now: u64) -> Result<()> {
         self.follow_handoffs(owner, device, now)?;
+        self.link_deliveries(owner);
         let booked: Vec<_> = self
             .records
             .iter()
@@ -4192,6 +4225,27 @@ mod tests {
         assert!(c.records[&delivery].source_order_id.is_none());
         let auth = take(&b, "pickup", &merchant);
         assert!(!auth.as_json().contains("Private destination"));
+        // The buyer's other device gets both messages, and finds out what the courier is for.
+        let mut other = OrderBook::default();
+        let asked = take(&b, "request", &merchant);
+        assert!(receive(&mut other, &asked, &buyer, &buyer));
+        let known = take(&m, "route", &buyer);
+        assert!(receive(&mut other, &known, &merchant, &buyer));
+        for sent in [&auth, &request] {
+            assert!(receive(&mut other, sent, &buyer, &buyer));
+        }
+        assert!(other.records[&product].delivery_order_id.is_none());
+        other
+            .follow_deliveries(&buyer, &"d".repeat(64), 1000)
+            .unwrap();
+        assert_eq!(
+            other.records[&product].delivery_order_id.as_ref(),
+            Some(&delivery)
+        );
+        assert_eq!(
+            other.records[&delivery].source_order_id.as_ref(),
+            Some(&product)
+        );
         assert!(receive(&mut m, &auth, &buyer, &merchant));
         assert!(m.records[&product].delivery_order_id.is_none());
         assert_eq!(

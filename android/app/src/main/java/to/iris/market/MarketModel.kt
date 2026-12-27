@@ -578,6 +578,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     internal var escrowPages by mutableIntStateOf(0)
     /** Order forms that were filled in and not sent, while the app is open. */
     internal val orderDrafts = mutableMapOf<String, OrderDraft>()
+    /** The finished trip that somebody books once more. */
+    internal var bookAgain: String? = null
     /** Choosing a protected payment at checkout turns the setting on. */
     fun startEscrowCheckout(onError: (String) -> Unit, open: () -> Unit) {
         if (state.value.demo) return

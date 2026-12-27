@@ -58,6 +58,11 @@ test('an unknown number is placed between neighbours only when they agree',async
   const orderly=town({streets:line,houses:[['1',[24.9500,60.1801]],['3',[24.9504,60.1801]],['7',[24.9512,60.1801]],['9',[24.9516,60.1801]]]});
   const [five]=await findAddress(parseAddress('Main Street 5'),{streets:none,readTile:orderly.readTile,near});
   assert.equal(five.type,'house');assert.equal(five.approximate,true);assert.ok(Math.abs(five.lng-24.9508)<2e-4);
+  // The map misses most numbers of some streets. The next door is close enough, one far along the street is not.
+  const sparse=town({streets:line,houses:[['2-4',[24.9500,60.1801]],['23-27',[24.9560,60.1801]]]});
+  const at=async number=>(await findAddress(parseAddress('Main Street '+number),{streets:none,readTile:sparse.readTile,near}))[0];
+  const six=await at(6);assert.equal(six.type,'house');assert.equal(six.approximate,true);assert.ok(Math.abs(six.lng-24.9500)<1e-4);
+  assert.equal((await at(12)).type,'street');
   // Numbers that jump around say nothing about where number 5 is: offer the street, never a wrong door.
   const messy=town({streets:line,houses:[['1',[24.9410,60.1801]],['3',[24.9590,60.1801]],['7',[24.9420,60.1801]],['9',[24.9580,60.1801]]]});
   const [onStreet]=await findAddress(parseAddress('Main Street 5'),{streets:none,readTile:messy.readTile,near});

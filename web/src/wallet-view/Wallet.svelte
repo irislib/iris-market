@@ -66,7 +66,7 @@
     <p id="wallet-order-mint" class="small muted">{order.mint}</p>
     {#if order.fee}<p id="wallet-order-fee" class="small muted">{order.fee}</p>{/if}
     {#if order.short}
-      <p id="wallet-order-short">You need {order.missing} more to {order.returning ? 'send this back' : 'pay this'}.</p>
+      <p id="wallet-order-short">You need {order.missing} more to {order.returning ? 'send this back' : 'pay this'}.{#if order.returning} If you collected their payment on another device, send it back from there.{/if}</p>
       {#if order.moved}<p id="wallet-order-moved" class="small muted">Some of this wallet’s money was used on another device.</p>{/if}
       <button id="wallet-order-add" class="button primary" disabled={view.disabled} onclick={() => void w.addMoney({sats: order.short, mint: order.mintUrl})}>Add money</button>
     {:else}

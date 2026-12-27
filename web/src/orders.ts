@@ -555,6 +555,21 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
     return changed;
   }
   /**
+   * Which order a courier's job is for stays on the device that booked it, as the courier isn't told. This person's
+   * other devices know it by the pickup, which both of them name.
+   */
+  async function linkDeliveries():Promise<boolean> {
+    const pairs=(records:OrderRecord[])=>records.flatMap(record=>{
+      const {order}=record,pickup=order.pickupAuthorization;
+      if(!pickup||record.deliveryOrderId||deliveryOrganizer(order)!==owner)return [];
+      const job=records.find(({order:job,sourceOrderId})=>{const about=job.deliveryRequest?.collection;return !sourceOrderId&&job.buyer===owner&&job.seller===pickup.courierPubkey&&job.status!=='cancelled'&&about?.reference===pickup.reference&&about.merchant===order.seller;});
+      return job?[{record,job}]:[];
+    });
+    if(!pairs(data.records).length)return false;
+    await serial(async()=>{const next=copy(data);for(const {record,job} of pairs(next.records)){record.deliveryOrderId=job.order.id;job.sourceOrderId=record.order.id;}await persist(next);});
+    return true;
+  }
+  /**
    * The person who booked a courier has both the goods order and the courier's job.
    * Their app passes the courier's progress on to the goods order, and frees the
    * order for another courier when one drops out. When the parcel was handed over at
@@ -563,6 +578,7 @@ export function createOrderBook({vault,owner,device,handoffKeys,notify=()=>{},no
    */
   async function followDeliveries():Promise<boolean> {
     let changed=await followHandoffs();
+    if(await linkDeliveries())changed=true;
     for(const {order:{id},deliveryOrderId} of [...data.records]){
       const order=find(id)?.order,job=deliveryOrderId&&find(deliveryOrderId)?.order;
       if(!job||!order||deliveryOrganizer(order)!==owner)continue;

@@ -1950,7 +1950,7 @@ impl Messaging {
 
     /// The payment code of an order that waits to be collected, for whoever has the order open.
     pub fn uncollected(&self, order_id: &str) -> Vec<String> {
-        use crate::order_next_step::{Money, direct_money, paid_twice};
+        use crate::order_next_step::{Money, direct_money, twice};
         let (owner, device) = (self.owner.to_hex(), self.keys.public_key().to_hex());
         let views = self.state.orders.views(&owner, &device, now());
         let Some(order) = views.iter().find(|view| view.order.id == order_id) else {
@@ -1967,12 +1967,23 @@ impl Messaging {
             return Vec::new();
         };
         let messages = &thread.messages;
-        let sent = direct_money(order, buyer, messages)
-            .filter(|found| found.money == Money::Sent)
-            .and_then(|found| found.message);
+        let found = direct_money(order, buyer, messages);
+        // A seller whose refund waits hears that it was collected.
+        let returning = found.as_ref().is_some_and(|f| f.money == Money::Returning);
+        let sent = found.filter(|found| matches!(found.money, Money::Sent | Money::Returning));
+        let sent = sent.and_then(|found| found.message);
+        let refund = |message: &Message| {
+            !buyer
+                && returning
+                && message.mine
+                && message.money.is_none()
+                && (message.context.as_ref())
+                    .is_some_and(|about| about.order_id.as_ref() == Some(&order.id))
+        };
         let mut codes: Vec<String> = Vec::new();
-        for message in (messages.iter().filter(|m| Some(&m.id) == sent.as_ref()))
-            .chain(paid_twice(order, buyer, messages))
+        for message in (messages.iter())
+            .filter(|message| Some(&message.id) == sent.as_ref() || refund(message))
+            .chain(twice(order, buyer, messages).map_or(Vec::new(), |(_, open)| open))
         {
             if let Some(code) = &message.cashu
                 && !codes.contains(&code.token)

@@ -33,11 +33,11 @@ internal class Receiving(state: MarketSnapshot) {
 }
 
 /** What somebody fills in before they order. Going back to the listing for a moment loses nothing. */
-internal class OrderDraft(state: MarketSnapshot, trip: Boolean = false, either: Boolean = false) {
-    // Somebody looking for another driver has said all this before.
-    private val last = state.used.trip.takeIf { trip }
+internal class OrderDraft(state: MarketSnapshot, trip: Boolean = false, either: Boolean = false, again: OrderDeliveryRequest? = null) {
+    // Somebody who books again, or looks for another driver, has said all this before.
+    private val last = again ?: state.used.trip.takeIf { trip }
     var quantity by mutableIntStateOf(1)
-    var note by mutableStateOf(if (trip) state.used.note else "")
+    var note by mutableStateOf(if (trip && again == null) state.used.note else "")
     var cargo by mutableStateOf(last?.let { if (it.passengers != null) "People" else "A parcel" }.takeIf { either })
     var people by mutableIntStateOf((last?.passengers ?: 1).coerceAtMost(MOST_PEOPLE))
     var pickup by mutableStateOf(OrderDeliveryPlace("Pickup").startingFrom(last?.pickup))
@@ -83,8 +83,8 @@ private const val MOST_PEOPLE = 20
 @Composable fun OrderReview(listing: Listing, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit = {}, close: (String?) -> Unit) {
     // Somebody who takes both has to know what to come with.
     val transport = NativeTransportType.classify(listing.tags); val either = transport == NativeTransportType.BOTH
-    val draft = remember(listing.id) { model.draft(listing.id) { OrderDraft(state, listing.isTransport, either) } }
-    val done = { id: String? -> if (id != null) model.forgetDraft(listing.id); close(id) }
+    val draft = remember(listing.id) { model.draft(listing.id) { OrderDraft(state, listing.isTransport, either, state.orders.firstOrNull { it.id == model.bookAgain && it.items.firstOrNull()?.id == listing.id }?.deliveryRequest) } }
+    val done = { id: String? -> if (id != null) { model.forgetDraft(listing.id); model.bookAgain = null }; close(id) }
     var quantity by draft::quantity
     var note by draft::note
     var cargo by draft::cargo

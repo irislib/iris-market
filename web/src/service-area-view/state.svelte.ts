@@ -3,7 +3,7 @@ import type {createPlaceSearch} from '../places/search.ts'
 import {serviceAreaCircle, validateServiceArea, MIN_SERVICE_AREA_RADIUS_KM, MAX_SERVICE_AREA_RADIUS_KM} from '../service-area.ts'
 import type {ServiceAreaPoint, ServiceAreas} from '../service-area.ts'
 import type {createMarketMap} from '../map/index.ts'
-import {createServiceAreaOverlay, restoreServiceAreaCircle} from '../service-area-ui.ts'
+import {createServiceAreaOverlay, restoreServiceAreaCircle, SEARCH_AGAIN} from '../service-area-ui.ts'
 
 export type Role = 'pickup' | 'destination'
 type Areas = Partial<ServiceAreas>
@@ -129,16 +129,16 @@ export class ServiceAreaPickerState {
         if (this.destroyed) { void instance.close(); throw new Error('Destroyed') }
         this.placeSource = instance
         return instance
-      })
+      }).catch(cause => { this.placeSourcePromise = null; throw cause })
     }
     return this.placeSourcePromise
   }
 
-  onSearch() {
+  onSearch(delay = 250, tries = 0) {
     const search = this.search
     this.cancelSearch()
     if (search.value.trim().length < 2) return
-    this.searchStatus = 'Searching places…'
+    this.searchStatus = tries ? 'Place search unavailable. Choose a point on the map.' : 'Searching places…'
     const version = this.searchTicket, role = this.active
     this.searchTimer = setTimeout(async () => {
       try {
@@ -156,9 +156,12 @@ export class ServiceAreaPickerState {
           },
         }))
       } catch {
-        if (version === this.searchTicket) { this.searchStatus = ''; this.error = 'Place search unavailable. Choose a point on the map.' }
+        if (this.destroyed || version !== this.searchTicket) return
+        this.searchStatus = 'Place search unavailable. Choose a point on the map.'
+        // A connection that was away for a moment needs no second try by hand.
+        if (tries < SEARCH_AGAIN.length) this.onSearch(SEARCH_AGAIN[tries], tries + 1)
       }
-    }, 250)
+    }, delay)
   }
 
   selectRole(role: Role) {

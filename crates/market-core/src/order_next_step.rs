@@ -126,11 +126,28 @@ pub enum Unsent {
 }
 
 /// What the order itself does not say, known only on this device.
+/// Money that went out twice. One of the payments can still be taken back, unless both were collected.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Twice {
+    Paid,
+    PaidBoth,
+    Returned,
+    ReturnedBoth,
+}
+
+impl Twice {
+    /// This person sent it twice, and can still take one payment back.
+    fn is_open_for(self, buyer: bool) -> bool {
+        self == if buyer { Twice::Paid } else { Twice::Returned }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub unsent: Option<Unsent>,
-    /// It was paid twice, from two devices, and one of the payments can still come back.
-    pub extra: bool,
+    /// Two devices paid for it, or sent the money back, at the same moment.
+    pub twice: Option<Twice>,
     /// A payment for this order used money that had gone to another one.
     pub reused: bool,
     pub trouble: Option<Trouble>,
@@ -393,15 +410,25 @@ fn unsent_note(step: &str, facts: &Facts) -> Option<&'static str> {
         _ => None,
     }
 }
-/// What the order says to somebody who paid from two devices, or with money that another order had already.
+/// What the order says when money went out twice, or was money that another order had already.
 fn twice_note(role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
-    let pays = matches!(step, "pay" | "pay-no-place" | "pay-more") && facts.unsent.is_none();
-    match role {
-        "buyer" if facts.extra => Some("paid-twice"),
-        "seller" if facts.extra => Some("paid-twice-seller"),
-        "buyer" if facts.reused && pays => Some("paid-other"),
-        _ => None,
+    let buyer = role == "buyer";
+    if !buyer && role != "seller" {
+        return None;
     }
+    let pays = matches!(step, "pay" | "pay-no-place" | "pay-more") && facts.unsent.is_none();
+    Some(match (facts.twice, buyer) {
+        (Some(Twice::Paid), true) => "paid-twice",
+        (Some(Twice::Paid), false) => "paid-twice-seller",
+        (Some(Twice::PaidBoth), true) => "paid-twice-gone",
+        (Some(Twice::PaidBoth), false) => "paid-twice-kept",
+        (Some(Twice::Returned), true) => "returned-twice",
+        (Some(Twice::Returned), false) => "returned-twice-seller",
+        (Some(Twice::ReturnedBoth), true) => "returned-twice-kept",
+        (Some(Twice::ReturnedBoth), false) => "returned-twice-gone",
+        (None, true) if facts.reused && pays => "paid-other",
+        (None, _) => return None,
+    })
 }
 /// What the order says about a courier's money, or one who cancelled, unless its step says it already.
 fn courier_gone(order: &Order, role: &str, step: &str, facts: &Facts) -> Option<&'static str> {
@@ -739,7 +766,12 @@ pub fn direct_money(order: &Order, buyer: bool, messages: &[Message]) -> Option<
             came.or_else(|| message.cashu.as_ref().map(|paid| paid.amount.clone()))
         };
         let mut elsewhere = false;
-        for message in sent(!buyer) {
+        // Whoever has the money back already is done, also when the seller sent it twice.
+        let here = (sent(!buyer).filter(|_| buyer))
+            .filter(refund)
+            .find(|message| message.money == Some(MoneyFound::Kept));
+        for message in sent(!buyer).filter(|message| here.is_none_or(|here| here.id == message.id))
+        {
             if message.is_payment_copy() {
                 // Another device of this person sent the refund, or got it.
                 if !buyer {
@@ -883,52 +915,116 @@ pub fn paid_another(order: &Order, messages: &[Message], received: &BTreeSet<Str
         })
 }
 
-/// The payments that nobody has collected yet when an order was paid more than once, from two devices at the same
-/// moment. Newest first, so that both devices offer to take back the same one. Empty when it was paid once.
-pub fn paid_twice<'a>(order: &Order, buyer: bool, messages: &'a [Message]) -> Vec<&'a Message> {
+/// Two devices that send at the same moment don't know of each other yet, in seconds.
+const AT_ONCE: u64 = 120;
+
+/// Money that went out more than once for an order.
+#[derive(Default)]
+pub struct SentTwice<'a> {
+    /// Nobody has collected these yet. Newest first, so that both devices offer to take back the same one.
+    pub open: Vec<&'a Message>,
+    /// None is left to take back.
+    pub both: bool,
+}
+
+/// What the buyer paid more than once, or with `back` what the seller sent back more than once.
+pub fn sent_twice<'a>(
+    order: &Order,
+    buyer: bool,
+    messages: &'a [Message],
+    back: bool,
+) -> SentTwice<'a> {
     let Some(due) = order.payment.as_ref() else {
-        return Vec::new();
+        return SentTwice::default();
     };
-    let over = order.status == OrderStatus::Cancelled
-        && due.status != crate::orders::PaymentStatus::Received;
-    if over || order.escrow.escrow_trade_id.is_some() {
-        return Vec::new();
+    let mine = buyer != back;
+    let received = due.status == PaymentStatus::Received;
+    let cancelled = order.status == OrderStatus::Cancelled;
+    if back != cancelled && (back || !received) || order.escrow.escrow_trade_id.is_some() {
+        return SentTwice::default();
     }
-    let took_back = if buyer {
-        MoneyFound::Kept
-    } else {
-        MoneyFound::Gone
-    };
-    let paid = messages.iter().filter(|message| {
+    let mut paid: Vec<&Message> = Vec::new();
+    for message in messages {
         let about = message.context.as_ref();
-        message.mine == buyer
+        let here = message.mine == mine
             && !message.update
             && !message.other_order
             && message.delivery != "failed"
-            && message.money != Some(took_back)
             && about.is_some_and(|context| context.order_id.as_ref() == Some(&order.id))
-            && !due.missing.contains(&message.id)
-    });
-    let (mut copies, mut codes, mut open) = (0, Vec::new(), Vec::new());
-    for message in paid {
-        // Another device's payment can come here without the code in it.
-        let Some(code) = &message.cashu else {
-            copies += usize::from(message.is_payment_copy());
-            continue;
+            && !due.missing.contains(&message.id);
+        // This person took it back, or the other one did.
+        let undone = match message.money {
+            Some(MoneyFound::Kept) => mine,
+            Some(MoneyFound::Gone) => !mine && !back,
+            None => false,
         };
-        if !due.is_met_by(code) || codes.iter().any(|&known| code.same_money(known)) {
-            continue;
-        }
-        codes.push(code);
-        if message.money.is_none() {
-            open.insert(0, message);
+        // Another device's payment can come here without the code in it.
+        let counts = message.is_payment_copy()
+            || message.cashu.as_ref().is_some_and(|code| {
+                let whole = if back {
+                    due.is_returned_by(code)
+                } else {
+                    due.is_met_by(code)
+                };
+                let same = |known: &&Message| {
+                    (known.cashu.as_ref()).is_some_and(|known| known.same_money(code))
+                };
+                whole && !paid.iter().any(same)
+            });
+        if here && !undone && counts {
+            paid.push(message);
         }
     }
-    if copies + codes.len() > 1 {
-        open
-    } else {
-        Vec::new()
+    let untouched = |message: &Message| message.money.is_none() && message.cashu.is_some();
+    let near = |one: &Message, other: &Message| {
+        one.id != other.id && one.created_at.abs_diff(other.created_at) <= AT_ONCE
+    };
+    let mut open: Vec<_> = (paid.iter().rev().copied())
+        .filter(|message| untouched(message))
+        .collect();
+    let Some(&first) = open.first() else {
+        let found = |money| paid.iter().filter(move |m| m.money == Some(money));
+        let both = if mine {
+            let mut gone = found(MoneyFound::Gone);
+            gone.any(|one| found(MoneyFound::Gone).any(|other| near(one, other)))
+        } else {
+            found(MoneyFound::Kept).count() > 1
+        };
+        return SentTwice { open, both };
+    };
+    // One that is gone may have been taken back on another device before this one went out.
+    let counts = |message: &&&Message| {
+        message.id != first.id
+            && (untouched(message)
+                || near(message, first)
+                || if mine {
+                    received && !back
+                } else {
+                    message.money == Some(MoneyFound::Kept)
+                })
+    };
+    if !paid.iter().any(|message| counts(&message)) {
+        open.clear();
     }
+    SentTwice { open, both: false }
+}
+
+/// What an order says about money that went out twice, and the payments that can still be taken back.
+pub fn twice<'a>(
+    order: &Order,
+    buyer: bool,
+    messages: &'a [Message],
+) -> Option<(Twice, Vec<&'a Message>)> {
+    [true, false].into_iter().find_map(|back| {
+        let found = sent_twice(order, buyer, messages, back);
+        let kind = match (back, found.both) {
+            (true, true) => Twice::ReturnedBoth,
+            (false, true) => Twice::PaidBoth,
+            (true, false) => Twice::Returned,
+            (false, false) => Twice::Paid,
+        };
+        (found.both || !found.open.is_empty()).then_some((kind, found.open))
+    })
 }
 
 /// Cancelling does not move money, so whoever has it is told what to do with it.
@@ -1177,8 +1273,10 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             // Releasing protected money already says the buyer has the order. Whoever still has to pay does that first.
             // Without a price the courier asks for one first.
             _ if collects && !pays => {
-                let now = step != "job-ask-price";
-                add("collected", "I’ve picked it up", now, false)
+                // Right after paying it is not where "Pay" was: a second tap would say that the goods are here.
+                let paid_now = step == "wait-collect";
+                let now = step != "job-ask-price" && !paid_now;
+                add("collected", "I’ve picked it up", now, paid_now)
             }
             _ => {}
         }
@@ -1277,7 +1375,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     let cancelled = order.status == OrderStatus::Cancelled;
     if step == "cancelled-take-back"
         || (step == "wait-collect" && facts.money == Some(Money::Sent))
-        || (facts.extra && buyer)
+        || facts.twice.is_some_and(|twice| twice.is_open_for(buyer))
     {
         add("take-back", "Take the money back", cancelled, !cancelled);
     }
@@ -1356,13 +1454,15 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
             add("find-other", "Find someone else", false, false);
         }
         // Their own reason may be gone soon, such as a provider who never answered. After a good trip people want
-        // another one.
+        // the same driver again.
         _ if (matches!(step, "cancelled" | "refunded-buyer") || step.starts_with("done-"))
             && buyer
             && order.delivery_request.is_some()
             && view.source_order_id.is_none() =>
         {
-            add("find-other", "Book again", false, false);
+            let same = step.starts_with("done-");
+            let id = if same { "book-again" } else { "find-other" };
+            add(id, "Book again", false, false);
         }
         "courier-left" | "courier-left-buyer" => {
             add("message-courier", "Message courier", false, false);
@@ -1604,7 +1704,7 @@ mod tests {
             let order: Order = serde_json::from_value(full).unwrap();
             let facts = Facts {
                 unsent: serde_json::from_value(given["unsent"].clone()).unwrap(),
-                extra: given["extra"] == true,
+                twice: serde_json::from_value(given["twice"].clone()).unwrap(),
                 reused: given["reused"] == true,
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
                 given_back: given["givenBack"] == true,
@@ -2034,9 +2134,9 @@ mod tests {
         let mut arrived = paid_ride.clone();
         arrived["status"] = json!("delivered");
         let (first_steps, rest, _) = view("buyer", arrived.clone(), &none, false);
-        assert!(first_steps.is_empty() && rest.contains(&"find-other".to_string()));
+        assert!(first_steps.is_empty() && rest.contains(&"book-again".to_string()));
         let (.., rest, _) = view("seller", arrived, &none, false);
-        assert!(!rest.contains(&"find-other".to_string()));
+        assert!(!rest.contains(&"book-again".to_string()));
         let mut booked = ride;
         booked["sourceOrderId"] = json!("order");
         assert!(first("buyer", &booked).is_empty());

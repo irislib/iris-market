@@ -219,7 +219,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
                 0 -> BrowseView(state, model, busy, selected = { selected = it }, settings = { settings = true }, photoFilter=photoFilter, changePhotoFilter={photoFilter=it})
                 1 -> SavedView(state, model, selected = { selected = it })
                 2 -> InboxView(state, model, busy, openOrder = { orderId = it }, visible = orderId==null&&selected==null&&profileAuthor==null&&posting==null&&transport==null&&!settings&&!walletOpen&&!profileSetupRequested, openProfile = { profileAuthor = it })
-                3 -> OrdersView(state, model, busy, openTransport = { transport = it }, offerEscrow = { compose(NewListing(provider = true)) }, openProfile = { profileAuthor = it }, openOrder = { orderId = it })
+                3 -> OrdersView(state, model, busy, openTransport = { transport = it }, offerEscrow = { compose(NewListing(provider = true)) }, openProfile = { profileAuthor = it }, opened = orderId, openOrder = { orderId = it })
                 4 -> PublicProfileView(state.publicKey, state, model, openListing={selected=it}, message={author -> model.command(org.json.JSONObject().put("type","contact").put("author",author)) {tab=2} }) {tab=0}
                 5 -> ProfileView(state, busy, { settings = true }, { switchMode(!state.demo) }, model, appearance, changeAppearance, openProfile={profileAuthor=state.publicKey},openTransport={transport=CourierSection.WORK},openWallet={walletToken=null;walletOpen=true},offerEscrow={compose(NewListing(provider=true))})
             }
@@ -267,7 +267,7 @@ fun MarketAppView(model: MarketModel, appearance: Appearance, changeAppearance: 
         MarketSheet({ orderId = null }, tall = true) {
             val order = state.orders.firstOrNull { it.id == id }
             // Another order opens at its top.
-            if (order != null) key(id) { OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }, findOther = { words -> orderId = null; tab = 0; model.filter(words, "offer") }) { orderId = null } }
+            if (order != null) key(id) { OrderDetail(order, state, model, busy, openProfile = { profileAuthor = it; orderId = null }, openOrder = { orderId = it }, findOther = { words -> orderId = null; tab = 0; model.filter(words, "offer") }, bookAgain = { orderId = null; selected = it }) { orderId = null } }
             else Column(Modifier.padding(24.dp)) { Text("This order is not available on this device yet."); TextButton(onClick = { orderId = null }) { Text("Done") } }
         }
     }

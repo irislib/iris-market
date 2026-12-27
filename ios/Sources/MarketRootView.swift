@@ -133,7 +133,8 @@ struct MarketRootView: View {
             .onChange(of: toOrders) { value in leaveListing(value) }
             .onChange(of: scenePhase) { _ in openPushRoute() }
             .onChange(of: store.snapshot.revision) { _ in openPushRoute() }
-            .onChange(of: store.activeSheetCount) { _ in openPushRoute() }
+            .onChange(of: store.activeSheetCount) { _ in openPushRoute(); openNext() }
+            .onChange(of: store.openNext) { _ in openNext() }
             .alert("Unable to complete action", isPresented: Binding(get: { store.alert != nil && store.activeSheetCount == 0 && !store.signingIn }, set: { if !$0 { store.alert = nil } })) { Button("OK", role: .cancel) { store.alert = nil } } message: { Text(store.alert ?? "") }
     }
     /// Someone ordered or opened the basket from a listing.
@@ -215,6 +216,7 @@ struct MarketRootView: View {
             }
             .onChange(of: store.pushRoute) { _ in openPushRoute() }
             .onChange(of: store.lookFor) { _ in openSearch() }
+            .onChange(of: store.openNext) { _ in openNext() }
             .onChange(of: toOrders) { value in leaveListing(value) }
     }
     private var desktopSearchBar: DesktopMarketSearchBar {
@@ -284,6 +286,19 @@ struct MarketRootView: View {
         compose = false; transport = false; wallet = false; aiSettings = false; selected = nil
         tab = .browse; browseQuery = words; browseSide = "offer"
         store.filter(query: words, side: "offer")
+    }
+    /// Opens a listing that a page asked for before it closed.
+    private func openNext() {
+        #if !os(macOS)
+        guard store.activeSheetCount == 0 else { return }
+        #endif
+        guard let listing = store.openNext else { return }
+        store.openNext = nil
+        #if os(macOS)
+        desktopNavigation.reset()
+        #endif
+        compose = false; transport = false; wallet = false; aiSettings = false
+        tab = .browse; selected = listing
     }
     private func openPushRoute() {
         guard scenePhase == .active, store.ready, !store.demo, store.snapshot.profileNameRequired != true, let route = store.pushRoute else { return }

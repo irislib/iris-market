@@ -157,10 +157,13 @@ test('reopening a saved circle restores its point and radius without rewriting g
 
 test('catalog failure is shown as unavailable rather than a successful empty search',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
-  const f=fixture({searchPlaces:async()=>{throw new Error('Catalog download timed out');}});await f.ui.show();
+  let away=true;const f=fixture({searchPlaces:async()=>{if(away)throw new Error('Catalog download timed out');return [{name:'Synthetic place',lat:60,lng:24}];}});await f.ui.show();
   const input=label(f.ui.element,'Search places');input.value='Synthetic absent place';fire(input,'input');
   t.mock.timers.tick(270);await Promise.resolve();await Promise.resolve();
   assert(find(f.ui.element,'Place search unavailable. Choose a point on the map.'));
   assert.equal(find(f.ui.element,'No matching places. Choose a point on the map.'),undefined);
-  assert.equal(f.ui.getValue(),null);assert.deepEqual(f.changes,[]);await f.ui.destroy();
+  assert.equal(f.ui.getValue(),null);assert.deepEqual(f.changes,[]);
+  // It is tried again by itself.
+  away=false;t.mock.timers.tick(3100);await Promise.resolve();await Promise.resolve();
+  assert(find(f.ui.element,'Synthetic place'));assert.equal(find(f.ui.element,'Place search unavailable. Choose a point on the map.'),undefined);await f.ui.destroy();
 });

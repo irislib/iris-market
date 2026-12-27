@@ -99,9 +99,9 @@
     }
     if (token && onTakeBack && next?.key === 'cancelled-take-back') add('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'), true)
     if (token && onTakeBack && next?.key === 'wait-collect') also('Take back ' + due, move(() => onTakeBack(token, source), 'The money is back in your wallet'))
-    if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => onCollect(token, source), 'The money is in your wallet'), true)
-    const spare = role !== 'buyer' || next?.key === 'wait-collect' ? undefined : cashuTokens(s.extra(order)[0]?.text ?? '')[0]
-    if (spare && onTakeBack) also('Take back ' + due, move(() => onTakeBack(spare, source), 'The money is back in your wallet'))
+    if (token && onCollect && next?.key === 'cancelled-collect') add('Collect ' + due, move(() => s.collect(token, source), 'The money is in your wallet'), true)
+    const twice = s.twice(order), extra = twice.mine && next?.key !== 'wait-collect' ? twice.open[0] : undefined, spare = cashuTokens(extra?.text ?? '')[0]
+    if (extra && spare && onTakeBack) also('Take back ' + inMoney(s.worthOf(order, extra.text, role === 'seller')), move(() => onTakeBack(spare, source), 'The money is back in your wallet'))
     const unsent = s.unsent(order)
     if (unsent.length && onBringBack) {
       // Older versions did not keep the amount.
@@ -124,7 +124,7 @@
     if (collects) add('Collect ' + due, () => { void s.perform(async () => {
       uncollected = token!
       // What arrived counts, also when another amount was asked for meanwhile: that much goes back if the order is cancelled.
-      const amount = await onCollect!(token!, source)
+      const amount = await s.collect(token!, source)
       uncollected = ''
       await account.messaging.updateOrder(order.id, {payment: {...order.payment!, amount, status: 'received'}})
       s.announce('Payment received')
@@ -169,7 +169,8 @@
     // A courier for an order is booked again on that order.
     if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['refunded-other-job', 'cancelled-other', 'cancelled-other-out', 'declined'].includes(next?.key ?? '') || leftStanding)) add('Find someone else', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), !goodsOut && !leftStanding)
     // Their own reason may be gone soon, such as a provider who never answered. After a good trip people want another one.
-    else if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && (['cancelled', 'refunded-buyer'].includes(next?.key ?? '') || next?.key.startsWith('done-'))) add('Book again', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), false)
+    else if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && ['cancelled', 'refunded-buyer'].includes(next?.key ?? '')) add('Book again', () => s.options.onFindOther!(rides ? 'ride' : 'courier'), false)
+    else if (role === 'buyer' && order.deliveryRequest && !order.sourceOrderId && s.options.onFindOther && next?.key.startsWith('done-')) add('Book again', () => s.bookAgain(source, rides ? 'ride' : 'courier'), false)
     const carrying = goodsOut ? s.carrying(order) : undefined, former = carrying ?? (next?.key.startsWith('courier-left') || s.courierNote(order) === 'courier-dropped' ? s.formerCourier(order) : undefined)
     if (former) add('Message courier', () => { s.dialog.hide(); void account.openChat(former.seller, {context: orderContext(former.id)}) }, !!carrying)
     if (['buyer', 'seller'].includes(role)) (goodsOut || lost || ['cancelled-owed', 'cancelled-unclear', 'cancelled-gone', 'cancelled-job', 'cancelled-other-job'].includes(next?.key ?? '') || ['wait-confirm', 'pay-again', 'cancelled-back-elsewhere', 'declined', 'pay-more', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'job-wait-price', 'pay-no-place', 'protected-pay-no-place', 'wait-pickup-place', 'wait-request-no-place'].includes(next?.key ?? '') && role === 'buyer' ? add : also)(order.deliveryRequest ? 'Message ' + nameFor(role === 'buyer' ? order.seller : order.buyer) : role === 'buyer' ? 'Message seller' : 'Message buyer', () => { s.dialog.hide(); void account.openChat(role === 'buyer' ? order.seller : order.buyer, {context: orderContext(order.id)}) }, next?.key === 'pay-more' || goodsOut && !carrying && !/^cancelled-(?:take-back|collect|return)/.test(next!.key))
@@ -178,7 +179,7 @@
     const listed = role === 'seller' && !order.deliveryRequest && order.items?.length === 1 && ['accepted', 'in-transit', 'delivered'].includes(order.status) && s.options.onTakeDown && s.options.onSale?.(order.items[0].id) ? order.items[0].id : ''
     if (listed && !done && closing !== order.id) also('Take the listing down', () => { closing = order.id })
     const putAway = order.archived ? undefined : archiveQuestion(order, next?.key, nameFor(role === 'buyer' ? order.seller : order.buyer))
-    const archivable = done && (!!order.archived || !!putAway || !moneyWaits(next?.key))
+    const archivable = done && (!!order.archived || !!putAway || !extra && !moneyWaits(next?.key))
     const archive = () => { archiving = ''; void s.perform(async () => { await account.messaging.archiveOrder(order.id, !order.archived); s.announce(order.archived ? 'Order restored' : 'Order archived') }) }
     if (archivable && !(putAway && archiving === order.id)) also(order.archived ? 'Restore order' : 'Archive order', () => { if (putAway) archiving = order.id; else archive() })
     // A payment of another amount cannot be collected here, but the seller can look at it.
@@ -189,6 +190,8 @@
       deciding: role === 'seller' && order.status === 'requested', route: s.route(order),
       // Without a price the courier asks for one first.
       unpriced: next?.key === 'job-ask-price',
+      // Right after paying, nobody says by an impatient second tap that they have it.
+      justPaid: next?.key === 'wait-collect',
       // The scan finishes the handover, so an unpaid order says so first.
       unpaid: order.pickupReceiptRole === 'merchant' && ['wait-payment', 'pickup-place', 'ask-payment', 'pickup-place-ask', 'payment-gone', 'payment-other-order'].includes(next?.key ?? ''),
       receipt: !held && !pays && !!order.pickupReceiptRole && ['accepted', 'in-transit'].includes(order.status),
@@ -306,9 +309,9 @@
     <section class="order-next" class:yours={d.step.yours} aria-label="What happens next">
       <h3>{d.step.title}</h3><p class="small muted">{d.step.detail}</p>
       {@render leg()}
-      {#if d.receipt && !d.unpriced && !d.unpaid}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
+      {#if d.receipt && !d.unpriced && !d.unpaid && !d.justPaid}{#key order.id}<PickupReceipt orders={s} {order} part="action" />{/key}{/if}
       {@render actions(d.actions)}
-      {#if d.receipt && (d.unpriced || d.unpaid)}{#key order.id}<PickupReceipt orders={s} {order} part="action" later />{/key}{/if}
+      {#if d.receipt && (d.unpriced || d.unpaid || d.justPaid)}{#key order.id}<PickupReceipt orders={s} {order} part="action" later />{/key}{/if}
       {#if d.receipt && d.unpaid}<p class="small muted">Not paid yet. Scan only if you agreed on another way to pay, such as cash.</p>{/if}
       {@render handoffs()}
       {#if d.leg && (d.driving || d.leg.id === DELIVER_TO)}{@render location(d.leg)}{/if}

@@ -98,6 +98,7 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
         service.author in state.used.dropped -> Icons.Filled.EventBusy to "Couldn’t do it last time"
         service.author in state.used.couriers -> Icons.Filled.Verified to "Delivered for you before"
         connection?.distance != null -> Icons.Filled.Group to connection.description
+        state.orders.any { it.buyer == state.publicKey && it.seller == service.author && it.deliveryRequest != null } -> Icons.Filled.History to "Asked before"
         else -> Icons.Filled.PersonSearch to "New to you"
     }
     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

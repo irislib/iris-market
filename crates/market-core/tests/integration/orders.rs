@@ -979,11 +979,11 @@ fn one_payment_code_never_pays_two_orders() {
 fn an_order_that_another_device_paid_is_not_paid_again() {
     use iris_market_core::{
         conversation_context::MessageContext,
-        order_next_step::{Money, direct_money, paid_twice},
+        order_next_step::{Money, direct_money, twice},
     };
     let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-    let mk = Keys::generate();
-    let mut b = Messaging::open(bd.path(), Keys::generate()).unwrap();
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
     let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
     b.accept_invite(&m.invite().unwrap()).unwrap();
     exchange(&mut b, &mut m);
@@ -1024,8 +1024,8 @@ fn an_order_that_another_device_paid_is_not_paid_again() {
         let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
         let messages = &b.conversations()[0].messages;
         let money = direct_money(order, true, messages).unwrap().money;
-        let twice = paid_twice(order, true, messages);
-        (money, twice.first().map(|m| m.cashu.clone().unwrap().token))
+        let open = twice(order, true, messages).map_or(Vec::new(), |(_, open)| open);
+        (money, open.first().map(|m| m.cashu.clone().unwrap().token))
     };
     let token = named_token(8, mint, "paid here, too");
     b.send_order_payment_token(&both, &token).unwrap();
@@ -1052,6 +1052,55 @@ fn an_order_that_another_device_paid_is_not_paid_again() {
     b.found_money(&token, MoneyFound::Kept, Some(8), None)
         .unwrap();
     assert_eq!(extra(&b, &both).1, None, "it is back");
+
+    m.found_money(&second, MoneyFound::Kept, Some(8), Some(&both))
+        .unwrap();
+    m.found_money(&token, MoneyFound::Gone, None, None).unwrap();
+
+    // The seller sends the money back from two devices at the same moment.
+    use iris_market_core::order_next_step::Twice;
+    b.update_order(&both, json!({"status":"cancelled"}))
+        .unwrap();
+    exchange(&mut b, &mut m);
+    let buyer = bk.public_key().to_hex();
+    let returned = ["sent back here", "sent back there"].map(|secret| named_token(8, mint, secret));
+    for code in &returned {
+        let about = MessageContext {
+            thread_id: both.split_once(':').unwrap().1.into(),
+            order_id: Some(both.clone()),
+            listing: None,
+        };
+        m.send_with_context(&buyer, code, Some(about)).unwrap();
+        // Only looking tells the seller that it was collected.
+        assert!(m.uncollected(&both).contains(code));
+    }
+    exchange(&mut b, &mut m);
+    let seen = |who: &Messaging, buyer: bool| {
+        let orders = who.orders();
+        let order = &orders.iter().find(|o| o.order.id == both).unwrap().order;
+        let messages = &who.conversations()[0].messages;
+        let money = direct_money(order, buyer, messages).unwrap().money;
+        let found = twice(order, buyer, messages);
+        (money, found.map(|(kind, open)| (kind, open.len())))
+    };
+    let both_open = Some((Twice::Returned, 2));
+    assert_eq!(seen(&m, false), (Money::Returning, both_open));
+    assert_eq!(seen(&b, true), (Money::Returning, both_open));
+    assert_eq!(m.uncollected(&both).len(), 2);
+    b.found_money(&returned[0], MoneyFound::Kept, Some(8), None)
+        .unwrap();
+    m.found_money(&returned[0], MoneyFound::Gone, None, None)
+        .unwrap();
+    // Having it once is enough, and the seller can still take the other one back.
+    let one_open = Some((Twice::Returned, 1));
+    assert_eq!(seen(&b, true), (Money::Returned, one_open));
+    assert_eq!(seen(&m, false), (Money::Returning, one_open));
+    m.found_money(&returned[1], MoneyFound::Kept, Some(8), None)
+        .unwrap();
+    assert_eq!(seen(&m, false), (Money::Returned, None));
+    b.found_money(&returned[1], MoneyFound::Kept, Some(8), None)
+        .unwrap();
+    assert_eq!(seen(&b, true).1, Some((Twice::ReturnedBoth, 0)));
 }
 
 #[test]

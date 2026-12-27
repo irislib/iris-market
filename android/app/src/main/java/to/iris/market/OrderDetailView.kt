@@ -37,9 +37,9 @@ import org.json.JSONObject
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment",
-    "confirm-collected", "confirm-here", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
+    "confirm-collected", "confirm-here", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "book-again", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
 
-@Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
+@Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, bookAgain: (Listing) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
     val seller = order.seller == owner
     val participant = seller || order.buyer == owner
@@ -75,8 +75,12 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
     // The buyer may have taken the money back since.
-    val uncollectedPayment = order.moneyMessage.takeIf { order.payment?.status == "received" || order.nextStep?.key in setOf("collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left") }
-    LaunchedEffect(order.id, uncollectedPayment) { if (uncollectedPayment != null && !state.demo) model.checkMoney(order.id) }
+    val uncollectedPayment = order.moneyMessage
+    val watched = uncollectedPayment ?: order.nextStep?.key?.takeIf { it == "refund-sent" }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(order.id, watched) {
+        if (watched != null && !state.demo) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { model.checkMoney(order.id); delay(31_000) } }
+    }
     // What went wrong was about the order as it was then.
     val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id
     LaunchedEffect(order.status, order.payment?.status, order.payment?.amount, news) { error = null; session.forgetError() }
@@ -126,7 +130,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             "bring-back" -> { error = null; session.run { bringBack(order.unsent); withContext(Dispatchers.Main) { tookBack = "" } } }
             "send-back" -> { paysFor = order.id; finishes = action.label.startsWith("Finish"); page = OrderPage.Pay }
             "message" -> chat()
-            "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
+            "book-again", "find-other" -> order.items.firstOrNull()?.takeIf { action.id == "book-again" }?.let { state.latest(it.id) }?.takeIf { it.status == "active" }?.let { model.bookAgain = order.id; bookAgain(it) } ?: findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
             "message-courier" -> state.orders.courierJob(order)?.let(::chat)
             "pay" -> { paysFor = order.id; finishes = action.label.startsWith("Finish"); page = OrderPage.Pay }
             "collected" -> command("acknowledge_order_pickup")

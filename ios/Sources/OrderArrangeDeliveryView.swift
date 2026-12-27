@@ -32,6 +32,7 @@ struct OrderArrangeDeliveryView: View {
             if dropped(service) { Label("Couldn’t do it last time", systemImage: "calendar.badge.exclamationmark") }
             else if used(service) { Label("Delivered for you before", systemImage: "checkmark.seal.fill") }
             else if let connection, connection.followDistance != nil { Label(connection.description, systemImage: "person.2.fill") }
+            else if store.snapshot.orders.contains(where: { $0.buyer == store.snapshot.publicKey && $0.seller == service.author && $0.deliveryRequest != nil }) { Label("Asked before", systemImage: "clock.arrow.circlepath") }
             else { Label("New to you", systemImage: "person.fill.questionmark") }
         }.font(.caption).foregroundStyle(MarketTheme.muted)
     }

@@ -1,12 +1,10 @@
 import type {createPlaceSearch, PlaceSearchHint} from '../places/search.ts'
-import {createServiceAreaOverlay} from '../service-area-ui.ts'
+import {createServiceAreaOverlay, SEARCH_AGAIN} from '../service-area-ui.ts'
 import type {DeliveryPlace, Coordinates} from '../orders.ts'
 import type {createMarketMap} from '../map/index.ts'
 import {expectedPlace, parseAddress, suggestedAddress, writtenAddress} from '../places/address.ts'
 
 type FoundPlace = {name: string; displayName?: string; context?: string; contextParts?: string[]; type?: string; approximate?: boolean; suggested?: boolean; lat: number; lng: number}
-/** When a search that failed is tried again by itself, in milliseconds. */
-const AGAIN = [3_000, 10_000, 30_000]
 const NOT_FOUND = 'Not found on the map. The address is used as you wrote it.'
 /** A flat number or a door code describes the same place. “Street 12” is not “Street 1”, and a town added later may be another one. */
 function continues(typed: string, named: string) {
@@ -199,7 +197,7 @@ export class DeliveryPlaceState {
         if (!active()) return
         this.status = 'Place search unavailable. You can enter the address yourself.'
         // A connection that was away for a moment needs no second try by hand.
-        if (tries < AGAIN.length) this.search(AGAIN[tries], tries + 1)
+        if (tries < SEARCH_AGAIN.length) this.search(SEARCH_AGAIN[tries], tries + 1)
       }
     }, delay)
   }

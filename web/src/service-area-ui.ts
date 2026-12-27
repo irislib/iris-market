@@ -8,6 +8,8 @@ import {ServiceAreaPickerState,type PickerOptions,type Role} from './service-are
 type Areas=Partial<ServiceAreas>;
 const keyFor=(value:unknown)=>JSON.stringify(value);
 
+/** When a search that failed is tried again by itself, in milliseconds. */
+export const SEARCH_AGAIN = [3_000, 10_000, 30_000]
 /** Geometry only: this overlay does not query listings, identities or private routes. */
 export function createServiceAreaOverlay(map,{areas={},interactive=false,onPick=(_point:ServiceAreaPoint)=>{}}:{areas?:Areas;interactive?:boolean;onPick?:(point:ServiceAreaPoint)=>void}={}) {
   let pin:any=null,points:Partial<Record<Role,ServiceAreaPoint>>={};

@@ -42,6 +42,10 @@ final class MarketStore: ObservableObject {
     @Published var activeOrderID: String?
     /// Words to search for next, asked for by a page that then closes.
     @Published var lookFor: String?
+    /// A listing to open next, once the pages above it have closed.
+    @Published var openNext: MarketListing?
+    /// The finished trip that somebody books once more.
+    private(set) var bookedAgain: String?
     /// Pages showing a protected payment. The background leaves trades alone while one is open.
     @Published var escrowPages = 0
     @Published private(set) var deviceLinkURL: String?
@@ -682,6 +686,7 @@ final class MarketStore: ObservableObject {
         catch { alert = error.localizedDescription; completion(false); return }
         command(request) { success in
             if success {
+                self.bookedAgain = nil
                 self.activeOrderID = self.snapshot.orders.first { !existing.contains($0.id) && $0.buyer == self.snapshot.publicKey && $0.items.contains { $0.id == listing.id } }?.id
             }
             completion(success)
@@ -1159,6 +1164,17 @@ final class MarketStore: ObservableObject {
     func consumePushRoute() { pushRoute = nil }
     /// Shows who else offers this, after the one they booked cancelled.
     func findOther(_ words: String) { activeOrderID = nil; lookFor = words }
+    /// Opens the same driver's or courier's listing again. False when they stopped offering it.
+    func bookAgain(_ order: MarketOrder) -> Bool {
+        guard let id = order.items.first?.id, let listing = snapshot.listings.first(where: { $0.id == id && $0.status == "active" }) else { return false }
+        bookedAgain = order.id; activeOrderID = nil; openNext = listing
+        return true
+    }
+    /// What is known of the trip that a form is for.
+    func tripBefore(_ listing: MarketListing) -> (trip: MarketDeliveryRequest?, note: String?) {
+        if let again = snapshot.orders.first(where: { $0.id == bookedAgain && $0.items.first?.id == listing.id }) { return (again.deliveryRequest, nil) }
+        return (snapshot.used?.trip, snapshot.used?.note)
+    }
     func setActivePushContext(peerID:String?,threadID:String?) { activePushPeerID = peerID; activePushThreadID = threadID }
     func syncPush() {
         guard !NativeTestStorage.enabled else { return }

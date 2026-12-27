@@ -143,6 +143,72 @@ fn order_retries_each_previously_authorized_seller_device_when_ready() {
 }
 
 #[test]
+fn an_order_reaches_a_seller_device_that_the_buyer_hears_of_late() {
+    use iris_chat_protocol::{AppKeys, DeviceEntry};
+    let dirs = [0; 4].map(|_| TempDir::new().unwrap());
+    let (seller, lost) = (Keys::generate(), Keys::generate());
+    let (linked, joined_after) = (Keys::generate(), Keys::generate());
+    let at = nostr::Timestamp::now().as_secs() - 100;
+    let list = |devices: &[(&Keys, u64)], signed: u64| {
+        let devices = devices
+            .iter()
+            .map(|(device, at)| DeviceEntry::new(device.public_key(), *at))
+            .collect();
+        AppKeys::new(devices)
+            .get_event_at(seller.public_key(), signed)
+            .sign_with_keys(&seller)
+            .unwrap()
+    };
+    // One of the devices on the older list never answers again.
+    let older = list(&[(&seller, at), (&lost, at)], at);
+    let mut primary = Messaging::open(dirs[0].path(), seller.clone()).unwrap();
+    primary.ingest_authorization(&older).unwrap();
+    let buyer_keys = Keys::generate();
+    let mut buyer = Messaging::open(dirs[1].path(), buyer_keys.clone()).unwrap();
+    buyer.ingest_authorization(&older).unwrap();
+    let id = buyer.request_order(&listing(&seller), 1, "Hello").unwrap();
+    buyer
+        .receive(&primary.public_contact_event().unwrap())
+        .unwrap();
+    exchange(&mut buyer, &mut primary);
+    assert_eq!(primary.orders()[0].order.id, id);
+
+    // The app is closed in between.
+    drop(buyer);
+    let mut buyer = Messaging::open(dirs[1].path(), buyer_keys).unwrap();
+    let open = |index: usize, device: &Keys, list: &nostr::Event| {
+        let device = device.clone();
+        let owner = seller.public_key();
+        Messaging::open_identity(dirs[index].path(), owner, None, device, Some(list)).unwrap()
+    };
+    // One that joined after the order was sent gets it from the other devices, once somebody says yes there.
+    let mut entries = vec![(&seller, at), (&lost, at), (&joined_after, at + 1000)];
+    let newer = list(&entries, at + 20);
+    buyer.ingest_authorization(&newer).unwrap();
+    let mut third = open(3, &joined_after, &newer);
+    buyer
+        .receive(&third.public_contact_event().unwrap())
+        .unwrap();
+    exchange(&mut buyer, &mut third);
+    assert!(third.orders().is_empty());
+    // This one was there already.
+    entries.push((&linked, at + 10));
+    let newest = list(&entries, at + 30);
+    buyer.ingest_authorization(&newest).unwrap();
+    let mut second = open(2, &linked, &newest);
+    buyer
+        .receive(&second.public_contact_event().unwrap())
+        .unwrap();
+    exchange(&mut buyer, &mut second);
+    assert_eq!(second.orders()[0].order.id, id);
+    assert_eq!(second.conversations()[0].messages.len(), 1);
+    exchange(&mut buyer, &mut primary);
+    assert_eq!(primary.orders().len(), 1);
+    assert_eq!(primary.conversations()[0].messages.len(), 1);
+    assert_eq!(buyer.orders()[0].sync, "sent");
+}
+
+#[test]
 fn durable_local_order_actual_ndr_seller_accept_and_courier_route() {
     let bd = TempDir::new().unwrap();
     let sd = TempDir::new().unwrap();
@@ -623,9 +689,16 @@ fn a_payment_that_never_arrived_is_never_lost_sight_of() {
     let token = named_token(32, mint, "second");
     b.send_order_payment_token(&id, &token).unwrap();
     assert_eq!(seen(&b), (None, vec![]));
-    b.payment_started(&id, "second").unwrap();
+    assert!(b.payment_started(&id, "second").is_err());
     b.send_order_payment_token(&id, &token).unwrap();
     assert_eq!(seen(&b), (None, vec![]), "also when it had arrived before");
+    b.found_money(
+        &token,
+        iris_market_core::messaging::MoneyFound::Kept,
+        Some(32),
+        None,
+    )
+    .unwrap();
 
     // Cancelled while a payment is on its way: it is not sent, and its money can come back.
     b.payment_started(&id, "third").unwrap();
@@ -684,8 +757,8 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     exchange(&mut b, &mut m);
 
     // Taken back: the buyer may pay again, and the seller finds nothing.
-    assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
-    assert_eq!(b.uncollected(&id).as_ref(), Some(&token));
+    assert_eq!(m.uncollected(&id), std::slice::from_ref(&token));
+    assert_eq!(b.uncollected(&id), std::slice::from_ref(&token));
     b.found_money(&token, MoneyFound::Kept, Some(1019), None)
         .unwrap();
     // While the wallet of the seller has not told the end of its own try, a used code says nothing yet.
@@ -693,9 +766,9 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     drop(m);
     let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
     m.found_used(&token).unwrap();
-    assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
+    assert_eq!(m.uncollected(&id), std::slice::from_ref(&token));
     m.found_money(&token, MoneyFound::Gone, None, None).unwrap();
-    assert_eq!(m.uncollected(&id), None);
+    assert!(m.uncollected(&id).is_empty());
     assert_eq!(money(&b, true), Some((Money::Back, false)));
     assert_eq!(money(&m, false), Some((Money::Gone, false)));
     let came = |who: &Messaging| {
@@ -827,7 +900,18 @@ fn one_payment_code_never_pays_two_orders() {
     exchange(&mut b, &mut m);
     let mint = "https://testnut.cashu.space";
     let token = named_token(1024, mint, "the only payment");
-    let ids = [0, 1].map(|_| {
+    // Written another way, it still holds the same coins.
+    let rewritten = {
+        use std::str::FromStr;
+        let mut code = cashu::Token::from_str(&token).unwrap();
+        match &mut code {
+            cashu::Token::TokenV3(code) => code.memo = Some("Another one".into()),
+            cashu::Token::TokenV4(code) => code.memo = Some("Another one".into()),
+        }
+        code.to_string()
+    };
+    assert_ne!(token, rewritten);
+    let ids = [&rewritten, &token].map(|token| {
         let id = b.request_order(&listing(&mk), 1, "").unwrap();
         exchange(&mut b, &mut m);
         m.update_order(&id, json!({"status":"accepted"})).unwrap();
@@ -837,7 +921,7 @@ fn one_payment_code_never_pays_two_orders() {
         )
         .unwrap();
         exchange(&mut b, &mut m);
-        b.send_order_payment_token(&id, &token).unwrap();
+        b.send_order_payment_token(&id, token).unwrap();
         exchange(&mut b, &mut m);
         id
     });
@@ -868,6 +952,19 @@ fn one_payment_code_never_pays_two_orders() {
     b.found_money(&token, MoneyFound::Gone, None, None).unwrap();
     assert_eq!(money(&b, &ids[1]), Some(Money::Taken));
     assert_eq!(money(&b, &ids[0]), None);
+    // Another device of the seller only finds the code used, and knows from the order what it paid.
+    let another_paid = |id: &str, received: &str| {
+        let orders = m.orders();
+        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
+        let received = [received.to_string()].into();
+        iris_market_core::order_next_step::paid_another(
+            order,
+            &m.conversations()[0].messages,
+            &received,
+        )
+    };
+    assert!(another_paid(&ids[0], &ids[1]));
+    assert!(!another_paid(&ids[0], &ids[0]) && !another_paid(&ids[0], "someone else's"));
     let another = named_token(1024, mint, "the second payment");
     b.send_order_payment_token(&ids[0], &another).unwrap();
     exchange(&mut b, &mut m);
@@ -876,6 +973,85 @@ fn one_payment_code_never_pays_two_orders() {
     // An open chat asks only about codes that nobody is known to have collected.
     assert_eq!(b.sent_codes(&mk.public_key().to_hex()), [another]);
     assert!(m.sent_codes(&bk.public_key().to_hex()).is_empty());
+}
+
+#[test]
+fn an_order_that_another_device_paid_is_not_paid_again() {
+    use iris_market_core::{
+        conversation_context::MessageContext,
+        order_next_step::{Money, direct_money, paid_twice},
+    };
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mk = Keys::generate();
+    let mut b = Messaging::open(bd.path(), Keys::generate()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let due =
+        |status: &str| json!({"payment":{"mint":mint,"amount":"8","unit":"sat","status":status}});
+    let mut order = || {
+        let id = b.request_order(&listing(&mk), 1, "").unwrap();
+        exchange(&mut b, &mut m);
+        m.update_order(&id, json!({"status":"accepted"})).unwrap();
+        m.update_order(&id, due("requested")).unwrap();
+        exchange(&mut b, &mut m);
+        id
+    };
+    let (first, both) = (order(), order());
+    // Another device's payment comes here without its code.
+    let copy = |b: &mut Messaging, id: &str| {
+        let about = MessageContext {
+            thread_id: id.split_once(':').unwrap().1.into(),
+            order_id: Some(id.into()),
+            listing: None,
+        };
+        b.send_with_context(&mk.public_key().to_hex(), "Cashu payment", Some(about))
+            .unwrap();
+    };
+    b.payment_started(&first, "not yet").unwrap();
+    b.payment_stopped("not yet", true).unwrap();
+    copy(&mut b, &first);
+    let refused = b.payment_started(&first, "again").unwrap_err();
+    assert!(refused.contains("on another device"), "{refused}");
+    // Also when the other one was faster while this one was at it.
+    let late = named_token(8, mint, "too late");
+    let refused = b.send_order_payment_token(&first, &late).unwrap_err();
+    assert!(refused.contains("still yours"), "{refused}");
+    // Both at the same moment: this device can still take its payment back.
+    let extra = |b: &Messaging, id: &str| {
+        let orders = b.orders();
+        let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
+        let messages = &b.conversations()[0].messages;
+        let money = direct_money(order, true, messages).unwrap().money;
+        let twice = paid_twice(order, true, messages);
+        (money, twice.first().map(|m| m.cashu.clone().unwrap().token))
+    };
+    let token = named_token(8, mint, "paid here, too");
+    b.send_order_payment_token(&both, &token).unwrap();
+    assert_eq!(extra(&b, &both), (Money::Sent, None));
+    assert!(b.payment_started(&both, "again").is_err());
+    let second = named_token(8, mint, "paid there");
+    let there = Some(iris_market_core::conversation_context::MessageContext {
+        thread_id: both.split_once(':').unwrap().1.into(),
+        order_id: Some(both.clone()),
+        listing: None,
+    });
+    b.send_with_context(&mk.public_key().to_hex(), &second, there)
+        .unwrap();
+    // Both devices offer the same one, and both codes are looked at.
+    assert_eq!(extra(&b, &both), (Money::Sent, Some(second.clone())));
+    assert_eq!(b.uncollected(&both), [second.clone(), token.clone()]);
+    exchange(&mut b, &mut m);
+    m.update_order(&both, due("received")).unwrap();
+    exchange(&mut b, &mut m);
+    use iris_market_core::messaging::MoneyFound;
+    b.found_money(&second, MoneyFound::Gone, None, None)
+        .unwrap();
+    assert_eq!(extra(&b, &both), (Money::Taken, Some(token.clone())));
+    b.found_money(&token, MoneyFound::Kept, Some(8), None)
+        .unwrap();
+    assert_eq!(extra(&b, &both).1, None, "it is back");
 }
 
 #[test]
@@ -957,8 +1133,8 @@ fn money_that_never_reached_the_seller_can_be_asked_for_again() {
         let order = &orders.iter().find(|o| o.order.id == id).unwrap().order;
         order.payment.clone().unwrap().missing
     };
-    assert_eq!(b.uncollected(&id), Some(first.clone()));
-    assert_eq!(m.uncollected(&id), Some(first.clone()));
+    assert_eq!(b.uncollected(&id), std::slice::from_ref(&first));
+    assert_eq!(m.uncollected(&id), std::slice::from_ref(&first));
     m.found_money(&first, MoneyFound::Gone, None, None).unwrap();
     assert_eq!(money(&m, false), Some(Money::Gone));
     // The buyer needs not have noticed yet that the code was used.
@@ -982,7 +1158,7 @@ fn money_that_never_reached_the_seller_can_be_asked_for_again() {
     b.send_order_payment_token(&id, &second).unwrap();
     exchange(&mut b, &mut m);
     assert_eq!(money(&b, true), Some(Money::Sent));
-    assert_eq!(m.uncollected(&id), Some(second.clone()));
+    assert_eq!(m.uncollected(&id), std::slice::from_ref(&second));
     // Another amount still names what never came.
     m.update_order(&id, due("requested")).unwrap();
     assert_eq!(missing(&m), [sent]);

@@ -46,6 +46,8 @@ export interface WalletOptions {
   onMoney?: (token: string, found: MoneyFound, came?: string, orderId?: string) => unknown
   /** An order as it is now. */
   order?: (id: string) => OrderView | undefined
+  /** The money is out already, maybe from another of this person's devices. */
+  paidAlready?: (order: OrderView) => boolean
   sharedWallet?: SharedWalletAppHelper | null
   hasLegacyLocalVault?: () => Promise<boolean>
 }
@@ -358,6 +360,8 @@ export class WalletView {
     const never = new Set(unfinishedPayments().filter(({name}) => !paymentMoving(name)).map(({name}) => name))
     /** A payment for an order that nobody has got yet. */
     const undelivered = (item: {id: string; type: string; state: string}) => item.type === 'send' && item.state === 'complete' && never.has(item.id)
+    const inUse = Number(state.mints?.find(mint => mint.url === state.selectedMint)?.reserved ?? 0), outgoing = (state.pending || []).filter(item => item.type !== 'receive' && item.type !== 'mint' && (!item.mint || item.mint === state.selectedMint))
+    const aside = outgoing.length ? inUse - outgoing.reduce((all, item) => all + Number(item.amount), 0) : 0
     const orderTitle = (item: {id: string}) => this.options.order?.(orderOf(item.id))?.items.map(line => line.title).join(', ') ?? ''
     return {
       shared,
@@ -399,6 +403,8 @@ export class WalletView {
       status: shared
         ? (this.busy ? 'Working…' : '')
         : (state.reviewRequired ? 'Refresh to check this restored wallet before spending.' : state.busy || this.busy ? 'Working…' : ''),
+      // Coins come in fixed sizes, so a larger one can be in use for a small payment.
+      aside: aside > 0 ? this.preferred(String(aside), state.selectedMint) + ' more is set aside until that is settled.' : '',
       pending: (state.pending || []).map(item => ({
         item, label: (item.escrow ? escrowLabels[item.escrow] + ' · ' : '') + amountOf(item) + ' · Pending',
         reclaim: !item.escrow && item.canReclaim,
@@ -810,7 +816,7 @@ export class WalletView {
   }
 
   /** Pays for an order, or sends the money for a cancelled one back. `round` tells a new payment from another try at the same one. */
-  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0, warning = undefined as ((order: OrderView) => string) | undefined} = {}) {
+  async payOrder(order: OrderView, send: (token: string) => Promise<void>, onDone: () => void, {returning = false, round = 0, finish = false, warning = undefined as ((order: OrderView) => string) | undefined} = {}) {
     if (order.escrowTradeId || !order.payment || (returning ? order.status !== 'cancelled' : order.payment.status !== 'requested')) return
     this.returning = returning; this.paymentRound = round; this.paymentWarning = warning; this.paymentChanged = ''
     this.walletRevision++; this.paymentOrder = order; this.paymentQuote = undefined; this.paymentSend = send; this.paymentDone = onDone; this.receivedDone = undefined
@@ -822,7 +828,16 @@ export class WalletView {
     if (revision !== this.walletRevision || !this.dialog.open) return
     this.enableMint = order.payment.mint; this.render()
     if (!await this.startWallet(order.payment.mint) || revision !== this.walletRevision || !this.dialog.open) return
-    void this.quoteOrder()
+    void this.quoteOrder().then(() => {
+      // Its amount and fee were seen when it was started, so finishing it takes no second press.
+      if (finish && revision === this.walletRevision && this.dialog.open && !this.busy && !this.errorText && this.startedBefore(order)) return this.payCurrentOrder()
+    })
+  }
+
+  /** Whether the wallet has the money for this order ready to go, from an earlier try. */
+  private startedBefore(order: OrderView) {
+    const id = this.paymentId(order)
+    return this.useShared ? !!this.getPendingOrderToken(id) : !!this.wallet.history?.some(item => item.id === id)
   }
 
   /** A first payment opens this browser's wallet by itself: there is nothing to choose, because the order says where it is paid. */
@@ -864,7 +879,9 @@ export class WalletView {
   /** The other person can change or close an order while somebody is about to pay for it. True when what is on screen no longer holds. */
   followOrder(): boolean {
     const shown = this.paymentOrder, now = shown && this.options.order?.(shown.id), payment = now?.payment
-    if (!shown?.payment || !now || this.returning || this.busy || !this.dialog.open) return false
+    if (!shown?.payment || !now || this.busy || !this.dialog.open) return false
+    if (this.options.paidAlready?.(now)) { this.backToOrder(); return true }
+    if (this.returning) return false
     // Money that was on its way and is not wanted any more: the order offers to take it back, and so does paying the new amount.
     if (now.status === 'cancelled' || now.escrowTradeId || !payment || payment.status !== 'requested') { this.backToOrder(); return true }
     if (payment.amount === shown.payment.amount && payment.mint === shown.payment.mint) return false
@@ -878,7 +895,7 @@ export class WalletView {
   private stillDue(order: OrderView, returning: boolean) {
     if (!this.options.order) return true
     const now = this.options.order(order.id), payment = now?.payment
-    if (!now || now.escrowTradeId || payment?.mint !== order.payment?.mint || payment?.amount !== order.payment?.amount) return false
+    if (!now || this.options.paidAlready?.(now) || now.escrowTradeId || payment?.mint !== order.payment?.mint || payment?.amount !== order.payment?.amount) return false
     return returning ? now.status === 'cancelled' : now.status !== 'cancelled' && payment?.status === 'requested'
   }
 
@@ -998,10 +1015,7 @@ export class WalletView {
   payCurrentOrder() {
     // Never pays an amount that no longer holds. The new one is on screen now.
     if (this.followOrder()) return
-    if (!this.busy && this.paymentOrder) {
-      const id = this.paymentId(this.paymentOrder)
-      this.resumed = this.useShared ? !!this.getPendingOrderToken(id) : !!this.wallet.history?.some(item => item.id === id)
-    }
+    if (!this.busy && this.paymentOrder) this.resumed = this.startedBefore(this.paymentOrder)
     if (this.useShared) {
       return this.run(async () => {
         const shared = this.sharedHelper, order = this.paymentOrder, payment = order?.payment, send = this.paymentSend, done = this.paymentDone, revision = this.walletRevision

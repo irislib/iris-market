@@ -73,6 +73,8 @@ export function createUserName(key) {
 export function createUserRow(key, { onClick, href, size = 28, className = '', labelled = true }: {onClick?:(event:MouseEvent)=>void;href?:string;size?:number;className?:string;labelled?:boolean} = {}) {
   const row = href ? document.createElement('a') : document.createElement(onClick ? 'button' : 'span');
   if(href)(row as HTMLAnchorElement).href=href;
+  // Inside a form it only opens the profile, and Enter in one of the fields doesn't press it.
+  if(!href&&onClick)(row as HTMLButtonElement).type='button';
   row.className = `user-row ${className}`.trim(); row.dataset.person = key;
   row.append(createAvatar(key, {size}), createUserName(key)); paintRelationship(row);
   if (onClick) {

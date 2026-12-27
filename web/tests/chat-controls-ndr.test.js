@@ -97,4 +97,43 @@ test('a payment code counts once, however often and about whichever order it is 
   // Both were there before anybody collected it: it came in for the order it was collected for.
   await a.send(bob,other,orders[0]);await a.send(bob,other,orders[1]);await wait(()=>got().length===4);
   await b.foundMoney(other,'kept','7',orders[1].order_id);assert.deepEqual(money().slice(2),[['gone',undefined],['kept','7']]);
+  // The same coins in another order look like another code. A wallet that was restored elsewhere can send those.
+  const {getEncodedToken}=await import('@cashu/cashu-ts'),coin=(letter,amount)=>({id:'009a1f293253e41e',amount,secret:letter.repeat(64),C:'02'+'ab'.repeat(32)}),write=proofs=>getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs});
+  const one=write([coin('a',8),coin('b',2)]),turned=write([coin('b',2),coin('a',8)]);
+  await a.send(bob,one,orders[0]);await a.send(bob,turned,orders[1]);await wait(()=>got().length===6);
+  await b.foundMoney(one,'kept','9',orders[0].order_id);await b.foundMoney(turned,'kept','9',orders[1].order_id);
+  assert.deepEqual(money().slice(4),[['kept','9'],['gone',undefined]],'the wallet has the coins, but only once');
+});
+
+test('the first order reaches every device of a seller, also when their newest list of devices arrives late',async t=>{
+  // Every version of the list stays on the servers, and a slow server can bring the older one first.
+  const bus=relay(),make=(slow=0)=>createMessaging({vault:createVault({backend:memory()}),getRelays:()=>['wss://fixture.invalid'],transportFactory:()=>{const own=bus.factory();return{...own,
+    subscribe:(filters,{onEvent})=>own.subscribe(filters,{onEvent:event=>slow&&event.kind===37368?setTimeout(()=>onEvent(event),lists++?slow:0):onEvent(event)})};}});
+  let lists=0;const phone=make(),web=make(),buyer=make(300),orders=device=>device.state().orders?.length??0;
+  t.after(async()=>{for(const device of [phone,web,buyer])await device.destroy();});
+  await phone.createAccount();await wait(()=>phone.state().canSend);const seller=phone.state().ownerPubkey,key=phone.exportKey();
+  // A list counts whole seconds, so the second one has to be newer.
+  await new Promise(resolve=>setTimeout(resolve,1100));await web.loginWithKey({key});await wait(()=>web.state().canSend);
+  await phone.destroy();
+  await buyer.createAccount();await wait(()=>buyer.state().canSend);lists=0;
+  await buyer.requestOrder({id:seller+':lamp',author:seller,title:'Lamp',price:'10',currency:'EUR',side:'offer',status:'active'});
+  await wait(()=>orders(web)===1);assert.equal(web.state().conversations.length,1);
+});
+
+test('messages from before a device joined never go to it by themselves',async()=>{
+  const {createLateDevices}=await import('../src/messaging/late-devices.ts'),rows=new Map(),out=[];
+  const vault={get:async key=>structuredClone(rows.get(key)),put:async(key,value)=>rows.set(key,structuredClone(value)),del:async key=>rows.delete(key),list:async prefix=>[...rows.keys()].filter(key=>key.startsWith(prefix))};
+  let at=1000,devices=[{identityPubkey:'phone',createdAt:10}],allowed=true;const rumor=(id,created_at,tags=[])=>({id,created_at,kind:14,content:'',tags,pubkey:'me'});
+  const open=()=>createLateDevices({vault,now:()=>at,devicesOf:peer=>peer==='seller'?devices:[],current:()=>allowed,send:async(peer,message)=>{out.push(message.id);for(const device of devices)late.queued(message.id,device.identityPubkey);}});
+  let late=open();await late.load();
+  late.queued('first','phone');await late.sent('seller',rumor('first',1000));await late.check('seller');assert.deepEqual(out,[]);
+  devices=[...devices,{identityPubkey:'joined later',createdAt:1001}];await late.check('seller');assert.deepEqual(out,[],'it was not there yet');
+  devices=[...devices,{identityPubkey:'web',createdAt:900}];await late.check('somebody else');assert.deepEqual(out,[]);
+  allowed=false;await late.check('seller');assert.deepEqual(out,[],'cancelled meanwhile');allowed=true;
+  // The page can be closed in between.
+  late=open();await late.load();await late.check();assert.deepEqual(out,['first']);await late.check();assert.deepEqual(out,['first'],'once');
+  late.queued('brief','phone');await late.sent('seller',rumor('brief',1000,[['expiration','1100']]));assert.equal(rows.size,2);
+  at=1200;devices=[...devices,{identityPubkey:'tablet',createdAt:500}];await late.check();assert.deepEqual(out,['first','first']);assert.equal(rows.size,1,'a message that disappears is gone here, too');
+  at+=24*60*60;await late.check();assert.equal(rows.size,0);
+  for(let i=0;i<70;i++){at++;await late.sent('seller',rumor('m'+i,at));}assert.equal(rows.size,64);
 });

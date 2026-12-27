@@ -86,7 +86,7 @@ test('duplicate pay clicks serialize; closing during mint selection prevents bur
  assert.equal(calls.send.length,0);assert.equal(calls.preview.length,0);assert.equal(sent,0);
 });
 test('the payment page follows an amount that the seller corrects, and never pays the old one',async t=>{
- const orders=new Map(),asks=(amount,more={})=>({...order(),...more,payment:{...order().payment,amount}}),{ui,field,calls}=fixture(t,{orders});let done=0;
+ const orders=new Map(),asks=(amount,more={})=>({...order(),...more,payment:{...order().payment,amount}}),{ui,field,calls}=fixture(t,{orders,options:{paidAlready:()=>elsewhere}});let done=0,elsewhere=false;
  orders.set('one',asks('60'));await ui.payOrder(asks('60'),async()=>{},()=>done++,{warning:order=>Number(order.payment.amount)>24?'More than agreed.':''});await settle();
  assert.match(field('wallet-order-pay').textContent,/Pay 60 test sats/);assert(field('wallet-order-warning'));
  // The news arrives at the same moment as the tap.
@@ -98,6 +98,9 @@ test('the payment page follows an amount that the seller corrects, and never pay
  // Nobody pays for an order that ended meanwhile.
  orders.set('one',asks('21'));await ui.payOrder(asks('21'),async()=>{},()=>done++);await settle();orders.set('one',asks('21',{status:'cancelled'}));ui.followOrder();await settle();
  assert.equal(done,2,'back on the order');assert.equal(calls.send.length,1);
+ // Another device of theirs paid while this page was open. The news can arrive at the same moment as the tap.
+ orders.set('one',asks('22'));await ui.payOrder(asks('22'),async()=>{},()=>done++);await settle();elsewhere=true;await click(field('wallet-order-pay'));
+ assert.equal(done,3);assert.equal(calls.send.length,1);
 });
 test('sending back a little less than was paid says why',async t=>{
  const {ui,field}=fixture(t,{overrides:{previewRefund:async()=>({amount:'14',fee:'1',maxTotal:'15'})}});
@@ -222,6 +225,16 @@ test('pending saved order payment recovers exact token before delivery without a
  const id='order-payment:one:'+TEST_MINT+':16';let recovered=0;const {ui,field,state,calls}=fixture(t,{balance:'0',overrides:{recover:async key=>{assert.equal(key,id);recovered++;return{token:'cashuBrecovered'};}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});let delivered;
  await ui.payOrder(order(),async token=>delivered=token,()=>{});await click(field('wallet-order-pay'));assert.equal(delivered,'cashuBrecovered');assert.equal(recovered,1);assert.equal(calls.preview.length,0);assert.equal(calls.send.length,0);
 });
+test('finishing a payment takes the one press on the order, and never pays anew by itself',async t=>{
+ const id='order-payment:one:'+TEST_MINT+':16';let delivered,done=0;
+ const turn=async()=>{for(let i=0;i<8;i++)await new Promise(done=>setImmediate(done));};
+ const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{recover:async()=>({token:'cashuBrecovered'})}});
+ await ui.payOrder(order(),async token=>delivered=token,()=>done++,{finish:true});await turn();
+ assert.equal(delivered,undefined,'nothing was started before');assert.equal(calls.send.length,0);assert.equal(field('wallet-order-pay').textContent,'Pay 16 test sats');ui.hide();
+ state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});
+ await ui.payOrder(order(),async token=>delivered=token,()=>done++,{finish:true});await turn();
+ assert.equal(delivered,'cashuBrecovered');assert.equal(done,1);assert.equal(calls.send.length,0);
+});
 test('a payment whose money was used on another device starts again with what is left, after its fee was seen',async t=>{
  const id='order-payment:one:'+TEST_MINT+':16';let delivered,moved=0;
  const {ui,field,state,calls}=fixture(t,{balance:'40',overrides:{recover:async()=>{moved++;state.history=[];throw Error(MOVED);}}});state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'pending',createdAt:1700000000});
@@ -281,6 +294,11 @@ test('an amount the wallet can’t cover says so while typing',async t=>{
  void ui.open();await turn();field('wallet-send-tab').click();await turn();const amount=field('wallet-send-form').elements.amount,create=()=>buttons(field('wallet-send-form'))[0];
  type(amount,'500');await turn();assert.equal(field('wallet-send-problem'),null);t.mock.timers.tick(400);await turn();assert.match(field('wallet-send-problem').textContent,/Add 372 sats/);assert.equal(create().disabled,true);
  type(amount,'50');await turn();assert.equal(field('wallet-send-problem'),null);assert.equal(create().disabled,false);t.mock.timers.tick(400);await turn();assert.equal(field('wallet-send-problem'),null);assert.equal(calls.send.length,0);
+});
+test('the wallet says when a larger coin is in use for a smaller payment',async t=>{
+ const {ui,field,state}=fixture(t,{balance:'40'});state.mints=[{url:TEST_MINT,supported:true,balance:'40',reserved:'64'}];state.selectedMint=TEST_MINT;state.pending=[{id:'x',type:'send',mint:TEST_MINT,amount:'24',state:'pending'}];
+ await ui.open();await settle();assert.match(field('wallet-aside').textContent,/^40 test sats more is set aside until that is settled\.$/);
+ ui.hide();state.mints[0].reserved='24';await ui.open();await settle();assert(!field('wallet-aside'));
 });
 test('a payment that was cut off is remembered until the other person has it',async t=>{
  const {paymentUnfinished}=await import('../src/wallet/unfinished.ts'),id='order-payment:cut:'+TEST_MINT+':16';let fail='nothing went out',history=[];

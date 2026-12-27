@@ -219,4 +219,6 @@ export function setToggleLabel(button:HTMLButtonElement, active:boolean, offLabe
   button.textContent = active ? onLabel : offLabel;
   button.setAttribute('data-alternate-label', active ? offLabel : onLabel);
 }
+/** For forms that send something to somebody: that takes a tap on their button, never the Enter key in a half-filled field. */
+export const enterSendsNothing=(event:KeyboardEvent)=>{if(event.key==='Enter'&&(event.target as Element|null)?.localName==='input')event.preventDefault();};
 export function formFields(form:HTMLFormElement):HTMLFormControlsCollection & Record<string, HTMLInputElement>{return form.elements as HTMLFormControlsCollection & Record<string, HTMLInputElement>;}

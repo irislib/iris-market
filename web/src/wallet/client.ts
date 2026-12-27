@@ -436,7 +436,7 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
     const saved=mintData(parent.mint).proofs;
     if(!decoded.proofs.every(proof=>saved.some(item=>item.proof.secret===proof.secret&&item.state==='sent'&&item.operationId===parent.id)))fail('This token has already been used.');
     if(await foundSpent(parent,wallet,decoded.proofs))fail(SPENT);
-    const fee=BigInt(wallet.getFeesForProofs(decoded.proofs).toString());if(fee>=BigInt(parent.amount))fail('This token does not cover its reclaim fee.');
+    const fee=BigInt(wallet.getFeesForProofs(decoded.proofs).toString());if(fee>=BigInt(parent.amount))fail('The payment fee is as large as this payment, so there is nothing to take back.');
     return {parent,wallet,decoded,fee};
   };
   const reclaim=async(parent:WalletOperation,limit?:bigint)=>{
@@ -654,9 +654,11 @@ export function createCashuWallet({ onChange = () => {}, vault = createVault({ b
      * An answer that got lost is found now. */
     received:(token:string):Promise<string|false|undefined>=>serial(async()=>{
       assertReady();const secrets=new Set(getTokenMetadata(token).incompleteProofs.map(proof=>proof.secret));
-      const mine=()=>data.ops.find(item=>item.type==='receive'&&!item.escrow&&item.state!=='cancelled'&&item.swap?.inputs.some(input=>secrets.has(input.secret)));
+      // With only some of these coins, the money in this code never came.
+      const covers=item=>{const inputs=new Set(item.swap?.inputs.map(input=>input.secret));return [...secrets].every(secret=>inputs.has(secret));};
+      const mine=()=>data.ops.find(item=>item.type==='receive'&&!item.escrow&&item.state!=='cancelled'&&covers(item));
       const started=mine();if(started?.state==='pending')await attempt(started,true,false).catch(()=>{});
-      const now=mine();return now?now.state==='complete'?now.amount:undefined:false;
+      const now=mine();return now?now.state==='complete'?now.swap.inputs.length===secrets.size?now.amount:'':undefined:false;
     }),
     /** Makes room for another try at a payment that its mint holds on to. Its code never left this wallet, so whatever becomes of it stays here. */
     setAside:(operationId:string):Promise<boolean>=>serial(async()=>{

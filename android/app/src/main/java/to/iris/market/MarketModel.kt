@@ -1101,7 +1101,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
             submit(JSONObject().put("type","send_order_payment_token").put("order_id",orderID).put("token",token),
                 {if(continuation.isActive)continuation.resumeWith(if(generation==accountGeneration)Result.success(Unit)else Result.failure(kotlinx.coroutines.CancellationException()))},
-                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(WalletProblem("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
+                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(WalletProblem(if(reason.startsWith("You already "))reason else "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
         }
     }
     /** Until the wallet says what came of it, a code that looks used may have been used right here. */

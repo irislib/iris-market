@@ -354,6 +354,9 @@ pub struct OrderView {
     /// What to ask before cancelling an order that was paid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_question: Option<crate::order_next_step::NextStep>,
+    /// What to ask before archiving an order while money is still owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_question: Option<crate::order_next_step::NextStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pickup_code: Option<String>,
     /// Where to find a code that this device cannot make.
@@ -1773,6 +1776,7 @@ impl OrderBook {
                         refunded: None,
                         payment_title: None,
                         cancel_question: None,
+                        archive_question: None,
                         actions: vec![],
                         held: false,
                         protected_pay: None,
@@ -3856,6 +3860,7 @@ mod tests {
             mint: mint.into(),
             unit: unit.into(),
             status: "unverified".into(),
+            coins: Vec::new(),
         };
         assert!(due.is_met_by(&paid("https://mint.example", "100", "sat")));
         assert!(due.is_met_by(&paid("https://mint.example", "101", "sat")));

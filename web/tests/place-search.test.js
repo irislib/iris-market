@@ -81,6 +81,19 @@ test('place catalog rejects malformed and unknown object keys', async () => {
   }
 });
 
+test('a station is found by its kind, in the language people type it, and says that it is one',async()=>{
+  const {findPlace}=await import('../src/places/address.ts');
+  const at=(name,type,lng,lat,aliases)=>({name,displayName:name,class:'amenity',type,lng,lat,aliases});
+  const main=at('Helsinki','station',24.941,60.172,['Helsingfors','Helsinki Central Railway Station']),pasila=at('Pasila','station',24.933,60.198,['Pasila railway station']),tram=at('Takomotie','station',24.87,60.217,['Smedjevägen']);
+  const metro=at('Kamppi','subway',24.93,60.168,['Kamppi metro station','Кампи']),quarter={...at('Kamppi','suburb',24.931,60.167),class:'place'};
+  const asked=[],places=async(text,limit)=>{asked.push([text,limit]);return text==='station, Helsinki'?[tram,pasila,metro,main]:text==='Kamppi'?[quarter,metro]:[];};
+  const names=async text=>(await findPlace(text,{places})).map(place=>place.name);
+  for(const text of ['Helsingin rautatieasema','Helsinki central station','päärautatieasema, Helsinki'])assert.deepEqual(await names(text),['Helsinki Central Railway Station'],text);
+  assert.deepEqual(await names('Helsinki railway station'),['Helsinki Central Railway Station','Pasila railway station'],'nearest first, and no trams');
+  assert.deepEqual(await names('Helsinki metro station'),['Kamppi metro station']);
+  assert.deepEqual(await names('Kamppi'),['Kamppi','Kamppi metro station'],'two rows that can be told apart');
+  assert.ok(asked.some(([text,limit])=>text==='station, Helsinki'&&limit>=80));
+});
 test('a place near the other end of the trip comes before better known ones far away',async()=>{
   const {findPlace}=await import('../src/places/address.ts');
   const at=(name,cls,type,lng,lat,aliases)=>({id:name+lng,name,displayName:name,class:cls,type,lng,lat,aliases});

@@ -49,13 +49,49 @@ async function townsAround(at:Point,readTile:TileReader,most=4):Promise<string[]
   }
   return found.filter(place=>place.away<LOCAL_KM).sort((a,b)=>a.away-b.away).slice(0,most).map(place=>place.name);
 }
+/** How people name a station without its own name, and which one they mean by that. */
+const KINDS:[RegExp,'main'|'rail'|'metro'][]=[
+  [/^((central|main) ((railway|train) )?station|(paa)?rautatieasema|paaasema|centralstation(en)?|hauptbahnhof|hbf)$/,'main'],
+  [/^(((railway|train|rail) )?station|(juna ?)?asema|(jarnvags|tag)?station(en)?|bahnhof|raudteejaam)$/,'rail'],
+  [/^(metro|metroasema|(metro|subway) station|tunnelbanestation(en)?|metroojaam)$/,'metro'],
+];
+const stationKind=(text:string)=>KINDS.find(([said])=>said.test(normalizeMapSearchText(text)))?.[1];
+/** “Helsingin rautatieasema” means the one in Helsinki. */
+const cityOf=(word:string)=>{
+  const said=normalizeMapSearchText(word),shares=(name:string)=>name.length>4&&said.startsWith(name.slice(0,Math.max(3,name.length-2)))&&said.length<=name.length+2;
+  return said.length>4&&said.endsWith('n')?towns.filter(town=>shares(normalizeMapSearchText(town.name))).sort((a,b)=>(b.population??0)-(a.population??0))[0]?.name:undefined;
+};
+const RAILWAY=/railway|rautatie|raudtee|train|jarnvag|bahnhof|haltepunkt/;
+/** A station is often named like the town or the quarter around it, so it says that it is a station. */
+function sayingStation(place:SearchResult):SearchResult {
+  if(!/^(station|halt|subway)$/.test(place.type)||/station|asema|bahnhof|jaam\b/i.test(place.name))return place;
+  const known=(place.aliases??[]).find(name=>/^[\p{Script=Latin}\s.'’–-]+ station$/iu.test(name)&&/railway|metro|train/i.test(name));
+  return {...place,name:known??`${place.name} ${place.type==='subway'?'metro ':''}station`};
+}
+/** The stations around, nearest first. The main one of a town is called like the town. */
+async function findStations(kind:'main'|'rail'|'metro',around:string[],at:Point,places:(query:string,limit?:number)=>Promise<SearchResult[]>):Promise<SearchResult[]> {
+  const seen=new Set<string>(),lists=await Promise.all(around.map(async town=>{
+    const found=(await places(`station, ${town}`,80).catch(()=>[])).filter(place=>kind==='metro'?place.type==='subway':/^(station|halt)$/.test(place.type));
+    // Trams stop at stations too. Where nothing says which is which, all of them are shown.
+    const rail=kind==='metro'?found:found.filter(place=>(place.aliases??[]).some(name=>RAILWAY.test(normalizeMapSearchText(name)))),known=rail.length?rail:found;
+    return known.map(place=>({place,main:normalizeMapSearchText(place.name)===normalizeMapSearchText(town)}));
+  }));
+  const away=(place:SearchResult)=>km([place.lng,place.lat],at),all=lists.flat(),mains=kind==='main'?all.filter(({main})=>main):[];
+  return (mains.length?mains:all).map(({place})=>place).filter(place=>{const key=`${place.name}/${place.lat}/${place.lng}`;return away(place)<LOCAL_KM&&!seen.has(key)&&!!seen.add(key);}).sort((a,b)=>away(a)-away(b));
+}
 /**
  * Any place by its name or its kind. “Airport” or “Helsinki airport” means the one around here, which may be in the next
  * town, and not a better known one far away.
  */
-export async function findPlace(query:string,{places,readTile,near}:{places:(query:string)=>Promise<SearchResult[]>;readTile?:TileReader;near?:Point}):Promise<SearchResult[]> {
+export async function findPlace(query:string,{places,readTile,near}:{places:(query:string,limit?:number)=>Promise<SearchResult[]>;readTile?:TileReader;near?:Point}):Promise<SearchResult[]> {
   const words=query.split(/[\s,]+/).filter(Boolean),city=words.find(word=>townPoint(word)),center=city?townPoint(city)!:near;
   const text=words.filter(word=>word!==city).join(' ');
+  // “Railway station” is one nearby, and in the catalog most of them only carry the name of their quarter.
+  const owner=city??words.map(cityOf).find(Boolean),kind=stationKind(city?text:words.filter(word=>!owner||cityOf(word)!==owner).join(' '));
+  if(kind) {
+    const at=owner?townPoint(owner)!:near,around=owner?[owner]:at&&readTile?await townsAround(at,readTile,6):[],found=at?await findStations(kind,around,at,places):[];
+    if(found.length)return found.map(sayingStation);
+  }
   const [known,around]=await Promise.all([places(query),center&&readTile&&normalizeMapSearchText(text).length>1
     ?townsAround(center,readTile,6).then(towns=>Promise.all(towns.map(town=>places(`${text}, ${town}`).catch(()=>[])))).then(lists=>lists.flat()):[]]);
   const wanted=[query,text].map(normalizeMapSearchText).filter(Boolean),seen=new Set<string>();
@@ -67,7 +103,7 @@ export async function findPlace(query:string,{places,readTile,near}:{places:(que
     .map(place=>({place,rank:rank(place)})).sort((a,b)=>a.rank-b.rank);
   // Something of that kind on another continent is no help once there is one here.
   const local=ranked.some(({place})=>here(place));
-  return ranked.filter(({rank})=>rank<4||!local).map(({place})=>place);
+  return ranked.filter(({rank})=>rank<4||!local).map(({place})=>sayingStation(place));
 }
 
 type Area={centers:Point[];context?:string[];tiles:number;reach:number;name?:string};

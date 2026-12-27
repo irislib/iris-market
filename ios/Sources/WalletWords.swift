@@ -67,6 +67,11 @@ enum WalletWords {
     /// A payment code of this person that somebody else used before they took it back.
     static let used = "Somebody has already used this code, so the money is theirs now. It can’t come back."
     static let held = "The payment service still holds this money. It isn’t lost, and comes back later."
+    /// What the wallet knows about money that it could not move, in the words of this page.
+    static func known(_ reason: String) -> String? {
+        gone(reason) ?? (reason.range(of: "still holds this money", options: .caseInsensitive) == nil ? nil : held)
+    }
+    static let failed = "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again."
     /// Tells backups apart by person and day. Only letters and digits of the name go into it.
     static func backupName(_ person: String, _ day: Date = Date(), zone: TimeZone = .current) -> String {
         let name = person.split { !$0.isLetter && !$0.isNumber }.joined(separator: "-").prefix(40)
@@ -123,7 +128,6 @@ enum WalletWords {
         case "No unredeemed funds were returned. Refresh to check this payment.": return "Nothing came back. Someone may have used the code already."
         case "Wallet restored. Stop using the original copy and refresh before spending.": return "Wallet restored. Don’t use the old one again."
         case "Could not read this Cashu token. Check that you copied the whole token.": return "This payment code could not be read. Check that you copied all of it."
-        case "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.": return "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again."
         default: return message
         }
     }

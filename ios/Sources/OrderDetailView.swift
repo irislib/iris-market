@@ -13,6 +13,7 @@ struct OrderDetailView: View {
     @State private var addingPickup = false
     @State private var cancelling = false
     @State private var takingDown = false
+    @State private var archiving = false
     @State private var arrangingDelivery = false
     /// The order somebody pays for: this one, or its courier's job.
     @State private var paying: OrderSelection?
@@ -43,6 +44,10 @@ struct OrderDetailView: View {
                 .alert(waiting ? "Is this money already in your wallet?" : "Do you have the money?", isPresented: $confirmingPayment) { Button("Yes, I have it") { if let order { received(order, money(order)) } }; Button("Not yet", role: .cancel) {} } message: {
                     Text(waiting ? "It could not be collected here. Check your wallet first: until you collect it, \(order?.deliveryRequest == nil ? "the buyer" : "the customer") can take it back." : "Confirm only when it is in your hand or in your wallet. The order then counts as paid, and that can’t be undone.")
                 }
+                .alert(order?.archiveQuestion?.title ?? "Archive order?", isPresented: $archiving) {
+                    Button("Archive anyway") { if let order { store.archiveOrder(order) { if $0 { dismiss() } } } }
+                    Button("Keep order", role: .cancel) {}
+                } message: { Text(order?.archiveQuestion?.detail ?? "") }
                 .alert("Take the listing down?", isPresented: $takingDown) {
                     Button("Take it down", role: .destructive) { if let item = order?.items.first { store.command(["type": "close", "id": item.id]) } }
                     Button("Cancel", role: .cancel) {}
@@ -74,7 +79,7 @@ struct OrderDetailView: View {
     }
     private var waiting: Bool { order.flatMap(money) != nil }
     /// The message with money that this seller has not collected yet.
-    private var uncollectedPayment: String? { order.flatMap { ["collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
+    private var uncollectedPayment: String? { order.flatMap { $0.payment?.status == "received" || ["collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left"].contains($0.nextStep?.key) ? $0.moneyMessage : nil } }
     /// The order's state, what is asked for it and the newest payment code sent about it.
     private var stage: [String?] {
         let news = store.snapshot.conversations.first { $0.id == order?.other(owner) }?.messages.last { $0.orderId == orderID && $0.cashu != nil }
@@ -151,7 +156,7 @@ struct OrderDetailView: View {
         case "confirm-payment", "confirm-collected": confirmingPayment = true
         case "confirm-here": received(order, money(order))
         case "collect": collect(order)
-        case "pay", "send-back": paying = OrderSelection(id: order.id)
+        case "pay", "send-back": paying = OrderSelection(id: order.id, finish: action.label.hasPrefix("Finish"))
         case "take-back": takeBack(order)
         case "bring-back": bringBack(order)
         case "message": message(order)
@@ -244,7 +249,7 @@ struct OrderDetailView: View {
             delivery(order, seller: seller, participant: participant)
             if !store.demo && !held && order.showsPickupReceipt { OrderHandoffActions(order: order, receipt: true).id(order.id) }
             buttons(order, other: true)
-            if order.terminal, order.archived || !order.moneyWaits { Button(order.archived ? "Restore order" : "Archive order") { store.archiveOrder(order) { if $0 { dismiss() } } }.buttonStyle(PrimaryButton(dark: false)).disabled(store.busy) }
+            if order.terminal, order.archived || order.archiveQuestion != nil || !order.moneyWaits { Button(order.archived ? "Restore order" : "Archive order") { if !order.archived, order.archiveQuestion != nil { archiving = true } else { store.archiveOrder(order) { if $0 { dismiss() } } } }.buttonStyle(PrimaryButton(dark: false)).disabled(store.busy) }
         }.padding(24)
     }
     private func courier(_ order: MarketOrder) -> String? {
@@ -411,7 +416,7 @@ struct OrderDetailView: View {
                 Spacer(minLength: 0)
             }
             if let courier = stop.courierPubkey {
-                Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: "Courier", size: 30) }.buttonStyle(.plain)
+                Button { profile = OrderSelection(id: courier) } label: { UserRow(person: store.snapshot.people[courier] ?? .unnamed(courier), subtitle: order.deliveryRequest?.who ?? "Courier", size: 30) }.buttonStyle(.plain)
             }
             if leg(order) == nil && ["accepted", "in-transit"].contains(order.status) && stop.status != "completed" && (seller || stop.courierPubkey == owner) {
                 if let url = navigationURL(stop.address, stop.coordinates) { Link(destination: url) { Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }.marketFont(size: 13, weight: .semibold) }
@@ -441,7 +446,7 @@ private struct OrderDetailPages: ViewModifier {
             .marketPage(isPresented: $arrangingDelivery) { if let order { OrderArrangeDeliveryView(order: order).marketSheetScope() } }
             .marketPage(item: $chatAbout) { about in if let order = store.snapshot.orders.first(where: { $0.id == about.id }) { let peer = order.seller == store.snapshot.publicKey ? order.buyer : order.seller; ConversationView(conversation: store.snapshot.conversations.first(where: { $0.id == peer }) ?? MarketConversation(id: peer, name: "Conversation", messages: []), context: .order(order.id), threadKey: "order:" + order.id).marketSheetScope() } }
             .marketPage(isPresented: $requestingPayment) { if let order { OrderPaymentRequestView(order: order).marketSheetScope() } }
-            .marketPage(item: $paying) { value in NativeOrderPaymentView(orderID: value.id).marketSheetScope() }
+            .marketPage(item: $paying) { value in NativeOrderPaymentView(orderID: value.id, finish: value.finish).marketSheetScope() }
             .marketPage(isPresented: $addingPickup) { if let order { OrderPickupPlaceView(order: order).marketSheetScope() } }
             .marketPage(isPresented: $editingRoute) { if let order { OrderRouteEditor(order: order).marketSheetScope() } }
             .marketPage(item: $relatedOrder) { value in OrderDetailView(orderID: value.id).marketSheetScope() }

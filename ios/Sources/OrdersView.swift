@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct OrderSelection: Identifiable { let id: String }
+struct OrderSelection: Identifiable { let id: String; var finish = false }
 
 private struct OrderHistoryExport: Transferable {
     let orders: [MarketOrder]
@@ -73,7 +73,7 @@ struct OrdersView: View {
                 if section == .deliveries && !store.demo {
                     HStack(spacing: 10) {
                         Button { earning = OrderSelection(id: "work") } label: { Label("Find work", systemImage: "magnifyingglass") }.accessibilityIdentifier("findTransportWork")
-                        Button { earning = OrderSelection(id: "service") } label: { Label("Offer deliveries", systemImage: "bicycle") }.accessibilityIdentifier("offerDeliveries")
+                        Button { earning = OrderSelection(id: "service") } label: { Label(store.snapshot.offersTransport ? "My service" : "Offer deliveries", systemImage: "bicycle") }.accessibilityIdentifier("offerDeliveries")
                     }.marketFont(size: 14, weight: .semibold).buttonStyle(.bordered)
                 }
                 if [.purchases, .sales, .deliveries].contains(section) { DeviceHistoryCard() }

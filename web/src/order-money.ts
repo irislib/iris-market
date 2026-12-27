@@ -1,4 +1,5 @@
 import {cashuTokens, containsCashu, PAYMENT_COPY} from './cashu-content.ts';
+import {moneyNames, sameMoney} from './cashu-coins.ts';
 import type {Money} from './order-next-step.ts';
 import type {MoneyFound} from './wallet/gone.ts';
 import {orderLines, type DeliveryCost} from './delivery-cost.ts';
@@ -41,12 +42,13 @@ interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:
  * seller says that the money came, else the first that is still open. The others still have to be paid. Whoever got the
  * code in another chat before (`given`) has that money, too. The messages come oldest first. */
 export function paysOther(messages:readonly (MoneyMessage & {given?:boolean})[], orders:readonly MoneyOrder[]):Set<string> {
-  const pays = new Map<string, {rank:number; order:string}>(), codes = new Map<string, {code:string; order:string}>();
+  const nameOf = moneyNames(), pays = new Map<string, {rank:number; order:string}>(), codes = new Map<string, {code:string; order:string}>();
   for (const message of messages) {
     if (!message.mine || message.money === 'kept' || message.delivery === 'failed') continue;
     const order = orders.find(order => order.id === message.context?.order_id);
-    const code = order || message.given ? cashuTokens(message.text)[0] : undefined;
-    if (!code) continue;
+    const sent = order || message.given ? cashuTokens(message.text)[0] : undefined;
+    if (!sent) continue;
+    const code = nameOf(sent);
     const rank = order?.payment?.status === 'received' ? 0 : order?.status === 'cancelled' ? 2 : 1, best = pays.get(code), to = order?.id ?? '';
     codes.set(message.id, {code, order:to});
     if (!best || rank < best.rank) pays.set(code, {rank, order:to});
@@ -94,15 +96,40 @@ export function directMoney<T extends MoneyMessage>(order:MoneyOrder, buyer:bool
   }
   if (gone && order.payment.status !== 'received') {
     const code = cashuTokens(gone.text)[0], at = (message:T) => message.context?.order_id;
-    const other = messages.some(message => !message.mine && message.money === 'kept' && at(message) && at(message) !== order.id && cashuTokens(message.text)[0] === code);
+    const other = messages.some(message => !message.mine && message.money === 'kept' && at(message) && at(message) !== order.id && cashuTokens(message.text).slice(0, 1).some(paid => sameMoney(paid, code)));
     return {money: other ? 'other-order' : 'gone', lost:gone};
   }
   const copy = buyer ? about.find(message => message.mine && copied(message)) : undefined;
   return copy ? {money: lost(copy) ? 'taken' : 'elsewhere'} : {};
 }
 
+/** Whether the money a seller got for this order is what another order was paid with. `received` are the orders whose money came. */
+export function paidAnother(order:MoneyOrder, messages:readonly MoneyMessage[], received:ReadonlySet<string>):boolean {
+  const codes = (of:(id?:string)=>boolean) => messages.filter(message => !message.mine && of(message.context?.order_id)).flatMap(message => cashuTokens(message.text).slice(0, 1));
+  const there = codes(id => !!id && id !== order.id && received.has(id));
+  return there.length > 0 && codes(id => id === order.id).some(code => there.some(paid => sameMoney(paid, code)));
+}
+
+/** The payments that nobody has collected yet when an order was paid more than once, from two devices at the same moment.
+ * Newest first, so that both devices offer to take back the same one. Empty when it was paid once. */
+export function paidTwice<T extends MoneyMessage>(order:MoneyOrder, buyer:boolean, messages:readonly T[], whole:(text:string)=>boolean):T[] {
+  const due = order.payment;
+  if (!due || order.escrowTradeId || order.status === 'cancelled' && due.status !== 'received') return [];
+  const nameOf = moneyNames(), paid = new Set<string>(), open:T[] = [], tookBack = buyer ? 'kept' : 'gone';
+  for (const message of messages) {
+    if (message.mine !== buyer || message.system || message.context?.order_id !== order.id || message.delivery === 'failed' || message.money === tookBack || due.missing?.includes(message.id)) continue;
+    // Another device's payment can come here without the code in it.
+    if (message.text === PAYMENT_COPY) { paid.add(message.id); continue; }
+    if (!containsCashu(message.text) || !whole(message.text)) continue;
+    const name = nameOf(cashuTokens(message.text)[0]);
+    if (!paid.has(name) && !message.money) open.unshift(message);
+    paid.add(name);
+  }
+  return paid.size > 1 ? open : [];
+}
+
 /** How often money that this person sent for this order came back or got lost. Paying again is then a new payment. */
-export const takenBack = (order:MoneyOrder, messages:readonly MoneyMessage[]) => messages.filter(message => message.mine && message.context?.order_id === order.id && (message.money === 'kept' || order.payment?.missing?.includes(message.id))).length;
+export const takenBack = (order:MoneyOrder, messages:readonly MoneyMessage[], reused?:ReadonlySet<string>) => messages.filter(message => message.mine && message.context?.order_id === order.id && (message.money === 'kept' || order.payment?.missing?.includes(message.id) || reused?.has(message.id))).length;
 /** The buyer's payments that never reached this seller. Asking for the money again names them, so that the buyer's app lets them pay. */
 export function missingMoney(order:MoneyOrder, messages:readonly MoneyMessage[]):string[] {
   const gone = messages.filter(message => !message.mine && !message.system && message.money === 'gone' && message.context?.order_id === order.id && containsCashu(message.text)).map(message => message.id);

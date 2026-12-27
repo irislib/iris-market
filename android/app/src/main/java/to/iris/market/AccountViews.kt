@@ -401,8 +401,9 @@ private class InboxContextTitles(
             if (draftKey.account != model.state.value.publicKey) return@send
             val pending = model.messageDrafts.value[draftKey].orEmpty()
             fun deliver(text: String, sent: () -> Unit) = model.command(JSONObject().put("type", "send_message").put("peer_id", peerId).put("text", text).apply { context?.let { put("context", it.json()) } }) { model.finishMessageDraft(draftKey, pending, true); sent() }
+            photoProblem = null
             if (photos.isEmpty()) { deliver(pending.trim()) {}; return@send }
-            sendingPhotos = true; photoProblem = null
+            sendingPhotos = true
             sender.launch {
                 try {
                     photos.forEachIndexed { index, photo -> if (photo.link == null) photo.link = model.sendPrivatePhoto(photo.file, index + 1, draftKey.account) }

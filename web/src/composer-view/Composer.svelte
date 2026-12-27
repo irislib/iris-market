@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {enterSendsNothing} from '../dom.ts'
   import {EXPIRY_CHOICES} from '../expiry.ts'
   import {LISTING_CATEGORIES, LEGACY_CATEGORIES} from '../categories.ts'
   import {COUNTRY_CODES} from '../shipping.ts'
@@ -30,8 +31,6 @@
     : c.side === 'request' ? 'What you need, and anything a seller should know'
     : c.category === 'transport' ? 'When you’re available, what you can take and how you charge' : 'Condition, size and anything a buyer should know')
   function submit(event: SubmitEvent) { event.preventDefault(); void c.publish() }
-  /** Publishing is a tap on its button, never the Enter key in a half-filled form. */
-  function onKey(event: KeyboardEvent) { if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault() }
 </script>
 
 <button class="dialog-close icon-button" id="post-close" aria-label="Close listing editor" onclick={() => c.dialog.close()}>×</button>
@@ -39,7 +38,7 @@
 {#if c.resumed}
   <p class="post-resumed"><span>{c.editing ? 'You haven’t saved these changes yet.' : 'We kept what you wrote.'}</span> <button type="button" class="text-button" id="post-start-over" disabled={c.busy} onclick={() => c.startOver()}>{c.editing ? 'New listing instead' : 'Start over'}</button></p>
 {/if}
-<form id="post-form" bind:this={c.form} hidden={c.reviewing} onsubmit={submit} onkeydown={onKey} oninput={event => c.input(event)}>
+<form id="post-form" bind:this={c.form} hidden={c.reviewing} onsubmit={submit} onkeydown={enterSendsNothing} oninput={event => c.input(event)}>
   <div class="post-side-tabs" hidden={c.escrowService} role="radiogroup" aria-label="Listing type">
     {#each sides as [value, label], index}
       <button type="button" role="radio" data-post-side={value} aria-checked={c.side === value} tabindex={c.side === value ? 0 : -1} disabled={c.busy}

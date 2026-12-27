@@ -19,7 +19,7 @@ import { DELIVER_TO, liveDelivery, type Live } from '../live-delivery.ts';
 import { droppedTrips } from '../dropped-trips.ts';
 import { typedOrders, type TypedOrder } from './typed-order.ts';
 import { cancelQuestion, courierGone, courierMoney, goodsOut, nextStepKey, nothingLeft, openOrFree, orderNextStep, paymentTitle, tookBackBefore, type CourierMoney, type OrderFacts } from '../order-next-step.ts';
-import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paysOther, takenBack } from '../order-money.ts';
+import { askedLess, askedMore, directMoney, leastRefund, missingMoney, orderSats, paidAnother, paidTwice, paysOther, takenBack } from '../order-money.ts';
 import { cashuParts, containsCashu, sentBefore } from '../cashu-content.ts';
 import { messageMilliseconds } from '../message-timestamp.ts';
 import { MONEY_GONE } from '../wallet/gone.ts';
@@ -31,7 +31,7 @@ import { dark, terminal } from './format.ts';
 export interface OrdersOptions {
   escrow?:ReturnType<typeof import('../escrow-trade-ui.ts').setupEscrowTrade>;
   /** Pays the seller, or sends the money for a cancelled order back. `round` tells a new payment from another try at the same one. */
-  onPay?:(order:OrderView, options?:{returning?:boolean;round?:number;warning?:(order:OrderView)=>string})=>unknown;
+  onPay?:(order:OrderView, options?:{returning?:boolean;round?:number;finish?:boolean;warning?:(order:OrderView)=>string})=>unknown;
   onReceiveToken?:(token:string,orderId:string)=>unknown;
   /** Puts the buyer's payment into this person's wallet; fails when it does not match what they asked for. */
   /** Collects the money and tells how much it was. */
@@ -78,6 +78,7 @@ const LOOKED_FOR_TTL_MS = 30_000;
 const MAX_PAYMENT_CACHE = 256;
 
 /** Order history, the open order and its forms. Account data lives outside Svelte; `renders` re-reads it. */
+const NOT_HERE = 'This order is not available on this device yet.';
 export class OrdersState {
   view = $state<View>('history');
   tab = $state('purchases');
@@ -190,17 +191,31 @@ export class OrdersState {
   /** Where a direct payment is now, and the message whose money this person can still move. */
   money(order:OrderView) {
     const role = this.role(order), due = order.payment;
-    return due && role !== 'courier' ? directMoney(order, role === 'buyer', this.payments(order), (text, refund) => this.pays(text, due, refund)) : {};
+    const found = due && role !== 'courier' ? directMoney(order, role === 'buyer', this.payments(order), (text, refund) => this.pays(text, due, refund)) : {};
+    // Another device of this seller may have collected it, for the other order.
+    if (found.money === 'gone' && paidAnother(order, this.messages(order), new Set(this.orders().filter(other => other.payment?.status === 'received').map(other => other.id)))) return {...found, money: 'other-order' as const};
+    return found;
+  }
+  private usedTwice(order:OrderView) { const other = this.reused(order); return other.size > 0 && this.messages(order).some(message => other.has(message.id) && message.context?.order_id === order.id); }
+  extra(order:OrderView) { return ['buyer', 'seller'].includes(this.role(order)) ? paidTwice(order, this.role(order) === 'buyer', this.payments(order), text => this.pays(text, order.payment!)) : []; }
+  /** The money is out already, maybe from another of this person's devices, so it does not go out again. */
+  paidAlready(order:OrderView) {
+    const {money} = this.money(order);
+    return this.role(order) === 'buyer' ? !!money && money !== 'back' && money !== 'again' : order.status === 'cancelled' && (money === 'returning' || money === 'returned');
   }
   /** A code that pays another of this buyer's orders says nothing about this one. */
   private payments(order:OrderView) {
-    const messages = this.messages(order);
-    if (this.role(order) !== 'buyer') return messages;
-    const mine = (item:{mine:boolean; text:string}) => item.mine && containsCashu(item.text);
-    if (!messages.some(item => mine(item) && item.context?.order_id === order.id)) return messages;
-    const sent = (this.data.conversations ?? []).flatMap(thread => thread.messages.filter(mine).map(item => ({...item, given: thread.pubkey !== order.seller})));
-    const other = paysOther(sent.sort((a, b) => messageMilliseconds(a) - messageMilliseconds(b)), this.orders());
+    const messages = this.messages(order), other = this.reused(order);
     return other.size ? messages.filter(message => !other.has(message.id)) : messages;
+  }
+  /** This buyer's messages whose money pays another order, or went to somebody else before. */
+  private reused(order:OrderView):Set<string> {
+    const messages = this.messages(order);
+    if (this.role(order) !== 'buyer') return new Set();
+    const mine = (item:{mine:boolean; text:string}) => item.mine && containsCashu(item.text);
+    if (!messages.some(item => mine(item) && item.context?.order_id === order.id)) return new Set();
+    const sent = (this.data.conversations ?? []).flatMap(thread => thread.messages.filter(mine).map(item => ({...item, given: thread.pubkey !== order.seller})));
+    return paysOther(sent.sort((a, b) => messageMilliseconds(a) - messageMilliseconds(b)), this.orders());
   }
   /** Messages in which the buyer sent money for this order, whatever it is worth. */
   moneyMessages(order:OrderView) {
@@ -249,7 +264,7 @@ export class OrdersState {
     const agreed = this.agreedSats(order);
     return agreed ? `This order comes to ${numberFormat.format(agreed)} ${mintUnitLabel(order.payment!.mint, agreed)}. You are asked for more than that.` : '';
   };
-  takenBack(order:OrderView) { return takenBack(order, this.messages(order)); }
+  takenBack(order:OrderView) { return takenBack(order, this.messages(order), this.reused(order)); }
   paymentTitle(order:OrderView) { return paymentTitle({...order, money:this.money(order).money, unsent:this.unsent(order).length ? 'other' : undefined}, this.role(order)); }
   /** What to ask before cancelling an order that was paid, or that somebody carries. */
   cancelQuestion(order:OrderView) { return cancelQuestion(this.facts(order), this.role(order), nameFor(this.peer(order))); }
@@ -315,7 +330,7 @@ export class OrdersState {
   private facts(order:OrderView):OrderFacts {
     const receipt = order.pickupReceipt;
     const fresh = receipt && (receipt.confirmedAt != null || receipt.collectedAt + 120 > Date.now() / 1000);
-    return {...order, unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
+    return {...order, extra: this.extra(order).length > 0, reused: this.usedTwice(order), unsent: this.sending(order) ? 'moving' : this.cutOff(order) ? 'due' : this.unsent(order).length ? 'other' : undefined, ride: this.rides(order), cancelledByOther: order.role !== 'courier' && !!order.cancelledBy && order.cancelledBy !== this.owner(), trouble: order.escrowTradeId ? this.escrow?.trouble?.(order) : undefined, givenBack: !!order.escrowTradeId && !!this.escrow?.givenBack?.(order), decidedBack: !!order.escrowTradeId && !!this.escrow?.decidedBack?.(order), helper: order.escrowTradeId ? this.escrow?.helper?.(order) : undefined, pickupReceipt: fresh ? receipt : undefined, saleOver: this.saleOver(order), courierMoney: this.courierMoney(order)?.money, courierStatus: this.courierJob(order)?.status, courierDeclined: this.data.orders?.some(job => job.sourceOrderId === order.id && job.status === 'cancelled'), money: this.money(order).money, asksMore: this.agreedSats(order) !== undefined, cost: openOrFree(order), locked: !!order.escrowTradeId && !!this.escrow?.locked?.(order), elsewhere: !!order.escrowTradeId && !!this.escrow?.elsewhere?.(order), checking: !!order.escrowTradeId && !!this.escrow?.checking?.(order), released: !!order.escrowTradeId && !!this.escrow?.released?.(order)};
   }
   announce(text:string) { this.announcement = text; }
 
@@ -383,6 +398,8 @@ export class OrdersState {
     if (this.data.status !== 'ready') { this.pending = intent; if (!this.restoring) this.askWho(intent); return false; }
     return true;
   }
+  /** An order that somebody opened before it reached this device. */
+  private awaited?:string;
   open(id?:string, section?:string) {
     if (['purchases', 'sales', 'deliveries', 'archived', 'escrow'].includes(section)) this.tab = section;
     this.autoTab = !id && (!section || section === 'purchases');
@@ -393,7 +410,7 @@ export class OrdersState {
     const guestBasket = !this.isPreview() && !id && this.tab === 'purchases' && this.data.status === 'signed-out' && this.basket?.count();
     if (!guestBasket && !(this.courierUI && this.tab === 'deliveries' && !id) && !this.requestReady({ type: 'history', id, section })) return;
     const order = id && this.orders().find(item => item.id === id);
-    if (order) this.showDetail(order); else { this.showHistory(); if (id) { this.error = 'This order is not available on this device yet.'; this.render(); } }
+    if (order) this.showDetail(order); else { this.showHistory(); if (id) { this.error = NOT_HERE; this.awaited = id; this.render(); } }
     if (!this.dialog.open) this.dialog.showModal();
     this.syncUnread();
     this.syncArrivalTimer();
@@ -558,16 +575,23 @@ export class OrdersState {
   /** Rebuild the page from account data, keeping the scroll position. */
   /** Payment codes already looked for recently (30s TTL) while this order is open. */
   private lookedFor = new Map<string, number>();
+  private lookAgain?: ReturnType<typeof setTimeout>;
   /** Asks only the mint the seller chose. A code can name any server, which would learn who opened the order. */
   private lookForMoney() {
-    const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment;
-    if (!order || !due || !look || !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|cancelled-take-back|cancelled-collect|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
-    const {message, lost} = this.money(order), text = (message ?? lost)?.text ?? '';
-    const now = Date.now();
-    if (!text || (now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) return;
-    // Money that is gone may have come in here after all, which one look tells.
-    this.setBounded(this.lookedFor, text, this.nextStep(order)?.key.endsWith('-gone') ? Infinity : now, 64);
-    void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token, order.id); }).catch(() => {});
+    clearTimeout(this.lookAgain);
+    const order = this.view === 'detail' ? this.current() : undefined, look = this.options.onLookFor, due = order?.payment, twice = order ? this.extra(order) : [];
+    if (!order || !due || !look || !twice.length && !/^(collect-payment|wait-collect|cancelled-uncollected(-.*)?|cancelled-take-back|cancelled-collect|payment-gone|cancelled-gone)$/.test(this.nextStep(order)?.key ?? '')) return;
+    const {message, lost} = this.money(order), texts = new Set([(message ?? lost)?.text ?? '', ...twice.map(sent => sent.text)].filter(Boolean));
+    const now = Date.now(), key = this.nextStep(order)?.key ?? '';
+    if (!texts.size) return;
+    // They can take it back, or collect it, while this page stays open.
+    if (twice.length || /^(collect-payment|wait-collect)$/.test(key)) this.lookAgain = setTimeout(() => { if (document.visibilityState !== 'hidden') this.lookForMoney(); }, LOOKED_FOR_TTL_MS + 1000);
+    for (const text of texts) {
+      if ((now - (this.lookedFor.get(text) ?? 0)) < LOOKED_FOR_TTL_MS) continue;
+      // Money that is gone may have come in here after all, which one look tells.
+      this.setBounded(this.lookedFor, text, key.endsWith('-gone') ? Infinity : now, 64);
+      void this.payment(text, due.mint).then(sent => { if (sent) void look(sent.token, order.id); }).catch(() => {});
+    }
   }
   /** What went wrong was about the order as it was then. */
   private forgetOldError() {
@@ -620,6 +644,9 @@ export class OrdersState {
       else if (stop.id !== sharing.stopId) { sharing.stopId = stop.id; sharing.lastAt = 0; queueMicrotask(sharing.send); }
     }
     if (this.pending && this.data.status === 'ready') { const intent = this.pending; this.pending = undefined; this.account.closeAccount?.(); if (intent.type === 'buy') this.buy(intent.listing, intent.basketSelection, intent.withEscrow); else this.open(intent.id, intent.section); return; }
+    // It opens once it is here, unless they went on to something else.
+    const arrived = this.dialog.open && this.view === 'history' && this.error === NOT_HERE ? this.orders().find(item => item.id === this.awaited) : undefined;
+    if (arrived) { this.showDetail(arrived); this.syncUnread(); return; }
     if (this.dialog.open && this.view === 'history') this.leaveEmptyTab();
     // Preserve typing while private updates arrive in the background.
     if (this.dialog.open && !['review', 'route', 'delivery', 'payment', 'pickup-place'].includes(this.view)) this.render();
@@ -651,7 +678,7 @@ export class OrdersState {
   #listen() {
     const {dialog} = this;
     dialog.addEventListener('close', () => { this.clearEditors(); this.renderVersion++; this.courierUI?.hide(); this.stopLocation(); this.dropMap(); this.syncArrivalTimer(); this.syncUnread(); });
-    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') { this.pauseLocation(); this.syncArrivalTimer(); } else { this.resumeLocation(); this.syncArrivalTimer(); this.refreshArrival(); } };
+    const hidden = () => { this.syncUnread(); if (document.visibilityState === 'hidden') { this.pauseLocation(); this.syncArrivalTimer(); } else { this.lookForMoney(); this.resumeLocation(); this.syncArrivalTimer(); this.refreshArrival(); } };
     const focused = () => { this.syncUnread(); this.refreshArrival(); if (dialog.open && this.view === 'history') this.render(); };
     const uncovered = (event: Event) => { if (dialog.open && event.target !== dialog) queueMicrotask(focused); };
     const theme = () => { this.map?.setDark(dark()).catch(() => {}); };
@@ -663,7 +690,7 @@ export class OrdersState {
     const unsubscribe = this.account.onState?.(value => this.refresh(value)); this.syncUnread();
     // The wallet finishes or gives up a payment by itself, also after its page was left.
     this.#cleanup.push(onPaymentsChanged(() => { this.syncUnread(); if (dialog.open && ['history', 'detail'].includes(this.view)) this.render(); }));
-    this.#cleanup.push(() => { window.removeEventListener('market-tools-change', settingsChanged); clearInterval(this.arrivalTimer); this.arrivalTimer = undefined; this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation(); this.dropMap(); this.courierUI?.destroy(); this.destroyed = true; unsubscribe?.(); window.removeEventListener('focus', focused); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('close', uncovered, true); window.removeEventListener('market-themechange', theme); appearance.removeEventListener('change', theme); });
+    this.#cleanup.push(() => { window.removeEventListener('market-tools-change', settingsChanged); clearInterval(this.arrivalTimer); clearTimeout(this.lookAgain); this.arrivalTimer = undefined; this.whole.clear(); this.worth.clear(); this.lookedFor.clear(); this.stopLocation(); this.dropMap(); this.courierUI?.destroy(); this.destroyed = true; unsubscribe?.(); window.removeEventListener('focus', focused); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('close', uncovered, true); window.removeEventListener('market-themechange', theme); appearance.removeEventListener('change', theme); });
   }
   destroy() { for (const stop of this.#cleanup.splice(0)) stop(); }
 }

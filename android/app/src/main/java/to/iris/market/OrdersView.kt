@@ -84,7 +84,7 @@ import org.json.JSONObject
             if (tab == OrderList.TRANSPORT && !state.demo) item(key = "transport") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = { openTransport(CourierSection.WORK) }, modifier = Modifier.testTag("findTransportWork")) { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Find work") }
-                    OutlinedButton(onClick = { openTransport(CourierSection.SERVICE) }, modifier = Modifier.testTag("offerDeliveries")) { Icon(Icons.Filled.DirectionsBike, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Offer deliveries") }
+                    OutlinedButton(onClick = { openTransport(CourierSection.SERVICE) }, modifier = Modifier.testTag("offerDeliveries")) { Icon(Icons.Filled.DirectionsBike, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text(if (remember(state.listings) { state.activeListings { it.side == "offer" && it.author == state.publicKey && NativeTransportType.classify(it.tags) != null }.isNotEmpty() }) "My service" else "Offer deliveries") }
                 }
             }
             if (tab != OrderList.ARCHIVED && tab != OrderList.ESCROW && (state.deviceHistory?.asking?.isNotEmpty() == true || state.deviceHistory?.receiving == true)) item(key = "devices") { DeviceHistoryCard(state.deviceHistory, model, busy) }

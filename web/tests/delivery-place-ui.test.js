@@ -33,6 +33,16 @@ test('a flat number keeps the chosen point, a different address does not',async 
  assert.deepEqual(ui.read(),{label:'Delivery',address:'Mannerheimintie 1, Helsinki',coordinates:[25,61]});assert.match(ui.element.querySelector('[role=status]').textContent,/stays where you put it\. Clear it if this address is somewhere else/);
  find(ui,'Clear map point').click();assert.equal(ui.read().coordinates,undefined);ui.destroy();
 });
+test('Enter chooses a suggestion, and never sends the form around the address',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let found=[];const ui=createDeliveryPlaceInput({label:'Delivery',searchPlaces:async()=>found});document.body.append(ui.element);t.after(()=>{ui.destroy();ui.element.remove();});
+ const input=find(ui,'Delivery address or meeting point'),type=async value=>{input.focus();input.value=value;fire(input,'input');await tick(t);};
+ const enter=()=>{const event=new window.Event('keydown',{bubbles:true,cancelable:true});event.key='Enter';input.dispatchEvent(event);flushSync();return event.defaultPrevented;};
+ await type('Tapiolantie 1');assert.equal(enter(),true,'also without a suggestion');assert.equal(ui.read().address,'Tapiolantie 1');
+ found=[{name:'Helsinginkatu 12',context:'Helsinki',lat:60.18,lng:24.95}];await type('Helsingin');assert.equal(enter(),true);assert.deepEqual(ui.read().coordinates,[24.95,60.18]);
+ found=[...found,{name:'Helsingintie 4',context:'Espoo',lat:60.2,lng:24.6}];await type('Helsing');assert.equal(enter(),true);
+ assert.equal(ui.read().coordinates,undefined,'it does not guess which one');assert.equal(document.activeElement?.textContent,'Helsinginkatu 12 · Helsinki');
+});
 const house=(name,town='Helsinki',extra={})=>({name,displayName:'Address',type:'house',class:'building',contextParts:[town],lat:60.18,lng:24.95,...extra});
 test('one matching house is taken as typed, and a longer number is another address',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

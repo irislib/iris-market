@@ -316,10 +316,9 @@ private struct WalletPage: View {
             } else { Text(WalletWords.plain(error)).marketFont(size: 15).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         } else if wallet.busy && step != .home { small("Working…") }
     }
-    private static let unfinished = "The wallet could not finish"
     private func failed(_ error: String) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(error.hasPrefix(Self.unfinished) ? "Your wallet could not open. Nothing in it has changed." : error).fixedSize(horizontal: false, vertical: true)
+            Text(error == WalletWords.failed ? "Your wallet could not open. Nothing in it has changed." : error).fixedSize(horizontal: false, vertical: true)
             Button("Try again") { start() }.buttonStyle(PrimaryButton()).accessibilityIdentifier("walletTryAgain")
         }
     }

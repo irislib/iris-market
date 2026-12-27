@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle, saleOver, courierGone, unsentNote} from '../src/order-next-step.ts';
+import {archiveQuestionKey, cancelQuestionKey, nextStepKey, openOrFree, orderNextStep, goodsOut, paymentTitle, saleOver, courierGone, unsentNote,twiceNote} from '../src/order-next-step.ts';
 
 const read=name=>JSON.parse(readFileSync(new URL('../../shared/order-next-step/'+name,import.meta.url),'utf8'));
 const steps=read('steps.json'),vectors=read('vectors.json');
-for(const {name,role,order,key,cancel,note,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
+for(const {name,role,order,key,cancel,archive,note,paymentTitle:title} of vectors)test(`next step for the ${role}: ${name}`,()=>{
   assert.equal(nextStepKey(order,role)??null,key);
-  assert.equal(goodsOut(order,role)??saleOver(order,role)??courierGone(order,role,nextStepKey(order,role))??unsentNote(order,nextStepKey(order,role)),note);
+  assert.equal(goodsOut(order,role)??saleOver(order,role)??courierGone(order,role,nextStepKey(order,role))??unsentNote(order,nextStepKey(order,role))??twiceNote(order,role,nextStepKey(order,role)),note);
   if(cancel)assert.equal(cancelQuestionKey(order,role),cancel);
+  if(archive)assert.equal(archiveQuestionKey({payment:{amount:'1'}},nextStepKey(order,role)),archive);
   if(title)assert.equal(paymentTitle(order,role),title);
 });
 test('every text is reachable, and names are filled in literally',()=>{
-  assert.deepEqual(Object.keys(steps).filter(key=>!vectors.some(v=>v.key===key||v.cancel===key||v.note===key)),[]);
+  assert.deepEqual(Object.keys(steps).filter(key=>!vectors.some(v=>v.key===key||v.cancel===key||v.archive===key||v.note===key)),[]);
   const step=orderNextStep({status:'requested'},'buyer','$& Bea');
   assert.equal(step.title,'Waiting for $& Bea to accept');assert.equal(step.yours,false);
 });

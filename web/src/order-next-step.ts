@@ -3,9 +3,9 @@ import steps from '../../shared/order-next-step/steps.json' with {type: 'json'};
 /** What happens next in an order, for one person in it. The native apps use the same texts and test cases. */
 type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
-type QuestionKey = Extract<StepKey, `cancel-${string}`>;
+type QuestionKey = Extract<StepKey, `cancel-${string}` | `archive-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped' | 'paid-twice' | 'paid-twice-seller' | 'paid-other' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
 /** `asked`: the courier waits for payment. The others are about one who cancelled. */
 export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'sent'|'paid';
@@ -35,6 +35,10 @@ export interface OrderFacts {
   /** A payment was started on this device and has not reached the other person: the one that is due now, which may be on
    * its way at this moment, or another. */
   unsent?:'due'|'moving'|'other';
+  /** It was paid twice, from two devices, and one of the payments can still come back. */
+  extra?:boolean;
+  /** A payment for this order used money that had gone to another one. */
+  reused?:boolean;
   /** The seller gave protected money back though nobody had asked for it: they cancelled. */
   givenBack?:boolean;
   /** The escrow provider decided that the money goes back. */
@@ -122,6 +126,8 @@ export function unsentNote(order:OrderFacts, step?:NextStepKey):NoteKey|undefine
   const now = order.unsent === 'moving' ? 'moving' : 'finish';
   return /^pay(-|$)/.test(step) ? `pay-${now}` : step.startsWith('cancelled-return') ? `return-${now}` : undefined;
 }
+/** What the order says to somebody who paid from two devices, or with money that another order had already. */
+export const twiceNote = (order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined => role !== 'buyer' ? role === 'seller' && order.extra ? 'paid-twice-seller' : undefined : order.extra ? 'paid-twice' : order.reused && !order.unsent && (step === 'pay' || step === 'pay-no-place' || step === 'pay-more') ? 'paid-other' : undefined;
 /** What the order says about a courier's money, or one who cancelled, unless its step says it already. */
 export function courierGone(order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined {
   const back = ['returning', 'refunded'].includes(order.trouble ?? ''), told = step === 'rebook-courier' || step === 'courier-left' || step === 'courier-left-buyer';
@@ -278,6 +284,19 @@ export function cancelQuestion(order:OrderFacts, role:string, other:string):{tit
   return key && words(key, other);
 }
 
+type Asked = {payment?:{amount?:string}};
+/** The question before putting away an order while somebody still has the other person’s money. */
+export function archiveQuestionKey(order:Asked, key?:string):QuestionKey|undefined {
+  if (key?.startsWith('cancelled-return')) return 'archive-owing';
+  if (key === 'cancelled-owed' || key === 'cancelled-unclear') return 'archive-owed';
+  // The service’s fee can take all of a single sat, which would keep the order here for good.
+  if (key === 'cancelled-take-back' && order.payment?.amount === '1') return 'archive-tiny';
+}
+export function archiveQuestion(order:Asked, step:string|undefined, other:string):{title:string;detail:string}|undefined {
+  const key = archiveQuestionKey(order, step);
+  return key && words(key, other);
+}
+
 /** An earlier payment that the buyer took back says nothing about a later one that was cut off and still waits. */
 export const tookBackBefore = (order:OrderFacts, buyer:boolean) => buyer && order.status === 'cancelled' && order.money === 'back' && !!order.unsent;
 /** The heading above the amount of a direct payment. */
@@ -301,6 +320,8 @@ export function orderNextStep(order:OrderFacts, role:string, other:string):NextS
   const unsent = unsentNote(order, key), cut = unsent && words(unsent, other);
   if (cut?.title) Object.assign(step, cut);
   else if (cut) step.detail = [step.detail, cut.detail].filter(Boolean).join(' ');
+  const twice = twiceNote(order, role, key);
+  if (twice) step.detail = [step.detail, words(twice, other).detail].filter(Boolean).join(' ');
   const over = saleOver(order, role);
   if (over) return {key, ...step, detail:[words(over, other).detail, step.detail].filter(Boolean).join(' ')};
   if (!note) return {key, ...step};

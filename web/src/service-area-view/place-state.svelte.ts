@@ -54,6 +54,7 @@ export class DeliveryPlaceState {
   get input() { return this.field }
   set input(node: HTMLInputElement | undefined) { if (node) this.field = node }
   details: HTMLDetailsElement | undefined
+  choices: HTMLElement | undefined
   canvas: HTMLElement | undefined
   overlay: ReturnType<typeof createServiceAreaOverlay> | null = null
 
@@ -137,6 +138,14 @@ export class DeliveryPlaceState {
     if (this.point && text && (continues(text, this.named) || this.pinned && this.named && text.toLowerCase().startsWith(`${this.named.toLowerCase()},`))) { this.changed(); return }
     this.point = undefined; this.placeLabel = this.label; this.status = ''; this.changed()
     if (!this.plain) this.search(250)
+  }
+  /** Enter takes the only suggestion, or goes on to the first of several. It never sends the form around it. */
+  entered = (event: KeyboardEvent) => {
+    if (event.key !== 'Enter' || event.isComposing) return
+    event.preventDefault()
+    if (this.suggestions.length === 1) this.suggestions[0].choose()
+    else if (this.suggestions.length) this.choices?.querySelector('button')?.focus()
+    else this.input.blur()
   }
   searchAddress = () => this.search(0)
   private async loadSource() {

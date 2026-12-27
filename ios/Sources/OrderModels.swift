@@ -56,6 +56,7 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     var paymentTitle: String? = nil
     /// What to ask before cancelling an order that was paid.
     var cancelQuestion: MarketNextStep? = nil
+    var archiveQuestion: MarketNextStep? = nil
     /// Another of this person's devices has taken part in this order.
     let otherDevice: Bool?
     /// Who cancelled the order or turned it down.
@@ -72,6 +73,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// Where to find a code that this device cannot make.
     var codeHint: String? = nil
     private var active: Bool { ["accepted", "in-transit"].contains(status) }
+    /// Money can go out for this order now: nobody has sent it yet, also not on another device of this person.
+    var takesPayment: Bool { (actions ?? []).contains { $0.id == "pay" || $0.id == "send-back" } }
     /// The seller checks the collector's code, until the collector's receipt asks them to confirm instead.
     var scansPickup: Bool {
         pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && !(actions ?? []).contains { $0.id == "confirm-handover" }

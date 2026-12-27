@@ -138,6 +138,7 @@ class EscrowModelsTest {
     }
     @Test fun moneyThatWasAlreadyTakenIsSaidPlainly() {
         assertNotNull(WalletWords.gone("This money was already spent")); assertNull(WalletWords.gone("The mint is away"))
+        assertEquals(WalletWords.HELD, WalletWords.known("The payment service still holds this money. It isn’t lost. Try again later.")); assertEquals(WalletWords.GONE, WalletWords.known("This money was already spent")); assertNull(WalletWords.known("The mint is away"))
     }
     /** The same expectations as in the web app's people tests. */
     @Test fun peopleWithoutAPhotoLookTheSameAsOnTheWeb() {

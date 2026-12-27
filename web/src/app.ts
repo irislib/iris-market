@@ -597,7 +597,7 @@ function ensureWalletUI(){
   if(walletUI)return Promise.resolve(walletUI);
   if(walletPromise)return walletPromise;
   walletPromise=import('./wallet-ui.ts').then(({setupWallet})=>{
-    walletUI=setupWallet({page:$('workspace-page'),onMoney:(token,found,came,orderId)=>accountUI.messaging.foundMoney(token,found,came,orderId).catch(()=>{}),order:id=>accountUI.state().orders?.find(order=>order.id===id),onNavigate:()=>pageOpened(pageURL('wallet',location.href)),onClose:backToBrowse,isPreview:()=>preview,onShareMessage:text=>accountUI.composeMessage(text),formatEstimate:amount=>formatWalletAmount(amount,{preferredCurrency,rates:rateService?.snapshot()})});
+    walletUI=setupWallet({page:$('workspace-page'),onMoney:(token,found,came,orderId)=>accountUI.messaging.foundMoney(token,found,came,orderId).catch(()=>{}),order:id=>accountUI.state().orders?.find(order=>order.id===id),paidAlready:order=>!!ordersUI?.paidAlready(order),onNavigate:()=>pageOpened(pageURL('wallet',location.href)),onClose:backToBrowse,isPreview:()=>preview,onShareMessage:text=>accountUI.composeMessage(text),formatEstimate:amount=>formatWalletAmount(amount,{preferredCurrency,rates:rateService?.snapshot()})});
     $('wallet-tab').onclick=()=>navigate(pageURL('wallet',location.href));
     return walletUI;
   }).catch(error=>{walletPromise=null;throw error;});

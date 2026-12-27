@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {enterSendsNothing} from '../dom.ts'
   import {courierListingType} from '../transport-type.ts'
   import type {CourierListing} from '../courier-ui.ts'
   import type {OrderListing} from '../orders.ts'
@@ -53,7 +54,7 @@
 </script>
 
 {#if order && courier && places.length}
-  <form class="order-delivery-form" onsubmit={submit}>
+  <form class="order-delivery-form" onsubmit={submit} onkeydown={enterSendsNothing}>
     {#if !merchant}<h3>Pickup</h3><p>{pickup.address}</p>{/if}
     {#each places as input}<span hidden use:editor={input}></span>{/each}
     <label class="order-field"><span>What they carry</span><input name="carried" type="text" maxlength="500" autocomplete="off" bind:value={carried}><span class="small muted">Only the courier you choose sees this. Add how big or heavy it is.</span></label>

@@ -7,6 +7,7 @@
 
 mod controls;
 mod device_sync;
+mod late_devices;
 mod pickup_receipt;
 mod retention;
 pub use retention::Retention;
@@ -185,6 +186,38 @@ pub struct CashuPayment {
     pub mint: String,
     pub unit: String,
     pub status: String,
+    /// The coins in it. The same ones can be written as another code, which holds no other money.
+    #[serde(skip)]
+    pub coins: Vec<String>,
+}
+
+impl CashuPayment {
+    pub fn same_money(&self, other: &Self) -> bool {
+        self.token == other.token || self.coins.iter().any(|coin| other.coins.contains(coin))
+    }
+}
+/// The coins that a code consists of. One that cannot be read stands for itself.
+fn coins(token: &str) -> Vec<String> {
+    use std::str::FromStr;
+    let read = cashu::Token::from_str(token.trim())
+        .map(|code| {
+            code.token_secrets()
+                .iter()
+                .map(|coin| coin.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if Vec::is_empty(&read) {
+        return vec![token.trim().to_owned()];
+    }
+    read
+}
+/// Whether a message holds this code, or another one made of the same coins.
+fn holds(text: &str, token: &str, coins: &[String]) -> bool {
+    text.contains(token)
+        || cashu_content(text)
+            .1
+            .is_some_and(|sent| sent.coins.iter().any(|coin| coins.contains(coin)))
 }
 
 /// Written the way orders write it, without a slash at the end.
@@ -232,6 +265,7 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
                     .map(|u| u.to_string())
                     .unwrap_or_else(|| "sat".into()),
                 status: "unverified".into(),
+                coins: coins(candidate),
             });
         }
         // Never render bearer material, including malformed payment strings.
@@ -311,6 +345,8 @@ struct PrivateState {
     // Written with the private order, cleared after the basket has its durable receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_basket_order: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent_lately: Vec<late_devices::Sent>,
     #[serde(default)]
     friend_posts: friend_posts::Inbox,
     #[serde(default)]
@@ -965,7 +1001,8 @@ impl Messaging {
             if event.pubkey == this.owner {
                 this.follow_devices();
             }
-            this.apply_batch(batch)
+            this.apply_batch(batch)?;
+            this.reach_late_devices(event.pubkey)
         })
     }
 
@@ -1076,7 +1113,7 @@ impl Messaging {
                 this.state.pending_contact_messages.insert(message_id.clone(), PendingContactMessage { peer_id: id.clone(), rumor, expires_at });
                 return this.append(&id, Message { expires_at, id:message_id, order_id:context.as_ref().and_then(|value|value.order_id.clone()), context, text, mine:true, created_at:now, created_at_ms:millis, delivery:"pending".into(), escrow, cashu:None, money:None,came:None, refund:false, other_order:false, reactions:Vec::new(), update:false, read:false });
             }
-            let result = this.engine.send_direct_unsigned_event(peer, &id, rumor, UnixSeconds(now)).map_err(protocol_error)?;
+            let result = this.send_out(peer, rumor)?;
             let effects = result.effects;
             this.append(
                 &id,
@@ -1399,10 +1436,7 @@ impl Messaging {
             {
                 continue;
             }
-            let result = self
-                .engine
-                .send_direct_unsigned_event(peer, &queued.peer_id, queued.rumor, UnixSeconds(now()))
-                .map_err(protocol_error)?;
+            let result = self.send_out(peer, queued.rumor)?;
             self.queue_effects(result.effects)?;
             self.state.pending_contact_messages.remove(&id);
         }
@@ -1748,8 +1782,30 @@ impl Messaging {
     pub fn payment_started(&mut self, id: &str, request_id: &str) -> MessagingResult<()> {
         self.transaction(|this| {
             let owner = this.owner.to_hex();
+            if let Some(done) = this.paid_already(id) {
+                return Err(done.into());
+            }
             this.state.orders.payment_started(id, request_id, &owner)
         })
+    }
+    /// The money for this order is out already, maybe from another of this person's devices.
+    fn paid_already(&self, id: &str) -> Option<&'static str> {
+        use crate::order_next_step::{Money, direct_money};
+        let owner = self.owner.to_hex();
+        let order = self.state.orders.get(id)?;
+        let buyer = order.buyer == owner;
+        let peer = if buyer { &order.seller } else { &order.buyer };
+        let threads = self.conversations();
+        let thread = threads.iter().find(|thread| thread.id == *peer)?;
+        match direct_money(order, buyer, &thread.messages)?.money {
+            Money::Sent | Money::Elsewhere | Money::Taken if buyer => {
+                Some("You already paid for this order, here or on another device.")
+            }
+            Money::Returning | Money::Returned if !buyer => {
+                Some("You already sent this money back, here or on another device.")
+            }
+            _ => None,
+        }
     }
     pub fn payment_stopped(&mut self, request_id: &str, over: bool) -> MessagingResult<()> {
         self.transaction(|this| {
@@ -1790,6 +1846,12 @@ impl Messaging {
             })
         }) {
             return self.payment_arrived(id);
+        }
+        // Another device was faster. What this one has ready did not go anywhere.
+        if let Some(done) = self.paid_already(id) {
+            return Err(format!(
+                "{done} This second payment did not go out, so its money is still yours."
+            ));
         }
         let request = if returning {
             self.state.orders.returned_payment(id, &owner)?
@@ -1887,22 +1949,38 @@ impl Messaging {
     }
 
     /// The payment code of an order that waits to be collected, for whoever has the order open.
-    pub fn uncollected(&self, order_id: &str) -> Option<String> {
+    pub fn uncollected(&self, order_id: &str) -> Vec<String> {
+        use crate::order_next_step::{Money, direct_money, paid_twice};
         let (owner, device) = (self.owner.to_hex(), self.keys.public_key().to_hex());
         let views = self.state.orders.views(&owner, &device, now());
-        let order = &views.iter().find(|view| view.order.id == order_id)?.order;
-        let threads = self.conversations();
+        let Some(order) = views.iter().find(|view| view.order.id == order_id) else {
+            return Vec::new();
+        };
+        let order = &order.order;
         let buyer = order.buyer == owner;
+        if !buyer && order.seller != owner {
+            return Vec::new();
+        }
         let other = if buyer { &order.seller } else { &order.buyer };
-        let thread = threads.iter().find(|thread| thread.id == *other)?;
-        let found = crate::order_next_step::direct_money(order, buyer, &thread.messages)
-            .filter(|found| found.money == crate::order_next_step::Money::Sent)
-            .filter(|_| buyer || order.seller == owner)?;
-        let message = thread
-            .messages
-            .iter()
-            .find(|m| Some(&m.id) == found.message.as_ref())?;
-        Some(message.cashu.as_ref()?.token.clone())
+        let threads = self.conversations();
+        let Some(thread) = threads.iter().find(|thread| thread.id == *other) else {
+            return Vec::new();
+        };
+        let messages = &thread.messages;
+        let sent = direct_money(order, buyer, messages)
+            .filter(|found| found.money == Money::Sent)
+            .and_then(|found| found.message);
+        let mut codes: Vec<String> = Vec::new();
+        for message in (messages.iter().filter(|m| Some(&m.id) == sent.as_ref()))
+            .chain(paid_twice(order, buyer, messages))
+        {
+            if let Some(code) = &message.cashu
+                && !codes.contains(&code.token)
+            {
+                codes.push(code.token.clone());
+            }
+        }
+        codes
     }
 
     /// The newest codes this person sent in a chat that nobody is known to have collected.
@@ -1943,7 +2021,7 @@ impl Messaging {
                 }
                 None => (1, peer.to_owned()),
             };
-            Some((sent.token.clone(), rank, to))
+            Some((sent.coins.clone(), rank, to))
         };
         let mut sent = Vec::new();
         for chat in items.iter() {
@@ -1954,25 +2032,35 @@ impl Messaging {
             }
         }
         sent.sort_by_key(|(at, ..)| *at);
-        let mut first: BTreeMap<String, String> = BTreeMap::new();
-        let mut pays: BTreeMap<String, (u8, String)> = BTreeMap::new();
-        for (_, id, (token, rank, to)) in sent {
-            first.entry(token.clone()).or_insert(id);
-            match pays.get(&token) {
+        let mut first: BTreeMap<usize, String> = BTreeMap::new();
+        let mut pays: BTreeMap<usize, (u8, String)> = BTreeMap::new();
+        // Codes made of the same coins are the same money, in whatever order those are written.
+        let mut money: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, id, (coins, rank, to)) in sent {
+            let same = coins.iter().find_map(|coin| money.get(coin).copied());
+            let name = same.unwrap_or(first.len());
+            for coin in coins {
+                money.entry(coin).or_insert(name);
+            }
+            first.entry(name).or_insert(id);
+            match pays.get(&name) {
                 Some((best, _)) if *best <= rank => {}
-                _ => drop(pays.insert(token, (rank, to))),
+                _ => drop(pays.insert(name, (rank, to))),
             }
         }
         for chat in items {
             for message in &mut chat.messages {
-                let Some((token, _, to)) = code(&chat.id, message) else {
+                let Some((coins, _, to)) = code(&chat.id, message) else {
+                    continue;
+                };
+                let Some(token) = coins.iter().find_map(|coin| money.get(coin)) else {
                     continue;
                 };
                 // What this seller got before the order was about that order as well.
-                let paid = pays.get(&token).map(|(_, paid)| paid);
+                let paid = pays.get(token).map(|(_, paid)| paid);
                 message.other_order =
                     to != chat.id && paid.is_some_and(|paid| *paid != to && *paid != chat.id);
-                if first.get(&token).is_some_and(|id| *id != message.id)
+                if first.get(token).is_some_and(|id| *id != message.id)
                     && let Some(payment) = &mut message.cashu
                 {
                     payment.status = "again".into();
@@ -2020,6 +2108,7 @@ impl Messaging {
             return Err("Invalid payment token size".into());
         }
         let name = code_name(token);
+        let coins = coins(token);
         self.transaction(|this| {
             this.state.collecting.retain(|other| *other != name);
             let came_with = this
@@ -2033,7 +2122,9 @@ impl Messaging {
             for thread in this.state.conversations.values_mut() {
                 for message in &mut thread.messages {
                     // What is known to be in the wallet stays known, whatever a later try says.
-                    if message.money == Some(MoneyFound::Kept) || !message.text.contains(token) {
+                    if message.money == Some(MoneyFound::Kept)
+                        || !holds(&message.text, token, &coins)
+                    {
                         continue;
                     }
                     let kept = found == MoneyFound::Kept
@@ -2047,10 +2138,10 @@ impl Messaging {
     }
 
     fn codes_from_others<'a>(&'a self, token: &'a str) -> impl Iterator<Item = &'a Message> {
-        let threads = self.state.conversations.values();
+        let (threads, coins) = (self.state.conversations.values(), coins(token));
         threads
             .flat_map(|thread| &thread.messages)
-            .filter(move |message| !message.mine && message.text.contains(token))
+            .filter(move |message| !message.mine && holds(&message.text, token, &coins))
     }
 
     pub fn archive_order(&mut self, id: &str, archived: bool) -> MessagingResult<()> {
@@ -2213,10 +2304,7 @@ impl Messaging {
                     })
                     .map_err(protocol_error)?;
             } else {
-                let result = self
-                    .engine
-                    .send_direct_unsigned_event(peer, &job.recipient, job.rumor, UnixSeconds(now()))
-                    .map_err(protocol_error)?;
+                let result = self.send_out(peer, job.rumor)?;
                 self.queue_effects(result.effects)?;
             }
             if let Some(pending) = self
@@ -2504,7 +2592,8 @@ impl Messaging {
 
     fn queue_effects(&mut self, effects: Vec<ProtocolEffect>) -> MessagingResult<()> {
         for effect in effects {
-            let ProtocolEffect::Publish(publish) = effect;
+            let ProtocolEffect::Publish(mut publish) = effect;
+            publish.chat_id = late_devices::chat_of(publish.chat_id);
             let recipient_device = publish.carrier.pairwise_device();
             if !publish.is_publishable()
                 || (publish.event.kind.as_u16() as u32 == MESSAGE_EVENT_KIND

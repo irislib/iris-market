@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {enterSendsNothing} from '../dom.ts'
   import {translateListingTitle} from '../translation-content.ts'
   import {imageUrl, readImageSettings} from '../media.ts'
   import {art} from '../art.ts'
@@ -115,7 +116,7 @@
 </script>
 
 {#if listing}
-  <form class="order-review" onsubmit={submit}>
+  <form class="order-review" onsubmit={submit} onkeydown={enterSendsNothing}>
     <div class="order-review-item">
       <img alt="" referrerpolicy="no-referrer" src={image} onerror={() => { if (fellBack) return; fellBack = true; image = art(listing) }}>
       <div>

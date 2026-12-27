@@ -46,6 +46,9 @@ internal object WalletWords {
     const val GONE = "This money is gone: it was already collected, or the sender took it back. Check your wallet."
     fun gone(reason: String?): String? = if (reason?.contains("already spent", ignoreCase = true) == true) GONE else null
 
+    /** What the wallet knows about money that it could not move, in the words of this page. */
+    fun known(reason: String?): String? = gone(reason) ?: if (reason?.contains("still holds this money", ignoreCase = true) == true) HELD else null
+
     /** Tells backups apart by person and day. Only letters and digits of the name go into it. */
     fun backupName(person: String, day: java.time.LocalDate = java.time.LocalDate.now()): String =
         listOf("iris-market-wallet", person.split(Regex("[^\\p{L}\\p{N}]+")).filter(String::isNotEmpty).joinToString("-").take(40), day.toString()).filter(String::isNotEmpty).joinToString("-") + ".json"

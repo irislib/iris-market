@@ -92,21 +92,21 @@ import org.json.JSONObject
                 MarketButton("Open wallet app") {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("lightning:" + code.removePrefix("lightning:")))) }.onFailure { problem = "No Lightning wallet is available. Copy the payment code to your wallet." }
                 }
-                MarketButton(if (copied) "Copied" else "Copy payment code", primary = false) { copySensitive(context, code); copied = true }
+                MarketButton(if (copied) "Copied" else "Copy invoice", primary = false) { copySensitive(context, code); copied = true }
             }
             Working("Waiting for the money. This page closes when it arrives.")
             if (!test) Text("No bitcoin yet? People sell it here: search for “bitcoin” on Home.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         } else if (refusal != null) Text(refusal)
         else if (needed.sats > 0 && (wallet.busy || wallet.error.isBlank())) {
             Text(money(needed.sats), style = MaterialTheme.typography.headlineLarge)
-            Working("Getting your payment code…")
+            Working("Getting your invoice…")
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(value?.let(::money) ?: if (needed.sats > 0) "" else "How much?", style = MaterialTheme.typography.headlineLarge); Text(if (needed.sats > 0) "What your payment and its fee still need." else "Choose how much to add to your wallet.", color = Muted) }
             OutlinedTextField(amount, { amount = it.filter { digit -> digit in '0'..'9' }.take(13) }, Modifier.fillMaxWidth().testTag("addMoneyAmount"), label = { Text(if (test) "Amount in test sats" else "Amount in sats") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             MarketButton("Continue", Modifier.testTag("addMoneyContinue"), enabled = wallet.ready && !wallet.busy && value != null) { ask(value!!) }
             // Some mints take a while to answer.
-            if (wallet.busy && asking) Working("Getting your payment code…")
-            Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "No bitcoin yet? People sell it here: search for “bitcoin” on Home. ${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            if (wallet.busy && asking) Working("Getting your invoice…")
+            Text("Next you get an invoice to pay from any bitcoin wallet that supports Lightning. " + if (test) "This is test money without value." else "No bitcoin yet? People sell it here: search for “bitcoin” on Home. ${mintLabel(needed.mint)} holds the balance until you spend it.", color = Muted, style = MaterialTheme.typography.bodyMedium)
         }
         (problem ?: wallet.error.takeIf(String::isNotBlank))?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (wallet.ready && !arrived && needed.sats > 0) TextButton(enabled = !wallet.busy, onClick = { fullWallet = true }) { Text("Other ways to add money") }

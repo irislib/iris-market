@@ -52,6 +52,20 @@ test('a seller hears that the money for this order was collected for another one
   assert.equal(at([sent('a','gone'),{...sent('b','kept'),text:code+'x'}]),'gone','that was other money');
   assert.equal(at([sent('a','gone'),{...sent('a','kept'),id:'again'}]),'taken','it was for this order after all');
 });
+test('the same coins written as another code are the same money',async()=>{
+  const {getEncodedToken}=await import('@cashu/cashu-ts'),{coinsOf,sameMoney}=await import('../src/cashu-coins.ts');
+  const coin=(secret,amount)=>({id:'009a1f293253e41e',amount,secret,C:'02'+'ab'.repeat(32)}),mint='https://testnut.cashu.space',write=proofs=>getEncodedToken({mint,unit:'sat',proofs});
+  const [a,b,c]=[coin('aa'.repeat(32),16),coin('bb'.repeat(32),8),coin('cc'.repeat(32),8)],first=write([a,b]),turned=write([b,a]),older='cashuA'+Buffer.from(JSON.stringify({token:[{mint,proofs:[a,b]}],unit:'sat'})).toString('base64url');
+  assert.equal(new Set([first,turned,older]).size,3);assert.match(older,/^cashuA/);
+  for(const code of [first,older])assert.deepEqual(coinsOf(code),[a.secret,b.secret]);
+  // A long secret, and proofs of where coins come from, change nothing.
+  const locked={...coin(JSON.stringify(['P2PK',{nonce:'n'.repeat(300),data:'02',tags:[]}]),4),dleq:{e:'1'.repeat(64),s:'2'.repeat(64),r:'3'.repeat(64)}};assert.deepEqual(coinsOf(write([locked])),[locked.secret]);
+  assert(sameMoney(first,turned)&&sameMoney(first,older)&&sameMoney(first,write([b,c])));assert(!sameMoney(write([a]),write([c])));
+  for(const broken of ['cashuBabc','cashuA!!','cashuB'+'_'.repeat(4000)])assert.deepEqual(coinsOf(broken),[broken]);
+  const sent=(id,money,text,mine=false)=>({id:'for-'+id,text,mine,money,context:{order_id:id}}),order=id=>({id,status:'accepted',payment:{status:'requested'}});
+  assert.equal(directMoney(order('a'),false,[sent('a','gone',turned),sent('b','kept',first)],()=>true).money,'other-order');
+  assert.deepEqual([...paysOther([sent('a',undefined,first,true),sent('b',undefined,turned,true)],[order('a'),order('b')])],['for-b']);
+});
 test('money that never reached the seller is asked for again, and then the buyer can pay',()=>{
   const code='cashuBo2FteBtodHRwczovL3Rlc3RudXQuY2FzaHUuc3BhY2VhdWNzYXRhdIA',sent=(id,money,mine=true,text=code)=>({id,text,mine,money,context:{order_id:'o'}});
   const order=(missing,status='accepted')=>({id:'o',status,payment:{status:'requested',...(missing?{missing}:{})}}),at=(messages,missing,status)=>directMoney(order(missing,status),true,messages,()=>true).money;

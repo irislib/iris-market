@@ -116,6 +116,13 @@ impl Net {
     }
     /// Everything on this device happened before anybody else joined.
     fn age(&mut self, device: usize) {
+        // Whatever the others sent to this person was written then, too.
+        for other in &mut self.devices {
+            for sent in &mut other.chat.state.sent_lately {
+                sent.rumor.created_at =
+                    nostr::Timestamp::from(sent.rumor.created_at.as_secs() - 1_000);
+            }
+        }
         self.chat(device)
             .transaction(|chat| {
                 for message in chat

@@ -270,6 +270,9 @@ test('checkout sends a protected order in one step with the suggested provider a
     request:async(l,draft,saved,id)=>{requests.push({draft,id});if(requests.length===1)throw Error('Try again.');},checkout:()=>assert.fail('not needed')};
   const f=fixture({buyerView:true,escrow,requestOrder:async(l,draft)=>{direct.push(draft);return f.job;}});try{
     f.ui.buy(camera());const form=f.page.querySelector('form.order-review');
+    // Enter presses the first button that sends the form, so no other one may do that, and Enter in a field does nothing.
+    assert.deepEqual([...form.querySelectorAll('button')].filter(button=>button.type==='submit').map(button=>button.textContent),['Send order request']);
+    for(const field of form.querySelectorAll('input')){const key=new window.Event('keydown',{bubbles:true,cancelable:true});key.key='Enter';field.dispatchEvent(key);assert(key.defaultPrevented);}
     assert(form.querySelector('input[type=radio]').checked);assert(find(form,'Run by AI. No guarantee.'));
     enter(form.querySelector('input[type=number]'),'3');form.querySelector('textarea').value='Leave it at the door';enter(addressField(form),home.address);
     assert(find(form,'Send order request'));submit(form);await settle();submit(f.page.querySelector('form.order-review'));await settle();
@@ -849,7 +852,10 @@ test('money for a cancelled order stays with, or goes back to, the person who pa
     // The seller has collected it: they owe it, and both can see that.
     f.job.payment={...f.job.payment,status:'received'};
     chat(buyer,[[buyer,text]]);assert.match(title(),/ has your money$/);assert(find(f.page.querySelector('.order-next'),'Message seller'));assert(!find(f.page,'Take back 10 test sats'));
-    chat(seller,[[buyer,text,'kept']]);assert.match(title(),/^Send .* their money back$/);find(f.page,'Send back 10 test sats').click();assert.deepEqual(f.payments.at(-1),{id:'job',returning:true,round:0});
+    chat(seller,[[buyer,text,'kept']]);assert.match(title(),/^Send .* their money back$/);
+    // Nobody puts away what they owe without being asked.
+    find(f.page,'Archive order').click();await settle();assert.match(f.page.textContent,/You still have .*’s money/);assert(find(f.page,'Archive anyway'));assert(!find(f.page,'Archive order'));find(f.page,'Keep order').click();await settle();assert(find(f.page,'Archive order'));
+    find(f.page,'Send back 10 test sats').click();assert.deepEqual(f.payments.at(-1),{id:'job',returning:true,round:0});
     chat(seller,[[buyer,text,'kept'],[seller,refund]]);assert.match(title(),/^You sent .* their money back$/);assert(!find(f.page,'Send back 10 test sats'));
     chat(seller,[[buyer,text,'kept'],[seller,refund,'gone']]);assert.match(title(),/^The money went back to /);
     chat(seller,[[buyer,text,'kept'],[seller,'Cashu payment']]);assert(!find(f.page,'Send back 10 test sats'),'sent back from another device');
@@ -897,6 +903,55 @@ test('after taking the money back the buyer can pay again, as a new payment, and
     assert.equal(f.page.querySelector('.order-next h3').textContent,'The payment is gone');assert(!find(f.page,'Collect 10 test sats'));
     f.setState({ownerPubkey:buyer,conversations:[{pubkey:seller,messages:[{id:'m',mine:true,text:'Cashu payment',context}]}]});f.ui.open('job');
     assert(!find(f.page,'Pay 10 test sats'),'paid from another device');
+  }finally{f.cleanup();}
+});
+
+test('an order that was opened before it reached this device opens once it is here',()=>{
+  const f=fixture({buyerView:true});try{
+    f.setState({orders:[]});f.ui.open('job');assert.match(f.page.textContent,/not available on this device yet/);
+    f.setState({orders:[f.job]});assert.match(f.page.textContent,/Order details/);assert.doesNotMatch(f.page.textContent,/not available on this device yet/);
+    // Whoever went on to something else is left alone.
+    f.setState({orders:[]});f.ui.open('job');f.ui.open(undefined,'sales');f.setState({orders:[f.job]});assert.doesNotMatch(f.page.textContent,/Order details/);
+  }finally{f.cleanup();}
+});
+
+test('somebody who paid from two devices can take one payment back',async()=>{
+  const taken=[],text=token(10),other=getEncodedToken({mint:'https://testnut.cashu.space',unit:'sat',proofs:[{id:'00ad268c4d1f5826',amount:10,secret:'another ten',C:'02'+'11'.repeat(32)}]}),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onTakeBack:async code=>{taken.push(code);}}),context={order_id:'job'};
+  const mine=(id,words,more)=>({id,mine:true,text:words,context,...more}),show=(...messages)=>{f.setState({conversations:[{pubkey:seller,messages}]});f.ui.open('job');},note=/You paid for this order twice/;
+  const press=async code=>{taken.length=0;const buttons=[...f.page.querySelectorAll('button')].filter(button=>button.textContent==='Take back 10 test sats');assert.equal(buttons.length,1);buttons[0].click();await settle();assert.deepEqual(taken,[code]);};
+  try{
+    f.job.shipment.stops=[];show();assert.equal(f.ui.paidAlready(f.job),false);
+    show(mine('a',text));assert.doesNotMatch(f.page.textContent,note);assert.equal(f.ui.paidAlready(f.job),true);
+    show(mine('a',text),mine('again',text));assert.doesNotMatch(f.page.textContent,note,'the same money');
+    // Every device offers the same one, so that they do not take back both.
+    show(mine('a',text),mine('b',other));assert.match(f.page.textContent,note);await press(other);
+    f.job.payment.status='received';show(mine('a',text),mine('b',other));assert.match(f.page.textContent,note);await press(other);
+    show(mine('a',text),mine('b',other,{money:'gone'}));assert.match(f.page.textContent,note);await press(text);
+    show(mine('a',text,{money:'gone'}),mine('b',other,{money:'kept'}));assert.doesNotMatch(f.page.textContent,note);assert(!find(f.page,'Take back 10 test sats'));
+    // The other payment can come here without its code.
+    show(mine('a','Cashu payment'),mine('b',other));assert.match(f.page.textContent,note);await press(other);
+    f.job.payment.status='requested';show(mine('b','Cashu payment'));assert.equal(f.ui.paidAlready(f.job),true);
+    show(mine('a',text,{money:'kept'}));assert.equal(f.ui.paidAlready(f.job),false,'it came back');
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'a',mine:false,text,context,money:'kept'},{id:'b',mine:false,text:other,context}]}]});f.ui.open('job');assert.match(f.page.textContent,/paid twice by mistake/);
+  }finally{f.cleanup();}
+});
+
+test('a seller whose other device collected the money for another order reads why this one is not paid',()=>{
+  const text=token(10),f=fixture({payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'}}),first={...f.job,id:'first',createdAt:1,payment:{...f.job.payment,status:'received'}};
+  const got=(id,order,more)=>({id,mine:false,text,context:{order_id:order},...more}),show=orders=>{f.setState({ownerPubkey:seller,orders,conversations:[{pubkey:buyer,messages:[got('a','first'),got('b','job',{money:'gone'})]}]});f.ui.open('job');return f.page.querySelector('.order-next').textContent;};
+  try{
+    assert.match(show([first,f.job]),/sent the same payment for another order/);
+    assert.match(show([{...first,payment:{...first.payment,status:'requested'}},f.job]),/The payment is gone/);
+  }finally{f.cleanup();}
+});
+
+test('money that another order had already is said to pay nothing here, and paying again is a new payment',()=>{
+  const text=token(10),f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'}}),first={...f.job,id:'first',createdAt:1,payment:{...f.job.payment,status:'received'}};
+  const sent=(id,order,at)=>({id,mine:true,text,createdAt:at,context:{order_id:order}}),note=/had already gone to another order/;
+  try{
+    f.job.shipment.stops=[];f.setState({orders:[first,f.job],conversations:[{pubkey:seller,messages:[sent('a','first',1),sent('b','job',2)]}]});f.ui.open('job');
+    assert.match(f.page.querySelector('.order-next').textContent,note);find(f.page,'Pay 10 test sats').click();assert.deepEqual(f.payments,[{id:'job',round:1}]);
+    f.ui.open('first');assert.doesNotMatch(f.page.textContent,note);
   }finally{f.cleanup();}
 });
 
@@ -994,7 +1049,7 @@ test('an order whose payment was cut off says so, on its page and in the list',a
   const f=fixture({buyerView:true,payment,onCollect:async()=>{}});
   try{
     paymentStarted(name);f.ui.open('job');await settle();assert.match(f.page.querySelector('.order-next h3').textContent,/^Finish paying /);assert(!find(f.page,'Pay 10 test sats'));
-    find(f.page,'Finish paying').click();await settle();assert.equal(f.payments.at(-1).id,'job');
+    find(f.page,'Finish paying').click();await settle();assert.equal(f.payments.at(-1).id,'job');assert.equal(f.payments.at(-1).finish,true);
     // Another amount is another payment.
     f.job.payment={...payment,amount:'12'};f.setState({});await settle();assert(find(f.page,'Pay 12 test sats'));
     f.job.payment=payment;paymentOver(name);f.setState({});await settle();assert(find(f.page,'Pay 10 test sats'));
@@ -1018,6 +1073,17 @@ test('a payment that was cut off is never lost sight of when the order is cancel
     // Payments that an older version remembered by name alone.
     window.localStorage?.setItem('iris-market:unfinished-payments:v1',JSON.stringify([name]));if(window.localStorage&&globalThis.localStorage){f.setState({});await settle();assert(find(f.page,'Take your money back'));}
   }finally{paymentOver(name);f.cleanup();}
+});
+test('an order that stays open looks again whether its money is still there',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+  const looked=[],text=token(10),turn=async()=>{for(let i=0;i<6;i++)await new Promise(done=>setImmediate(done));};
+  const f=fixture({buyerView:true,payment:{amount:'10',mint:'https://testnut.cashu.space',status:'requested'},onCollect:async()=>{},onLookFor:async code=>{looked.push(code);}});
+  try{
+    f.setState({ownerPubkey:seller,conversations:[{pubkey:buyer,messages:[{id:'m1',mine:false,text,context:{order_id:'job'}}]}]});f.ui.open('job');await turn();assert.equal(looked.length,1);
+    t.mock.timers.tick(20_000);f.setState({});await turn();assert.equal(looked.length,1,'not more often than every half minute');
+    t.mock.timers.tick(31_000);await turn();assert.equal(looked.length,2);t.mock.timers.tick(31_000);await turn();assert.equal(looked.length,3);
+    f.job.payment.status='received';f.setState({});await turn();t.mock.timers.tick(90_000);await turn();assert.equal(looked.length,3,'nothing is left to look for');
+  }finally{f.cleanup();}
 });
 test('both hear that a payment was used as soon as the order is opened, once for each payment, and the buyer can pay again when asked',async()=>{
   const looked=[],text=token(10);let f;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {enterSendsNothing} from '../dom.ts'
   import type {OrdersState} from './state.svelte.ts'
 
   let {orders: s}: {orders: OrdersState} = $props()
@@ -20,7 +21,7 @@
   }
 </script>
 
-<form class="order-route-form" onsubmit={submit}>
+<form class="order-route-form" onsubmit={submit} onkeydown={enterSendsNothing}>
   {#each places as place}<span hidden use:editor={place}></span>{/each}
   <p class="small muted">Only {order.fulfillment === 'pickup' ? 'the buyer sees' : 'the buyer and their courier see'} this. Add opening hours or directions to the same line.</p>
   <button type="submit" class="button primary" data-order-action disabled={s.busy}>Save address</button>

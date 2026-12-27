@@ -722,6 +722,7 @@ final class MarketStore: ObservableObject {
             command(["type": "send_order_payment_token", "order_id": orderID, "token": token]) { continuation.resume(returning: $0) }
         }
         guard generation == accountGeneration else { throw CancellationError() }
+        if !success, let alert, alert.hasPrefix("You already ") { self.alert = nil; throw NativeWalletProblem(message: alert) }
         guard success else { throw NativeWalletProblem(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
     /// Until the wallet says what came of it, a code that looks used may have been used right here.

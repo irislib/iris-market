@@ -132,6 +132,7 @@ extension MarketSnapshot {
         return cards.filter(\.needsProvider) + cards.filter { !$0.needsProvider }
     }
     /// This person already has a listing where people find them as a provider.
+    var offersTransport: Bool { listings.contains { $0.mine && $0.status == "active" && $0.side == "offer" && $0.transportType != nil } }
     var offersEscrow: Bool { listings.contains { $0.mine && $0.tags?.contains("escrow-provider") == true } }
     /// How many orders and escrow jobs wait for this person.
     /// Conversations whose newest message from the other person has not been opened.

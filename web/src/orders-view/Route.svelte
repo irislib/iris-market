@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {enterSendsNothing} from '../dom.ts'
   import type {Shipment, ShipmentStop} from '../orders.ts'
   import {courierKey, localDateTime} from './format.ts'
   import Person from './Person.svelte'
@@ -41,7 +42,7 @@
   }
 </script>
 
-<form class="order-route-form" onsubmit={submit}>
+<form class="order-route-form" onsubmit={submit} onkeydown={enterSendsNothing}>
   <label class="order-field"><span>Carrier tracking link</span><input bind:this={tracking} type="url" value={order.shipment?.trackingUrl || ''} placeholder="https://…"></label>
   <div class="order-route-stops">
     {#each rows as stop, index (stop.key)}

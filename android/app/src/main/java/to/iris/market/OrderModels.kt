@@ -221,6 +221,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     val paymentTitle: String? = null,
     /** What to ask before cancelling an order that was paid. */
     val cancelQuestion: OrderNextStep? = null,
+    val archiveQuestion: OrderNextStep? = null,
     /** What the order comes to in sats, when the seller asks for more than that. */
     val agreedSats: Long? = null,
     /** The seller said no before accepting it. */
@@ -244,6 +245,8 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
     val pageStep: OrderNextStep? get() = nextStep?.takeUnless { escrowTradeId != null && !it.apart && (it.protected || held && status != "in-transit") }
+    /** Money can go out for this order now: nobody has sent it yet, also not on another device of this person. */
+    val takesPayment: Boolean get() = actions.any { it.id == "pay" || it.id == "send-back" }
     /** The seller checks the collector's code, until the collector's receipt asks them to confirm instead. */
     val scansPickup: Boolean get() = pickupReceiptRole == "merchant" && active && pickupReceipt?.state != "confirmed" && actions.none { it.id == "confirm-handover" } && handoffs.none { it.kind == "pickup" && it.action == "checked" }
     /** Codes that mean something now: a drop-off code only once the order is on its way to that person. */
@@ -364,7 +367,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
                 value.optJSONObject("nextStep")?.let(OrderNextStep::parse), OrderAction.parse(value.optJSONArray("actions")), value.optBoolean("held"), value.textOrNull("pickupCode"), value.textOrNull("codeHint"),
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
-                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
+                value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optJSONObject("archiveQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
                 value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) }, value.textOrNull("courierOwes"), UnsentPayment.parse(value.optJSONArray("unsent")))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }

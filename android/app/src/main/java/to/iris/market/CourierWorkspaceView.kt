@@ -108,7 +108,7 @@ enum class CourierSection(val label: String) { WORK("Find work"), JOBS("My jobs"
     DisposableEffect(Unit) { onDispose { model.filter(before.query, before.side, before.aiSearch, before.networkOnly) } }
 }
 
-private fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<Listing> {
+internal fun MarketSnapshot.activeListings(test: (Listing) -> Boolean): List<Listing> {
     val now = System.currentTimeMillis() / 1000
     return listings.filter { it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && test(it) }.sortedByDescending { it.createdAt }
 }

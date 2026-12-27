@@ -109,18 +109,18 @@
           {#if w.topUp.image}<img class="wallet-invoice-qr" alt="Payment code" src={w.topUp.image}>{/if}
           <div class="wallet-actions">
             {#if w.topUp.uri}<a class="button primary" href={w.topUp.uri}>Open wallet app</a>{/if}
-            <button type="button" class="button secondary" onclick={() => w.copyTopUp()}>{w.copied ? 'Copied' : 'Copy payment code'}</button>
+            <button type="button" class="button secondary" onclick={() => w.copyTopUp()}>{w.copied ? 'Copied' : 'Copy invoice'}</button>
           </div>
           <p class="small muted" role="status">Waiting for the money. You’ll see here when it arrives.</p>
           <p class="small muted">No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>
         {:else if w.adding && view.disabled}
-          <p class="small muted" role="status">Getting your payment code…</p>
+          <p class="small muted" role="status">Getting your invoice…</p>
         {:else}
           <form id="wallet-top-up-form" onsubmit={submit(() => void w.createTopUp())}>
             {#if !w.adding}<label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required bind:value={w.topUpAmount}></label>{/if}
             <button class="button primary" disabled={view.disabled}>Continue</button>
           </form>
-          <p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>
+          <p class="small muted">Next you get an invoice to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>
         {/if}
         <p class="small muted">{mintName(w.topUp?.mint ?? w.topUpMint)} holds the balance until you spend it.</p>
         <button type="button" class="text-button" onclick={() => { if (w.adding) w.finishAdding(); else { w.topUp = undefined; w.topUpShown = false } }}>Back</button>
@@ -175,15 +175,15 @@
     <div class="wallet-balance"><strong id="wallet-balance">{view.balance}</strong><span id="wallet-estimate" class="muted">{view.estimate}</span></div>
     {#each view.notices as notice}<p class="wallet-notice">{notice}</p>{/each}
     <div class="wallet-actions" hidden={!!w.adding}><button id="wallet-receive-tab" class="button primary" onclick={() => w.toggleReceive()}>Add money</button><button id="wallet-send-tab" class="button secondary" onclick={() => w.toggleSend()}>Send</button></div>
-    <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Reclaim</button>{/if}</div>{/each}</div>
+    <div id="wallet-pending">{#each view.pending as row}<div class="wallet-pending-row"><div><span>{row.label}</span>{#if row.item.error}<p class="small muted">{row.item.error}</p>{/if}</div><button class="text-button" onclick={() => void w.recover(row.item.id)}>Check status</button>{#if row.reclaim}<button class="text-button" onclick={() => void w.cancelPayment(row.item.id)}>Take back</button>{/if}</div>{/each}{#if view.aside}<p id="wallet-aside" class="small muted">{view.aside}</p>{/if}</div>
   <section id="wallet-receive" class="wallet-flow" hidden={!w.receiveShown}>
     <h3 hidden={!!w.adding}>Add money</h3>
     <div class="segments">{#each [['lightning', 'From a bitcoin wallet'], ['cashu', 'With a payment code']] as [mode, label]}<button data-receive={mode} class:selected={w.receiveMode === mode} aria-pressed={w.receiveMode === mode} onclick={() => w.setReceiveMode(mode)}>{label}</button>{/each}</div>
-    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden || view.invoiceMade} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get a code to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p></form>
+    <form id="wallet-invoice-form" hidden={w.invoiceFormHidden || view.invoiceMade} onsubmit={submit(() => void w.createInvoice())}><label>Amount in sats<input name="amount" inputmode="numeric" pattern="[0-9]+" required bind:value={w.invoiceAmount}></label><button class="button primary" disabled={view.disabled}>Continue</button><p class="small muted">Next you get an invoice to pay from any bitcoin wallet that supports Lightning. No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p></form>
     <div id="wallet-invoice" hidden={!w.invoiceShown}>
-      <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Payment code" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
-      {#if w.copyByHand}<label>Payment code<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>{/if}
-      <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open wallet app</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy payment code</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
+      <img id="wallet-invoice-qr" class="wallet-invoice-qr" alt="Invoice" hidden={!w.invoicePresented} src={w.invoiceImage || undefined}>
+      {#if w.copyByHand}<label>Invoice<textarea id="wallet-invoice-text" readonly rows="3" value={view.invoice?.request ?? ''}></textarea></label>{/if}
+      <div class="wallet-actions"><a id="wallet-open-invoice" class="button primary" hidden={!w.invoicePresented} href={w.invoiceUri || undefined}>Open wallet app</a><button id="wallet-copy-invoice" class="button secondary" onclick={() => void w.copy(view.invoice?.request ?? '')}>Copy invoice</button><button id="wallet-check-invoice" class="text-button" disabled={view.disabled} onclick={() => void w.checkInvoice()}>Check payment</button></div>
       <p id="wallet-invoice-state" class="small muted" role="status">{view.invoiceLabel}</p>
       {#if !view.testMoney}<p class="small muted">No bitcoin yet? People sell it here: search for “bitcoin” on Home.</p>{/if}
     </div>

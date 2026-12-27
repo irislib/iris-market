@@ -127,7 +127,7 @@ export async function startDemoActors({relay,publicRelays,origin,durationMs=1200
           if(order.status==='requested')await seller.client.updateOrder(order.id,{status:'accepted'});
           const scenario=scenarioFor(seller.kind,order), frame=simulationAt(scenario,0,durationMs);
           const existing=order.shipment.stops.length>0;
-          if(!existing)await seller.client.updateOrder(order.id,{shipment:{eta:now()+Math.ceil(durationMs/1000),stops:frame.stops.map(stop=>({id:stop.id,label:stop.kind==='pickup'?(seller.kind==='ride'?'Pick up passenger':'Collect parcel'):(seller.kind==='ride'?'Drop off passenger':'Deliver parcel'),address:stop.name,coordinates:stop.coordinates,status:'pending',courierPubkey:seller.courier.state().ownerPubkey}))}});
+          if(!existing)await seller.client.updateOrder(order.id,{shipment:{eta:now()+Math.ceil(durationMs/1000),stops:frame.stops.map(stop=>({id:stop.id,label:stop.kind==='pickup'?(seller.kind==='ride'?'Pickup':'Collect parcel'):(seller.kind==='ride'?'Destination':'Deliver parcel'),address:stop.name,coordinates:stop.coordinates,status:'pending',courierPubkey:seller.courier.state().ownerPubkey}))}});
           journey={seller,start:existing&&order.shipment.eta?(order.shipment.eta*1000-durationMs):clockMs(),stage:existing?'restored':''};journeys.set(order.id,journey);await persist();
           if(!existing)await speak(seller.client,order.buyer,seller.kind==='ride'?'Test payment received. Demo ride accepted. Your simulated driver is on the way.':'Test payment received. The simulated courier will collect your imaginary parcel.',order.id);
         }

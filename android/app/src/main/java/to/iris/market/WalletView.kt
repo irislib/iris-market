@@ -179,7 +179,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
             catch(e:CancellationException){throw e}
             catch(e:Exception){
                 val missing=missingSats(marketErrorMessage(e))
-                state.value=state.value.copy(missing=missing,usedElsewhere=missing!=null&&marketErrorMessage(e)?.contains("used on another device")==true,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.gone(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
+                state.value=state.value.copy(missing=missing,usedElsewhere=missing!=null&&marketErrorMessage(e)?.contains("used on another device")==true,error=(e as? WalletProblem)?.message ?: if(missing!=null)"Your wallet doesn’t have enough for this and the fee yet." else WalletWords.known(marketErrorMessage(e)) ?: "This didn’t work. Your money and unfinished payments are still saved here. Check your connection and try again.")
             }
             finally {state.value=state.value.copy(busy=false)}
         }
@@ -531,9 +531,9 @@ private val JSONObject.isTestMoney get() = optBoolean("test_only") || isTestMint
                 if (!collected) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MarketButton("Share code", Modifier.testTag("walletShareCode"), enabled = !checkFirst) { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, token.getString("token")), "Share payment code")) }
                     MarketButton(if (copied) "Copied" else "Copy code", Modifier.testTag("walletCopyCode"), primary = false, enabled = !checkFirst) { copySensitive(context, token.getString("token")); copied = true }
+                    problem()
                     QuietButton("Take back", enabled = ready) { takingBack = mint to token.getString("operation_id") }
-                }
-                problem()
+                } else problem()
             }
             // Someone who never had money learns that first. Others may still check an earlier payment.
             sources.isEmpty() && activity.isEmpty() -> { Text("There is no money to send yet.", color = Muted); MarketButton("Add money") { addAny() } }

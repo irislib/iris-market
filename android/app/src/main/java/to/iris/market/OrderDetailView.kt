@@ -49,8 +49,11 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     var chatAbout by remember(order.id) { mutableStateOf(order.id) }
     /** The order somebody pays for: this one, or its courier's job. */
     var paysFor by remember(order.id) { mutableStateOf(order.id) }
+    /** Whether that payment only has to be finished. */
+    var finishes by remember(order.id) { mutableStateOf(false) }
     var cancelling by remember(order.id) { mutableStateOf(false) }
     var takingDown by remember(order.id) { mutableStateOf(false) }
+    var archiving by remember(order.id) { mutableStateOf(false) }
     var confirmingPayment by remember(order.id) { mutableStateOf(false) }
     // Money that waits is collected, not confirmed by hand, unless collecting it has failed.
     var uncollected by remember(order.id) { mutableStateOf(false) }
@@ -72,7 +75,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     /** Money on the way that is this person's to collect or to take back. */
     val money = remember(order, state.conversations) { order.money(state.conversations) }
     // The buyer may have taken the money back since.
-    val uncollectedPayment = order.moneyMessage.takeIf { order.nextStep?.key in setOf("collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left") }
+    val uncollectedPayment = order.moneyMessage.takeIf { order.payment?.status == "received" || order.nextStep?.key in setOf("collect-payment", "wait-collect", "cancelled-uncollected", "cancelled-uncollected-other", "cancelled-uncollected-left") }
     LaunchedEffect(order.id, uncollectedPayment) { if (uncollectedPayment != null && !state.demo) model.checkMoney(order.id) }
     // What went wrong was about the order as it was then.
     val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id
@@ -121,16 +124,16 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = it.token } } }
             "bring-back" -> { error = null; session.run { bringBack(order.unsent); withContext(Dispatchers.Main) { tookBack = "" } } }
-            "send-back" -> { paysFor = order.id; page = OrderPage.Pay }
+            "send-back" -> { paysFor = order.id; finishes = action.label.startsWith("Finish"); page = OrderPage.Pay }
             "message" -> chat()
             "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
             "message-courier" -> state.orders.courierJob(order)?.let(::chat)
-            "pay" -> { paysFor = order.id; page = OrderPage.Pay }
+            "pay" -> { paysFor = order.id; finishes = action.label.startsWith("Finish"); page = OrderPage.Pay }
             "collected" -> command("acknowledge_order_pickup")
             "confirm-handover" -> command("confirm_order_pickup")
             "open-delivery" -> order.deliveryOrderId?.let(openOrder)
             // Nothing but the payment is left to do on that delivery's own page.
-            "open-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job -> if (job.nextStep?.key == "pay") { paysFor = job.id; page = OrderPage.Pay } else openOrder(job.id) }
+            "open-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.let { job -> if (job.nextStep?.key == "pay") { paysFor = job.id; finishes = false; page = OrderPage.Pay } else openOrder(job.id) }
             // The delivery whose courier dropped out and still has this person's money.
             "take-back-owed" -> state.orders.firstOrNull { it.id == order.courierOwes }?.money(state.conversations)?.let {
                 error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = it.token } }
@@ -156,7 +159,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         // A whole page, so that a stray swipe never throws away what they typed.
         OrderPage.Courier -> { val draft = courierDraft[0] ?: CourierDraft(order, state).also { courierDraft[0] = it }
             FullPage(back) { OrderArrangeDeliveryView(order, state, model, busy, draft, booked = { courierDraft[0] = null; back(); openOrder(it) }, close = back) }; return }
-        OrderPage.Pay -> { OrderPaymentView(state.orders.firstOrNull { it.id == paysFor } ?: order, state, model, back); return }
+        OrderPage.Pay -> { OrderPaymentView(state.orders.firstOrNull { it.id == paysFor } ?: order, state, model, finishes, back); return }
         OrderPage.Route -> { RouteEditor(order, state, model, busy, back); return }
         OrderPage.PickupPlace -> { OrderPickupPlaceView(order, state, model, busy, back); return }
         null -> Unit
@@ -166,6 +169,11 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
             else "It could not be collected here. Check your wallet first: until you collect it, ${if (order.deliveryRequest != null) "the customer" else "the buyer"} can take it back.") },
         confirmButton = { TextButton(onClick = { confirmingPayment = false; received(money) }) { Text("Yes, I have it") } },
         dismissButton = { TextButton(onClick = { confirmingPayment = false }) { Text("Not yet") } })
+    order.archiveQuestion?.takeIf { archiving }?.let { question ->
+        AlertDialog(onDismissRequest = { archiving = false }, title = { Text(question.title) }, text = { Text(question.detail) },
+            confirmButton = { TextButton(onClick = { archiving = false; archive() }) { Text("Archive anyway") } },
+            dismissButton = { TextButton(onClick = { archiving = false }) { Text("Keep order") } })
+    }
     if (takingDown) AlertDialog(onDismissRequest = { takingDown = false }, title = { Text("Take the listing down?") },
         text = { Text("People can no longer order it. Orders you already have stay open.") },
         confirmButton = { TextButton(onClick = { takingDown = false; order.items.firstOrNull()?.let { item -> error = null; model.orderCommand(JSONObject().put("type", "close").put("id", item.id), {}) { error = it } } }) { Text("Take it down") } },
@@ -297,7 +305,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 TextButton(enabled = !blocked, onClick = { perform(action) }, modifier = Modifier.testTag("order.${action.id}")) { Text(label(action), color = if (action.id == "cancel" && !blocked) MaterialTheme.colorScheme.error else LocalContentColor.current) }
             }
         }
-        if (order.terminal && (order.archived || !order.moneyWaits)) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = ::archive)
+        if (order.terminal && (order.archived || order.archiveQuestion != null || !order.moneyWaits)) MarketButton(if (order.archived) "Restore order" else "Archive order", enabled = !busy, primary = false, onClick = { if (!order.archived && order.archiveQuestion != null) archiving = true else archive() })
     }
 }
 
@@ -410,7 +418,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                         if (!order.terminal || stop.status != "pending") Text(when (stop.status) { "completed" -> "Completed"; "arrived" -> "Arrived"; else -> "Upcoming" }, color = Muted, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                stop.courierPubkey?.let { id -> Row(Modifier.clickable { openProfile(id) }) { UserRow(state.person(id), "Courier", 30.dp) } }
+                stop.courierPubkey?.let { id -> Row(Modifier.clickable { openProfile(id) }) { UserRow(state.person(id), order.deliveryRequest?.who ?: "Courier", 30.dp) } }
                 if (!onOwnLeg && open && stop.status != "completed" && (seller || stop.courierPubkey == owner)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !busy, onClick = { updateStop(stop.id, if (stop.status == "pending") "arrived" else "completed") }) {
                         Text(if (stop.status == "pending") "Mark arrived" else if (index == order.shipment.stops.lastIndex) "Complete delivery" else "Complete stop")

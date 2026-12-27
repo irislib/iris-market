@@ -1,3 +1,4 @@
+import {createLateDevices} from './late-devices.ts';
 import {deadline,follow,validRetention,validSeconds,timerFromRumor,type Retention,type Timer} from './retention.ts';
 import {merchantNotices,noticeMessageRow} from './merchant-notice.ts';
 import {createMatchBook,isPrivateMatch,type MatchAction} from '../private-matches.ts';
@@ -31,7 +32,7 @@ import type { Vault } from './vault.ts';
 import type {TabTurn} from './tabs.ts';
 import type { PrivateTransport } from './transport.ts';
 import type { HandoffKind } from '../order-handoff.ts';
-import { cashuTokens, containsCashu, MAX_TEXT } from '../cashu-content.ts';
+import { cashuTokens, containsCashu, holdsMoney, MAX_TEXT } from '../cashu-content.ts';
 import type { DeliveryPlace, OrderListing, OrderPatch, OrderRequestOptions, OrderView } from '../orders.ts';
 import { isSharedLoginEnabled, SHARED_LOGIN_REMOTE_SIGNER_PERMISSIONS, sharedLogin } from '../shared-login.ts';
 type AccountMode='local'|'extension'|'linked'|'shared';
@@ -146,6 +147,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   let matches:ReturnType<typeof createMatchBook>,syncingMatches:Promise<void>;
   let orders:ReturnType<typeof createOrderBook>, syncingOrders:Promise<void>;
   let controls:ReturnType<typeof createChatControls>,syncingControls:Promise<void>;
+  let late:ReturnType<typeof createLateDevices>|undefined;
   let tradeBook:ReturnType<typeof createMarketTrades>, syncingTrades:Promise<void>;
   let retention:Retention=follow,chatTimers:Record<string,Timer>={},expiryTimer:ReturnType<typeof setTimeout>;
   const wireDeadlines=new Map<string,{end:number;observed:number}>();
@@ -193,7 +195,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     if (signed.kind === 24242) validateUploadAuthorization(signed,undefined);
     return signed;
   };
-  const codesFromOthers = (token:string) => [...conversations.values()].flat().filter(row=>!row.mine&&row.text.includes(token));
+  const codesFromOthers = (token:string) => [...conversations.values()].flat().filter(row=>!row.mine&&holdsMoney(row.text,token));
   const saveMessage = (pubkey:string, message:ChatMessage) => {
     const attempt = generation;
     const operation = messageWrites.then(async () => {
@@ -376,6 +378,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
   const privateStorage = { ...vault, async put(key,value){
     if(forNobody(key))return vault.del(key);
     const id=learnDeadline(key,value);
+    if(id&&key.startsWith('v1/message-queue/'))late?.queued(id,value.targetKey);
     if(id && ((wireDeadlines.get(id)?.end??Infinity)<=now() || orders&&!orders.canPublish(id)))return vault.del(key);
     return vault.put(key,value);
   }};
@@ -544,6 +547,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
             }
             retryOutbox(); scheduleBackground();
           }
+          if(attempt===generation&&event.kind===37368&&event.pubkey!==account.owner)lookForLateDevices(event.pubkey);
         }).catch(report);
       } }, { signal: controller.signal }).close,
       nostrFetch: async filter => (await transport.query([filter], { signal: controller.signal })).events,
@@ -776,6 +780,13 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     })().catch(()=>{if(attempt===generation&&status==='ready'){chatStatus='pending';notify();}}).finally(()=>{if(attempt===generation)activation=undefined;});
     return activation;
   }
+  let lateTimer:ReturnType<typeof setTimeout>|undefined;const latePeers=new Set<string>();
+  /** The chat library first sends what waits for the devices on that list. */
+  function lookForLateDevices(peer:string) {
+    latePeers.add(peer);
+    lateTimer??=setTimeout(()=>{lateTimer=undefined;const peers=[...latePeers];latePeers.clear();for(const one of peers)void late?.check(one).catch(report);},500);
+    lateTimer.unref?.();
+  }
   function needsBackground() {
     if (!runtime || !canSend()) return true;
     if (publicQueue.size > 0 || !!profilePatch) return true;
@@ -805,7 +816,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     const attempt=generation,book=tradeBook,activeRuntime=runtime;
     syncingTrades=(async()=>{for(const job of book.jobs()){
       check(attempt);
-      if(!job.expires||job.expires>now())await activeRuntime.sendEvent(job.peer,job.rumor);
+      if(!job.expires||job.expires>now()){await activeRuntime.sendEvent(job.peer,job.rumor);check(attempt);await late?.sent(job.peer,job.rumor);}
       check(attempt);await book.handed(job.rumor.id);
     }})().catch(report).finally(()=>{if(attempt===generation)syncingTrades=undefined;});
     return syncingTrades;
@@ -871,6 +882,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
           // The exact rumor was durably saved with the local order before this
           // background discovery/encryption step. Retries reuse its ID and tags.
           await activeRuntime.sendEvent(job.recipient,job.rumor);check(attempt);
+          if(job.action!=='location')await late?.sent(job.recipient,job.rumor);
           await book.handed(job.id);
           if(job.action!=='location' && !isPickupMessage(job.rumor))await saveMessage(job.recipient,{id:job.id,text:job.rumor.content,mine:true,createdAt:job.rumor.created_at,...(rumorMilliseconds(job.rumor)!==undefined?{createdAtMs:rumorMilliseconds(job.rumor)}:{}),delivery:book.jobs().some(item=>item.id===job.id)?'queued':'sent',orderId:job.orderId,context:orderContext(job.orderId),system:true});
         }catch{check(attempt);report();}
@@ -894,6 +906,8 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     tradeBook=createMarketTrades(vault,account.owner,getPublicKey(Uint8Array.from(account.deviceSecret)),()=>check(attempt));
     await tradeBook.load();check(attempt);
     controls=createChatControls({vault,owner:account.owner,device:getPublicKey(Uint8Array.from(account.deviceSecret)),check:()=>check(attempt)});await controls.load();check(attempt);
+    late=createLateDevices({vault,now,current:id=>orders.canPublish(id),send:(peer,rumor)=>runtime.sendEvent(peer,rumor,undefined,{includeLocalSiblings:false}),
+      devicesOf:peer=>canSend()?runtime.getKnownAppKeysSnapshots().find(snapshot=>snapshot.ownerPubkey===peer)?.appKeys.getAllDevices()??[]:[]});await late.load();check(attempt);
     retention=await vault.get<Retention>('market/chat-retention')??follow;
     chatTimers=await vault.get<Record<string,Timer>>('market/chat-timers')??{};
     conversations.clear();
@@ -959,9 +973,9 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
     generation++; controller?.abort();
     const closing = outbox?.close(); runtime?.close(); transport?.close();
     // Writes from before another tab took over cannot be saved here; that tab has the newer data.
-    await Promise.allSettled([closing, messageWrites, vault.flush(), orders?.flush(), controls?.flush(), matches?.flush(), tradeBook?.flush()]);
+    await Promise.allSettled([closing, messageWrites, vault.flush(), orders?.flush(), controls?.flush(), late?.flush(), matches?.flush(), tradeBook?.flush()]);
     ownerSecret?.fill(0); runtime = outbox = transport = ownerSecret = undefined; messageWrites = Promise.resolve();
-    history=undefined;openingHistory=undefined;waitingForgotten=false;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
+    late=undefined;clearTimeout(lateTimer);lateTimer=undefined;latePeers.clear();history=undefined;openingHistory=undefined;waitingForgotten=false;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;
     authorizationChecked = false; conversations.clear();activation=syncing=syncingProfile=undefined;clearTimeout(retryTimer);retryTimer=undefined;controller=undefined;
     if(!keepSigner){postingRemote?.close();postingTransport?.close();enrollmentRemote?.close();postingRemote=postingTransport=enrollmentRemote=undefined;signer=enrollmentSigner=undefined;}
   }
@@ -1150,6 +1164,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       lastChatMs=Math.max(Date.now(),lastChatMs+1,...(conversations.get(pubkey)??[]).filter(message=>message.mine).map(message=>messageMilliseconds(message)+1));
       const seconds=chatTimers[pubkey]?.seconds;
       const rumor = await runtime.sendMessage(pubkey, text, {expiration:seconds?{ttlSeconds:seconds}:null,tags:[...contextTags(context),['ms',String(lastChatMs)]]});
+      void late?.sent(pubkey,rumor).catch(report);
       const expiresAt = getExpirationTimestampSeconds(rumor);
       const diagnostics = await runtime.queuedMessageDiagnostics(rumor.id);
       const queued = diagnostics.some(entry=>entry.ownerPubkey===pubkey)||await hasQueuedRecipientEnvelope(rumor.id,pubkey);
@@ -1191,7 +1206,7 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
         const codes=codesFromOthers(token).sort((a,b)=>messageMilliseconds(a)-messageMilliseconds(b));
         const cameWith=codes.find(row=>row.money==='kept')??codes.find(row=>orderId&&row.context?.order_id===orderId)??codes[0];
         const now=(row:ChatMessage):MoneyFound=>found==='kept'&&(row.mine||row.id===cameWith?.id)?'kept':'gone';
-        const about=(row:ChatMessage)=>row.money!=='kept'&&row.text.includes(token)&&row.money!==now(row);
+        const about=(row:ChatMessage)=>row.money!=='kept'&&holdsMoney(row.text,token)&&row.money!==now(row);
         return new Map([...conversations].filter(([,rows])=>rows.some(about)).map(([peer,rows])=>[peer,rows.map(row=>about(row)?{...row,money:now(row),...(now(row)==='kept'&&came?{came}:{})}:row)]));
       });
       notify();
@@ -1270,9 +1285,9 @@ export function createMessaging({ turn, developerMint, getRelays=()=>[], getPubl
       if(paused||resuming){await resuming?.catch(()=>{});await paused;paused=undefined;}
       generation++;clearTimeout(expiryTimer);accountNotices=undefined;clearTimeout(retryTimer);retryTimer=undefined;enrollmentRemote?.close();enrollmentRemote=undefined;activation=syncing=syncingProfile=undefined; postingRemote?.close(); postingTransport?.close(); postingRemote = postingTransport = undefined; controller?.abort(); const closing = outbox?.close(); runtime?.close(); transport?.close();
       await closing;
-      await messageWrites; await orders?.flush();await controls?.flush();await matches?.flush();await tradeBook?.flush(); await vault.flush(); vault.lock();
+      await messageWrites; await orders?.flush();await controls?.flush();await late?.flush().catch(()=>{});await matches?.flush();await tradeBook?.flush(); await vault.flush(); vault.lock();
       ownerSecret?.fill(0); account = runtime = transport = outbox = signer = ownerSecret = undefined;
-      conversations.clear();retention=follow;chatTimers={};wireDeadlines.clear();lastChatMs=0;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;publicQueue.clear();profilePatch=undefined;enrollmentSigner=undefined;controller=undefined;authorizationChecked = false;status='locked';chatStatus='connecting';error='';notify();
+      late=undefined;clearTimeout(lateTimer);lateTimer=undefined;latePeers.clear();conversations.clear();retention=follow;chatTimers={};wireDeadlines.clear();lastChatMs=0;matches=undefined;syncingMatches=undefined;for(const sub of aliasSubscriptions.values())sub.close();aliasSubscriptions.clear();tradeBook=undefined;syncingTrades=undefined;controls=undefined;syncingControls=undefined;orders=undefined;syncingOrders=undefined;publicQueue.clear();profilePatch=undefined;enrollmentSigner=undefined;controller=undefined;authorizationChecked = false;status='locked';chatStatus='connecting';error='';notify();
     },
     async destroy() { await this.lock(); },
   };

@@ -705,6 +705,13 @@ impl State {
             declined,
             over,
             owing,
+            received: (orders.iter())
+                .filter(|view| {
+                    let due = view.order.payment.as_ref();
+                    due.is_some_and(|due| due.status == orders::PaymentStatus::Received)
+                })
+                .map(|view| view.order.id.clone())
+                .collect(),
         };
         for view in &mut orders {
             // Older orders have no stored photo: borrow the listing's, which is already proxied.
@@ -930,6 +937,8 @@ struct Known {
     over: BTreeSet<String>,
     /// Orders, each with the cancelled delivery whose courier still has the money.
     owing: BTreeMap<String, (String, order_next_step::CourierMoney)>,
+    /// Orders whose seller says that the money came.
+    received: BTreeSet<String>,
 }
 
 impl State {
@@ -981,7 +990,18 @@ impl State {
         let thread = conversations.iter().find(|thread| &thread.id == peer);
         let direct =
             thread.and_then(|thread| order_next_step::direct_money(order, buyer, &thread.messages));
-        let money = direct.as_ref().map(|direct| direct.money);
+        let mut money = direct.as_ref().map(|direct| direct.money);
+        // Another device of this seller may have collected it, for the other order.
+        if money == Some(order_next_step::Money::Gone)
+            && thread.is_some_and(|thread| {
+                order_next_step::paid_another(order, &thread.messages, &known.received)
+            })
+        {
+            money = Some(order_next_step::Money::OtherOrder);
+        }
+        let twice = thread
+            .map(|thread| order_next_step::paid_twice(order, buyer, &thread.messages))
+            .unwrap_or_default();
         let receipt = view.pickup_receipt.as_ref();
         let confirmed = receipt.is_some_and(|r| r.confirmed_at.is_some());
         let asked = order
@@ -1007,6 +1027,12 @@ impl State {
             (owes.filter(|(_, money)| !money.settled())).map(|(job, _)| job.clone());
         let facts = order_next_step::Facts {
             unsent: view.cut_off,
+            extra: !twice.is_empty(),
+            reused: thread.is_some_and(|thread| {
+                let id = Some(&view.order.id);
+                let mut sent = thread.messages.iter();
+                buyer && sent.any(|m| m.mine && m.other_order && m.order_id.as_ref() == id)
+            }),
             trouble,
             given_back,
             decided_back,
@@ -1043,6 +1069,10 @@ impl State {
         view.protected_pay = pay;
         (view.money_message, view.refunded) =
             direct.map_or((None, None), |direct| (direct.message, direct.refunded));
+        if buyer {
+            let extra = twice.first().map(|message| message.id.clone());
+            view.money_message = view.money_message.take().or(extra);
+        }
         // What came back earlier is not what is waiting now.
         if facts.unsettled(&view.order, role == "buyer") != facts.money {
             view.refunded = None;
@@ -1053,13 +1083,16 @@ impl State {
             let missing = view.order.payment.as_ref().map(|due| &due.missing);
             let back = |m: &&messaging::Message| {
                 let lost = missing.is_some_and(|ids| ids.contains(&m.id));
-                m.mine && (lost || m.money == Some(messaging::MoneyFound::Kept))
+                let kept = m.money == Some(messaging::MoneyFound::Kept);
+                m.mine && (lost || kept || m.other_order)
             };
             thread.messages.iter().filter(about).filter(back).count()
         });
         view.payment_title =
             order_next_step::payment_title(&view.order, &role, &facts).map(String::from);
         view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
+        view.archive_question =
+            order_next_step::archive_question(&view.order, view.next_step.as_ref(), &name);
         view.pickup_code = order_next_step::pickup_code(view, held, facts.courier.as_ref());
         if let Some(hint) = order_next_step::unpaid_scan(view) {
             view.code_hint = Some(hint.into());
@@ -1666,7 +1699,7 @@ impl Market {
         match command {
             Command::ApproveChatDevice => return self.approve_chat_device(),
             Command::CheckMoney { order_id } => {
-                return self.check_money(|chat| chat.uncollected(&order_id).into_iter().collect());
+                return self.check_money(|chat| chat.uncollected(&order_id));
             }
             Command::CheckSent { peer } => {
                 return self.check_money(|chat| chat.sent_codes(&peer));

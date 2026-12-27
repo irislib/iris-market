@@ -42,7 +42,7 @@ struct AddMoneyView: View {
                     else if let refusal = mints.refusal(needed.mint) { Text(refusal).fixedSize(horizontal: false, vertical: true) }
                     else if needed.sats > 0 && (wallet.busy || wallet.error == nil) {
                         Text(money(needed.sats)).marketFont(size: 34, weight: .semibold)
-                        working("Getting your payment code…")
+                        working("Getting your invoice…")
                     } else { choose }
                     if let error = wallet.error { Text(WalletWords.plain(error)).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     if wallet.opened && !arrived && needed.sats > 0 {
@@ -107,8 +107,8 @@ struct AddMoneyView: View {
         Button("Continue") { if let value { ask(value) } }
             .buttonStyle(PrimaryButton()).disabled(wallet.busy || !wallet.opened || value == nil).accessibilityIdentifier("addMoneyContinue")
         // Some mints take a while to answer.
-        if wallet.busy && asking { working("Getting your payment code…") }
-        Text("Next you get a code to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "No bitcoin yet? People sell it here: search for “bitcoin” on Home. \(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
+        if wallet.busy && asking { working("Getting your invoice…") }
+        Text("Next you get an invoice to pay from any bitcoin wallet that supports Lightning. " + (isTest ? "This is test money without value." : "No bitcoin yet? People sell it here: search for “bitcoin” on Home. \(NativeWalletUnits.mintName(needed.mint)) holds the balance until you spend it.")).marketFont(size: 13).foregroundStyle(MarketTheme.muted)
     }
     @ViewBuilder private func pay(_ invoice: NativeWalletInvoice) -> some View {
         Text(money(invoice.amount)).marketFont(size: 34, weight: .semibold)
@@ -117,7 +117,7 @@ struct AddMoneyView: View {
             Text("Scan or open this in a Lightning wallet.").foregroundStyle(MarketTheme.muted)
             MarketQRCode(text: "lightning:" + invoice.invoice, label: "Payment code", size: 240).frame(maxWidth: .infinity)
             if let url = URL(string: "lightning:" + invoice.invoice) { Button("Open wallet app") { MarketPlatform.openExternalURL(url) }.buttonStyle(PrimaryButton()) }
-            Button(copied ? "Copied" : "Copy payment code") { MarketPlatform.copyPaymentToClipboard(invoice.invoice); copied = true }.buttonStyle(PrimaryButton(dark: false))
+            Button(copied ? "Copied" : "Copy invoice") { MarketPlatform.copyPaymentToClipboard(invoice.invoice); copied = true }.buttonStyle(PrimaryButton(dark: false))
         }
         working("Waiting for the money. This page closes when it arrives.")
         if !invoice.isTest { Text("No bitcoin yet? People sell it here: search for “bitcoin” on Home.").marketFont(size: 14).foregroundStyle(MarketTheme.muted) }

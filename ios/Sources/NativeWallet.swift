@@ -196,7 +196,7 @@ private actor NativeWalletSession {
     private func run(_ body: @escaping () async throws -> Void) {
         guard !busy else { return }; busy = true; error = nil; missing = nil; let current = epoch
         Task {
-            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.usedElsewhere = self.missing != nil && String(describing: error).contains("used on another device"); self.error = (error as? NativeWalletProblem)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.gone(String(describing: error)) ?? "The wallet could not finish this request. Your saved funds and pending transfers are preserved. Try refreshing before retrying.") } }
+            do { try await body() } catch { if current == epoch { self.missing = Self.missing(String(describing: error)); self.usedElsewhere = self.missing != nil && String(describing: error).contains("used on another device"); self.error = (error as? NativeWalletProblem)?.message ?? (self.missing != nil ? "Your wallet doesn’t have enough for this and the fee yet." : WalletWords.known(String(describing: error)) ?? WalletWords.failed) } }
             if current == epoch { busy = false }
         }
     }

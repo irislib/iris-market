@@ -450,6 +450,13 @@ pub(crate) fn parse_with_raw(event: &Event, raw: &str, at: u64) -> Result<Listin
         bail!("Listing is too large");
     }
     event.verify()?;
+    parse_verified_with_raw(event, raw, at)
+}
+
+pub(crate) fn parse_verified_with_raw(event: &Event, raw: &str, at: u64) -> Result<Listing> {
+    if raw.len() > 65536 {
+        bail!("Listing is too large");
+    }
     if !kinds().contains(&event.kind) {
         bail!("Not a classified listing");
     }

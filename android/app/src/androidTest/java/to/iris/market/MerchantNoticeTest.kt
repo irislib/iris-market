@@ -4,6 +4,7 @@ import android.app.Application
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -12,9 +13,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.json.JSONArray
@@ -25,7 +27,7 @@ import java.io.File
 
 /** Opt-in, isolated device test with a synthetic signed offer on a loopback relay. */
 class MerchantNoticeTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createEmptyComposeRule()
 
     @Test fun notifySellerFromListing() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -47,25 +49,23 @@ class MerchantNoticeTest {
             val settings = JSONObject().put("relays", JSONArray().put(relay))
             db.execSQL("INSERT INTO preferences VALUES ('settings',?)", arrayOf(settings.toString()))
         }
-        val model = compose.activityRule.scenario.let { scenario ->
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java)
+        val settingsOpen=mutableStateOf(false)
+        try {
             lateinit var model: MarketModel
             scenario.onActivity { activity ->
                 model = ViewModelProvider(activity, object : ViewModelProvider.Factory {
                     @Suppress("UNCHECKED_CAST")
                     override fun <T: ViewModel> create(modelClass: Class<T>): T = MarketModel(isolated, false) as T
                 })[MarketModel::class.java]
-            }
-            model
-        }
-        val settingsOpen=mutableStateOf(false)
-        try {
-            compose.setContent {
-                val snapshot by model.state.collectAsState()
-                val listing = snapshot.listings.firstOrNull { it.id == id }
-                MarketTheme(false) {
-                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
-                        if(settingsOpen.value) androidx.compose.foundation.layout.Column { ChatTimerControl(snapshot,model) }
-                        else if (listing != null) ListingDetail(listing, false, model, false, null, {}, {})
+                activity.setContent {
+                    val snapshot by model.state.collectAsState()
+                    val listing = snapshot.listings.firstOrNull { it.id == id }
+                    MarketTheme(false) {
+                        Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                            if(settingsOpen.value) androidx.compose.foundation.layout.Column { ChatTimerControl(snapshot,model) }
+                            else if (listing != null) ListingDetail(listing, false, model, false, null, {}, {})
+                        }
                     }
                 }
             }
@@ -84,7 +84,7 @@ class MerchantNoticeTest {
                 compose.onAllNodesWithText("Notice sent.").fetchSemanticsNodes().isNotEmpty()
             }
             compose.waitUntil(30_000) { model.state.value.conversations.flatMap {it.messages}.count {it.id.startsWith("notice-")} == 1 }
-            compose.runOnUiThread {settingsOpen.value=true}
+            scenario.onActivity { settingsOpen.value = true }
             compose.onNodeWithText("Message history").performClick()
             compose.onNodeWithTag("chatTimerMode").performClick()
             compose.onNodeWithText("Delete all messages on this device after…").performClick()
@@ -100,7 +100,7 @@ class MerchantNoticeTest {
             compose.waitUntil(10_000) {model.state.value.chatRetention==LocalChatRetention("expire",75)}
             compose.onNodeWithText("Delete all messages on this device after 75 seconds").assertExists()
         } finally {
-            compose.activityRule.scenario.close()
+            scenario.close()
             root.deleteRecursively()
         }
     }

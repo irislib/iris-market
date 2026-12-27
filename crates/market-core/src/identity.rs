@@ -89,11 +89,28 @@ pub async fn fetch_authorization_complete(
     relays: &[String],
     owner: PublicKey,
 ) -> Result<Vec<Event>> {
+    fetch_authorization_complete_with_timeout(
+        relays,
+        owner,
+        Duration::from_secs(8),
+        Duration::from_millis(1500),
+    )
+    .await
+}
+
+#[doc(hidden)]
+pub async fn fetch_authorization_complete_with_timeout(
+    relays: &[String],
+    owner: PublicKey,
+    timeout: Duration,
+    grace: Duration,
+) -> Result<Vec<Event>> {
     let filter = Filter::new()
         .author(owner)
         .kind(Kind::from(iris_chat_protocol::APP_KEYS_EVENT_KIND as u16))
         .limit(1024);
-    let (events, complete, _) = fetch_owner_events(relays, filter, false).await?;
+    let (events, complete, _) =
+        fetch_owner_events_with_timing(relays, filter, false, timeout, grace).await?;
     let mut index = VerifiedAppKeysIndex::default();
     for event in events
         .into_iter()
@@ -124,6 +141,23 @@ pub(crate) async fn fetch_owner_events(
     filter: Filter,
     wait_for_all: bool,
 ) -> Result<(Vec<Event>, usize, bool)> {
+    fetch_owner_events_with_timing(
+        relays,
+        filter,
+        wait_for_all,
+        Duration::from_secs(8),
+        Duration::from_millis(1500),
+    )
+    .await
+}
+
+async fn fetch_owner_events_with_timing(
+    relays: &[String],
+    filter: Filter,
+    wait_for_all: bool,
+    timeout: Duration,
+    grace: Duration,
+) -> Result<(Vec<Event>, usize, bool)> {
     use nostr::{ClientMessage, RelayMessage, SubscriptionId};
     ensure!(!relays.is_empty(), "No message servers available");
     let mut jobs = tokio::task::JoinSet::new();
@@ -133,7 +167,7 @@ pub(crate) async fn fetch_owner_events(
         jobs.spawn(async move {
             let mut events = Vec::new();
             let mut exceeded = false;
-            let result = tokio::time::timeout(Duration::from_secs(8), async {
+            let result = tokio::time::timeout(timeout, async {
                 let mut session = RelaySession::connect(&url).await?;
                 let subscription = SubscriptionId::generate();
                 let mut asked = false;
@@ -207,7 +241,7 @@ pub(crate) async fn fetch_owner_events(
             Err(_) => incomplete = true,
         }
         if !wait_for_all && last_call.is_none() && most_answered(complete, relays.len()) {
-            last_call = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
+            last_call = Some(tokio::time::Instant::now() + grace);
         }
     }
     ensure!(!exceeded, "Device list is too large");

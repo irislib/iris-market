@@ -203,6 +203,7 @@ fn summary_omits_private_fields_and_malformed_or_oversized_deal_values() {
         elsewhere: false,
         created_at: now(),
         step: invite.clone(),
+        deal_hash_cache: Default::default(),
     });
     let summary = t.chat.trade_steps(false).remove(0);
     let deal = &summary["step"]["deal"];
@@ -671,6 +672,7 @@ fn a_trade_says_what_it_waits_for_this_person_to_do() {
                 created_at: n as u64,
                 step,
                 operation_id: id(n as u32),
+                deal_hash_cache: Default::default(),
             };
             let invite = json!({"v":1,"trade_id":id(0),"action":"invite","deal":deal});
             let mut rows = vec![record(1, seller, invite)];

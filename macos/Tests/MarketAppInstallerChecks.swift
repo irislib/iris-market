@@ -129,18 +129,21 @@ final class MarketAppInstallerChecks: XCTestCase {
         XCTAssertTrue(clauses.contains { $0.hasPrefix("certificate leaf[field.1.2.840.113635.100.6.1.13]") })
     }
     func testRelaunchWaitsForTheOldProcessToExit() throws {
+        let gate = Pipe()
         let waiting = Process()
-        waiting.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        waiting.arguments = ["1"]
+        waiting.executableURL = URL(fileURLWithPath: "/bin/cat")
+        waiting.standardInput = gate
+        waiting.standardOutput = FileHandle.nullDevice
         try waiting.run()
         // `open` on a missing bundle fails harmlessly; only the waiting matters.
         let installer = MarketAppInstaller(current: root.appendingPathComponent("Missing.app"), identifier: "to.iris.market", team: nil)
         let helper = try installer.relaunch(after: waiting.processIdentifier)
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 0.1)
         XCTAssertTrue(helper.isRunning, "opened before the old app quit")
+        try gate.fileHandleForWriting.close()
         waiting.waitUntilExit()
         let deadline = Date().addingTimeInterval(5)
-        while helper.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        while helper.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         XCTAssertFalse(helper.isRunning)
     }
 }

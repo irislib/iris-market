@@ -270,6 +270,20 @@ impl PreparedListing {
             relay_tags,
         })
     }
+
+    pub(crate) fn parse_verified(event: &nostr_pubsub::VerifiedEvent, at: u64) -> Result<Self> {
+        let inner = event.as_event();
+        let raw = inner.as_json();
+        let mut listing = listing::parse_verified_with_raw(inner, &raw, at)?;
+        populate_normalized_title(&mut listing);
+        let relay_tags = extract_relay_tags(inner);
+        Ok(Self {
+            raw,
+            kind: inner.kind,
+            listing,
+            relay_tags,
+        })
+    }
 }
 
 impl VerifiedListings {
@@ -327,9 +341,23 @@ impl VerifiedListings {
 
 mod collections;
 
+struct WarmListingRow {
+    verified: Arc<VerifiedListing>,
+    saved: bool,
+    queued: bool,
+    relevance: Option<Relevance>,
+}
+
+struct WarmListingIndex {
+    token: (i64, i64),
+    rows: Vec<WarmListingRow>,
+    by_coordinate: HashMap<String, usize>,
+}
+
 pub struct Store {
     db: Connection,
     verified_listings: RefCell<VerifiedListings>,
+    warm_listings: RefCell<Option<WarmListingIndex>>,
     verified_collections: RefCell<HashMap<String, collections::VerifiedCollection>>,
 }
 pub(crate) fn protect_dir(path: &Path) -> Result<()> {
@@ -368,7 +396,63 @@ impl Store {
             db,
             verified_collections: RefCell::default(),
             verified_listings: RefCell::default(),
+            warm_listings: RefCell::default(),
         })
+    }
+    fn db_version_token(&self) -> Result<(i64, i64)> {
+        let data_version: i64 = self
+            .db
+            .prepare_cached("PRAGMA data_version")?
+            .query_row([], |r| r.get(0))?;
+        let total_changes: i64 = self
+            .db
+            .prepare_cached("SELECT total_changes()")?
+            .query_row([], |r| r.get(0))?;
+        Ok((data_version, total_changes))
+    }
+    fn ensure_warm_listings(&self, at: u64) -> Result<()> {
+        let token = self.db_version_token()?;
+        if self
+            .warm_listings
+            .borrow()
+            .as_ref()
+            .is_some_and(|warm| warm.token == token)
+        {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
+        )?;
+        let rows_iter = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut cache = self.verified_listings.borrow_mut();
+        let mut rows = Vec::new();
+        let mut by_coordinate = HashMap::new();
+        for row in rows_iter {
+            let (raw, saved, queued, relevance) = row?;
+            let verified = cache.parse(&raw, at)?;
+            let relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
+            let idx = rows.len();
+            by_coordinate.insert(verified.listing.id.clone(), idx);
+            rows.push(WarmListingRow {
+                verified,
+                saved,
+                queued,
+                relevance,
+            });
+        }
+        *self.warm_listings.borrow_mut() = Some(WarmListingIndex {
+            token,
+            rows,
+            by_coordinate,
+        });
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn total_changes(&self) -> u64 {
@@ -692,6 +776,22 @@ impl Store {
         Ok(stmt.query_row([coordinate], |r| r.get(0))?)
     }
     pub(crate) fn verified_listing(&self, coordinate: &str, at: u64) -> Result<Option<Listing>> {
+        if let Ok(token) = self.db_version_token()
+            && let Some(warm) = self.warm_listings.borrow().as_ref()
+            && warm.token == token
+        {
+            if let Some(&idx) = warm.by_coordinate.get(coordinate) {
+                let listing = &warm.rows[idx].verified.listing;
+                anyhow::ensure!(
+                    listing.created_at <= at.saturating_add(300),
+                    "Listing timestamp is too far in the future"
+                );
+                return Ok(Some(listing.clone()));
+            }
+            if warm.rows.len() < 5000 {
+                return Ok(None);
+            }
+        }
         let mut stmt = self
             .db
             .prepare_cached("SELECT raw FROM events WHERE coordinate=?1")?;
@@ -707,16 +807,77 @@ impl Store {
                 .clone(),
         ))
     }
+    /// Batch-fetch verified listings for a set of coordinates, hitting the warm
+    /// in-memory index first and falling back to a single SQLite query for any misses.
+    pub(crate) fn verified_listings_batch(
+        &self,
+        coordinates: &[&str],
+        at: u64,
+    ) -> Result<HashMap<String, Listing>> {
+        let mut found = HashMap::with_capacity(coordinates.len());
+        if coordinates.is_empty() {
+            return Ok(found);
+        }
+        let mut missing: Vec<&str> = Vec::new();
+        let token = self.db_version_token()?;
+        {
+            let warm_ref = self.warm_listings.borrow();
+            if let Some(warm) = warm_ref.as_ref().filter(|w| w.token == token) {
+                let complete = warm.rows.len() < 5000;
+                for &coord in coordinates {
+                    if found.contains_key(coord) {
+                        continue;
+                    }
+                    if let Some(&idx) = warm.by_coordinate.get(coord) {
+                        let listing = &warm.rows[idx].verified.listing;
+                        if listing.created_at <= at.saturating_add(300) {
+                            found.insert(coord.to_owned(), listing.clone());
+                        }
+                    } else if !complete {
+                        missing.push(coord);
+                    }
+                }
+            } else {
+                missing.extend_from_slice(coordinates);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(found);
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        let mut cache = self.verified_listings.borrow_mut();
+        for chunk in missing.chunks(256) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql =
+                format!("SELECT coordinate, raw FROM events WHERE coordinate IN ({placeholders})");
+            let mut stmt = self.db.prepare(&sql)?;
+            let params_iter = rusqlite::params_from_iter(chunk.iter().copied());
+            let rows = stmt.query_map(params_iter, |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (coord, raw) = row?;
+                if let Ok(verified) = cache.parse(&raw, at) {
+                    found.insert(coord, verified.listing.clone());
+                }
+            }
+        }
+        Ok(found)
+    }
     /// Lightweight check used by background exchange-rate sync without cloning any `Listing`.
     pub(crate) fn has_foreign_currency_listing(&self, preferred: &str, at: u64) -> Result<bool> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000",
-        )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut cache = self.verified_listings.borrow_mut();
-        for raw in rows {
-            let verified = cache.parse(&raw?, at)?;
-            let listing = &verified.listing;
+        self.ensure_warm_listings(at)?;
+        let warm_ref = self.warm_listings.borrow();
+        let warm = warm_ref.as_ref().expect("warm listings populated");
+        for row in &warm.rows {
+            let listing = &row.verified.listing;
+            anyhow::ensure!(
+                listing.created_at <= at.saturating_add(300),
+                "Listing timestamp is too far in the future"
+            );
             if listing.visible_at(at)
                 && !listing.price.is_empty()
                 && crate::rates::normalize_currency(&listing.currency).as_deref() != Some(preferred)
@@ -739,18 +900,18 @@ impl Store {
     /// Select metadata peers from the same verified, visible winners as the feed.
     pub(crate) fn listing_authors(&self) -> Result<Vec<String>> {
         let at = listing::now();
-        let mut stmt = self.db.prepare_cached(
-            "SELECT raw FROM events ORDER BY created_at DESC,event_id LIMIT 5000",
-        )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut cache = self.verified_listings.borrow_mut();
+        self.ensure_warm_listings(at)?;
+        let warm_ref = self.warm_listings.borrow();
+        let warm = warm_ref.as_ref().expect("warm listings populated");
         let mut seen = HashSet::new();
         let mut authors = Vec::new();
-        for raw in rows {
-            let verified = cache.parse(&raw?, at)?;
-            let listing = &verified.listing;
-            if listing.visible_at(at) && !seen.contains(&listing.author) {
-                seen.insert(listing.author.clone());
+        for row in &warm.rows {
+            let listing = &row.verified.listing;
+            anyhow::ensure!(
+                listing.created_at <= at.saturating_add(300),
+                "Listing timestamp is too far in the future"
+            );
+            if listing.visible_at(at) && seen.insert(listing.author.as_str()) {
                 authors.push(listing.author.clone());
             }
         }
@@ -802,66 +963,124 @@ impl Store {
         at: u64,
         author: Option<&str>,
     ) -> Result<(Vec<Listing>, Option<u64>)> {
+        self.ensure_warm_listings(at)?;
+        let use_warm = {
+            let warm_ref = self.warm_listings.borrow();
+            warm_ref
+                .as_ref()
+                .is_some_and(|warm| author.is_none() || warm.rows.len() < 5000)
+        };
+        if use_warm {
+            let warm_ref = self.warm_listings.borrow();
+            let warm = warm_ref.as_ref().expect("warm listings populated");
+            let mut listings = Vec::with_capacity(if author.is_some() {
+                16
+            } else {
+                warm.rows.len()
+            });
+            let mut next_expiration: Option<u64> = None;
+            for row in &warm.rows {
+                let base = &row.verified.listing;
+                anyhow::ensure!(
+                    base.created_at <= at.saturating_add(300),
+                    "Listing timestamp is too far in the future"
+                );
+                if author.is_some_and(|target| base.author != target) || !base.visible_at(at) {
+                    continue;
+                }
+                if let Some(exp) = base.expires_at {
+                    next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
+                }
+                let mut l = base.clone();
+                l.saved = row.saved;
+                l.mine = l.author == owner;
+                if row.queued {
+                    l.delivery = "queued".into();
+                }
+                l.relevance = row.relevance.clone();
+                listings.push(l);
+            }
+            return Ok((listings, next_expiration));
+        }
+        let author = author.expect("fallback only for author scope with full warm table");
         let mut listings = Vec::new();
         let mut next_expiration: Option<u64> = None;
         let mut cache = self.verified_listings.borrow_mut();
-        let mut push_row =
-            |raw: String, saved: bool, queued: bool, relevance: Option<String>| -> Result<()> {
-                let mut l = cache.parse(&raw, at)?.listing.clone();
-                if !l.visible_at(at) {
-                    return Ok(());
-                }
-                if let Some(exp) = l.expires_at {
-                    next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
-                }
-                l.saved = saved;
-                l.mine = l.author == owner;
-                if queued {
-                    l.delivery = "queued".into();
-                }
-                l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
-                listings.push(l);
-                Ok(())
-            };
-        if let Some(author) = author {
-            let lower = format!("{author}:");
-            let upper = format!("{author};");
-            let mut stmt = self.db.prepare_cached(
-                "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id WHERE e.coordinate >= ?1 AND e.coordinate < ?2 ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
-            )?;
-            let rows = stmt.query_map(params![lower, upper], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, bool>(1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })?;
-            for row in rows {
-                let (raw, saved, queued, relevance) = row?;
-                push_row(raw, saved, queued, relevance)?;
+        let lower = format!("{author}:");
+        let upper = format!("{author};");
+        let mut stmt = self.db.prepare_cached(
+            "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id WHERE e.coordinate >= ?1 AND e.coordinate < ?2 ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
+        )?;
+        let rows = stmt.query_map(params![lower, upper], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (raw, saved, queued, relevance) = row?;
+            let verified = cache.parse(&raw, at)?;
+            if !verified.listing.visible_at(at) {
+                continue;
             }
-        } else {
-            let mut stmt = self.db.prepare_cached(
-                "SELECT e.raw, s.coordinate IS NOT NULL, EXISTS(SELECT 1 FROM outbox o WHERE o.event_id=e.event_id), r.value FROM events e LEFT JOIN saved s ON s.coordinate=e.coordinate LEFT JOIN relevance r ON r.coordinate=e.coordinate AND r.event_id=e.event_id ORDER BY e.created_at DESC,e.event_id LIMIT 5000",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, bool>(1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })?;
-            for row in rows {
-                let (raw, saved, queued, relevance) = row?;
-                push_row(raw, saved, queued, relevance)?;
+            let mut l = verified.listing.clone();
+            if let Some(exp) = l.expires_at {
+                next_expiration = Some(next_expiration.map_or(exp, |cur| cur.min(exp)));
             }
+            l.saved = saved;
+            l.mine = l.author == owner;
+            if queued {
+                l.delivery = "queued".into();
+            }
+            l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
+            listings.push(l);
         }
         Ok((listings, next_expiration))
     }
+    /// Verified NIP-77 records reusing `VerifiedListings` for warm rows so
+    /// periodic reconciliation does not re-run 4,096 Schnorr verifications.
+    pub(crate) fn reconciliation_records(
+        &self,
+        since: u64,
+        until: u64,
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<nostr_pubsub_reconcile::Record>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT raw FROM events WHERE coordinate NOT LIKE '38383:%' AND created_at>=?1 AND created_at<=?2 ORDER BY created_at,event_id LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![since, until, max_records.saturating_add(1)],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut cache = self.verified_listings.borrow_mut();
+        let mut records = Vec::new();
+        let mut bytes = 0usize;
+        for raw in rows {
+            let raw = raw?;
+            bytes = bytes.saturating_add(raw.len());
+            anyhow::ensure!(
+                records.len() < max_records && bytes <= max_bytes,
+                "Public reconciliation snapshot exceeds its budget"
+            );
+            let verified = cache.parse(&raw, until)?;
+            anyhow::ensure!(
+                verified.listing.created_at >= since && verified.listing.created_at <= until,
+                "Public snapshot is outside its budget/window"
+            );
+            let id = nostr::EventId::from_hex(&verified.listing.event_id)?;
+            records.push(nostr_pubsub_reconcile::Record {
+                timestamp: verified.listing.created_at,
+                id: id.to_bytes(),
+            });
+        }
+        Ok(records)
+    }
     /// Raw local winning public events, including sold and expired authority.
     /// No outbox, keys, messages or derived visible-feed projection enters sync.
+    #[cfg(test)]
     pub(crate) fn reconciliation_snapshot(
         &self,
         since: u64,

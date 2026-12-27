@@ -16,6 +16,8 @@ for (const name of Object.getOwnPropertyNames(window)) {
   }
 }
 
+const realSetTimeout = globalThis.setTimeout
+
 export {window}
-/** Let Svelte flush effects and pending microtasks. */
-export const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
+/** Let Svelte flush effects, pending microtasks, and async WebCrypto work. */
+export const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => realSetTimeout(resolve, 0)) }

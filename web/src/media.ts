@@ -119,10 +119,10 @@ export function imageUrl(source: string, { width, height, square = false, static
   } catch { return null; }
 }
 
-interface StaticImageOptions extends ImageDimensions { className?: string; alt?: string; fallback: string; loading?: 'lazy' | 'eager' }
+interface StaticImageOptions extends ImageDimensions { className?: string; alt?: string; fallback: string; loading?: 'lazy' | 'eager'; fetchPriority?: 'high' | 'low' | 'auto' }
 /** Proxy-off is an explicit direct-load choice. Draw once without reading or
  * exporting pixels: cross-origin images may safely leave this canvas tainted. */
-export function createStaticImage(source: string, {className, alt = '', fallback, loading = 'lazy', ...dimensions}: StaticImageOptions, config = readImageSettings()): HTMLImageElement | HTMLCanvasElement {
+export function createStaticImage(source: string, {className, alt = '', fallback, loading = 'lazy', fetchPriority, ...dimensions}: StaticImageOptions, config = readImageSettings()): HTMLImageElement | HTMLCanvasElement {
   let direct: string | null = null;
   try { if (!normalizeSettings(config).useProxy) direct = imageUrl(source, {}, config); } catch { /* Invalid proxy configuration never grants direct access. */ }
   if (direct) {
@@ -148,6 +148,7 @@ export function createStaticImage(source: string, {className, alt = '', fallback
   const image = document.createElement('img');
   if (className) image.className = className;
   image.alt = alt;image.loading = loading;image.referrerPolicy = 'no-referrer';image.decoding = 'async';
+  if (fetchPriority) image.fetchPriority = fetchPriority;
   const primary = imageUrl(source,{...dimensions,static:true},config);
   let retried = false;
   image.onerror = () => {

@@ -8,13 +8,13 @@ import {orderContext} from '../src/message-context.ts';
 import {parseEvent} from '../src/market.ts';
 
 async function until(check,timeout=30000) {
-  const start=Date.now();while(Date.now()-start<timeout){const result=check();if(result)return result;await new Promise(resolve=>setTimeout(resolve,20));}
+  const start=Date.now();while(Date.now()-start<timeout){const result=check();if(result)return result;await new Promise(resolve=>setTimeout(resolve,8));}
   throw new Error('Timed out waiting for private demo state');
 }
 test('paid product, separate courier and ride: private orders, chat, tracking and cancellation',{timeout:60000},async()=>{
   const relay=await startDemoRelay(0);let bots,buyer,row,clock=Date.now();
   try {
-    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',durationMs:5000,tickMs:40,clockMs:()=>clock,moneyFactory:async()=>({validatePayment:(token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async(id,token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},close:async()=>{}})});
+    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',durationMs:5000,tickMs:8,clockMs:()=>clock,moneyFactory:async()=>({validatePayment:(token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},grant:async()=>({token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'}),redeem:async(id,token,amount)=>{if(token!==`cashuAPAY${amount}`)throw Error('Wrong amount');},close:async()=>{}})});
     for(const listing of bots.listings)assert.equal(parseEvent(listing.event).title,listing.title);
     buyer=createMessaging({getRelays:()=>[relay.url],vault:createVault({backend:{read:async()=>structuredClone(row),write:async value=>{row=structuredClone(value);}}})});
     await buyer.createAccount();await until(()=>buyer.state().canSend);
@@ -57,7 +57,7 @@ test('paid product, separate courier and ride: private orders, chat, tracking an
 test('payment retries transient mint and order persistence failures without another grant',{timeout:30000},async()=>{
   const relay=await startDemoRelay(0);let bots,buyer,row;let grants=0,attempts=0,awards=0,projectionFailures=0;const receipts=new Set();
   try{
-    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',tickMs:50,moneyFactory:async()=>({
+    bots=await startDemoActors({relay:relay.url,origin:'http://127.0.0.1:4191',tickMs:10,moneyFactory:async()=>({
       grant:async()=>{grants++;return {token:'cashuATEST',mint:'https://testnut.cashu.space',amount:'128',unit:'sat'};},
       redeem:async id=>{attempts++;if(attempts===1)throw Error('Temporary mint outage');if(!receipts.has(id)){receipts.add(id);awards++;}},close:async()=>{},
     })});

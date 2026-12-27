@@ -38,6 +38,16 @@ private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment",
     "confirm-collected", "confirm-here", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "book-again", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
+private val SILENT_WALLET_ERROR_KEYS = setOf("payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear")
+private val ARRIVAL_ACTIVE_STATUSES = setOf("accepted", "in-transit")
+
+/** Delay until the next ETA refresh tick, or null when no active timer should run. */
+internal fun arrivalTickDelayMs(eta: Long?, status: String, now: Long): Long? {
+    if (eta == null || eta <= 0L || status !in ARRIVAL_ACTIVE_STATUSES) return null
+    val remaining = eta - now
+    if (remaining <= 0L) return null
+    return if (remaining > 3_600L) 60_000L else 15_000L
+}
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, bookAgain: (Listing) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
@@ -65,15 +75,24 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
     DisposableEffect(session) { onDispose { session.close() } }
     // An open order shows its updates, so they are no longer new in Messages either.
     val read = remember(owner, order.id) { mutableSetOf<String>() }
-    LaunchedEffect(owner, order.id, state.conversations) {
-        val ids = state.conversations.flatMap { it.messages }.filter { it.unread && it.update && it.orderId == order.id && it.id !in read }.map { it.id }.take(256)
+    val peerConversation = remember(state.conversations, other) { state.conversations.firstOrNull { it.id == other } }
+    LaunchedEffect(owner, order.id, peerConversation) {
+        val ids = buildList {
+            val messages = peerConversation?.messages ?: return@buildList
+            for (message in messages) {
+                if (message.unread && message.update && message.orderId == order.id && message.id !in read) {
+                    add(message.id)
+                    if (size >= 256) break
+                }
+            }
+        }
         if (ids.isNotEmpty() && !state.demo) { read += ids; model.markMessagesRead(ids) { if (!it) read -= ids.toSet() } }
     }
     val scope = rememberCoroutineScope()
     var asking by remember(order.id) { mutableStateOf(false) }
     val blocked = busy || state.demo || wallet.busy || asking
     /** Money on the way that is this person's to collect or to take back. */
-    val money = remember(order, state.conversations) { order.money(state.conversations) }
+    val money = remember(order.moneyMessage, state.conversations, other) { order.money(state.conversations, other) }
     // The buyer may have taken the money back since.
     val uncollectedPayment = order.moneyMessage
     val watched = uncollectedPayment ?: order.nextStep?.key?.takeIf { it == "refund-sent" }
@@ -82,7 +101,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (watched != null && !state.demo) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { model.checkMoney(order.id); delay(31_000) } }
     }
     // What went wrong was about the order as it was then.
-    val news = state.conversations.firstOrNull { it.id == other }?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id
+    val news = remember(peerConversation, order.id) { peerConversation?.messages?.lastOrNull { it.orderId == order.id && it.cashu != null }?.id }
     LaunchedEffect(order.status, order.payment?.status, order.payment?.amount, news) { error = null; session.forgetError() }
     fun update(patch: JSONObject) { error = null; model.updateOrder(order.id, patch) { error = it } }
     fun command(type: String, done: () -> Unit = {}) { error = null; model.orderCommand(JSONObject().put("type", type).put("order_id", order.id), done) { error = it } }
@@ -273,7 +292,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         if (order.sync == "queued") Text("Update saved. Waiting to reach the other people in this order.", color = Muted, style = MaterialTheme.typography.bodySmall)
         if (tookBack != null && money == null) Text("The money is back in your wallet.", Modifier.testTag("tookBack"), color = Muted, style = MaterialTheme.typography.bodyMedium)
         // The next step says it already when the money is gone.
-        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in setOf("payment-gone", "payment-other-order", "wait-confirm", "pay-again", "cancelled-unclear") })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        (error ?: wallet.error.takeIf { it.isNotBlank() && order.nextStep?.key !in SILENT_WALLET_ERROR_KEYS })?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (order.escrowTradeId == null) order.payment?.let { OrderPaymentSummary(it.copy(amount = order.refunded ?: it.amount), order.paymentTitle ?: "Payment", order.agreedSats, state,
             paid = it.amount.toLongOrNull()?.takeIf { paid -> order.status == "cancelled" && (order.refunded?.toLongOrNull() ?: paid) < paid }?.let { paid -> (if (order.buyer == owner) "You" else "They") + " paid ${MarketMoney.whole(paid, isTestMint(it.mint))}. Payment fees took the rest." },
             differs = order.askDiffers(owner, state.people[order.other(owner)]?.displayName ?: "The other person")) }
@@ -359,16 +378,24 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
 }
 
 @Composable private fun ArrivalEstimate(eta: Long?, status: String) {
+    if (eta == null || eta <= 0L || status !in ARRIVAL_ACTIVE_STATUSES) return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    var now by remember(eta, status) { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(lifecycle, eta, status) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { now = System.currentTimeMillis() / 1000; delay(15_000) } }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val current = System.currentTimeMillis() / 1000
+                now = current
+                val waitMs = arrivalTickDelayMs(eta, status, current) ?: break
+                delay(waitMs)
+            }
+        }
     }
     val estimate = marketArrivalEstimate(eta, status, now) ?: return
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text("Estimated arrival", style = MaterialTheme.typography.bodySmall, color = Muted)
         Text(estimate, style = MaterialTheme.typography.headlineMedium)
-        Text(orderDate(eta!!), style = MaterialTheme.typography.bodySmall, color = Muted)
+        Text(orderDate(eta), style = MaterialTheme.typography.bodySmall, color = Muted)
     }
 }
 

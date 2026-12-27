@@ -45,11 +45,13 @@ test('worker runtime resolves relative to its mounted worker without requiring d
 });
 
 test('bootstrap transport uses the mounted asset and still verifies the pinned bytes', async () => {
-  const bytes = await readFile(new URL(`../${GRAPH_BOOTSTRAP.packagePath}`,import.meta.url));
+  // Full valid graph decoding is covered by graph-bootstrap.test.js; here verify mounted URL resolution and pinned integrity enforcement without re-decoding the 1 MB graph.
   let requested;
-  const result = await loadGraphBootstrap({baseURI:prefix,fetchImpl:async url=>{requested=url;return new Response(bytes);}});
+  await assert.rejects(
+    loadGraphBootstrap({baseURI:prefix,fetchImpl:async url=>{requested=url;return new Response(new Uint8Array(GRAPH_BOOTSTRAP.byteLength));}}),
+    /integrity/,
+  );
   assert.equal(requested,`${prefix}social-graph.bin`);
-  assert.equal(result.provenance.sha256,GRAPH_BOOTSTRAP.sha256);
 });
 
 test('invitation links and cleanup preserve the deployment prefix and never move capabilities into the query', () => {

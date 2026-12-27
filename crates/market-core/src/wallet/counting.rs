@@ -110,7 +110,8 @@ impl Wallet {
     /// One look at each mint per opened wallet, and another while paid money does not come. A copy that is still in
     /// use elsewhere, or a backup restored by an earlier version of this app, left the count behind.
     pub(super) async fn keep_count(&self) {
-        for mint in self.known_mints().await.unwrap_or_default() {
+        let mints = self.known_mints().await.unwrap_or_default();
+        super::run_bounded(mints, 4, |mint| async move {
             let looked = self.counted.lock().await.contains(&mint);
             if looked
                 && self
@@ -118,14 +119,15 @@ impl Wallet {
                     .await
                     .is_ok_and(|asked| asked.is_empty())
             {
-                continue;
+                return;
             }
             let looked = self.repair(&mint).await;
             // The next refresh looks again when the mint did not answer.
             if looked.is_ok() {
                 self.counted.lock().await.insert(mint);
             }
-        }
+        })
+        .await;
     }
     pub(super) async fn repair(&self, mint: &str) -> Result<()> {
         let stuck = self.stuck_requests(mint).await?;

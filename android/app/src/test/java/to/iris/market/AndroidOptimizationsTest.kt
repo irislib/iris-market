@@ -5,14 +5,15 @@ import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,6 +95,16 @@ class AndroidOptimizationsTest {
         // Deleting file externally returns empty state.
         assertTrue(file.delete())
         assertEquals("", storeA.get("identity"))
+
+        // putAll batches multiple entries into a single write and skips when unchanged.
+        val beforeBatch = writes.get()
+        storeA.putAll(mapOf("a" to "1", "b" to "2", "c" to "3"))
+        assertEquals(beforeBatch + 1, writes.get())
+        assertEquals("1", storeA.get("a"))
+        assertEquals("2", storeA.get("b"))
+        assertEquals("3", storeA.get("c"))
+        storeA.putAll(mapOf("a" to "1", "b" to "2"))
+        assertEquals(beforeBatch + 1, writes.get())
     }
 
     @Test fun imageDownsamplingRoundsUpPowerOfTwoAndPreservesAspect() {
@@ -139,61 +150,117 @@ class AndroidOptimizationsTest {
         try {
             val dedup = InFlightDeduplicator<String, String>(scope, maxConcurrent = 6)
             val loads = AtomicInteger(0)
+            val entered = CompletableDeferred<Unit>()
             val gate = CompletableDeferred<Unit>()
             val jobs = (1..10).map {
-                async {
+                async(start = CoroutineStart.UNDISPATCHED) {
                     dedup.getOrLoad("same-key") {
                         loads.incrementAndGet()
+                        entered.complete(Unit)
                         gate.await()
                         "ok"
                     }
                 }
             }
-            delay(30)
+            entered.await()
             gate.complete(Unit)
             val results = jobs.awaitAll()
             assertEquals(1, loads.get())
             assertTrue(results.all { it == "ok" })
 
-            // Verify peak concurrency never exceeds 6 across 14 distinct keys.
+            // Verify peak concurrency never exceeds 6 across 14 distinct keys without wall-clock sleeps.
             val active = AtomicInteger(0)
             val peak = AtomicInteger(0)
+            val fullBatch = CompletableDeferred<Unit>()
+            val releaseBatch = CompletableDeferred<Unit>()
             val many = (1..14).map { i ->
-                async {
+                async(start = CoroutineStart.UNDISPATCHED) {
                     dedup.getOrLoad("key-$i") {
                         val now = active.incrementAndGet()
                         peak.accumulateAndGet(now, ::maxOf)
-                        delay(40)
+                        if (now == 6) fullBatch.complete(Unit)
+                        releaseBatch.await()
                         active.decrementAndGet()
                         "v-$i"
                     }
                 }
             }
+            withTimeout(5_000) { fullBatch.await() }
+            assertEquals(6, peak.get())
+            releaseBatch.complete(Unit)
             assertEquals(14, many.awaitAll().size)
             assertTrue("Expected peak <= 6, got ${peak.get()}", peak.get() <= 6)
 
             // Cancelling one waiter does not cancel a sibling sharing the same key.
+            val sharedEntered = CompletableDeferred<Unit>()
             val sharedGate = CompletableDeferred<Unit>()
-            val first = launch {
+            val first = launch(start = CoroutineStart.UNDISPATCHED) {
+                dedup.getOrLoad("shared-cancel") {
+                    sharedEntered.complete(Unit)
+                    sharedGate.await()
+                    "survived"
+                }
+            }
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
                 dedup.getOrLoad("shared-cancel") {
                     sharedGate.await()
                     "survived"
                 }
             }
-            val second = async {
-                dedup.getOrLoad("shared-cancel") {
-                    sharedGate.await()
-                    "survived"
-                }
-            }
-            delay(20)
+            withTimeout(5_000) { sharedEntered.await() }
             first.cancel()
             first.join()
             sharedGate.complete(Unit)
             assertEquals("survived", second.await())
+
+            // Cancelling the last waiter cancels the underlying in-flight loader.
+            val soloEntered = CompletableDeferred<Unit>()
+            val soloCancelled = CompletableDeferred<Unit>()
+            val soloGate = CompletableDeferred<Unit>()
+            val solo = launch(start = CoroutineStart.UNDISPATCHED) {
+                dedup.getOrLoad("solo-cancel") {
+                    try {
+                        soloEntered.complete(Unit)
+                        soloGate.await()
+                        "never"
+                    } catch (e: CancellationException) {
+                        soloCancelled.complete(Unit)
+                        throw e
+                    }
+                }
+            }
+            withTimeout(5_000) { soloEntered.await() }
+            solo.cancel()
+            solo.join()
+            withTimeout(5_000) { soloCancelled.await() }
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun translationTextCurrencyCodesMatchHashSetParity() {
+        val text = TranslationText("Pay USD 100 or 20 EUR or 100.50 sats or BTC 1 for 20 days and 20 EURs")
+        assertEquals(listOf("Pay", "or", "or", "or", "for", "days and", "EURs"), text.phrases)
+        assertEquals(
+            "Maksa USD 100 tai 20 EUR tai 100.50 sats tai BTC 1 hintaan 20 paivaa ja 20 euroa",
+            text.assemble(listOf("Maksa", "tai", "tai", "tai", "hintaan", "paivaa ja", "euroa").iterator()),
+        )
+
+        val withEmailAndUrl = TranslationText("Send 20 foo@bar.com and 30 www.example.com and 20 EUR/kg")
+        assertEquals(listOf("Send", "and", "and", "/kg"), withEmailAndUrl.phrases)
+    }
+
+    @Test fun arrivalTickDelayGuardAndCadence() {
+        assertNull(arrivalTickDelayMs(null, "in-transit", 1_000L))
+        assertNull(arrivalTickDelayMs(0L, "in-transit", 1_000L))
+        assertNull(arrivalTickDelayMs(2_000L, "requested", 1_000L))
+        assertNull(arrivalTickDelayMs(2_000L, "delivered", 1_000L))
+        assertNull(arrivalTickDelayMs(2_000L, "cancelled", 1_000L))
+        assertNull(arrivalTickDelayMs(1_000L, "in-transit", 1_000L))
+        assertNull(arrivalTickDelayMs(900L, "accepted", 1_000L))
+        assertEquals(60_000L, arrivalTickDelayMs(5_000L, "accepted", 1_000L))
+        assertEquals(15_000L, arrivalTickDelayMs(4_600L, "in-transit", 1_000L))
+        assertEquals(15_000L, arrivalTickDelayMs(1_001L, "in-transit", 1_000L))
     }
 
     @Test fun translationLruMapAndRefCountedPoolEvictSafely() = runBlocking {

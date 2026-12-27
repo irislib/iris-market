@@ -38,15 +38,17 @@ test('anonymous worker configuration satisfies the shared graph initialization w
   assert.deepEqual(config.reconciliation,{lookbackSeconds:7*86400});
 });
 
-test('fixed graph bootstrap is explicit and restricted to the shipped relay set',()=>{
+test('fixed graph bootstrap is off by default to avoid duplicating profiles SocialGraph, and opt-in stays restricted to shipped relays',()=>{
   for(const relays of [DEFAULT_RELAYS,validateRelays(DEFAULT_RELAYS).reverse()]) {
     const config=publicWorkerConfig(relays);
-    assert.equal(config.graphBootstrap,true);
+    assert.equal(config.graphBootstrap,false);
     assert.deepEqual(config.relays,relays);
+    assert.equal(publicWorkerConfig(relays,'iris-market-public-events-v1',true).graphBootstrap,true);
   }
   for(const relays of [[],['wss://custom.example'],DEFAULT_RELAYS.slice(1),[...DEFAULT_RELAYS,'wss://custom.example']]) {
     const config=publicWorkerConfig(relays);
     assert.equal(config.graphBootstrap,false);
+    assert.equal(publicWorkerConfig(relays,'iris-market-public-events-v1',true).graphBootstrap,false);
     assert.deepEqual(config.relays,relays);
     assert.notEqual(config.graphReconciliation,false,'Configured-relay reconciliation stays enabled');
   }
@@ -65,7 +67,7 @@ test('changing relay settings terminates initializing workers and creates a fres
   closePublicRuntimes();
   const first=getPublicRuntime(DEFAULT_RELAYS);
   await until(()=>workers[0]?.messages.some(message=>message.type==='init'));
-  assert.equal(workers[0].messages[0].config.graphBootstrap,true);
+  assert.equal(workers[0].messages[0].config.graphBootstrap,false);
   closePublicRuntimes();
   assert.equal(workers[0].terminated,true);
   await assert.rejects(first.query([{kinds:[3]}]),{name:'AbortError'});
@@ -141,7 +143,7 @@ test('a replacement worker waits for the previous graph flush without blocking s
 
 test('public cache imports verify records and cannot publish or accept private events',async()=>{
   const {runtime,clients}=fixture(),record=event();
-  await runtime.ingest([record]);assert.deepEqual(clients[0].imported,[record]);
+  await runtime.ingest([record]);assert.deepEqual(JSON.parse(JSON.stringify(clients[0].imported)),[JSON.parse(JSON.stringify(record))]);
   await assert.rejects(runtime.ingest([event(1059)]),/Only signed public/);
   await assert.rejects(runtime.ingest([{...record,content:'forged'}]),/Only signed public/);
   await assert.rejects(runtime.ingest(Array(129).fill(record)),/too large/);

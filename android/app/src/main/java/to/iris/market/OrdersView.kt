@@ -38,7 +38,21 @@ import org.json.JSONObject
 @Composable fun OrdersView(state: MarketSnapshot, model: MarketModel, busy: Boolean, openTransport: (CourierSection) -> Unit = {}, offerEscrow: () -> Unit = {}, openProfile: (String) -> Unit = {}, opened: String? = null, openOrder: (String) -> Unit) {
     val owner = state.publicKey
     // Someone who only buys or sells never sees escrow jobs. Settings offers the service.
-    val showJobs = !state.demo && (state.escrowUi && state.escrowDefault == null || state.escrowJobs.isNotEmpty())
+    val showJobs = remember(state.demo, state.escrowUi, state.escrowDefault, state.escrowJobs) {
+        !state.demo && (state.escrowUi && state.escrowDefault == null || state.escrowJobs.isNotEmpty())
+    }
+    val visibleLists = remember(showJobs) { OrderList.entries.filter { it != OrderList.ESCROW || showJobs } }
+    val waitingLists = remember(state.orders, state.escrowJobs, owner) {
+        val waiting = mutableSetOf<OrderList>()
+        if (state.escrowJobs.any { it.needsProvider }) waiting += OrderList.ESCROW
+        for (order in state.orders) {
+            if (!order.waitsForMe) continue
+            if (OrderList.PURCHASES.contains(order, owner)) waiting += OrderList.PURCHASES
+            if (OrderList.SALES.contains(order, owner)) waiting += OrderList.SALES
+            if (OrderList.TRANSPORT.contains(order, owner)) waiting += OrderList.TRANSPORT
+        }
+        waiting
+    }
     // Open on what waits for this person, or else on the latest activity. A waiting basket keeps Purchases open.
     var tab by remember { mutableStateOf(when {
         state.basket.isNotEmpty() || state.goneFromBasket.isNotEmpty() -> OrderList.PURCHASES
@@ -65,14 +79,13 @@ import org.json.JSONObject
             BasketCheckout(seller, state, model, busy, openProfile) { id -> checkoutSeller = null; id?.let(openOrder) }
         }
     }
-    fun waits(list: OrderList) = if (list == OrderList.ESCROW) state.escrowJobs.any { it.needsProvider } else list != OrderList.ARCHIVED && state.orders.any { it.waitsForMe && list.contains(it, owner) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp)) {
         val head = @Composable {
             Text("Orders", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 15.dp, bottom = 10.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OrderList.entries.filter { it != OrderList.ESCROW || showJobs }.forEach { list ->
+                visibleLists.forEach { list ->
                     FilterChip(selected = tab == list, onClick = { tab = list }, label = { Text(list.label) }, shape = CircleShape,
-                        trailingIcon = if (tab != list && waits(list)) ({ Box(Modifier.size(7.dp).clip(CircleShape).background(Action).semantics { contentDescription = "Waiting for you" }) }) else null)
+                        trailingIcon = if (tab != list && list in waitingLists) ({ Box(Modifier.size(7.dp).clip(CircleShape).background(Action).semantics { contentDescription = "Waiting for you" }) }) else null)
                 }
             }
         }

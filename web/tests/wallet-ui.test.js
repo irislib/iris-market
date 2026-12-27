@@ -174,7 +174,7 @@ test('closing while money comes in keeps it without invoking a newer order retur
  const wait=defer(),later=defer(),waits=[wait,later];const {ui}=fixture(t,{overrides:{receive:()=>waits.shift().promise}});let previous=0,next=0;
  await ui.openToken(token(TEST_MINT),()=>previous++);await settle();ui.hide();
  await ui.openToken(token(TEST_MINT),()=>next++);wait.resolve({amount:'127'});await settle();assert.equal(previous,0);assert.equal(next,0);
- later.resolve({amount:'127'});await settle();assert.equal(previous,0);assert.equal(next,1,'the second one returns to its own order');
+ later.resolve({amount:'127'});for(let i=0;i<10&&next===0;i++)await settle();assert.equal(previous,0);assert.equal(next,1,'the second one returns to its own order');
 });
 test('real sats retain exchange estimate and are never labeled test money',async t=>{
  const {ui,field,calls}=fixture(t,{mint:'https://mint.coinos.io'});await ui.open();assert.equal(field('wallet-balance').textContent,'€0.01');assert.equal(field('wallet-test-money').hidden,true);assert.equal(field('wallet-estimate').textContent,'128 sats');assert.ok(calls.estimates.length>0);

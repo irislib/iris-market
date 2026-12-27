@@ -222,9 +222,10 @@ import to.iris.market.core.secretKeyBackup
 @Immutable data class MessageFile(val nhash:String,val name:String,val image:Boolean)
 /** Stands in the text where a payment code was. */
 private const val CODE = "Cashu payment"
+private val MULTI_SPACE = Regex(" +")
 @Immutable data class Message(val id: String, val text: String, val mine: Boolean, val orderId: String? = null, val cashu: CashuPayment? = null,val context:MessageContext?=null,val createdAt:Long=0L,val delivery:String?=null,val reactions:List<MessageReaction> = emptyList(), val escrow: Boolean = false, val unread: Boolean = false, val update: Boolean = false, val refund: Boolean = false, val files: List<MessageFile> = emptyList()) {
     /** What the person wrote. A payment beside it is shown by itself. */
-    val words:String get()=if(cashu!=null)text.replace(CODE," ").replace(Regex(" +")," ").trim() else if(text==CODE)"Payment" else text.replace(CODE,"payment code")
+    val words:String get()=if(cashu!=null)text.replace(CODE," ").replace(MULTI_SPACE," ").trim() else if(text==CODE)"Payment" else text.replace(CODE,"payment code")
     /** One line for a list of chats. */
     val line:String get() {
         if(text.isNotEmpty()||files.isEmpty())return if(text==CODE)"Payment"+cashu?.let {" · "+it.displayAmount}.orEmpty() else text.replace(CODE,"payment code").lines().filter(String::isNotBlank).joinToString(" · ")
@@ -281,6 +282,7 @@ internal data class ParsedSettings(
     val aiCurateFeed: Boolean = false,
     val aiCurateFeedDefaultTrue: Boolean = true,
     val aiInterests: String = "",
+    val relaysHash: Int = 0,
 ) {
     companion object {
         fun from(raw: String): ParsedSettings = runCatching {
@@ -297,6 +299,7 @@ internal data class ParsedSettings(
                 aiCurateFeed = ai?.optBoolean("curate_feed") ?: false,
                 aiCurateFeedDefaultTrue = ai?.optBoolean("curate_feed", true) ?: true,
                 aiInterests = ai?.optString("interests") ?: "",
+                relaysHash = o.optJSONArray("relays")?.toString()?.hashCode() ?: 0,
             )
         }.getOrDefault(ParsedSettings())
     }
@@ -362,6 +365,36 @@ data class MarketSnapshot(
     /** How many orders and escrow jobs wait for this person. */
     val waitingForMe: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
         orders.count { it.waitsForMe } + escrowJobs.count { it.needsProvider }
+    }
+    /** Trades whose automatic steps may still be ahead. */
+    val unattendedTrades: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (demo || !messagingReady) emptyList() else {
+            val now = System.currentTimeMillis() / 1000
+            val orderById = if (orders.isEmpty()) emptyMap() else orders.associateBy { it.id }
+            escrowCards.mapNotNull { card ->
+                if (!card.joined) return@mapNotNull null
+                val keep = when (card.outcome) {
+                    // A payment that was cut off before may have gone through.
+                    "declined" -> card.orderId?.let(orderById::get)?.let { it.buyer == publicKey && now - it.updatedAt < 2 * 86_400 } == true
+                    // The money has settled it, and the order still has to say so.
+                    "refund" -> card.orderId?.let(orderById::get)?.let { !it.terminal } == true
+                    "release" -> card.orderId?.let(orderById::get)?.let { !it.terminal && it.isDecided } == true
+                    else -> true
+                }
+                if (keep) card.id else null
+            }
+        }
+    }
+    /** Changes whenever a trade or its order does. */
+    val escrowPageRevision: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var h = 1
+        for (order in orders) {
+            if (order.escrowTradeId != null) {
+                h = 31 * h + order.id.hashCode()
+                h = 31 * h + order.status.hashCode()
+            }
+        }
+        31 * escrowRevision + h
     }
     fun homeFilterActive(localReady: Boolean): Boolean {
         val ai = parsedSettings
@@ -460,7 +493,9 @@ internal class SecureRecordCacheStore(
     private val sharedCache: MutableMap<String, Pair<String, Map<String, String>>> = sharedEntries,
     private val lock: Any = recordLock,
 ) {
-    private val cacheKey: String = runCatching { baseFile.canonicalPath }.getOrElse { baseFile.absolutePath }
+    private val cacheKey: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { baseFile.canonicalPath }.getOrElse { baseFile.absolutePath }
+    }
 
     private fun readLocked(): Map<String, String> {
         val stamp = fileStamp(baseFile)
@@ -482,6 +517,26 @@ internal class SecureRecordCacheStore(
         }
         writeBacking(next)
         sharedCache[cacheKey] = fileStamp(baseFile) to next
+    }
+    fun putAll(entries: Map<String, String>) {
+        if (entries.isEmpty()) return
+        synchronized(lock) {
+            val current = readLocked()
+            var changed = false
+            for ((name, value) in entries) {
+                if (!current.containsKey(name) || current[name] != value) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) return
+            val next = LinkedHashMap<String, String>(current.size + entries.size).apply {
+                putAll(current)
+                putAll(entries)
+            }
+            writeBacking(next)
+            sharedCache[cacheKey] = fileStamp(baseFile) to next
+        }
     }
 
     internal companion object {
@@ -558,7 +613,15 @@ class SecureRecord(application: Application, namespace: String = "market") {
     fun get(name: String): String = store.get(name)
     fun contains(name: String): Boolean = store.contains(name)
     fun put(name: String, value: String) = store.put(name, value)
+    fun putAll(entries: Map<String, String>) = store.putAll(entries)
 }
+
+private val LOCAL_AI_RESET_COMMANDS = setOf("set_filter", "set_settings")
+private val QUIET_COMMANDS = setOf(
+    "save", "record_listing_view", "load_variations", "close_variations",
+    "found_money", "collecting_money", "check_money", "check_sent",
+    "payment_started", "payment_stopped"
+)
 
 class MarketModel(application: Application, private val preview: Boolean) : AndroidViewModel(application) {
     val updates = NativeUpdates(application, viewModelScope, preview)
@@ -619,12 +682,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     private val activeFlow = MutableStateFlow(true)
     private val active: Boolean get() = activeFlow.value
-    @Volatile private var lastSnapshot: Pair<String, MarketSnapshot>? = null
     @Volatile private var lastSnapshotRevision: ULong? = null
-    private fun snapshotIsCurrent(raw: String): Boolean {
-        val cached = lastSnapshot ?: return false
-        return cached.second === state.value && cached.first == raw
-    }
     private var operationCount = 0
     @Volatile private var accountGeneration = 0L
     private val linking = MutableStateFlow<String?>(null)
@@ -689,6 +747,20 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     @Volatile private var pushAccountReady=false
     @Volatile private var pushConsentRevision=0L
     @Volatile private var lastPublishedPushFilters: Pair<String, String>? = null
+    private data class PushSyncFingerprint(
+        val generation: Long,
+        val owner: String,
+        val enabled: Boolean,
+        val messagingReady: Boolean,
+        val profileNameRequired: Boolean,
+        val invite: String?,
+        val relaysHash: Int,
+        val conversationFingerprint: Int,
+        val orderCount: Int,
+        val escrowRevision: Int,
+    )
+    @Volatile private var lastPushSyncFingerprint: PushSyncFingerprint? = null
+    private var pushSyncJob: Job? = null
     private val pushWriteMutex = Mutex()
     @Volatile private var pendingPushIntent: android.content.Intent? = null
     private val mutableAITest=MutableStateFlow(NativeAITestUI())
@@ -738,7 +810,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
         mutablePushRoute.value=null;activePushPeerID=null;activePushThreadID=null
         accountGeneration += 1; privatePhotos.evictAll(); keptListings.clear(); lastPublishedPushFilters = null
-        lastSnapshot = null
+        lastPushSyncFingerprint = null; pushSyncJob?.cancel(); pushSyncJob = null
+        clearEscrowPanelHeights()
         lastSnapshotRevision = null
         viewModelScope.launch(Dispatchers.IO) { EscrowWalletPool.close() }
         aiIntentGate.advance()
@@ -746,8 +819,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val application=getApplication<Application>()
         val name=if(preview) "identity-preview" else "identity"
         val legacy=secure.get(name).ifBlank {generateSecretKey().also {
-            if(!preview) secure.put("identity-bootstrap",publicKeyForSecret(it))
-            secure.put(name,it)
+            if(!preview) secure.putAll(mapOf("identity-bootstrap" to publicKeyForSecret(it), name to it))
+            else secure.put(name,it)
         }}
         val owner=if(preview) "" else secure.get("active-account")
         val saved=if(owner.isBlank()) "" else secure.get("account-$owner")
@@ -769,29 +842,50 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 MarketApp.freshProfile(base.absolutePath,legacy).also {secure.put("identity-bootstrap","")}
             } else MarketApp(base.absolutePath,legacy,preview)
         }
-        core?.command(JSONObject().put("type", "set_filter").put("query", "").put("side", "offer").put("ai_search", false).toString())
-        core?.let { app ->
-            val initial = MarketSnapshot.parse(app.snapshot())
-            if (!JSONObject(initial.settings).optBoolean("currency_initialized", true)) {
+        val app = core
+        var latestRaw = app?.command(JSONObject().put("type", "set_filter").put("query", "").put("side", "offer").put("ai_search", false).toString())
+        if (app != null && latestRaw != null) {
+            val initialJson = JSONObject(latestRaw)
+            val initialSettings = initialJson.optJSONObject("settings") ?: JSONObject()
+            if (!initialSettings.optBoolean("currency_initialized", true)) {
                 val regional = runCatching { java.util.Currency.getInstance(java.util.Locale.getDefault()).currencyCode }.getOrDefault("USD")
-                val preferred = if (initial.supportedCurrencies.contains(regional)) regional else "USD"
-                app.command(JSONObject().put("type","initialize_currency").put("currency",preferred).toString())
+                val supported = initialJson.optJSONArray("supported_currencies")
+                var supportedRegional = false
+                if (supported != null) {
+                    for (i in 0 until supported.length()) {
+                        if (supported.optString(i) == regional) { supportedRegional = true; break }
+                    }
+                }
+                val preferred = if (supportedRegional) regional else "USD"
+                latestRaw = app.command(JSONObject().put("type","initialize_currency").put("currency",preferred).toString())
             }
+            val ownerKey = initialJson.optString("public_key")
+            val notificationsEnabled = !preview && ownerKey.isNotBlank() && pushSecure.get("enabled-$ownerKey") == "true"
+            latestRaw = app.command(JSONObject().put("type","set_push_enabled").put("enabled",notificationsEnabled).toString())
+            var drainedPush = false
+            if (!preview && ownerKey.isNotBlank()) {
+                NativePushPending.drain(application, ownerKey) { payload ->
+                    drainedPush = true
+                    app.ingestPushPayload(payload)
+                }
+            }
+            val finalRaw = if (drainedPush) app.snapshot() else latestRaw
+            val next = MarketSnapshot.parse(finalRaw)
+            mutable.value = next
+            if (state.value === next) lastSnapshotRevision = next.revision.toULong()
+            if(!preview && !NativePushBridge.withCurrent(this) {
+                mutablePushEnabled.value=notificationsEnabled
+                runCatching {com.google.firebase.messaging.FirebaseMessaging.getInstance().isAutoInitEnabled=notificationsEnabled}
+                if(notificationsEnabled) {
+                    val directory=pushDirectory;val device=pushDeviceSecret
+                    if(directory!=null&&device!=null)pushSecure.put("preview",JSONObject().put("owner",next.publicKey).put("device",device).put("directory",directory).toString())
+                }
+                pushRuntime.activate(next.publicKey,notificationsEnabled)
+                pushAccountReady=true
+            })return
+        } else {
+            refreshSnapshot(reset = true)
         }
-        refreshSnapshot(reset = true)
-        val notificationsEnabled=!preview && pushSecure.get("enabled-${state.value.publicKey}")=="true"
-        core?.command(JSONObject().put("type","set_push_enabled").put("enabled",notificationsEnabled).toString())
-        if(!preview)core?.let {app->NativePushPending.drain(application,state.value.publicKey){payload->app.ingestPushPayload(payload)}}
-        if(!preview && !NativePushBridge.withCurrent(this) {
-            mutablePushEnabled.value=notificationsEnabled
-            runCatching {com.google.firebase.messaging.FirebaseMessaging.getInstance().isAutoInitEnabled=notificationsEnabled}
-            if(notificationsEnabled) {
-                val directory=pushDirectory;val device=pushDeviceSecret
-                if(directory!=null&&device!=null)pushSecure.put("preview",JSONObject().put("owner",state.value.publicKey).put("device",device).put("directory",directory).toString())
-            }
-            pushRuntime.activate(state.value.publicKey,notificationsEnabled)
-            pushAccountReady=true
-        })return
         syncPush()
         pendingPushIntent?.let {pendingPushIntent=null;handlePushIntent(it)}
         if (!preview) {
@@ -809,10 +903,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                         val settings = JSONObject(state.value.settings)
                         settings.put("ai", JSONObject(ai.toString()).put("enabled", true).put("provider", "litert").put("base_url", "").put("model", LocalModelManifest.ID))
                         aiIntentGate.perform(initialAIIntent) {
-                            val app = core ?: return@perform
-                            if(!MarketSnapshot.parse(app.snapshot()).aiConfigured) {
-                                app.command(JSONObject().put("type", "set_settings").put("settings", settings).toString())
-                                refreshSnapshot()
+                            val currentApp = core ?: return@perform
+                            if(!JSONObject(currentApp.snapshot()).optBoolean("ai_configured", true)) {
+                                val updated = currentApp.command(JSONObject().put("type", "set_settings").put("settings", settings).toString())
+                                publishSnapshot(MarketSnapshot.parse(updated))
                             }
                         }
                     }
@@ -851,7 +945,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             seedNewProfileRelays(File(getApplication<Application>().filesDir,"market/accounts/$owner").absolutePath,chosen)
                         }
                         // Durable local identity and core open do not await relay discovery.
-                        secure.put("account-$owner",bundle.toString());secure.put("active-account",owner)
+                        secure.putAll(mapOf("account-$owner" to bundle.toString(), "active-account" to owner))
                         openSavedAccount()
                         NativeEnrollment(owner,bundle.getString("device"),relays,accountGeneration)
                     }
@@ -920,10 +1014,16 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                             ensureActive()
                             val result=JSONObject(approval);val owner=result.getString("owner_public_key")
                             val bundle=JSONObject().put("owner",owner).put("device",secret).put("authorization",result.getJSONObject("authorization").toString()).put("legacy",false)
-                            // Main-thread commit cannot race the user's Cancel action.
-                            secure.put("account-$owner",bundle.toString());secure.put("active-account",owner)
-                            secure.put("device-link-secret","");secure.put("device-link-bootstrap","")
-                            withContext(Dispatchers.IO) {mutex.withLock {openSavedAccount()}}
+                            // NonCancellable IO commit cannot race the user's Cancel action and keeps disk crypto off Main.
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                secure.putAll(mapOf(
+                                    "account-$owner" to bundle.toString(),
+                                    "active-account" to owner,
+                                    "device-link-secret" to "",
+                                    "device-link-bootstrap" to "",
+                                ))
+                                mutex.withLock { openSavedAccount() }
+                            }
                             linking.value=null;break
                         }
                     } catch(e:CancellationException) {throw e}
@@ -951,13 +1051,12 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun onStop() {
         stopLocalModels()
     }
-    private fun publishSnapshot(next: MarketSnapshot, raw: String? = null) {
+    private fun publishSnapshot(next: MarketSnapshot) {
         mutable.update { previous ->
             if (previous.publicKey == next.publicKey && next.revision < previous.revision) previous else next
         }
         val current = state.value
         if (current === next) {
-            lastSnapshot = raw?.let { it to current }
             lastSnapshotRevision = current.revision.toULong()
         }
         if (!state.value.profileNameRequired || state.value.demo) dismissProfileSetup()
@@ -975,11 +1074,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             } else {
                 lease.first.snapshot()
             }
-            if (snapshotIsCurrent(raw)) return@runCatching null
-            raw to MarketSnapshot.parse(raw)
-        }.getOrNull()?.let { (raw, next) ->
+            MarketSnapshot.parse(raw)
+        }.getOrNull()?.let { next ->
             if (remoteSnapshotLease === lease && accountGeneration == lease.second && core === lease.first) {
-                publishSnapshot(next, raw)
+                publishSnapshot(next)
             }
         }
     }
@@ -990,16 +1088,14 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         } else {
             app.snapshot()
         }
-        if (!reset && snapshotIsCurrent(raw)) return
         val next = MarketSnapshot.parse(raw)
         if (reset) {
             mutable.value = next
             val current = state.value
             if (current === next) {
-                lastSnapshot = raw to current
                 lastSnapshotRevision = current.revision.toULong()
             }
-        } else publishSnapshot(next, raw)
+        } else publishSnapshot(next)
     } }
     fun dismissNotice() { alert.value = null }
     internal suspend fun uploadMedia(file:PreparedListingFile,expectedOwner:String):ListingMediaUpload {
@@ -1179,9 +1275,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             return
         }
         val generation = accountGeneration
-        if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
-        val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped") &&
+        val requestType = request.optString("type")
+        if (requestType in LOCAL_AI_RESET_COMMANDS) cancelLocalAI()
+        val preferenceEpoch = if(requestType=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
+        val showsBusy = requestType !in QUIET_COMMANDS &&
             request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }
@@ -1191,22 +1288,21 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                         if (generation != accountGeneration) throw CancellationException("Profile changed")
                         val app = core ?: error("Not ready")
                         if(preferenceEpoch!=null) {
-                            val (raw, next)=aiIntentGate.perform(preferenceEpoch) {
+                            val next=aiIntentGate.perform(preferenceEpoch) {
                                 val commit=JSONObject(request.toString())
-                                val fresh=JSONObject(MarketSnapshot.parse(app.snapshot()).settings)
+                                val fresh=JSONObject(app.snapshot()).optJSONObject("settings") ?: JSONObject()
                                 if(expectedAIIntent==null) commit.getJSONObject("settings").put("ai",fresh.getJSONObject("ai"))
                                 else commit.put("settings",JSONObject(NativeSettingsCommit.editorSave(fresh.fields(),commit.getJSONObject("settings").fields())))
-                                val response = app.command(commit.toString())
-                                response to MarketSnapshot.parse(response)
+                                MarketSnapshot.parse(app.command(commit.toString()))
                             } ?: throw CancellationException("Superseded AI preference")
-                            publishSnapshot(next, raw)
+                            publishSnapshot(next)
                         } else {
                             val commit=JSONObject(request.toString())
-                            if(publishExpiry!=null && commit.optString("type")=="publish") commit.getJSONObject("draft").put("expires_at",publishExpiry.deadline(System.currentTimeMillis()/1000) ?: JSONObject.NULL)
+                            if(publishExpiry!=null && requestType=="publish") commit.getJSONObject("draft").put("expires_at",publishExpiry.deadline(System.currentTimeMillis()/1000) ?: JSONObject.NULL)
                             val response = app.command(commit.toString())
                             val next = MarketSnapshot.parse(response)
                             onReply(next)
-                            publishSnapshot(next.copy(published = null), response)
+                            publishSnapshot(next.copy(published = null))
                         }
                     }
                 }
@@ -1227,8 +1323,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             operationCount+=1;working.value=true
             try {
                 val next=withContext(Dispatchers.IO) { aiIntentGate.perform(epoch) {
-                    val fresh=MarketSnapshot.parse(app.snapshot())
-                    val settings=JSONObject(fresh.settings)
+                    val settings=JSONObject(app.snapshot()).optJSONObject("settings") ?: JSONObject()
                     if(requestedAI!=null) settings.put("ai",JSONObject(requestedAI.toString()))
                     settings.getJSONObject("ai").put("enabled",false)
                     MarketSnapshot.parse(app.command(JSONObject().put("type","set_settings").put("settings",settings).toString()))
@@ -1259,13 +1354,15 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     fun save(id: String) = command(JSONObject().put("type", "save").put("id", id))
     fun action(type: String) = command(JSONObject().put("type", type))
     private fun aiTestContext(): NativeAITestContext {
-        val ai=JSONObject(state.value.settings).optJSONObject("ai") ?: JSONObject()
-        return NativeAITestContext(accountGeneration,aiIntentEpoch,ai.optString("provider"),ai.optString("model"),ai.optString("base_url"),ai.optBoolean("enabled"))
+        val ai = state.value.parsedSettings
+        return NativeAITestContext(accountGeneration,aiIntentEpoch,ai.aiProvider,ai.aiModel,ai.aiBaseUrl,ai.aiEnabled)
     }
     private fun invalidateAITest(): Long {
         val revision=aiTestSession.invalidate();aiTestJob?.cancel();aiTestJob=null;mutableAITest.value=NativeAITestUI();return revision
     }
     fun clearAITest() {
+        val ui = mutableAITest.value
+        if (aiTestJob == null && !ui.busy && ui.result == null && ui.error == null && state.value.aiTestResult == null) return
         val revision=invalidateAITest();val app=core ?: return;val generation=accountGeneration
         mutableAITest.value=NativeAITestUI(busy=true)
         viewModelScope.launch {
@@ -1291,7 +1388,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                     NativeAITestResult(matched,(System.nanoTime()-started)/1_000_000,context.provider,context.model)
                 } else withContext(Dispatchers.IO) { mutex.withLock {
                     check(aiTestSession.accepts(revision,context,aiTestContext()))
-                    val settings=JSONObject(MarketSnapshot.parse(app.snapshot()).settings).getJSONObject("ai")
+                    val settings=JSONObject(app.snapshot()).optJSONObject("settings")?.optJSONObject("ai") ?: JSONObject()
                     check(settings.optString("provider")==context.provider&&settings.optString("model")==context.model&&settings.optString("base_url")==context.endpoint&&settings.optBoolean("enabled")==context.enabled)
                     val key=secure.get(NativePreferences.keySlot(context.provider,context.endpoint))
                     val request=JSONObject().put("type","check_ai").put("api_key",key).put("test",JSONObject().put("query",sample.query).put("listing",sample.listing)).put("token",revision.toString())
@@ -1300,10 +1397,10 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                         check(aiTestSession.accepts(revision,context,aiTestContext()))
                         app.command(JSONObject().put("type","check_ai").put("clear",true).put("token",revision.toString()).toString())
                     }
-                    val next=MarketSnapshot.parse(app.command(request.toString()))
-                    val returned=JSONObject(next.settings).getJSONObject("ai")
+                    val reply=JSONObject(app.command(request.toString()))
+                    val returned=reply.optJSONObject("settings")?.optJSONObject("ai") ?: JSONObject()
                     check(returned.optString("provider")==context.provider&&returned.optString("model")==context.model&&returned.optString("base_url")==context.endpoint&&returned.optBoolean("enabled")==context.enabled)
-                    next.aiTestResult?.takeIf {it.provider==context.provider&&it.model==context.model}
+                    reply.optJSONObject("ai_test_result")?.let { NativeAITestResult.parse(it) }?.takeIf {it.provider==context.provider&&it.model==context.model}
                 } }
                 ensureActive()
                 if(aiTestSession.accepts(revision,context,aiTestContext())) mutableAITest.value=NativeAITestUI(result=result,error=if(result==null) "Test cancelled. Try again when ready." else null)
@@ -1317,8 +1414,8 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     }
     private fun searchContext(): String {
         val snapshot = state.value
-        val ai = JSONObject(snapshot.settings).optJSONObject("ai") ?: JSONObject()
-        return listOf(snapshot.publicKey, snapshot.query, snapshot.side, ai.optString("provider"), ai.optString("model"), ai.optString("base_url"),ai.optString("interests"),ai.optBoolean("curate_feed").toString()).joinToString("\n")
+        val ai = snapshot.parsedSettings
+        return listOf(snapshot.publicKey, snapshot.query, snapshot.side, ai.aiProvider, ai.aiModel, ai.aiBaseUrl, ai.aiInterests, ai.aiCurateFeed.toString()).joinToString("\n")
     }
     private fun continueDiscovery() {
         val snapshot = state.value
@@ -1331,12 +1428,12 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
     private fun continueLocalSearch() {
         continueDiscovery()
         val snapshot = state.value
-        val ai = JSONObject(snapshot.settings).optJSONObject("ai") ?: return
+        val ai = snapshot.parsedSettings
         val home=homeFilterActive()
         if(browseVisible&&home&&homeStartedContext!=searchContext()){homeStartedContext=searchContext();searchContinuation.start(searchContext())}
-        if (!active || working.value || mutableAITest.value.busy || localCurationJob?.isActive == true || !(home&&browseVisible||snapshot.aiSearch&&snapshot.query.isNotBlank()) || !ai.optBoolean("enabled") || snapshot.error != null) return
+        if (!active || working.value || mutableAITest.value.busy || localCurationJob?.isActive == true || !(home&&browseVisible||snapshot.aiSearch&&snapshot.query.isNotBlank()) || !ai.aiEnabled || snapshot.error != null) return
         if (snapshot.listings.count { it.relevanceShow != null && it.matchesSearch } >= 24) return
-        val local = NativeAIReadiness.isLocal(ai.optString("provider"))
+        val local = NativeAIReadiness.isLocal(ai.aiProvider)
         val candidates = snapshot.listings.asSequence().filter { it.externalOrder == null && it.relevanceShow == null }.map { it.localSearchRevision }
         if (searchContinuation.canReview(searchContext(), candidates.asIterable(), batchSize = if (local) 24 else 12)) {
             ai("curate")
@@ -1356,11 +1453,14 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
             try {
                 withContext(Dispatchers.IO) { mutex.withLock {
                     val app = core ?: error("Not ready")
-                    val initial = MarketSnapshot.parse(app.snapshot())
-                    val settings = JSONObject(initial.settings).getJSONObject("ai")
+                    val rawInitial = JSONObject(app.snapshot())
+                    val settings = rawInitial.optJSONObject("settings")?.optJSONObject("ai") ?: JSONObject()
                     check(settings.optString("provider") == provider) { "Provider changed" }
                     val key = secure.get(NativePreferences.keySlot(provider, settings.optString("base_url")))
-                    val initialListings = if (type == "curate") initial.listings else emptyList()
+                    val initialListings = if (type == "curate") {
+                        val ls = rawInitial.optJSONArray("listings") ?: JSONArray()
+                        List(ls.length()) { Listing.parse(ls.getJSONObject(it)) }
+                    } else emptyList()
                     val hadCandidates = initialListings.any { it.externalOrder == null && it.relevanceShow == null }
                     val before = initialListings.asSequence().filter { it.relevanceShow != null }.map { it.localSearchRevision }.toSet()
                     val next = try {
@@ -1555,6 +1655,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         pushConsentRevision+=1
         mutablePushEnabled.value=enabled
         lastPublishedPushFilters = null
+        lastPushSyncFingerprint = null
         val owner=state.value.publicKey
         val directory=pushDirectory
         val device=pushDeviceSecret
@@ -1566,24 +1667,49 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
                 pushWriteMutex.withLock {
                     if (accountGeneration != generation || pushConsentRevision != revision) return@withLock false
                     runCatching {com.google.firebase.messaging.FirebaseMessaging.getInstance().isAutoInitEnabled=enabled}
-                    pushSecure.put("enabled-$owner",enabled.toString())
-                    if(enabled) {
-                        pushSecure.put("preview",JSONObject().put("owner",owner).put("device",device).put("directory",directory).toString())
-                    } else pushSecure.put("preview","")
+                    val previewValue = if(enabled) JSONObject().put("owner",owner).put("device",device).put("directory",directory).toString() else ""
+                    pushSecure.putAll(mapOf("enabled-$owner" to enabled.toString(), "preview" to previewValue))
                     pushRuntime.setEnabled(owner,enabled)
                     true
                 }
             }
             if (persisted && accountGeneration == generation && pushConsentRevision == revision) {
-                command(JSONObject().put("type","set_push_enabled").put("enabled",enabled)){syncPush(force = !enabled)}
+                command(JSONObject().put("type","set_push_enabled").put("enabled",enabled)){syncPush(force = true)}
             }
         }
     }
+    private fun pushSyncFingerprint(snapshot: MarketSnapshot, generation: Long, enabled: Boolean): PushSyncFingerprint {
+        var convHash = snapshot.conversations.size
+        for (c in snapshot.conversations) {
+            convHash = 31 * convHash + c.id.hashCode()
+            convHash = 31 * convHash + c.messages.size
+        }
+        return PushSyncFingerprint(
+            generation = generation,
+            owner = snapshot.publicKey,
+            enabled = enabled,
+            messagingReady = snapshot.messagingReady,
+            profileNameRequired = snapshot.profileNameRequired,
+            invite = snapshot.invite,
+            relaysHash = snapshot.parsedSettings.relaysHash,
+            conversationFingerprint = convHash,
+            orderCount = snapshot.orders.size,
+            escrowRevision = snapshot.escrowRevision,
+        )
+    }
     fun syncPush(force: Boolean = false) {
-        if(preview || !state.value.publicKey.isNotBlank())return
-        if(!force && !mutablePushEnabled.value)return
-        val app=core ?: return;val owner=state.value.publicKey;val generation=accountGeneration
-        viewModelScope.launch(Dispatchers.IO) {
+        val snapshot = state.value
+        if(preview || !snapshot.publicKey.isNotBlank())return
+        val enabled = mutablePushEnabled.value
+        if(!force && !enabled)return
+        val app=core ?: return;val owner=snapshot.publicKey;val generation=accountGeneration
+        val fingerprint = pushSyncFingerprint(snapshot, generation, enabled)
+        if (!force && lastPushSyncFingerprint == fingerprint) return
+        lastPushSyncFingerprint = fingerprint
+        pushSyncJob?.cancel()
+        pushSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            if (!force) delay(250)
+            if (accountGeneration != generation) return@launch
             val filters=runCatching {app.pushSnapshot()}.getOrNull() ?: return@launch
             if(accountGeneration!=generation)return@launch
             val next = owner to filters

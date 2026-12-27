@@ -10,7 +10,6 @@ import { createOfflineShell } from '../src/offline-shell.ts'
 import { MapBlockCache } from '../src/map/cache.ts'
 import { MarketRelayClient } from '../src/market.ts'
 import { FeedFilterClient } from '../src/feed-filter/client.ts'
-import { window, settle } from './support/dom.mjs'
 
 function memoryBackend() {
   let stored
@@ -321,6 +320,7 @@ test('FeedFilterClient defers DecisionCache IndexedDB initialization until load/
 })
 
 test('AccountController bounds photoUrls LRU at 32 with URL.revokeObjectURL and search preserves chat message nodes', async (t) => {
+  const { window, settle } = await import('./support/dom.mjs')
   // Minimal shell elements expected by setupAccount
   document.body.innerHTML = `
     <button id="account-button"></button>
@@ -415,4 +415,164 @@ test('AccountController bounds photoUrls LRU at 32 with URL.revokeObjectURL and 
 
   c.forgetPhotos()
   assert(revoked.includes(firstUrl), 'forgetPhotos revokes remaining object URLs')
+})
+
+test('WASM event verifier verifies single/batch events and trustSameOriginWorkerEvent rejects malformed payloads', async () => {
+  const { finalizeEvent, generateSecretKey } = await import('nostr-tools/pure')
+  const {
+    warmupEventVerifier,
+    isWasmEventVerifierReady,
+    verifyCleanEvent,
+    verifyCleanEventsBatch,
+    trustSameOriginWorkerEvent,
+  } = await import('../src/verified-event.ts')
+
+  const warmed = await warmupEventVerifier()
+  assert.equal(warmed, true, 'WASM verifier warms up in Node')
+  assert.equal(isWasmEventVerifierReady(), true)
+
+  const sk = generateSecretKey()
+  const signed = Array.from({ length: 12 }, (_, i) => finalizeEvent({
+    kind: 30402,
+    created_at: 1_700_000_000 + i,
+    tags: [['d', `item-${i}`], ['title', `Item ${i}`]],
+    content: `Listing ${i}`,
+  }, sk))
+  const tampered = { ...signed[0], content: 'forged' }
+
+  const clean = verifyCleanEvent(signed[0])
+  assert.equal(clean?.id, signed[0].id)
+  assert.equal(Object.isFrozen(clean), true)
+  assert.equal(verifyCleanEvent(tampered), null, 'tampered signature must fail closed')
+
+  const batch = verifyCleanEventsBatch([signed[0], tampered, signed[1], { invalid: true }])
+  assert.equal(batch.length, 4)
+  assert.equal(batch[0]?.id, signed[0].id)
+  assert.equal(batch[1], null)
+  assert.equal(batch[2]?.id, signed[1].id)
+  assert.equal(batch[3], null)
+
+  const trusted = trustSameOriginWorkerEvent(signed[2])
+  assert.equal(trusted?.id, signed[2].id)
+  assert.equal(Object.isFrozen(trusted), true)
+  assert.equal(trustSameOriginWorkerEvent({ ...signed[2], id: 'not-hex' }), null)
+  assert.equal(trustSameOriginWorkerEvent({ ...signed[2], sig: 'short' }), null)
+  assert.equal(trustSameOriginWorkerEvent({ ...signed[2], tags: [['a', 123]] }), null)
+})
+
+test('OrdersState memoizes per-snapshot indices and updates when payment or conversation state changes', async () => {
+  const { getEncodedToken } = await import('@cashu/cashu-ts')
+  const prevMatchMedia = globalThis.matchMedia
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  try {
+    const { OrdersState } = await import('../src/orders-view/state.svelte.ts')
+    const buyer = 'b'.repeat(64)
+    const seller = 'a'.repeat(64)
+    const mkToken = (sats, idx) => getEncodedToken({
+      mint: 'https://testnut.cashu.space',
+      unit: 'sat',
+      proofs: [{ id: '00ad268c4d1f5826', amount: sats, secret: `secret-${idx}-${sats}`, C: '02' + '11'.repeat(32) }],
+    })
+    const orders = []
+    const messages = []
+    for (let i = 0; i < 50; i++) {
+      const id = `order-${i}`
+      orders.push({
+        id,
+        buyer,
+        seller,
+        status: 'accepted',
+        payment: { amount: '10', mint: 'https://testnut.cashu.space', unit: 'sat', status: 'requested' },
+        items: [{ id: `${seller}:item-${i}`, title: `Item ${i}`, price: '10', currency: 'TESTSAT', quantity: 1 }],
+        createdAt: 1700000000 + i,
+        updatedAt: 1700000000 + i,
+        shipment: { stops: [] },
+        archived: false,
+        sync: 'synced',
+        locationFresh: false,
+      })
+      messages.push({ id: `m-${i}`, text: mkToken(10, i), mine: true, createdAt: 1700000000 + i, context: { order_id: id } })
+    }
+    let state = { status: 'ready', ownerPubkey: buyer, orders, conversations: [{ pubkey: seller, messages }] }
+    const listeners = new Set()
+    const account = {
+      state: () => state,
+      onState: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      showAccount() {},
+      closeAccount() {},
+      messaging: { updateOrder: async () => {} },
+    }
+    const ordersState = new OrdersState({ account })
+    try {
+      const firstFacts = ordersState.facts(orders[0])
+      assert.equal(ordersState.facts(orders[0]), firstFacts, 'facts(order) returns cached object within the same snapshot')
+      assert.equal(firstFacts.money, 'sent')
+      for (const order of orders) {
+        const facts = ordersState.facts(order)
+        assert.equal(facts.money, 'sent')
+        assert.ok(ordersState.nextStep(order))
+      }
+
+      // Updating state invalidates snapshot cache and reflects the new payment status.
+      const updatedOrders = orders.map((order, idx) => idx === 0
+        ? { ...order, payment: { ...order.payment, status: 'received' } }
+        : order)
+      state = { ...state, orders: updatedOrders }
+      for (const fn of listeners) fn(state)
+      const secondFacts = ordersState.facts(updatedOrders[0])
+      assert.notEqual(secondFacts, firstFacts, 'snapshot mutation invalidates memoized facts')
+      assert.equal(secondFacts.money, 'taken')
+    } finally {
+      ordersState.destroy()
+    }
+  } finally {
+    globalThis.matchMedia = prevMatchMedia
+  }
+})
+
+test('places/address lazy-initializes town lookup and resolves Helsinki accurately', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const stateSource = await readFile(new URL('../src/orders-view/state.svelte.ts', import.meta.url), 'utf8')
+  assert.equal(/from ['"]\.\.\/places\/address\.ts['"]/.test(stateSource), false, 'orders-view state must not statically import places/address.ts')
+
+  const { townPoint, parseAddress } = await import('../src/places/address.ts')
+  const helsinki = townPoint('Helsinki')
+  assert(helsinki && helsinki.length === 2, 'townPoint resolves Helsinki')
+  assert(helsinki[0] > 24 && helsinki[0] < 26 && helsinki[1] > 59.8 && helsinki[1] < 60.5)
+  assert.deepEqual(townPoint('Helsinki'), helsinki, 'subsequent lookups return consistent coordinates')
+  assert.equal(parseAddress('Mannerheimintie 10, Helsinki').town, 'Helsinki')
+})
+
+test('offline-listings loadParsed returns validated listings once without double parsing', async () => {
+  const { finalizeEvent, generateSecretKey } = await import('nostr-tools/pure')
+  const { createPublicListingCache } = await import('../src/offline-listings.ts')
+  const { parseEvent } = await import('../src/market.ts')
+  const sk = generateSecretKey()
+  const ev = finalizeEvent({
+    kind: 30402,
+    created_at: 1_700_000_000,
+    tags: [['d', 'cached-lamp'], ['title', 'Cached Lamp'], ['price', '25', 'EUR']],
+    content: 'Clean lamp',
+  }, sk)
+
+  let validations = 0
+  const cache = createPublicListingCache({
+    backend: {
+      read: async () => [ev],
+      write: async () => {},
+    },
+    validate: event => { validations++; return parseEvent(event) },
+  })
+  const parsed = await cache.loadParsed()
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].title, 'Cached Lamp')
+  assert.equal(validations, 1, 'each cached event is validated/parsed exactly once')
+})
+
+test('publicWorkerConfig defaults graphBootstrap to false while restricting opt-in to shipped relays', async () => {
+  const { publicWorkerConfig } = await import('../src/nostr-runtime.ts')
+  const { DEFAULT_RELAYS } = await import('../src/public-relays.ts')
+  assert.equal(publicWorkerConfig(DEFAULT_RELAYS).graphBootstrap, false)
+  assert.equal(publicWorkerConfig(DEFAULT_RELAYS, undefined, true).graphBootstrap, true)
+  assert.equal(publicWorkerConfig(['wss://custom.example'], undefined, true).graphBootstrap, false)
 })

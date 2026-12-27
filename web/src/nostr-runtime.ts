@@ -7,10 +7,10 @@ import { startPublicFips, type PublicFipsHandle } from './public-fips.ts';
 import { BITCOIN_KIND, readEscrowOffer } from './escrow-offer.ts';
 import { GRAPH_BOOTSTRAP } from './graph-bootstrap.ts';
 import { usesDefaultPublicRelays } from './public-relays.ts';
-import { verifyCleanEvent } from './verified-event.ts';
+import { trustSameOriginWorkerEvent, verifyCleanEvent } from './verified-event.ts';
 
 /** This runtime contains PUBLIC market data only. NDR uses its own private transport. */
-export const PUBLIC_KINDS = new Set([0, 3, 5, 7368, 30402, 38383, 30405, 30406, 31555, 30064, 30078]);
+export const PUBLIC_KINDS = new Set([0, 3, 5, 1009, 7368, 30402, 38383, 30405, 30406, 31555, 30064, 30078]);
 export interface PublicEventRuntime {
   query(filters: Filter[], options?: RuntimeQueryOptions): Promise<RuntimeQueryResult>;
   subscribe(filters: Filter[], handlers: RuntimeSubscriptionHandlers): RuntimeSubscription;
@@ -22,6 +22,8 @@ export interface PublicEventRuntime {
   close(): void | Promise<void>;
 }
 export interface PublicWorkerClient {
+  /** True only when backed by our own same-origin `nostr.worker.js` which already verified signatures. */
+  readonly verifiedByWorker?: boolean;
   init(): Promise<void>;
   queryEvents(filters: Filter[], options?: RuntimeQueryOptions): Promise<RuntimeQueryResult>;
   subscribeEvents(filters: Filter[], handlers: RuntimeSubscriptionHandlers): RuntimeSubscription;
@@ -41,10 +43,11 @@ interface RuntimeOptions {
 }
 const cancelled = () => new DOMException('Public request cancelled', 'AbortError');
 
-/** Shared worker initializes a graph even for anonymous reads; its root must be a public key. */
-export function publicWorkerConfig(relays:readonly string[],storeName='iris-market-public-events-v1',graphBootstrap=usesDefaultPublicRelays(relays)) {
+/** Shared worker initializes a graph even for anonymous reads; its root must be a public key.
+ * Default `graphBootstrap: false` avoids duplicating `profiles.ts`'s SocialGraph engine (~18.5 MiB + Dexie/network sync). */
+export function publicWorkerConfig(relays:readonly string[],storeName='iris-market-public-events-v1',graphBootstrap=false) {
   return {relays:[...relays],blossomServers:[],pubkey:GRAPH_BOOTSTRAP.root,storeName,
-    graphBootstrap,reconciliation:{lookbackSeconds:7*86400}};
+    graphBootstrap:graphBootstrap===true&&usesDefaultPublicRelays(relays),reconciliation:{lookbackSeconds:7*86400}};
 }
 
 function publicFilters(filters: Filter[]): Filter[] {
@@ -56,10 +59,12 @@ function publicFilters(filters: Filter[]): Filter[] {
   return structuredClone(filters);
 }
 
-function publicEvent(input: Event, allowExternalOrders=true): VerifiedEvent | null {
+function publicEvent(input: Event, allowExternalOrders=true, trustedWorker=false): VerifiedEvent | null {
   if (!PUBLIC_KINDS.has(input?.kind)) return null;
   try {
-    const event = verifyCleanEvent(input, 1024 * 1024);
+    const event = trustedWorker
+      ? trustSameOriginWorkerEvent(input, 1024 * 1024)
+      : verifyCleanEvent(input, 1024 * 1024);
     if (!event) return null;
     if (event.kind===BITCOIN_KIND) {
       const external=allowExternalOrders && event.tags.some(([name,value])=>name==='z'&&value==='order') &&
@@ -100,6 +105,7 @@ export function rejectPublicSigning(event: MessageEvent, worker: Pick<Worker, 'p
 
 export async function createPublicWorkerClient(relays: readonly string[], failed: (error?:Error) => void, {WorkerImpl=globalThis.Worker,workerURL=assetUrl('nostr.worker.js'),storeName='iris-market-public-events-v1',graphBootstrap}:{WorkerImpl?:typeof Worker;workerURL?:string;storeName?:string;graphBootstrap?:boolean}={}): Promise<PublicWorkerClient> {
   const { RelayWorkerClient } = await import('@hashtree/worker/relay-client');
+  const sameOriginWorker = WorkerImpl === globalThis.Worker && workerURL === assetUrl('nostr.worker.js');
   const workers=new Set<Worker>();let disposed=false,closing:Promise<void>|undefined,workerReady=false;
   // The shared client accepts a Worker constructor. Install the public-only
   // signing boundary before its onmessage handler, without modifying the library.
@@ -120,6 +126,7 @@ export async function createPublicWorkerClient(relays: readonly string[], failed
   } as unknown as new () => Worker;
   const client=new RelayWorkerClient(PublicWorker, publicWorkerConfig(relays,storeName,graphBootstrap));
   return {
+    verifiedByWorker: sameOriginWorker,
     async init(){
       await client.init();
       // Keep public browsing history from consuming space needed for private
@@ -167,8 +174,9 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName,g
     entry.handle?.close();
     const version=generation;
     const active=()=>version===generation && client===current && subscriptions.has(entry);
+    const trusted = current.verifiedByWorker === true;
     entry.handle = current.subscribeEvents(entry.filters, {
-      onEvent(event, info: RuntimeEventInfo) { const verified=publicEvent(event); if (active() && verified) entry.handlers.onEvent(verified,info); },
+      onEvent(event, info: RuntimeEventInfo) { const verified=publicEvent(event, true, trusted); if (active() && verified) entry.handlers.onEvent(verified,info); },
       onEose(status: RuntimeCompletion) { if(active()) entry.handlers.onEose?.(status); },
       onError(error) { if(active()) entry.handlers.onError?.(error); },
     });
@@ -222,7 +230,8 @@ export function createPublicRuntime({relays,createClient,retryMs=500,storeName,g
         const result=await active.queryEvents(selected,{...options,signal:controller.signal,limit:Math.min(options.limit??1024,1024)});
         if(controller.signal.aborted) throw controller.signal.reason??cancelled();
         if(closed)throw cancelled();
-        return {...result,events:result.events.map(event=>publicEvent(event)).filter((event):event is VerifiedEvent=>!!event)};
+        const trusted = active.verifiedByWorker === true;
+        return {...result,events:result.events.map(event=>publicEvent(event, true, trusted)).filter((event):event is VerifiedEvent=>!!event)};
       } finally { clearTimeout(timer);queries.delete(controller);options.signal?.removeEventListener('abort',abort); }
     },
     subscribe(filters,handlers) {

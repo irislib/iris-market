@@ -14,6 +14,9 @@ struct Net {
 impl Net {
     /// Signs a new device in to `owner`, the way a restored profile does.
     fn sign_in(&mut self, owner: &Keys) -> usize {
+        self.sign_in_at(owner, now())
+    }
+    fn sign_in_at(&mut self, owner: &Keys, at: u64) -> usize {
         let device = if self
             .devices
             .iter()
@@ -35,7 +38,7 @@ impl Net {
             owner.public_key(),
             device.public_key(),
             &lists,
-            now(),
+            at,
         )
         .unwrap()
         .sign_with_keys(owner)
@@ -383,8 +386,9 @@ fn chats_this_device_no_longer_keeps_are_not_sent_to_it_again() {
 fn a_message_that_came_before_its_order_belongs_to_it_later() {
     let (bea, sam, eve) = (Keys::generate(), Keys::generate(), Keys::generate());
     let mut net = Net::default();
-    let (phone, shop) = (net.sign_in(&bea), net.sign_in(&sam));
-    let other = net.sign_in(&eve);
+    let earlier = now().saturating_sub(10);
+    let (phone, shop) = (net.sign_in_at(&bea, earlier), net.sign_in_at(&sam, earlier));
+    let other = net.sign_in_at(&eve, earlier);
     for from in [shop, other] {
         let invite = net.chat(from).invite().unwrap();
         net.chat(phone).accept_invite(&invite).unwrap();
@@ -399,8 +403,9 @@ fn a_message_that_came_before_its_order_belongs_to_it_later() {
     .unwrap();
     let id = net.chat(phone).request_order(&lamp, 1, "").unwrap();
     net.settle();
-    // What happens after a device joins reaches it by itself, counted in whole seconds.
-    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    // Place the pre-existing order strictly before the laptop joins without sleeping.
+    net.chat(phone).state.orders.backdate_for_test(5);
+    net.chat(shop).state.orders.backdate_for_test(5);
     let laptop = net.sign_in(&bea);
     net.settle();
     let about = crate::conversation_context::MessageContext::for_order(&id);

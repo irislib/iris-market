@@ -7,7 +7,7 @@ function backend(){
   let row;
   return {row:()=>row,read:async()=>row,write:async(value,version)=>{assert.equal(row?.version??0,version);row=value;}};
 }
-const words=(own,account=backend())=>unsentWords({vault:()=>createVault({backend:own}),account:()=>createVault({backend:account})});
+const words=(own,account=backend())=>unsentWords({vault:()=>createVault({backend:own}),account:()=>createVault({backend:account,iterations:1000})});
 
 test('unsent words come back after a reload, locked at rest, and are gone once sent',async()=>{
   const own=backend(),page=words(own);
@@ -19,7 +19,7 @@ test('unsent words come back after a reload, locked at rest, and are gone once s
   assert.equal(await words(own).read('me/chat/sam'),'');assert.equal(await words(own).read('me/chat/bea'),'Hello','another tab’s words stay');
 });
 test('beside messages that need a password nothing is kept',async()=>{
-  const own=backend(),account=backend();await createVault({backend:account}).create({}, {password:'a long password'});
+  const own=backend(),account=backend();await createVault({backend:account,iterations:1000}).create({}, {password:'a long password'});
   const page=words(own,account);page.write('me/chat/sam','Hello');await page.flush();
   assert.equal(own.row(),undefined);
 });

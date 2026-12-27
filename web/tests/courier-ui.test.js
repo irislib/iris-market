@@ -124,3 +124,13 @@ test('preview cannot announce availability and untrusted listing text is never i
   const preview=fixture({isPreview:()=>true});find(preview.root,'My service').click();assert.equal(find(preview.root,'Offer service').disabled,true);submit(preview.root);assert.equal(preview.announced.length,0);preview.ui.destroy();
   const f=fixture();f.setRows([listing('x',['parcel'],{title:'<img src=x onerror=alert(1)>'})]);assert(find(f.root,'<img src=x onerror=alert(1)>'));assert.equal(f.root.querySelector('img'),null,'listing text never becomes markup');f.ui.destroy();
 });
+
+test('a job shows that its payment came although the order itself stays the same, and an unchanged card stays',()=>{
+  const job=order(),jobs=[job];let step='Waiting for payment';
+  const ui=setupCourierWorkspace({getListings:()=>[],getOwner:()=>courier,getOrders:()=>jobs,renderOrder:item=>Object.assign(document.createElement('button'),{textContent:item.id+' '+step})});
+  ui.refresh();flushSync();ui.element.querySelectorAll('nav button')[1].click();
+  const card=find(ui.element,'order Waiting for payment');assert(card);
+  ui.refresh();flushSync();assert.equal(find(ui.element,'order Waiting for payment'),card);
+  step='Collect payment';ui.refresh();flushSync();
+  assert(find(ui.element,'order Collect payment'));assert(!find(ui.element,'order Waiting for payment'));
+});

@@ -2,7 +2,7 @@
 use crate::{literal_search::normalize, model::Listing, profiles::Profiles};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
 };
 
 struct Head {
@@ -95,9 +95,13 @@ fn lexical(listing: &Listing, terms: &[String]) -> f64 {
     .min(1.0)
 }
 fn relevance(listing: &Listing, terms: &[String], query: &str, use_ai: bool) -> f64 {
-    let literal = listing
-        .search_text_cache
-        .lexical(listing, query, || lexical(listing, terms));
+    let literal = if terms.is_empty() {
+        0.0
+    } else {
+        listing
+            .search_text_cache
+            .lexical(listing, query, || lexical(listing, terms))
+    };
     let score = use_ai
         .then_some(listing.relevance.as_ref())
         .flatten()
@@ -126,20 +130,24 @@ pub fn rank_with_personal(
 ) {
     let home = query.trim().is_empty();
     let weights = &crate::model::home_defaults().ranking;
-    let terms = query_terms(query);
-    let mut relations = BTreeMap::new();
+    let terms = if home { Vec::new() } else { query_terms(query) };
+    let mut relations: HashMap<String, (Option<u32>, usize)> = HashMap::new();
     let mut scored: Vec<_> = listings
         .drain(..)
         .map(|listing| {
-            let (distance, known_followers) =
-                *relations.entry(listing.author.clone()).or_insert_with(|| {
-                    if home {
-                        profiles.home_relation(&listing.author)
-                    } else {
-                        let c = profiles.connection(&listing.author);
-                        (c.follow_distance, c.followed_by_friends)
-                    }
-                });
+            let (distance, known_followers) = if let Some(&cached) = relations.get(&listing.author)
+            {
+                cached
+            } else {
+                let rel = if home {
+                    profiles.home_relation(&listing.author)
+                } else {
+                    let c = profiles.connection(&listing.author);
+                    (c.follow_distance, c.followed_by_friends)
+                };
+                relations.insert(listing.author.clone(), rel);
+                rel
+            };
             let trust = match distance {
                 Some(0 | 1) => 2.5,
                 Some(2) => 1.5,
@@ -201,16 +209,17 @@ pub fn rank_with_personal(
     // Only the next listing from each seller can win: every item in that
     // seller's queue has the same diversity penalty. Updating one heap head
     // preserves the greedy order without rescanning the catalogue per result.
-    let mut author_indices = BTreeMap::new();
+    let mut author_indices: HashMap<String, usize> = HashMap::new();
     let mut queues: Vec<VecDeque<(Listing, f64, usize)>> = Vec::new();
     for (order, (listing, score)) in scored.into_iter().enumerate() {
-        let next = queues.len();
-        let author = *author_indices
-            .entry(listing.author.clone())
-            .or_insert_with(|| {
-                queues.push(VecDeque::new());
-                next
-            });
+        let author = if let Some(&idx) = author_indices.get(&listing.author) {
+            idx
+        } else {
+            let next = queues.len();
+            queues.push(VecDeque::new());
+            author_indices.insert(listing.author.clone(), next);
+            next
+        };
         queues[author].push_back((listing, score, order));
     }
     let mut emitted = vec![0; queues.len()];
@@ -456,5 +465,20 @@ mod tests {
             (relevance(&items[0], &terms, "bicycle", true) - (0.85 * 0.05 + 0.15 * 0.9)).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn empty_query_relevance_short_circuits_fast_path() {
+        let item = listing("home-item", &"c".repeat(64), 100);
+        // Empty query returns 0.0 immediately without evaluating lexical/literal search.
+        assert_eq!(relevance(&item, &[], "", false), 0.0);
+        let mut with_ai = item.clone();
+        with_ai.relevance = Some(crate::model::Relevance {
+            show: true,
+            reason: String::new(),
+            score: Some(0.8),
+            unavailable: false,
+        });
+        assert!((relevance(&with_ai, &[], "", true) - 0.8).abs() < 1e-12);
     }
 }

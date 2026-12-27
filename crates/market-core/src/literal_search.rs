@@ -8,9 +8,23 @@ use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 
 pub(crate) fn normalize(text: &str) -> String {
-    let mut result = String::new();
+    let mut result = String::with_capacity(text.len());
     let mut separator = false;
-    for character in text.nfkc().collect::<String>().to_lowercase().chars() {
+    if text.is_ascii() {
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                if separator && !result.is_empty() {
+                    result.push(' ');
+                }
+                result.push(byte.to_ascii_lowercase() as char);
+                separator = false;
+            } else {
+                separator = true;
+            }
+        }
+        return result;
+    }
+    for character in text.nfkc().flat_map(char::to_lowercase) {
         if character.is_alphanumeric() {
             if separator && !result.is_empty() {
                 result.push(' ');
@@ -24,6 +38,27 @@ pub(crate) fn normalize(text: &str) -> String {
     result
 }
 
+fn contains_word_bounded(haystack: &str, phrase: &str) -> bool {
+    if phrase.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let plen = phrase.len();
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(phrase) {
+        let start = offset + pos;
+        let end = start + plen;
+        if (start == 0 || hb[start - 1] == b' ') && (end == hb.len() || hb[end] == b' ') {
+            return true;
+        }
+        offset = start + 1;
+        while offset < hb.len() && !haystack.is_char_boundary(offset) {
+            offset += 1;
+        }
+    }
+    false
+}
+
 pub fn matches_single_term_search(text: &str, query: &str) -> bool {
     let term = query.nfkc().collect::<String>();
     let term = term.trim();
@@ -31,7 +66,7 @@ pub fn matches_single_term_search(text: &str, query: &str) -> bool {
         && term
             .chars()
             .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-        && format!(" {} ", normalize(text)).contains(&format!(" {} ", normalize(term)))
+        && contains_word_bounded(&normalize(text), &normalize(term))
 }
 
 fn is_stop_word(word: &str) -> bool {
@@ -73,7 +108,7 @@ pub(crate) fn matches_normalized(haystack: &str, phrase: &str) -> bool {
     if !phrase.contains(' ') {
         return haystack.split(' ').any(|word| word == phrase);
     }
-    if format!(" {haystack} ").contains(&format!(" {phrase} ")) {
+    if contains_word_bounded(haystack, phrase) {
         return true;
     }
     let available: HashSet<_> = haystack.split_whitespace().collect();

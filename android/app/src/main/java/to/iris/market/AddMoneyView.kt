@@ -64,7 +64,8 @@ import org.json.JSONObject
     LaunchedEffect(arrived) { if (arrived) { delay(1_200); close() } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val invoiceCode = invoice?.optString("invoice")
-    LaunchedEffect(invoiceCode, arrived, lifecycle) {
+    val invoiceExpiresAt = invoice?.optLong("expires_at")?.takeIf { it > 0L }
+    LaunchedEffect(invoiceCode, invoiceExpiresAt, arrived, lifecycle) {
         if (invoiceCode == null || arrived) return@LaunchedEffect
         var resuming = false
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -72,8 +73,11 @@ import org.json.JSONObject
             if (resuming) session.run { refresh(true) }
             resuming = true
             while (true) {
+                // Somebody may have paid in its last seconds, so there is one more look after that.
+                val over = invoiceExpiresAt != null && System.currentTimeMillis() / 1000 >= invoiceExpiresAt
                 delay(waitMs)
                 session.run { refresh(true) }
+                if (over) break
                 waitMs = if (waitMs == 3_000L) 5_000L else 10_000L
             }
         }

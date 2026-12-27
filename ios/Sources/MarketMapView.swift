@@ -134,14 +134,24 @@ private struct MarketMapContent: MarketMapRepresentable {
         private var ready = false
         private var closed = false
         private var callback: ((MarketListing) -> Void)?
+        private struct MapMarkerSignature: Equatable, Sendable {
+            let id: String
+            let title: String
+            let coordinates: [Double]?
+            let serviceAreas: MarketServiceAreas?
+            let imageUrl: String?
+            let priceLabel: String?
+        }
         private struct SentState: Equatable {
-            let listings: [MarketListing]
+            let markers: [MapMarkerSignature]
             let dark: Bool
             let cacheMiB: Int
             let fitKey: String
         }
         private var lastPayload = ""
         private var lastSentState: SentState?
+        private var buildGeneration: UInt64 = 0
+        private var buildTask: Task<Void, Never>?
         func update(listings: [MarketListing], dark: Bool, cacheMiB: Int, fitKey: String, onSelect: @escaping (MarketListing) -> Void) {
             self.listings = listings; self.dark = dark; self.cacheMiB = cacheMiB; self.fitKey = fitKey; callback = onSelect
         }
@@ -151,31 +161,67 @@ private struct MarketMapContent: MarketMapRepresentable {
             web.load(URLRequest(url: URL(string: "https://market.iris.to/native-map?native=1&cache=\(cacheMiB)&theme=\(dark ? "dark" : "light")")!))
         }
         private func trusted(_ url: URL?) -> Bool { url?.scheme == "https" && url?.host == "market.iris.to" && url?.port == nil && url?.user == nil && url?.password == nil && ["/native-map", "/native-map.html"].contains(url?.path ?? "") }
-        func send() {
-            guard !closed, ready, let web, trusted(web.url) else { return }
-            let currentState = SentState(listings: listings, dark: dark, cacheMiB: cacheMiB, fitKey: fitKey)
-            guard currentState != lastSentState else { return }
+        private static func buildScript(markers signatures: [MapMarkerSignature], dark: Bool, cacheMiB: Int, shouldFit: Bool) -> String? {
             var areaBytes = 0
-            let markers: [[String: Any]] = listings.prefix(1000).compactMap { listing in
-                var row: [String: Any] = ["id": listing.id, "title": String(listing.title.prefix(160))]
-                if let point = listing.coordinates, point.count == 2, point.allSatisfy(\.isFinite), abs(point[0]) <= 180, abs(point[1]) <= 90 { row["coordinates"] = point }
-                if let areas = listing.serviceAreas, let data = try? MarketJSON.encoder().encode(areas), data.count <= 32832, areaBytes + data.count <= 1048576,
+            let encoder = MarketJSON.encoder()
+            let markers: [[String: Any]] = signatures.compactMap { marker in
+                var row: [String: Any] = ["id": marker.id, "title": marker.title]
+                if let point = marker.coordinates { row["coordinates"] = point }
+                if let areas = marker.serviceAreas, let data = try? encoder.encode(areas), data.count <= 32832, areaBytes + data.count <= 1048576,
                    let geometry = try? JSONSerialization.jsonObject(with: data) { row["serviceAreas"] = geometry; areaBytes += data.count }
                 guard row["coordinates"] != nil || row["serviceAreas"] != nil else { return nil }
-                if let photo = listing.imageUrl, photo.utf8.count <= 8192, let url = URL(string: photo),
-                   url.scheme == "https", url.host != nil, url.user == nil, url.password == nil { row["imageUrl"] = photo }
-                if !listing.price.isEmpty { row["priceLabel"] = String(listing.formattedPrice.prefix(160)) }
+                if let photo = marker.imageUrl { row["imageUrl"] = photo }
+                if let priceLabel = marker.priceLabel { row["priceLabel"] = priceLabel }
                 return row
             }
-            guard let data = try? JSONSerialization.data(withJSONObject: markers, options: [.sortedKeys]), let json = String(data: data, encoding: .utf8) else { return }
-            let shouldFit = lastFitKey != fitKey
+            guard let data = try? JSONSerialization.data(withJSONObject: markers, options: [.sortedKeys]), let json = String(data: data, encoding: .utf8) else { return nil }
             let options = shouldFit ? ",{fit:true}" : ""
-            let script = "document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings(\(json)\(options));window.marketMap?.setDark(\(dark ? "true" : "false"));window.marketMap?.setCacheMiB?.(\(cacheMiB));"
+            return "document.querySelector('.map-storage')?.setAttribute('hidden','');window.marketMap?.setListings(\(json)\(options));window.marketMap?.setDark(\(dark ? "true" : "false"));window.marketMap?.setCacheMiB?.(\(cacheMiB));"
+        }
+        func send() {
+            guard !closed, ready, let web, trusted(web.url) else { return }
+            let signatures: [MapMarkerSignature] = listings.prefix(1000).compactMap { listing in
+                let validPoint: [Double]? = {
+                    guard let point = listing.coordinates, point.count == 2, point.allSatisfy(\.isFinite), abs(point[0]) <= 180, abs(point[1]) <= 90 else { return nil }
+                    return point
+                }()
+                guard validPoint != nil || listing.serviceAreas != nil else { return nil }
+                let safeImage: String? = {
+                    guard let photo = listing.imageUrl, photo.utf8.count <= 8192, let url = URL(string: photo),
+                          url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
+                    return photo
+                }()
+                return MapMarkerSignature(
+                    id: listing.id,
+                    title: String(listing.title.prefix(160)),
+                    coordinates: validPoint,
+                    serviceAreas: listing.serviceAreas,
+                    imageUrl: safeImage,
+                    priceLabel: listing.price.isEmpty ? nil : String(listing.formattedPrice.prefix(160))
+                )
+            }
+            let currentState = SentState(markers: signatures, dark: dark, cacheMiB: cacheMiB, fitKey: fitKey)
+            guard currentState != lastSentState else { return }
             lastSentState = currentState
-            guard shouldFit || script != lastPayload else { return }
-            lastFitKey = fitKey
-            lastPayload = script
-            web.evaluateJavaScript(script, completionHandler: nil)
+            let shouldFit = lastFitKey != fitKey
+            let dark = self.dark
+            let cacheMiB = self.cacheMiB
+            let fitKey = self.fitKey
+            buildGeneration &+= 1
+            let generation = buildGeneration
+            buildTask?.cancel()
+            buildTask = Task.detached(priority: .userInitiated) { [weak self] in
+                guard !Task.isCancelled else { return }
+                let script = Self.buildScript(markers: signatures, dark: dark, cacheMiB: cacheMiB, shouldFit: shouldFit)
+                guard !Task.isCancelled, let script else { return }
+                await MainActor.run {
+                    guard let self, !self.closed, self.ready, self.buildGeneration == generation, let web = self.web, self.trusted(web.url) else { return }
+                    guard shouldFit || script != self.lastPayload else { return }
+                    self.lastFitKey = fitKey
+                    self.lastPayload = script
+                    web.evaluateJavaScript(script, completionHandler: nil)
+                }
+            }
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard !closed, message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url), trusted(web?.url), let value = message.body as? [String: Any] else { return }
@@ -190,7 +236,7 @@ private struct MarketMapContent: MarketMapRepresentable {
                 decisionHandler(.cancel)
             }
         }
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { ready = false; lastPayload = ""; lastFitKey = nil; lastSentState = nil }
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { buildTask?.cancel(); buildTask = nil; buildGeneration &+= 1; ready = false; lastPayload = ""; lastFitKey = nil; lastSentState = nil }
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             if !closed, navigationResponse.isForMainFrame, let response = navigationResponse.response as? HTTPURLResponse, response.statusCode >= 400 {
                 failed(); decisionHandler(.cancel)
@@ -199,13 +245,14 @@ private struct MarketMapContent: MarketMapRepresentable {
         private func failed(_ error: Error? = nil) {
             guard !closed else { return }
             if let error = error as NSError?, error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
-            ready = false; lastPayload = ""; lastSentState = nil; onFailure?()
+            buildTask?.cancel(); buildTask = nil; buildGeneration &+= 1; ready = false; lastPayload = ""; lastSentState = nil; onFailure?()
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed() }
         func close(_ view: WKWebView) {
             onArea?([]); onArea = nil
+            buildTask?.cancel(); buildTask = nil; buildGeneration &+= 1
             closed = true; ready = false; listings = []; callback = nil; onReady = nil; onFailure = nil; lastPayload = ""; lastFitKey = nil; lastSentState = nil
             view.stopLoading(); view.configuration.userContentController.removeScriptMessageHandler(forName: "marketMap")
             view.navigationDelegate = nil; web = nil

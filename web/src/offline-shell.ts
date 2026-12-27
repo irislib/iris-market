@@ -27,7 +27,8 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
   if(!files.has(index))throw new Error('Offline shell requires its entry page')
   async function fetchVerified(url:string,asset:ShellAsset):Promise<Response> {
     // Content-hashed chunks/assets may reuse the HTTP cache; every byte is still SHA-256 verified below.
-    const cacheMode:RequestCache=isImmutablePath(asset.path)?'default':'no-store'
+    // The browser may already have a large data file, and asks only whether it changed.
+    const cacheMode:RequestCache=isImmutablePath(asset.path)?'default':asset.path.endsWith('.bin')?'no-cache':'no-store'
     const response=await fetch(new Request(networkURL(url),{cache:cacheMode,credentials:'omit',redirect:'error'}))
     if(!response.ok||response.type==='opaque'||response.redirected)throw new Error('Offline asset is unavailable')
     const declared=Number(response.headers.get('content-length'))
@@ -55,21 +56,29 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
   return {
     name,handles,
     async install(){
-      // Verify the entire core shell release before creating a usable cache. Arbitrary
-      // responses, redirects and partially deployed bundles cannot become shell.
+      // Verify the entire core shell release before finishing install. Write each verified
+      // asset incrementally so peak RAM stays bounded, and delete the cache atomically on error.
       const entries=[...files.entries()]
-      const loaded:Array<[string,Response]>=new Array(entries.length)
+      const earlier=(await caches.keys()).filter(key=>key.startsWith(prefix)&&key!==name)
+      const cache=await caches.open(name)
+      /** What an earlier release already saved and did not change is not downloaded again. */
+      const kept=async(url:string,asset:ShellAsset)=>{
+        for(const key of earlier){
+          const saved=await(await caches.open(key)).match(url),bytes=await saved?.clone().arrayBuffer()
+          if(saved&&bytes?.byteLength===asset.bytes&&await sha(bytes)===asset.sha256)return saved
+        }
+      }
       let cursor=0
       const worker=async()=>{
         while(cursor<entries.length){
-          const slot=cursor++
-          const [url,asset]=entries[slot]
-          loaded[slot]=[url,await fetchVerified(url,asset)]
+          const [url,asset]=entries[cursor++]
+          await cache.put(url,await kept(url,asset)??await fetchVerified(url,asset))
         }
       }
-      await Promise.all(Array.from({length:Math.min(INSTALL_CONCURRENCY,entries.length)},worker))
-      const cache=await caches.open(name)
-      try{for(const [url,response] of loaded)await cache.put(url,response)}catch(error){await caches.delete(name);throw error}
+      try{await Promise.all(Array.from({length:Math.min(INSTALL_CONCURRENCY,entries.length)},worker))}
+      catch(error){await caches.delete(name);throw error}
+      // Extras that somebody uses, such as the map, stay with them too.
+      for(const [url,asset] of optionalFiles)try{const saved=await kept(url,asset);if(saved)await cache.put(url,saved)}catch{/* Saved again on the next use. */}
     },
     async activate(){for(const key of await caches.keys())if(key.startsWith(prefix)&&key!==name)await caches.delete(key)},
     async respond(request:Request){

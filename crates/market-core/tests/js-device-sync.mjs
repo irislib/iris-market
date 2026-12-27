@@ -60,7 +60,7 @@ async function signIn(key) {
 /** The native core of the same person, as a phone runs it after "I already have a profile". */
 async function phone(key) {
   const child = spawn('cargo', ['test', ...(process.env.MARKET_CARGO_CONFIG ? ['--config', process.env.MARKET_CARGO_CONFIG] : ['--locked']), '-q', '-p', 'iris-market-core', '--features', 'cashu-wallet',
-    '--test', 'js_interop', 'a_native_device_shares_a_profile_with_a_browser', '--', '--ignored', '--exact', '--nocapture'], {
+    '--test', 'integration', 'js_interop::a_native_device_shares_a_profile_with_a_browser', '--', '--ignored', '--exact', '--nocapture'], {
     cwd:fileURLToPath(new URL('../../../', import.meta.url)), stdio:['pipe', 'pipe', 'inherit'],
     env:{...process.env, MARKET_NATIVE_RELAY:relay, MARKET_SYNTHETIC_OWNER:Buffer.from(key).toString('hex')}});
   const answers = [];

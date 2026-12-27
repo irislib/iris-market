@@ -1,3 +1,4 @@
+import '../account.css';
 import { flushSync, mount } from 'svelte';
 import {locationHash,locationLabel} from './map/geohash.ts';
 import {listingPin} from './map/listing-pin.ts';

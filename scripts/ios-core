@@ -3,7 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${CARGO_TARGET_DIR:-target}"
 cargo build --locked -p iris-market-app --features iris-market-app/cashu-wallet -p iris-market-bindgen
-"$target/debug/iris-market-bindgen" generate --library "$target/debug/libiris_market_app.dylib" --language swift --out-dir ios/Bindings --config crates/market-app/uniffi.toml
+tmp_bindings="$(mktemp -d)"
+trap 'rm -rf "$tmp_bindings"' EXIT
+"$target/debug/iris-market-bindgen" generate --library "$target/debug/libiris_market_app.dylib" --language swift --out-dir "$tmp_bindings" --config crates/market-app/uniffi.toml
+mkdir -p ios/Bindings
+for src in "$tmp_bindings"/*; do
+  name="$(basename "$src")"
+  dst="ios/Bindings/$name"
+  if [[ ! -f "$dst" ]] || ! cmp -s "$src" "$dst"; then
+    cp "$src" "$dst"
+  fi
+done
 TASK_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 [[ -f "$TASK_SDK/usr/lib/libsqlite3.tbd" ]] || { echo 'Selected iOS SDK lacks system SQLite.' >&2; exit 1; }
 export LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0

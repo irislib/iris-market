@@ -7,6 +7,7 @@ import {runInNewContext} from 'node:vm'
 import {build} from 'esbuild'
 import {createOfflineShell} from '../src/offline-shell.ts'
 import {registerPwa} from '../src/pwa.ts'
+import {loadsOnFirstUse} from '../scripts/vite-assets.ts'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
 const revision=hash('release one'),scope='https://example.com/mount/market/'
@@ -44,11 +45,31 @@ test('shell refuses private, external, API, uploaded and non-GET responses',()=>
 
 test('tampered or incomplete new releases do not replace the working offline release',async()=>{
   const caches=memoryCaches(),old=createOfflineShell({scope,revision,assets,caches,fetch:fetchAsset});await old.install()
-  const next=createOfflineShell({scope,revision:hash('new'),assets,caches,fetch:async request=>request.url.endsWith('app.js')?new Response('forged'):fetchAsset(request)})
+  const changed=assets.map(asset=>asset.path==='app.js'?{...asset,sha256:hash('export const app=2222')}:asset)
+  const next=createOfflineShell({scope,revision:hash('new'),assets:changed,caches,fetch:async request=>request.url.endsWith('app.js')?new Response('forged'):fetchAsset(request)})
   await assert.rejects(next.install(),/verification|bound/)
   assert.deepEqual(await caches.keys(),[old.name]);assert.equal(await(await old.respond(navigation('saved'))).text(),bodies['index.html'])
-  const missing=createOfflineShell({scope,revision:hash('missing'),assets,caches,fetch:async()=>new Response('missing',{status:404})})
+  const missing=createOfflineShell({scope,revision:hash('missing'),assets:changed,caches,fetch:async()=>new Response('missing',{status:404})})
   await assert.rejects(missing.install(),/unavailable/)
+})
+
+test('a new release downloads only what changed, and keeps the extras that somebody uses',async()=>{
+  const map={path:'chunks/map-view.js',sha256:hash('export const view=1'),bytes:19},unused={path:'chunks/other.js',sha256:hash('unused'),bytes:6}
+  const caches=memoryCaches(),serve=async request=>request.url.endsWith('map-view.js')?new Response('export const view=1'):fetchAsset(request)
+  const old=createOfflineShell({scope,revision,assets,onDemand:[map,unused],caches,fetch:serve});await old.install()
+  await old.respond(new Request(new URL(map.path,scope)))
+  const app='export const app=3',asked=[]
+  const next=createOfflineShell({scope,revision:hash('changed'),assets:assets.map(asset=>asset.path==='app.js'?{path:'app.js',sha256:hash(app),bytes:app.length}:asset),onDemand:[map,unused],caches,fetch:async request=>{asked.push(new URL(request.url).pathname.split('/').at(-1));return new Response(app)}})
+  await next.install();await next.activate()
+  assert.deepEqual(asked,['app.js'])
+  const offline=async path=>(await next.respond(new Request(new URL(path,scope)))).text()
+  assert.equal(await offline('app.js'),app);assert.equal(await offline('chunks/map-A.js'),bodies['chunks/map-A.js']);assert.equal(await offline(map.path),'export const view=1')
+  assert.deepEqual(asked,['app.js'])
+})
+
+test('every page is saved with its release, only large extras wait for their first use',()=>{
+  for(const page of ['orders-ui','wallet-ui','account-ui','composer','listing-page','escrow-trade-ui','cashu-ts.es','sdk','shipment','handoff-image','profile-ui','courier'])assert.equal(loadsOnFirstUse(`chunks/${page}-Ab12.js`),false,page)
+  for(const extra of ['chunks/maplibre-gl-Ab12.js','maplibre-gl-worker.mjs','topic-vectors.bin'])assert.equal(loadsOnFirstUse(extra),true,extra)
 })
 
 test('activation retires only old releases from the same mount, preserving private stores and other apps',async()=>{

@@ -1,12 +1,15 @@
 package to.iris.market
 
 import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
@@ -17,14 +20,23 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class NativeUpdatesTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createEmptyComposeRule()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    @After fun close() { scope.cancel() }
+    private var scenario: ActivityScenario<ComponentActivity>? = null
+    @After fun close() {
+        scenario?.close()
+        scenario = null
+        scope.cancel()
+    }
 
     private fun show(preview: Boolean, service: (() -> UpdateService)? = null): NativeUpdates {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val updates = NativeUpdates(application, scope, preview, service)
-        compose.setContent { MaterialTheme { Surface { Column(Modifier.fillMaxWidth().systemBarsPadding().padding(24.dp)) { AppUpdatesView(updates, preview) } } } }
+        val launched = ActivityScenario.launch(ComponentActivity::class.java)
+        scenario = launched
+        launched.onActivity { activity ->
+            activity.setContent { MaterialTheme { Surface { Column(Modifier.fillMaxWidth().systemBarsPadding().padding(24.dp)) { AppUpdatesView(updates, preview) } } } }
+        }
         return updates
     }
 

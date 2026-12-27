@@ -2,6 +2,7 @@ package to.iris.market
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -10,10 +11,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -28,7 +30,7 @@ import java.io.File
  * listings from one seller: both go into the basket and leave as one order.
  */
 class LocalRelayBasketTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule val compose = createEmptyComposeRule()
 
     @Test fun twoListingsFromOneSellerBecomeOneOrder() {
         val args = InstrumentationRegistry.getArguments()
@@ -61,10 +63,11 @@ class LocalRelayBasketTest {
             } finally { image.recycle() }
         }
         var opened: String? = null
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java)
         try {
             compose.waitUntil(20_000) { model.state.value.publicKey.isNotBlank() }
             var ready = false
-            compose.runOnUiThread {
+            scenario.onActivity {
                 model.command(JSONObject().put("type", "update_profile").put("name", "Grandma Check")) {
                     model.command(JSONObject().put("type", "set_filter").put("query", "").put("side", "offer").put("network_only", false)) { ready = true }
                 }
@@ -72,15 +75,17 @@ class LocalRelayBasketTest {
             compose.waitUntil(20_000) { ready }
             fun listing(title: String) = model.state.value.listings.firstOrNull { it.title == title }
             compose.waitUntil(45_000) { listing(first) != null && listing(second) != null }
-            compose.setContent {
-                val snapshot by model.state.collectAsState()
-                MarketTheme(false) {
-                    Box(Modifier.fillMaxSize().systemBarsPadding()) {
-                        val shown = screen.value
-                        val acceptedSale = sale.value
-                        if (acceptedSale != null) OrderDetail(acceptedSale, snapshot.copy(publicKey = acceptedSale.seller), model, false, {}) {}
-                        else if (shown != null) ListingDetail(shown, false, model, false, null, {}, {}, viewBasket = { screen.value = null })
-                        else OrdersView(snapshot, model, false) { opened = it }
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    val snapshot by model.state.collectAsState()
+                    MarketTheme(false) {
+                        Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                            val shown = screen.value
+                            val acceptedSale = sale.value
+                            if (acceptedSale != null) OrderDetail(acceptedSale, snapshot.copy(publicKey = acceptedSale.seller), model, false, {}) {}
+                            else if (shown != null) ListingDetail(shown, false, model, false, null, {}, {}, viewBasket = { screen.value = null })
+                            else OrdersView(snapshot, model, false) { opened = it }
+                        }
                     }
                 }
             }
@@ -165,6 +170,7 @@ class LocalRelayBasketTest {
                 assertEquals(1, model.state.value.orders.size)
             }
         } finally {
+            scenario.close()
             store.clear()
             root.deleteRecursively()
         }

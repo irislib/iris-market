@@ -174,21 +174,42 @@ function assetSources(downloads: boolean) {
 
 const mime = { css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', webmanifest: 'application/manifest+json' };
 
+/** Large extras that are saved when somebody first uses them. Every page of the app is saved in full: a tab stays on its
+ * release until it closes, and by then the server only has the files of a newer one. */
+export const loadsOnFirstUse = (name: string) =>
+  ['maplibre-gl.css', 'maplibre-gl-worker.mjs', 'topic-vectors.bin', 'location-country-data.bin', 'feed-filter.worker.js', 'pwa-icon-1024.png'].includes(name)
+  || /^chunks\/(?:maplibre-gl|browserProvider|place-labels|location-country|runtime|preview|map-cells|map-ui|discovery|search|area-name)-/.test(name);
+
 export function marketAssets(downloads: boolean): Plugin {
   const assets = assetSources(downloads);
   const placeLabelsPath = resolve(root, 'src/places/labels.json');
   const placeLabelsVirtualId = '\0market-place-labels';
+  const nsgVerifyRe = /[\\/]node_modules[\\/]nostr-social-graph[\\/]dist[\\/]verify-[^\\/]+\.js$/;
+  const nsgVerifyVirtualId = '\0market-nsg-verify';
   let routeScript: string;
   return {
     name: 'market-assets',
     enforce: 'pre',
     async resolveId(source, importer, options) {
-      if (downloads || !importer || !source.endsWith('labels.json')) return null;
-      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-      return resolved && resolved.id.split('?')[0] === placeLabelsPath ? placeLabelsVirtualId : null;
+      if (downloads || !importer) return null;
+      if (source.endsWith('labels.json')) {
+        const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+        return resolved && resolved.id.split('?')[0] === placeLabelsPath ? placeLabelsVirtualId : null;
+      }
+      // Deduplicate nostr-social-graph's embedded libsecp256k1 WASM verify chunk
+      // onto nostr-pubsub/verify so main thread + worker share one WASM payload & instance.
+      if (source.startsWith('./verify-') && importer.includes(`${sep}nostr-social-graph${sep}dist${sep}`)) {
+        const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+        if (resolved && nsgVerifyRe.test(resolved.id.split('?')[0])) return nsgVerifyVirtualId;
+      }
+      return null;
     },
     async load(id) {
-      if (downloads || id !== placeLabelsVirtualId) return null;
+      if (downloads) return null;
+      if (id === nsgVerifyVirtualId) {
+        return `export { verifyEvent as v, warmupVerifier as w } from 'nostr-pubsub/verify';`;
+      }
+      if (id !== placeLabelsVirtualId) return null;
       const data = JSON.parse(await readFile(placeLabelsPath, 'utf8')) as {
         labels: { name: string; kind: string; lat: number; lng: number; population?: number }[];
       };
@@ -260,18 +281,33 @@ export function marketAssets(downloads: boolean): Plugin {
       } else {
         // The native map is a separate online page. The AI runtimes load on demand, and empty maplibre-gl-shared.mjs is unused.
         const excluded = new Set<string>(['native-map.html', 'native-map.js', 'maplibre-gl-shared.mjs', CPU_RUNTIME.mjs, CPU_RUNTIME.wasm, RUNTIME.mjs, RUNTIME.wasm]);
-        // Heavy optional assets are still SHA-256 verified against the release manifest and cached on first use.
-        const isOptional = (name: string) =>
-          name === 'maplibre-gl.css'
-          || name === 'maplibre-gl-worker.mjs'
-          || name === 'topic-vectors.bin'
-          || name === 'location-country-data.bin'
-          || name === 'feed-filter.worker.js'
-          || name === 'pwa-icon-1024.png'
-          || /^chunks\/(?:maplibre-gl|browserProvider|place-labels|cashu-ts(?:\.es)?|handoff-image|shipment|location-country|runtime|sdk|preview|map-cells|map-ui|discovery|search|area-name)-/.test(name);
+        // The start page and everything it loads at once, whatever its name.
+        const coreShell = new Set<string>(['index.html', 'icon.svg', 'theme-init.js', 'manifest.webmanifest', 'pwa-icon-180.png', 'pwa-icon-192.png']);
+        const addChunkClosure = (startName: string) => {
+          const queue = [startName];
+          while (queue.length) {
+            const name = queue.shift()!;
+            if (coreShell.has(name) || excluded.has(name)) continue;
+            const item = bundle[name];
+            if (!item) continue;
+            coreShell.add(name);
+            if (item.type === 'chunk') {
+              for (const dep of item.imports) queue.push(dep);
+              const viteMeta = (item as { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } }).viteMetadata;
+              if (viteMeta?.importedCss) for (const css of viteMeta.importedCss) coreShell.add(css);
+              if (viteMeta?.importedAssets) for (const asset of viteMeta.importedAssets) coreShell.add(asset);
+            }
+          }
+        };
+        addChunkClosure('app.js');
+        addChunkClosure('nostr.worker.js');
+        for (const name of Object.keys(bundle)) {
+          if (/^chunks\/relay-client-/.test(name)) addChunkClosure(name);
+        }
         const all = [...Object.keys(bundle), ...assets.keys()].filter(name => !excluded.has(name));
-        const paths = all.filter(name => !isOptional(name));
-        const onDemandPaths = all.filter(isOptional);
+        const later = (name: string) => !coreShell.has(name) && loadsOnFirstUse(name);
+        const paths = all.filter(name => !later(name));
+        const onDemandPaths = all.filter(later);
         const offline = await buildPwa({ root, dest: dir, paths, onDemandPaths });
         console.log(`offline: ${offline.assets} precached (${offline.bytes} bytes), ${offline.onDemandAssets} verified on-demand (${offline.onDemandBytes} bytes)`);
       }

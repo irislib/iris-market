@@ -46,6 +46,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import org.json.JSONObject
 
 private val clockFormat = object : ThreadLocal<Pair<java.util.Locale, java.text.DateFormat>>() {}
@@ -81,6 +82,7 @@ internal fun visibleIncomingMessages(items:List<MessageViewportItem>,start:Int,e
 }.map {it.id}
 internal fun messageDeliveryLabel(value:String?)=when(value){"pending"->"Pending";"queued"->"Queued";"sent"->"Sent";"delivered"->"Delivered";"seen"->"Seen";"failed"->"Not sent";else->""}
 private val messageEmoji=listOf("❤️","👍","😂","🎉","😮","😢")
+private val INBOX_GROUP_OPTIONS = listOf(true to "Threads", false to "People")
 
 /** A view-scoped read lease. Lifecycle loss stops new batches and notification suppression. */
 internal class VisibleThreadReads(
@@ -196,10 +198,13 @@ private class InboxContextTitles(
             model.consumePushRoute()
         }
     }
-    val conversation=state.conversations.firstOrNull{it.id==selected}
+    val conversation = remember(state.conversations, selected) { state.conversations.firstOrNull { it.id == selected } }
     if(conversation != null) {
+        val scopedConversation = remember(conversation, selectedThread) {
+            if (selectedThread == "*") conversation else conversation.copy(messages = conversation.messages.filter { it.threadKey == selectedThread })
+        }
         BackHandler { selected=null }
-        ConversationView(if(selectedThread=="*")conversation else conversation.copy(messages=conversation.messages.filter { it.threadKey==selectedThread }),state.people[conversation.id] ?: PublicPerson.unnamed(conversation.id),model,busy,openOrder,selectedContext,state.publicKey,selectedThread,visible,contextTitles.titleFor(selectedContext),openProfile){selected=null};return
+        ConversationView(scopedConversation,state.people[conversation.id] ?: PublicPerson.unnamed(conversation.id),model,busy,openOrder,selectedContext,state.publicKey,selectedThread,visible,contextTitles.titleFor(selectedContext),openProfile){selected=null};return
     }
     Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
         Row(Modifier.padding(top=15.dp,bottom=8.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -207,7 +212,7 @@ private class InboxContextTitles(
         }
         PrivateMatchesLink(state, model, busy)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(top=8.dp)) {
-            listOf(true to "Threads",false to "People").forEach { (threads,label) -> FilterChip(selected=groupByThreads==threads,onClick={groupByThreads=threads;preferences.edit().putBoolean("message-threads",threads).apply()},label={Text(label)}) }
+            INBOX_GROUP_OPTIONS.forEach { (threads,label) -> FilterChip(selected=groupByThreads==threads,onClick={groupByThreads=threads;preferences.edit().putBoolean("message-threads",threads).apply()},label={Text(label)}) }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(vertical=12.dp)) {
             // New chat, as in Iris Chat: share your invitation, or join with someone else's.
@@ -289,7 +294,8 @@ private class InboxContextTitles(
     val escrowState by model.state.collectAsStateWithLifecycle()
     var reactionTarget by remember {mutableStateOf<String?>(null)}
     var visibleIncoming by remember {mutableStateOf<List<String>>(emptyList())}
-    val currentIncoming by rememberUpdatedState(c.messages.filterNot {it.mine}.map {it.id}.toSet())
+    val incomingSet = remember(c.messages) { c.messages.mapNotNullTo(HashSet()) { if (it.mine) null else it.id } }
+    val currentIncoming by rememberUpdatedState(incomingSet)
     val currentlyVisible by rememberUpdatedState(visible&&reactionTarget==null)
     DisposableEffect(lifecycle,reads){
         val observer=LifecycleEventObserver {_,_->reads.update(currentlyVisible&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),visibleIncoming)}
@@ -297,9 +303,16 @@ private class InboxContextTitles(
         onDispose {lifecycle.removeObserver(observer);reads.close()}
     }
     // Somebody may collect a code while its chat is open.
-    val sent = c.messages.any { it.mine && it.cashu?.status == "unverified" }
-    LaunchedEffect(c.id, sent) { if (sent) { model.checkSent(c.id); repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); model.checkSent(c.id) } } }
-    LaunchedEffect(listState,reads,c.messages.map {it.id}) {
+    val sent = remember(c.messages) { c.messages.any { it.mine && it.cashu?.status == "unverified" } }
+    LaunchedEffect(lifecycle, c.id, sent, visible) {
+        if (sent && visible) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                model.checkSent(c.id)
+                repeat(WalletWords.LOOKS) { delay(WalletWords.LOOK_AGAIN); model.checkSent(c.id) }
+            }
+        }
+    }
+    LaunchedEffect(listState, reads) {
         snapshotFlow {
             val layout=listState.layoutInfo
             visibleIncomingMessages(layout.visibleItemsInfo.map {MessageViewportItem(it.key.toString(),it.offset,it.size)},layout.viewportStartOffset,layout.viewportEndOffset,currentIncoming)
@@ -307,7 +320,18 @@ private class InboxContextTitles(
     }
     LaunchedEffect(visible,reactionTarget,visibleIncoming,reads){reads.update(visible&&reactionTarget==null&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),visibleIncoming)}
     fun react(id:String,emoji:String){if(!visible||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)||model.state.value.publicKey!=accountID)return;model.command(JSONObject().put("type","toggle_reaction").put("peer_id",c.id).put("message_id",id).put("emoji",emoji));reactionTarget=null}
-    val draftKey=NativeMessageDrafts.key(accountID.ifBlank {model.state.value.publicKey},c.id,context?.key ?: "general")
+    val draftKey=remember(accountID, escrowState.publicKey, c.id, context?.key) {
+        NativeMessageDrafts.key(accountID.ifBlank {escrowState.publicKey},c.id,context?.key ?: "general")
+    }
+    val chatMessages = remember(escrowState.conversations, c.id) {
+        escrowState.conversations.firstOrNull { it.id == c.id }?.messages.orEmpty()
+    }
+    val onlyNotices = remember(chatMessages) {
+        chatMessages.isNotEmpty() && chatMessages.all { it.id.startsWith("notice-") }
+    }
+    // Pictures from somebody you never answered wait for a tap.
+    val answered = remember(chatMessages) { chatMessages.any { it.mine } }
+    val reversedMessages = remember(c.messages) { c.messages.asReversed() }
     Column(Modifier.fillMaxSize().padding(horizontal=18.dp).imePadding()) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             IconButton(onClick=back){Icon(Icons.Filled.ArrowBack,"Back to inbox")}
@@ -316,16 +340,13 @@ private class InboxContextTitles(
         if(isMatch) PrivateMatchChatBanner(escrowState,model,busy,c.id,openProfile)
         context?.orderId?.let { id -> TextButton(onClick={openOrder(id)}) { Text(contextTitle) } }
         if(context?.listing!=null)Text(contextTitle,color=Muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=8.dp))
-        val chatMessages = escrowState.conversations.firstOrNull { it.id == c.id }?.messages.orEmpty()
         if (isMatch) Unit
-        else if (chatMessages.isNotEmpty() && chatMessages.all { it.id.startsWith("notice-") }) {
+        else if (onlyNotices) {
             Text("New chat messages use your Market profile.",color=Muted,style=MaterialTheme.typography.bodySmall)
         } else { ChatTimerControl(escrowState,model,c.id) }
-        // Pictures from somebody you never answered wait for a tap.
-        val answered = chatMessages.any { it.mine }
         // Counted from the newest message, so it stays in view when the keyboard opens.
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,reverseLayout=true,contentPadding=PaddingValues(vertical=18.dp),verticalArrangement=Arrangement.spacedBy(10.dp,Alignment.Top)) {
-            items(c.messages.asReversed(),key={it.id}) { m ->
+            items(reversedMessages,key={it.id}) { m ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=if(m.mine) Arrangement.End else Arrangement.Start) {
                     Surface(color=if(m.mine) Action else White,contentColor=if(m.mine) OnInk else Ink,
                         shape=RoundedCornerShape(19.dp),modifier=Modifier.widthIn(max=290.dp)) {

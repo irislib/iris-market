@@ -39,7 +39,6 @@ export default defineConfig(({ command, mode }) => {
     },
     build: {
       target: 'es2022',
-      modulePreload: false,
       rollupOptions: {
         input: {
           app: resolve(root, 'index.html'),

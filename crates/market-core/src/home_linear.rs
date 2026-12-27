@@ -12,8 +12,13 @@ use crate::{
     profiles::Profiles,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use unicode_normalization::UnicodeNormalization;
+
+const MAX_FEATURE_CACHE: usize = 6_000;
 
 pub const HOME_LINEAR_FEATURE_COUNT: usize = 9;
 pub const MIN_DWELL_MS: u64 = 4_000;
@@ -1016,6 +1021,25 @@ struct AggregatedSignal {
     coord: Option<[f64; 2]>,
 }
 
+fn get_or_extract_features(
+    cache: &mut HashMap<String, Arc<ListingTextFeatures>>,
+    listing: &Listing,
+) -> Arc<ListingTextFeatures> {
+    if !listing.event_id.is_empty() {
+        if let Some(cached) = cache.get(&listing.event_id) {
+            return Arc::clone(cached);
+        }
+        let extracted = Arc::new(extract_listing_features(listing));
+        if cache.len() >= MAX_FEATURE_CACHE {
+            cache.clear();
+        }
+        cache.insert(listing.event_id.clone(), Arc::clone(&extracted));
+        extracted
+    } else {
+        Arc::new(extract_listing_features(listing))
+    }
+}
+
 pub fn train_home_linear_model(
     viewer: &str,
     local_signals: &[LocalMarketSignal],
@@ -1023,6 +1047,27 @@ pub fn train_home_linear_model(
     listings: &[Listing],
     profiles: &Profiles,
     now: u64,
+) -> HomeLinearModelState {
+    let mut cache = HashMap::new();
+    train_home_linear_model_with_cache(
+        viewer,
+        local_signals,
+        searches,
+        listings,
+        profiles,
+        now,
+        &mut cache,
+    )
+}
+
+fn train_home_linear_model_with_cache(
+    viewer: &str,
+    local_signals: &[LocalMarketSignal],
+    searches: &[LocalSearchSignal],
+    listings: &[Listing],
+    profiles: &Profiles,
+    now: u64,
+    feature_cache: &mut HashMap<String, Arc<ListingTextFeatures>>,
 ) -> HomeLinearModelState {
     let started = std::time::Instant::now();
     let c = cfg();
@@ -1036,7 +1081,7 @@ pub fn train_home_linear_model(
             continue;
         }
         let listing = listing_by_id.get(s.listing_id.as_str()).copied();
-        let extracted = listing.map(extract_listing_features);
+        let extracted = listing.map(|l| get_or_extract_features(feature_cache, l));
         let topics = if !s.topics.is_empty() {
             s.topics.clone()
         } else {
@@ -1314,7 +1359,7 @@ pub fn train_home_linear_model(
             .unwrap_or(0);
         let eng_rate = s_w / (seen.saturating_sub(1) as f64 + 4.0);
 
-        let extracted = extract_listing_features(listing);
+        let extracted = get_or_extract_features(feature_cache, listing);
         let t_step = loo.map_or(0.0, |l| l.topic_step);
         let k_step = loo.map_or(0.0, |l| l.kw_step);
         let l_step = loo.map_or(0.0, |l| l.loc_step);
@@ -1468,6 +1513,173 @@ pub fn train_home_linear_model(
     }
 }
 
+struct ScoreContext {
+    scaled_weights: [f64; HOME_LINEAR_FEATURE_COUNT],
+    denom: f64,
+    revisit_discount: f64,
+    use_graph: bool,
+}
+
+impl ScoreContext {
+    fn new(model: &HomeLinearModelState) -> Self {
+        let mut scaled_weights = [0.0; HOME_LINEAR_FEATURE_COUNT];
+        let mut baseline = model.intercept;
+        for (j, slot) in scaled_weights.iter_mut().enumerate() {
+            let std = if model.stds[j] > 1e-6 {
+                model.stds[j]
+            } else {
+                1.0
+            };
+            let sw = model.weights[j] / std;
+            *slot = sw;
+            baseline -= sw * model.means[j];
+        }
+        Self {
+            scaled_weights,
+            denom: (1.0 - baseline).max(0.25),
+            revisit_discount: cfg().revisit_discount,
+            use_graph: scaled_weights[8] > 1e-9,
+        }
+    }
+}
+
+fn score_single_listing(
+    model: &HomeLinearModelState,
+    ctx: &ScoreContext,
+    listing: &Listing,
+    extracted: &ListingTextFeatures,
+    profiles: &Profiles,
+    graph_cache: &mut HashMap<String, f64>,
+) -> f64 {
+    if listing.author == model.viewer || model.ordered_ids.contains(&listing.id) {
+        return 0.0;
+    }
+    let aff = model.sellers.get(&listing.author);
+    let self_c = model.self_contrib.get(&listing.id);
+    let s_p = aff.map_or(0.0, |a| (a.p - self_c.map_or(0.0, |s| s.p)).max(0.0));
+    let s_s = aff.map_or(0.0, |a| (a.s - self_c.map_or(0.0, |s| s.s)).max(0.0));
+    let s_v = aff.map_or(0.0, |a| (a.v - self_c.map_or(0.0, |s| s.v)).max(0.0));
+    let s_w = aff.map_or(0.0, |a| (a.w - self_c.map_or(0.0, |s| s.w)).max(0.0));
+    let eng_rate = aff.map_or(0.0, |a| {
+        let n = if self_c.is_some() {
+            a.n.saturating_sub(1)
+        } else {
+            a.n
+        };
+        s_w / (n as f64 + 4.0)
+    });
+
+    let t_step = self_c.map_or(0.0, |s| s.topic_step);
+    let k_step = self_c.map_or(0.0, |s| s.kw_step);
+    let l_step = self_c.map_or(0.0, |s| s.loc_step);
+
+    let topic_score = top_k_mean(
+        &extracted.topics,
+        |t| (model.topics.get(t).copied().unwrap_or(0.0) - t_step).max(0.0),
+        2,
+    );
+    let kw_score = top_k_mean(
+        &extracted.keywords,
+        |k| (model.keywords.get(k).copied().unwrap_or(0.0) - k_step).max(0.0),
+        3,
+    );
+    let search_score = top_k_mean(
+        &extracted.search_match_terms,
+        |t| model.search_terms.get(t).copied().unwrap_or(0.0),
+        2,
+    );
+    let loc_token_score = top_k_mean(
+        &extracted.location_tokens,
+        |t| (model.locations.get(t).copied().unwrap_or(0.0) - l_step).max(0.0),
+        2,
+    );
+
+    let mut geo_score = 0.0;
+    if let Some([lon, lat]) = listing.coordinates
+        && !model.coords.is_empty()
+        && valid_coord([lon, lat])
+    {
+        let mut sum = 0.0;
+        for anchor in &model.coords {
+            if (lat - anchor.lat).abs() > 0.6 {
+                continue;
+            }
+            let km = haversine_km(lon, lat, anchor.lon, anchor.lat);
+            if km < 60.0 {
+                sum += anchor.w * (1.0 - km / 60.0);
+            }
+        }
+        geo_score = sum.min(3.0);
+    }
+
+    let has_personal = s_w > 0.0
+        || topic_score > 0.0
+        || kw_score > 0.0
+        || search_score > 0.0
+        || loc_token_score > 0.0
+        || geo_score > 0.0;
+    if !has_personal && model.stage == HomeLinearStage::Prior {
+        return 0.0;
+    }
+
+    let graph = if ctx.use_graph {
+        if let Some(&cached) = graph_cache.get(&listing.author) {
+            cached
+        } else {
+            let (dist, known) = profiles.home_relation(&listing.author);
+            let val = graph_score_of(dist, known);
+            graph_cache.insert(listing.author.clone(), val);
+            val
+        }
+    } else {
+        0.0
+    };
+
+    let features = [
+        if s_p > 0.0 { s_p.ln_1p() } else { 0.0 },
+        if s_s > 0.0 { s_s.ln_1p() } else { 0.0 },
+        if s_v > 0.0 { s_v.ln_1p() } else { 0.0 },
+        if eng_rate > 0.0 {
+            eng_rate.ln_1p()
+        } else {
+            0.0
+        },
+        if topic_score > 0.0 {
+            topic_score.ln_1p()
+        } else {
+            0.0
+        },
+        if kw_score > 0.0 {
+            kw_score.ln_1p()
+        } else {
+            0.0
+        },
+        if search_score > 0.0 {
+            search_score.ln_1p()
+        } else {
+            0.0
+        },
+        if loc_token_score + geo_score > 0.0 {
+            ((loc_token_score + geo_score) * 0.75).ln_1p()
+        } else {
+            0.0
+        },
+        if graph > 0.0 { graph.ln_1p() } else { 0.0 },
+    ];
+
+    let mut delta = 0.0;
+    for (&feature, &weight) in features.iter().zip(&ctx.scaled_weights) {
+        if feature > 0.0 {
+            delta += weight * feature;
+        }
+    }
+    let mut lift = (delta / ctx.denom).clamp(0.0, 1.0);
+    if self_c.is_some() {
+        lift *= ctx.revisit_discount;
+    }
+    if lift > 0.005 { lift } else { 0.0 }
+}
+
 pub fn score_home_linear_listings(
     model: &HomeLinearModelState,
     listings: &[Listing],
@@ -1477,150 +1689,12 @@ pub fn score_home_linear_listings(
     if !is_model_active(model) || listings.is_empty() {
         return out;
     }
-    let revisit_discount = cfg().revisit_discount;
-
-    let mut scaled_weights = [0.0; HOME_LINEAR_FEATURE_COUNT];
-    let mut baseline = model.intercept;
-    for (j, slot) in scaled_weights.iter_mut().enumerate() {
-        let std = if model.stds[j] > 1e-6 {
-            model.stds[j]
-        } else {
-            1.0
-        };
-        let sw = model.weights[j] / std;
-        *slot = sw;
-        baseline -= sw * model.means[j];
-    }
-    let denom = (1.0 - baseline).max(0.25);
-    let use_graph = scaled_weights[8] > 1e-9;
-    let mut graph_cache: HashMap<&str, f64> = HashMap::new();
-
+    let ctx = ScoreContext::new(model);
+    let mut graph_cache: HashMap<String, f64> = HashMap::new();
     for listing in listings {
-        if listing.author == model.viewer || model.ordered_ids.contains(&listing.id) {
-            continue;
-        }
-        let aff = model.sellers.get(&listing.author);
-        let self_c = model.self_contrib.get(&listing.id);
-        let s_p = aff.map_or(0.0, |a| (a.p - self_c.map_or(0.0, |s| s.p)).max(0.0));
-        let s_s = aff.map_or(0.0, |a| (a.s - self_c.map_or(0.0, |s| s.s)).max(0.0));
-        let s_v = aff.map_or(0.0, |a| (a.v - self_c.map_or(0.0, |s| s.v)).max(0.0));
-        let s_w = aff.map_or(0.0, |a| (a.w - self_c.map_or(0.0, |s| s.w)).max(0.0));
-        let eng_rate = aff.map_or(0.0, |a| {
-            let n = if self_c.is_some() {
-                a.n.saturating_sub(1)
-            } else {
-                a.n
-            };
-            s_w / (n as f64 + 4.0)
-        });
-
         let extracted = extract_listing_features(listing);
-        let t_step = self_c.map_or(0.0, |s| s.topic_step);
-        let k_step = self_c.map_or(0.0, |s| s.kw_step);
-        let l_step = self_c.map_or(0.0, |s| s.loc_step);
-
-        let topic_score = top_k_mean(
-            &extracted.topics,
-            |t| (model.topics.get(t).copied().unwrap_or(0.0) - t_step).max(0.0),
-            2,
-        );
-        let kw_score = top_k_mean(
-            &extracted.keywords,
-            |k| (model.keywords.get(k).copied().unwrap_or(0.0) - k_step).max(0.0),
-            3,
-        );
-        let search_score = top_k_mean(
-            &extracted.search_match_terms,
-            |t| model.search_terms.get(t).copied().unwrap_or(0.0),
-            2,
-        );
-        let loc_token_score = top_k_mean(
-            &extracted.location_tokens,
-            |t| (model.locations.get(t).copied().unwrap_or(0.0) - l_step).max(0.0),
-            2,
-        );
-
-        let mut geo_score = 0.0;
-        if let Some([lon, lat]) = listing.coordinates
-            && !model.coords.is_empty()
-            && valid_coord([lon, lat])
-        {
-            let mut sum = 0.0;
-            for anchor in &model.coords {
-                if (lat - anchor.lat).abs() > 0.6 {
-                    continue;
-                }
-                let km = haversine_km(lon, lat, anchor.lon, anchor.lat);
-                if km < 60.0 {
-                    sum += anchor.w * (1.0 - km / 60.0);
-                }
-            }
-            geo_score = sum.min(3.0);
-        }
-
-        let has_personal = s_w > 0.0
-            || topic_score > 0.0
-            || kw_score > 0.0
-            || search_score > 0.0
-            || loc_token_score > 0.0
-            || geo_score > 0.0;
-        if !has_personal && model.stage == HomeLinearStage::Prior {
-            continue;
-        }
-
-        let graph = if use_graph {
-            *graph_cache
-                .entry(listing.author.as_str())
-                .or_insert_with(|| {
-                    let (dist, known) = profiles.home_relation(&listing.author);
-                    graph_score_of(dist, known)
-                })
-        } else {
-            0.0
-        };
-
-        let features = [
-            if s_p > 0.0 { s_p.ln_1p() } else { 0.0 },
-            if s_s > 0.0 { s_s.ln_1p() } else { 0.0 },
-            if s_v > 0.0 { s_v.ln_1p() } else { 0.0 },
-            if eng_rate > 0.0 {
-                eng_rate.ln_1p()
-            } else {
-                0.0
-            },
-            if topic_score > 0.0 {
-                topic_score.ln_1p()
-            } else {
-                0.0
-            },
-            if kw_score > 0.0 {
-                kw_score.ln_1p()
-            } else {
-                0.0
-            },
-            if search_score > 0.0 {
-                search_score.ln_1p()
-            } else {
-                0.0
-            },
-            if loc_token_score + geo_score > 0.0 {
-                ((loc_token_score + geo_score) * 0.75).ln_1p()
-            } else {
-                0.0
-            },
-            if graph > 0.0 { graph.ln_1p() } else { 0.0 },
-        ];
-
-        let mut delta = 0.0;
-        for j in 0..HOME_LINEAR_FEATURE_COUNT {
-            if features[j] > 0.0 {
-                delta += scaled_weights[j] * features[j];
-            }
-        }
-        let mut lift = (delta / denom).clamp(0.0, 1.0);
-        if self_c.is_some() {
-            lift *= revisit_discount;
-        }
+        let lift =
+            score_single_listing(model, &ctx, listing, &extracted, profiles, &mut graph_cache);
         if lift > 0.005 {
             out.insert(listing.id.clone(), lift);
         }
@@ -1783,8 +1857,11 @@ pub struct HomeLinearTracker {
     model_version: u64,
     last_trained_at: u64,
     changes_since_train: usize,
-    cached_scores_key: Option<(u64, u64)>,
+    cached_scores_key: Option<(u64, u64, u64)>,
     cached_scores: HashMap<String, f64>,
+    cached_score_epoch: Option<(u64, u64)>,
+    cached_event_scores: HashMap<String, f64>,
+    feature_cache: HashMap<String, Arc<ListingTextFeatures>>,
     defer_rerank: bool,
 }
 
@@ -1801,6 +1878,9 @@ impl HomeLinearTracker {
             changes_since_train: 0,
             cached_scores_key: None,
             cached_scores: HashMap::new(),
+            cached_score_epoch: None,
+            cached_event_scores: HashMap::new(),
+            feature_cache: HashMap::new(),
             defer_rerank: false,
         };
         let Some(raw) = stored_json else {
@@ -1924,6 +2004,8 @@ impl HomeLinearTracker {
     fn invalidate(&mut self) {
         self.model_version = self.model_version.wrapping_add(1);
         self.cached_scores_key = None;
+        self.cached_score_epoch = None;
+        self.cached_event_scores.clear();
     }
 
     /// Freeze the current Browse score projection so saving/unsaving a heart
@@ -2210,13 +2292,14 @@ impl HomeLinearTracker {
                 && self.signals.len() >= c.min_train_positives;
             let needs_train = self.model.is_none() || (stale && (enough_new || can_upgrade));
             if needs_train {
-                let trained = train_home_linear_model(
+                let trained = train_home_linear_model_with_cache(
                     &self.viewer,
                     &self.signals,
                     &self.searches,
                     listings,
                     profiles,
                     now,
+                    &mut self.feature_cache,
                 );
                 self.model = Some(trained);
                 self.last_trained_at = now;
@@ -2232,6 +2315,7 @@ impl HomeLinearTracker {
             return (&self.cached_scores, trained_now);
         };
 
+        let graph_gen = profiles.home_graph_generation();
         // Compact fingerprint of the current listing set + graph state so repeated
         // identical snapshots reuse the exact HashMap in O(1).
         use std::hash::{Hash, Hasher};
@@ -2242,9 +2326,53 @@ impl HomeLinearTracker {
             l.id.hash(&mut hasher);
             l.event_id.hash(&mut hasher);
         }
-        let key = (self.model_version, hasher.finish());
+        let key = (self.model_version, graph_gen, hasher.finish());
         if self.cached_scores_key != Some(key) {
-            self.cached_scores = score_home_linear_listings(model, listings, profiles);
+            let epoch = (self.model_version, graph_gen);
+            if self.cached_score_epoch != Some(epoch) {
+                self.cached_event_scores.clear();
+                self.cached_score_epoch = Some(epoch);
+            }
+            let ctx = ScoreContext::new(model);
+            let mut graph_cache: HashMap<String, f64> = HashMap::new();
+            let mut out = HashMap::with_capacity(listings.len().min(512));
+            for listing in listings {
+                let lift = if !listing.event_id.is_empty() {
+                    if let Some(&cached) = self.cached_event_scores.get(&listing.event_id) {
+                        cached
+                    } else {
+                        let extracted = get_or_extract_features(&mut self.feature_cache, listing);
+                        let lift = score_single_listing(
+                            model,
+                            &ctx,
+                            listing,
+                            &extracted,
+                            profiles,
+                            &mut graph_cache,
+                        );
+                        if self.cached_event_scores.len() >= MAX_FEATURE_CACHE {
+                            self.cached_event_scores.clear();
+                        }
+                        self.cached_event_scores
+                            .insert(listing.event_id.clone(), lift);
+                        lift
+                    }
+                } else {
+                    let extracted = extract_listing_features(listing);
+                    score_single_listing(
+                        model,
+                        &ctx,
+                        listing,
+                        &extracted,
+                        profiles,
+                        &mut graph_cache,
+                    )
+                };
+                if lift > 0.005 {
+                    out.insert(listing.id.clone(), lift);
+                }
+            }
+            self.cached_scores = out;
             self.cached_scores_key = Some(key);
         }
         (&self.cached_scores, trained_now)
@@ -2500,6 +2628,13 @@ mod tests {
         assert!(trained);
         let scores = scores.clone();
         assert_eq!(tracker.summary().stage, "personalized");
+        let fitted = tracker.model.as_ref().unwrap();
+        assert!(
+            fitted.weights[4] > 0.10,
+            "categoryAff={}",
+            fitted.weights[4]
+        );
+        assert!(fitted.weights[5] > 0.05, "keywordAff={}", fitted.weights[5]);
         let mut ranked = catalog.clone();
         ranking::rank_with_personal(&mut ranked, &profiles, "", now, false, Some(&scores));
         // Unseen bikes (indices 8..12) should rise into the top 4 ahead of fresher chairs and seen bikes!

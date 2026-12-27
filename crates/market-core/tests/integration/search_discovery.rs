@@ -43,7 +43,7 @@ fn submitted_search_streams_tags_without_eose_and_pages_when_nip50_is_unsupporte
         photos: Vec::new(),
         expires_at: None,
     };
-    let recent = (0..128)
+    let recent = (0..32)
         .map(|i| {
             listing::build(
                 &keys,
@@ -123,8 +123,8 @@ fn submitted_search_streams_tags_without_eose_and_pages_when_nip50_is_unsupporte
                         vec![older.clone()]
                     } else if filter["kinds"] == json!([30402]) && filter["#t"].is_null() {
                         // Relays may cap their response below our requested
-                        // 300 records. A short page must still allow history.
-                        recent.iter().take(128).cloned().collect()
+                        // records. A short page must still allow history.
+                        recent.iter().take(32).cloned().collect()
                     } else {
                         vec![]
                     };
@@ -159,6 +159,7 @@ fn submitted_search_streams_tags_without_eose_and_pages_when_nip50_is_unsupporte
     let viewer = Keys::generate();
     support::cache_follows(dir.path(), &viewer, &[keys.public_key()]);
     let app = Market::open(dir.path(), &viewer.secret_key().to_secret_hex(), false).unwrap();
+    app.set_search_tuning_for_test(200, 32);
     let start = Instant::now();
     let initial: Value = serde_json::from_str(
         &app.command(r#"{"type":"set_filter","query":"MEAT","side":"all","ai_search":false}"#)
@@ -256,7 +257,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
         photos: Vec::new(),
         expires_at: None,
     };
-    let mut recent = (0..128)
+    let mut recent = (0..32)
         .map(|i| {
             listing::build(
                 &keys,
@@ -273,7 +274,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
             &keys,
             &draft("Needle older match"),
             "needle",
-            now - 128,
+            now - 32,
             false,
         )
         .unwrap(),
@@ -335,7 +336,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
                             for event in events
                                 .iter()
                                 .filter(|e| e.created_at.as_secs() <= until)
-                                .take(128)
+                                .take(32)
                             {
                                 let _ = socket
                                     .send(Message::Text(
@@ -366,6 +367,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
     let viewer = Keys::generate();
     support::cache_follows(dir.path(), &viewer, &[keys.public_key()]);
     let app = Market::open(dir.path(), &viewer.secret_key().to_secret_hex(), false).unwrap();
+    app.set_search_tuning_for_test(200, 32);
     app.command(r#"{"type":"set_filter","query":"needle","side":"all"}"#)
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -407,6 +409,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
                     && f[2]["kinds"] == json!([30402])
                     && f[2]["#t"].is_null()
                     && f[2]["search"].is_null()
+                    && f[2]["limit"] == json!(32)
                     && f[2]["until"].is_number()
             })
             .map(|(_, f)| f[2]["until"].as_u64().unwrap())
@@ -419,7 +422,7 @@ fn relay_cursors_resume_independently_and_partial_pages_retry_the_same_boundary(
     let busy = history(0);
     let sparse = history(1);
     assert!(
-        busy.contains(&(now - 127)),
+        busy.contains(&(now - 31)),
         "busy cursor must retain its own frontier: {busy:?}"
     );
     assert!(

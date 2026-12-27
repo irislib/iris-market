@@ -19,9 +19,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Every courier is listed, so a new shop can deliver too. Those used before and people you know come first, whoever just dropped a trip last. */
-internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = System.currentTimeMillis() / 1000): List<Listing> = state.listings.filter {
-    it.side == "offer" && it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && it.author != order.seller && it.author != order.buyer && NativeTransportType.PARCEL.includes(it.tags)
-}.sortedWith(compareBy({ it.author in state.used.dropped }, { if (it.author in state.used.couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }))
+internal fun couriersFor(order: MarketOrder, state: MarketSnapshot, now: Long = System.currentTimeMillis() / 1000): List<Listing> {
+    val dropped = state.used.dropped.toHashSet()
+    val couriers = state.used.couriers.toHashSet()
+    return state.listings.filter {
+        it.side == "offer" && it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && it.author != order.seller && it.author != order.buyer && NativeTransportType.PARCEL.includes(it.tags)
+    }.sortedWith(compareBy({ it.author in dropped }, { if (it.author in couriers) 0 else state.people[it.author]?.connection?.distance ?: Int.MAX_VALUE }))
+}
 
 /** What somebody typed to book a courier. Nobody types it again when they need another one. */
 internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
@@ -41,8 +45,10 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
     var selected by remember(order.id) { mutableStateOf<String?>(null) }
     var confirming by remember(order.id) { mutableStateOf(false) }
     var error by remember(order.id) { mutableStateOf<String?>(null) }
-    val services = couriersFor(order, state)
-    val service = services.firstOrNull { it.id == selected }
+    val droppedSet = remember(state.used.dropped) { state.used.dropped.toHashSet() }
+    val couriersSet = remember(state.used.couriers) { state.used.couriers.toHashSet() }
+    val services = remember(order.id, order.seller, order.buyer, state.listings, state.used, state.people) { couriersFor(order, state) }
+    val service = remember(services, selected) { services.firstOrNull { it.id == selected } }
     val allowed = order.canBookCourier(state.publicKey)
     KeepFilter(state, model)
     LaunchedEffect(Unit) { model.filter("", "offer", networkOnly = false) }
@@ -80,7 +86,7 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
             Text(if (merchant) "No couriers found yet. You can also deliver it yourself and mark the order as on the way." else "No couriers found yet. Ask the seller to deliver it, or try again later.", color = Muted)
             OutlinedButton(enabled = !busy, onClick = { model.command(JSONObject().put("type", "refresh")) }) { Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(7.dp)); Text("Look again") }
         }
-        services.forEach { choice -> CourierChoice(choice, state, choice.id == selected) { selected = choice.id } }
+        services.forEach { choice -> CourierChoice(choice, state, droppedSet, couriersSet, choice.id == selected) { selected = choice.id } }
         Text(if (merchant) "You pay the courier directly. Protected payment doesn’t cover the delivery. Confirm the address with the buyer in your order chat." else "You pay the courier directly. Protected payment doesn’t cover the delivery. The seller receives the courier’s profile and a pickup reference.", color = Muted, style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         MarketButton("Review delivery request", Modifier.testTag("reviewCourierRequest"), enabled = !busy && allowed && service != null) {
@@ -90,13 +96,13 @@ internal class CourierDraft(order: MarketOrder, state: MarketSnapshot) {
     }
 }
 
-@Composable private fun CourierChoice(service: Listing, state: MarketSnapshot, selected: Boolean, choose: () -> Unit) = Surface(
+@Composable private fun CourierChoice(service: Listing, state: MarketSnapshot, dropped: Set<String>, couriers: Set<String>, selected: Boolean, choose: () -> Unit) = Surface(
     Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = choose), color = White, shape = RoundedCornerShape(17.dp)
 ) {
     val connection = state.people[service.author]?.connection
     val (icon, note) = when {
-        service.author in state.used.dropped -> Icons.Filled.EventBusy to "Couldn’t do it last time"
-        service.author in state.used.couriers -> Icons.Filled.Verified to "Delivered for you before"
+        service.author in dropped -> Icons.Filled.EventBusy to "Couldn’t do it last time"
+        service.author in couriers -> Icons.Filled.Verified to "Delivered for you before"
         connection?.distance != null -> Icons.Filled.Group to connection.description
         state.orders.any { it.buyer == state.publicKey && it.seller == service.author && it.deliveryRequest != null } -> Icons.Filled.History to "Asked before"
         else -> Icons.Filled.PersonSearch to "New to you"

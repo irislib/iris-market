@@ -10,6 +10,7 @@ struct MoneyNeeded: Identifiable, Equatable {
 struct AddMoneyView: View {
     @EnvironmentObject private var store: MarketStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var wallet = NativeWalletModel()
     let needed: MoneyNeeded
     @ObservedObject private var mints = PaymentMints.shared
@@ -72,13 +73,25 @@ struct AddMoneyView: View {
         }
         .onChange(of: store.snapshot.publicKey) { _ in dismiss() }
         .onChange(of: arrived) { value in if value { Task { try? await Task.sleep(nanoseconds: 1_200_000_000); dismiss() } } }
-        .task(id: wallet.invoice?.invoice) {
-            while wallet.invoice != nil && !arrived && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if !Task.isCancelled { wallet.refresh() }
+        .task(id: InvoicePollKey(invoice: wallet.invoice?.invoice, active: scenePhase == .active, arrived: arrived)) {
+            guard scenePhase == .active, let invoice = wallet.invoice, !arrived else { return }
+            var attempts = 0
+            while wallet.invoice?.invoice == invoice.invoice && !arrived && !Task.isCancelled {
+                let expired = invoice.expiresAt > 0 && UInt64(Date().timeIntervalSince1970) >= invoice.expiresAt
+                let delaySeconds: UInt64 = attempts < 10 ? 3 : (attempts < 20 ? 6 : 12)
+                try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
+                guard !Task.isCancelled, wallet.invoice?.invoice == invoice.invoice, !arrived else { return }
+                wallet.refresh()
+                attempts += 1
+                if expired { return }
             }
         }
         .marketSheetFrame()
+    }
+    private struct InvoicePollKey: Equatable {
+        let invoice: String?
+        let active: Bool
+        let arrived: Bool
     }
     private func open() {
         guard !wallet.opened, !wallet.busy else { return }

@@ -1,10 +1,11 @@
 // A synthetic Cashu mint for local tests only. Fixed public test key = 1; no live money.
 import { Amount, JSONInt, deriveKeysetId, hashToCurve, pointFromHex, getEncodedToken, bolt11AmountMsat } from '@cashu/cashu-ts';
 export const TEST_MINT = 'https://mint.market-test.invalid';
+const POINT = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+const KEYS = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [(2n ** BigInt(i)).toString(), pointFromHex(POINT).multiply(BigInt(i + 1)).toHex(true)]));
+const KEYSET_ID = deriveKeysetId(KEYS, { versionByte: 0 });
 export function createTestMint({ saved, persist = () => {}, feePpk = 0 } = {}) {
-  const point = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
-  const keys = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [(2n ** BigInt(i)).toString(), pointFromHex(point).multiply(BigInt(i + 1)).toHex(true)]));
-  const keysetId = deriveKeysetId(keys, { versionByte: 0 });
+  const point = POINT, keys = KEYS, keysetId = KEYSET_ID;
   const ledger = saved || { signatures: {}, spent: [], quotes: {}, melts: {} };
   let interrupt = '', rejectMelt = false;
   const calls = { reads: 0, swaps: 0, mints: 0, melts: 0, restores: 0 };

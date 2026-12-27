@@ -29,17 +29,35 @@
     return {destroy() { ui.element.remove() }}
   }
 
+  function cardSignature(order: OrderView, currentTab: string) {
+    const step = s.openStep(order)
+    const first = order.items?.[0]
+    const shownPrice = first ? s.shownPrice(order, first) : ''
+    return [
+      s.owner(), currentTab === 'deliveries' ? '1' : '0', order.id, order.updatedAt, order.status,
+      order.items?.length ?? 0, first?.title ?? '', first?.quantity ?? 0, shownPrice,
+      order.payment?.status ?? '', order.payment?.amount ?? '', order.escrowTradeId ?? '',
+      step?.key ?? '', step?.title ?? '', step?.yours ? '1' : '0',
+      s.trip(order) ?? '', s.unread.unread(order.id) ? '1' : '0',
+      first?.image ?? s.imageFor(first) ?? '',
+    ].join('\0')
+  }
+
   function orderCard(anchor: HTMLElement, initial: {order: OrderView; rev: number; tab: string}) {
     let current: HTMLElement | null = null
-    function draw(order: OrderView) {
+    let lastSig = ''
+    function draw(order: OrderView, currentTab: string) {
+      const sig = cardSignature(order, currentTab)
+      if (current && sig === lastSig) return
+      lastSig = sig
       const next = s.card(order)
       if (current) current.replaceWith(next)
       else anchor.before(next)
       current = next
     }
-    draw(initial.order)
+    draw(initial.order, initial.tab)
     return {
-      update(next: {order: OrderView; rev: number; tab: string}) { draw(next.order) },
+      update(next: {order: OrderView; rev: number; tab: string}) { draw(next.order, next.tab) },
       destroy() { current?.remove(); current = null },
     }
   }

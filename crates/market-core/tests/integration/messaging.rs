@@ -752,8 +752,11 @@ fn global_history_choice_applies_to_both_directions_and_survives_restart() {
         exchange(&mut a, b);
         assert!(has(b, &owner, "sent keep") && has(&a, &peer, "received keep"));
     }
+    a.backdate_messages_for_test(10).unwrap();
+    for b in &mut others {
+        b.backdate_messages_for_test(10).unwrap();
+    }
     drop(a);
-    std::thread::sleep(std::time::Duration::from_millis(3100));
     let mut a = open(0);
     assert_eq!(a.retention(), Retention::Keep);
     for (i, b) in others.iter_mut().enumerate() {
@@ -774,8 +777,11 @@ fn global_history_choice_applies_to_both_directions_and_survives_restart() {
         exchange(&mut a, b);
         assert!(has(&a, &peer, "sent local") && has(&a, &peer, "received local"));
     }
+    a.backdate_messages_for_test(10).unwrap();
+    for b in &mut others {
+        b.backdate_messages_for_test(10).unwrap();
+    }
     drop(a);
-    std::thread::sleep(std::time::Duration::from_millis(2100));
     let mut a = open(0);
     assert_eq!(a.retention(), Retention::Expire { seconds: 2 });
     a.set_retention(Retention::Keep).unwrap();

@@ -132,21 +132,38 @@ private struct WalletPage: View {
     private var moving: Bool { step == .home && snapshot.activity.contains { ["top_up", "token_send"].contains($0.kind) && $0.status == "pending" } }
     private var shownCode: String? { step == .code ? wallet.token?.operationId : nil }
     private var codeCollected: Bool { shownCode != nil && snapshot.activity.contains { $0.operationId == shownCode && $0.kind == "token_send" && $0.status == "complete" } }
-    private var session: some View {
+    private var sessionTasks: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
             .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; wallet.collecting = { store.collectingMoney($0) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
             .task(id: waiting) { goOn() }
-            .task(id: moving) {
-                guard moving else { return }
+            .task(id: moving && scenePhase == .active) {
+                guard moving, scenePhase == .active else { return }
                 for _ in 0..<WalletWords.looks { do { try await Task.sleep(nanoseconds: WalletWords.lookAgain) } catch { return }; await wallet.look() }
             }
             // Somebody scans the code from this screen, so it notices soon.
-            .task(id: shownCode) {
-                guard shownCode != nil else { return }
+            .task(id: scenePhase == .active ? shownCode : nil) {
+                guard scenePhase == .active, shownCode != nil else { return }
                 for _ in 0..<WalletWords.codeLooks where !codeCollected { do { try await Task.sleep(nanoseconds: WalletWords.codeLookAgain) } catch { return }; await wallet.look() }
             }
             .task { try? await Task.sleep(nanoseconds: 700_000_000); if !Task.isCancelled { slow = true } }
+            .task(id: wallet.token?.token) {
+                guard let raw = wallet.token?.token else {
+                    paymentCodePicture = nil
+                    paymentCodeSource = nil
+                    return
+                }
+                if paymentCodeSource == raw, paymentCodePicture != nil { return }
+                let picture = await Task.detached(priority: .userInitiated) {
+                    shortPaymentCode(code: raw)
+                }.value
+                guard !Task.isCancelled, wallet.token?.token == raw else { return }
+                paymentCodeSource = raw
+                paymentCodePicture = picture
+            }
+    }
+    private var session: some View {
+        sessionTasks
             .onDisappear { forget(); backupPassword = ""; backupRepeat = ""; restorePassword = ""; restoreEnvelope = ""; if adding == nil { kept = nil }; wallet.clear() }
             .onChange(of: store.ready) { if $0 { start() } }
             .onChange(of: scenePhase) { phase in
@@ -165,20 +182,6 @@ private struct WalletPage: View {
             .onChange(of: wallet.token?.operationId) { id in
                 copied = false
                 if id != nil { amount = ""; step = .code } else if step == .code { step = .home }
-            }
-            .task(id: wallet.token?.token) {
-                guard let raw = wallet.token?.token else {
-                    paymentCodePicture = nil
-                    paymentCodeSource = nil
-                    return
-                }
-                if paymentCodeSource == raw, paymentCodePicture != nil { return }
-                let picture = await Task.detached(priority: .userInitiated) {
-                    shortPaymentCode(code: raw)
-                }.value
-                guard !Task.isCancelled, wallet.token?.token == raw else { return }
-                paymentCodeSource = raw
-                paymentCodePicture = picture
             }
             .onChange(of: wallet.encryptedBackup) { value in if value != nil { exportBackup = true } }
             .onChange(of: invoice) { bill = invoiceIn(text: $0); wallet.lightningReview = nil }
@@ -389,7 +392,7 @@ private struct WalletPage: View {
     }
     @ViewBuilder private var activity: some View {
         if !snapshot.activity.isEmpty {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 Text("Activity").marketFont(size: 20, weight: .semibold)
                 ForEach(snapshot.activity.prefix(shown)) { row($0) }
                 if snapshot.activity.count > shown { quiet("Show more") { shown += 40 } }
@@ -647,11 +650,11 @@ private struct WalletPage: View {
             }
         }
     }
-    private var finishedTrades: [String] { store.snapshot.escrowCards.filter(\.past).map(\.id) }
+    private var finishedTrades: [String] { store.escrowCards.filter(\.past).map(\.id) }
     /// The key of a protected order is needed until its money has arrived where it belongs.
     private var restoreBlocked: String? {
         guard !untouched, let keeps = snapshot.keeps else { return nil }
-        return keeps == "protected" && !finishedTrades.isEmpty && !store.snapshot.escrowCards.contains { $0.joined && !$0.past } ? nil : keeps
+        return keeps == "protected" && !finishedTrades.isEmpty && !store.escrowCards.contains { $0.joined && !$0.past } ? nil : keeps
     }
     private func collect() {
         let password = restorePassword, backup = restoreEnvelope, expectedOwner = store.snapshot.publicKey

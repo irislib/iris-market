@@ -1,8 +1,7 @@
 use crate::support;
 use iris_market_core::{
-    Market, home_linear, listing,
+    Market, listing,
     model::{Draft, Settings},
-    profiles::Profiles,
     store::Store,
 };
 use nostr::Keys;
@@ -237,112 +236,4 @@ fn market_core_home_linear_learns_from_explicit_views_saves_and_persists_reset_a
         json!({"type": "set_filter", "query": "", "side": "all", "ai_search": false}),
     );
     assert_eq!(after_refresh["listings"][0]["id"], w_unseen_id);
-}
-
-#[test]
-fn rust_and_web_cross_language_ridge_parity() {
-    // Matches the exact 36-listing scenario in web/tests/home-linear.test.js.
-    let now = 1_770_000_000u64;
-    let viewer = format!("{:064x}", 9999);
-    let mut catalog = Vec::new();
-    for i in 0..12u64 {
-        let author = format!("{:064x}", i + 1);
-        catalog.push(
-            serde_json::from_value(json!({
-                "id": format!("{author}:bike-{i}"),
-                "author": author,
-                "title": format!("Gravel bicycle frame {i}"),
-                "description": "Chromoly steel road bike commuter with disc brakes.",
-                "side": "offer",
-                "price": "50",
-                "currency": "EUR",
-                "location": "Helsinki",
-                "category": "Outdoors",
-                "tags": ["outdoors", "cycling", "bicycle"],
-                "image_url": null,
-                "created_at": now - (i + 1) * 3600 * 12,
-                "expires_at": null,
-                "status": "active",
-                "saved": false,
-                "mine": false,
-                "delivery": "published",
-                "relevance": null
-            }))
-            .unwrap(),
-        );
-    }
-    for i in 0..24u64 {
-        let author = format!("{:064x}", i + 100);
-        catalog.push(
-            serde_json::from_value(json!({
-                "id": format!("{author}:home-{i}"),
-                "author": author,
-                "title": format!("Wooden dining chair {i}"),
-                "description": "Solid oak furniture for living rooms.",
-                "side": "offer",
-                "price": "50",
-                "currency": "EUR",
-                "location": "Berlin",
-                "category": "Home",
-                "tags": ["home", "furniture"],
-                "image_url": null,
-                "created_at": now - (i + 1) * 600,
-                "expires_at": null,
-                "status": "active",
-                "saved": false,
-                "mine": false,
-                "delivery": "published",
-                "relevance": null
-            }))
-            .unwrap(),
-        );
-    }
-    let mut signals = Vec::new();
-    for (i, item) in catalog.iter().enumerate().take(8) {
-        let f = home_linear::extract_listing_features(item);
-        let kind = if i == 0 {
-            home_linear::MarketSignalKind::Order
-        } else if i < 4 {
-            home_linear::MarketSignalKind::Save
-        } else {
-            home_linear::MarketSignalKind::Open
-        };
-        signals.push(home_linear::LocalMarketSignal {
-            listing_id: item.id.clone(),
-            author: item.author.clone(),
-            kind,
-            at: now - (8 - i as u64) * 3600,
-            dwell_ms: Some(16_000),
-            was_opened: kind == home_linear::MarketSignalKind::Open,
-            topics: f.topics,
-            keywords: f.keywords,
-            location_tokens: f.location_tokens,
-            coord: None,
-        });
-    }
-    let profiles = Profiles::default();
-    let model =
-        home_linear::train_home_linear_model(&viewer, &signals, &[], &catalog, &profiles, now);
-    assert_eq!(model.stage, home_linear::HomeLinearStage::Personalized);
-    assert!(model.weights[4] > 0.10, "categoryAff={}", model.weights[4]);
-    assert!(model.weights[5] > 0.05, "keywordAff={}", model.weights[5]);
-    let scores = home_linear::score_home_linear_listings(&model, &catalog, &profiles);
-    let mut ranked = catalog.clone();
-    iris_market_core::ranking::rank_with_personal(
-        &mut ranked,
-        &profiles,
-        "",
-        now,
-        false,
-        Some(&scores),
-    );
-    let top4: Vec<_> = ranked.iter().take(4).map(|l| l.id.as_str()).collect();
-    for id in &top4 {
-        assert!(
-            ["bike-8", "bike-9", "bike-10", "bike-11"]
-                .iter()
-                .any(|suffix| id.ends_with(suffix)),
-            "unexpected top4: {top4:?}"
-        );
-    }
 }

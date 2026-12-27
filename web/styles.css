@@ -298,6 +298,27 @@ body:not(.native-map-page) > .footer { width: 100%; margin: auto auto 0; }
 .filter-chip-button:hover { background: var(--hover); }
 .listing-card > .author-button { display: flex; width: fit-content; }
 .listing-card > .translation-control:not([hidden]) { display: flex; margin-top: 2px; }
+
+/* Shared header, card author row, relationship badge, and loading fade (used on Home before lazy route CSS loads). */
+.header-actions { gap: 10px; }
+#account-button { min-width: 40px; min-height: 42px; padding: 6px 8px; }
+.header .get-app-link { font-size: 13px; color: var(--muted); }
+.account-option { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.account-option summary { cursor: pointer; font-size: 14px; }
+.account-option form { margin-top: 16px; }
+.relationship-badge { display: inline-grid; place-items: center; font: bold 12px/1 ui-sans-serif, sans-serif; width: 19px; height: 19px; border-radius: 50%; vertical-align: middle; color: white; background: #5d7078; flex: none; }
+.relationship-following { background: #267ab1; }
+.relationship-trusted { background: #a77a16; }
+.user-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 0; text-align: left; }
+.user-avatar { flex: none; display: block; border-radius: 50%; object-fit: cover; background: var(--soft); }
+.user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.listing-card .user-row { max-width: 100%; margin-top: 9px; color: var(--muted); font-size: 12px; }
+.listing-card .user-row:hover { color: var(--ink); }
+.user-row > .relationship-badge { width: 14px; height: 14px; font-size: 10px; }
+.loading-state, [data-loading-status="pending"] { animation: loading-reveal 180ms ease-out 2s both; }
+@keyframes loading-reveal { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
+@media (prefers-reduced-motion: reduce) { .loading-state, [data-loading-status="pending"] { animation-duration: 1ms; } }
+@media (max-width: 760px) { .header { gap: 16px; } .header-actions { gap: 6px; } .header .get-app-link { display: none; } .header-actions .button { padding: 10px 12px; } .nav { font-size: 13px; } }
 @media(min-width:900px) { .listing-page:has(> .search-row) > .page-back { top: 92px; } }
 #filters-dialog { padding-bottom: 0; }
 #filter-form > .detail-actions { position: sticky; bottom: 0; margin: 24px -30px 0; padding: 16px 30px 24px; background: var(--bg); border-top: 1px solid var(--line); }

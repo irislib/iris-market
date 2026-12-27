@@ -221,13 +221,14 @@ function browserDrafts(){
     remove:async(who,id)=>{if(rows.get(who)?.draft.id===id)rows.delete(who);},
   }};
 }
-const saved=()=>new Promise(resolve=>setTimeout(resolve,340));
-test('a half-written listing is still there after the page is loaded again',async()=>{
+const saved=async t=>{t.mock.timers.tick(350);await settle();};
+test('a half-written listing is still there after the page is loaded again',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const {rows,calls,drafts}=browserDrafts(),before=fixture({drafts});before.composer.open();
   before.$('[data-post-side=request]').click();before.type('title','Old chair');before.type('price','12');before.type('description','Two legs');
   before.field('shippingEnabled').checked=true;fire(before.field('shippingEnabled'),'input');fire(before.field('shippingEnabled'),'change');before.type('shippingPrice','4');
-  await saved();assert.equal(rows.get(owner).draft.values.title,'Old chair');assert.deepEqual(calls,[0],'typing is saved once, when it pauses');
-  before.type('title','Old wooden chair');await saved();assert.deepEqual(calls,[0,undefined],'photos are not saved again with every word');
+  await saved(t);assert.equal(rows.get(owner).draft.values.title,'Old chair');assert.deepEqual(calls,[0],'typing is saved once, when it pauses');
+  before.type('title','Old wooden chair');await saved(t);assert.deepEqual(calls,[0,undefined],'photos are not saved again with every word');
   const {id}=rows.get(owner).draft;
   const after=fixture({drafts});await settle();after.composer.open();
   assert.match(after.$('.post-resumed').textContent,/We kept what you wrote/);
@@ -235,22 +236,24 @@ test('a half-written listing is still there after the page is loaded again',asyn
   assert.equal(after.field('shippingEnabled').checked,true);assert.equal(after.$('#post-delivery-fields').hidden,false);
   after.review();assert.equal(after.$('#post-error').textContent,'');after.$('#post-publish').click();await settle();await settle();
   assert.equal(after.signed.at(-1).tags.find(tag=>tag[0]==='d')[1],id,'posting it twice around a reload changes one listing');
-  await saved();assert.equal(rows.size,0,'a posted listing is not offered again');
+  await saved(t);assert.equal(rows.size,0,'a posted listing is not offered again');
 });
-test('a kept listing arrives in a form that is already open, moves along when its writer signs in, and can be thrown away',async()=>{
+test('a kept listing arrives in a form that is already open, moves along when its writer signs in, and can be thrown away',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const {rows,drafts}=browserDrafts();let who='';
-  const guest=fixture({drafts,who:()=>who});guest.composer.open();guest.type('title','Lamp');await saved();assert.deepEqual([...rows.keys()],['']);
+  const guest=fixture({drafts,who:()=>who});guest.composer.open();guest.type('title','Lamp');await saved(t);assert.deepEqual([...rows.keys()],['']);
   who=owner;const later=fixture({drafts,who:()=>who});later.composer.open();assert.equal(later.field('title').value,'');
   await settle();flushSync();assert.equal(later.field('title').value,'Lamp');assert.match(later.$('.post-resumed').textContent,/We kept/);
-  later.type('price','3');await saved();assert.deepEqual([...rows.keys()],[owner]);
-  later.$('#post-start-over').click();await saved();assert.equal(rows.size,0);assert.equal(later.field('title').value,'');
+  later.type('price','3');await saved(t);assert.deepEqual([...rows.keys()],[owner]);
+  later.$('#post-start-over').click();await saved(t);assert.equal(rows.size,0);assert.equal(later.field('title').value,'');
 });
-test('somebody else in the same browser does not see it, and changing another listing leaves it alone',async()=>{
-  const {rows,drafts}=browserDrafts(),writer=fixture({drafts});writer.composer.open();writer.type('title','Lamp');await saved();
+test('somebody else in the same browser does not see it, and changing another listing leaves it alone',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {rows,drafts}=browserDrafts(),writer=fixture({drafts});writer.composer.open();writer.type('title','Lamp');await saved(t);
   const other=fixture({drafts,who:()=>'f'.repeat(64)});await settle();other.composer.open();await settle();assert.equal(other.field('title').value,'');
   const event=finalizeEvent({kind:30402,created_at:1700000000,content:'Oak',tags:[['d','desk'],['title','Desk'],['k','sell'],['t','other'],['price','5','EUR'],['status','active']]},secret);
   const {parseEvent}=await import('../src/market.ts');
-  writer.type('title','Tall lamp');writer.composer.edit(parseEvent(event));writer.type('title','Oak desk');await saved();
+  writer.type('title','Tall lamp');writer.composer.edit(parseEvent(event));writer.type('title','Oak desk');await saved(t);
   assert.equal(rows.get(owner).draft.values.title,'Tall lamp');
   writer.$('#post-start-over')?.click();
 });

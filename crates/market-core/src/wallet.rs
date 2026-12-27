@@ -42,7 +42,7 @@ pub struct Balance {
     pub unit: String,
     pub amount: u64,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Activity {
     pub id: String,
     pub kind: String,
@@ -160,10 +160,14 @@ pub struct Wallet {
     escrow_database: tokio::sync::OnceCell<Arc<cdk_sqlite::WalletSqliteDatabase>>,
     // Serializes the core wallet and escrow CDK operations against the same database.
     operation: tokio::sync::Mutex<()>,
+    // Serializes read-modify-write updates to shared KV blobs during concurrent mint checks.
+    kv_update: tokio::sync::Mutex<()>,
     developer_mint: Option<String>,
     seed: Zeroizing<[u8; 64]>,
     /// Mints that were asked whether this wallet's count is behind.
     counted: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    /// Decrypted escrow funding summaries, invalidated on `escrow_save`.
+    escrow_activity_cache: tokio::sync::Mutex<Option<Vec<Activity>>>,
 }
 struct FixedSeedStore(Zeroizing<[u8; 64]>);
 impl CashuWalletSeedStore for FixedSeedStore {
@@ -363,8 +367,10 @@ impl Wallet {
             database_path: cashu_service::cashu_wallet_db_path(directory),
             escrow_database: tokio::sync::OnceCell::new(),
             operation: tokio::sync::Mutex::new(()),
+            kv_update: tokio::sync::Mutex::new(()),
             seed: backup_seed,
             counted: Default::default(),
+            escrow_activity_cache: tokio::sync::Mutex::new(None),
         })
     }
     pub fn verify_seed(&self, encoded: &str) -> Result<()> {
@@ -383,13 +389,26 @@ impl Wallet {
         let checked = if refresh {
             // The check after a restore says itself what is gone.
             let restored = self.service.restored_review_required();
-            for mint in self.known_mints().await.unwrap_or_default() {
-                // Before the library lets go of what it does not know about. Without a connection it waits.
-                if restored {
-                    let _ = Box::pin(self.settle(&mint, false)).await;
-                } else {
-                    Box::pin(self.look_first(&mint)).await;
+            let mints = self.known_mints().await.unwrap_or_default();
+            if mints.len() <= 1 {
+                for mint in mints {
+                    // Before the library lets go of what it does not know about. Without a connection it waits.
+                    if restored {
+                        let _ = Box::pin(self.settle(&mint, false)).await;
+                    } else {
+                        Box::pin(self.look_first(&mint)).await;
+                    }
                 }
+            } else {
+                // Run per-mint network checks concurrently (bounded) while shared KV writes serialize via `kv_update`.
+                run_bounded(mints, 4, |mint| async move {
+                    if restored {
+                        let _ = Box::pin(self.settle(&mint, false)).await;
+                    } else {
+                        Box::pin(self.look_first(&mint)).await;
+                    }
+                })
+                .await;
             }
             let checked = Box::pin(self.check_restored()).await?;
             Box::pin(self.keep_count()).await;
@@ -638,6 +657,15 @@ impl Wallet {
         self.counted_on(&mint, pay).await
     }
     pub async fn export_backup(&self, owner: &str, password: &str) -> Result<String> {
+        self.export_backup_with_rounds(owner, password, BACKUP_ROUNDS)
+            .await
+    }
+    async fn export_backup_with_rounds(
+        &self,
+        owner: &str,
+        password: &str,
+        rounds: u32,
+    ) -> Result<String> {
         let _guard = self.operation.lock().await;
         let money = self.money().await?;
         self.note_copy().await?;
@@ -647,7 +675,7 @@ impl Wallet {
         let password = Zeroizing::new(password.to_owned());
         tokio::task::spawn_blocking(move || {
             let database = copy_database(&database_path)?;
-            encrypt_native_backup(&owner, &seed, &database, money, &password)
+            encrypt_native_backup_with_rounds(&owner, &seed, &database, money, &password, rounds)
         })
         .await
         .context("Wallet backup task cancelled")?
@@ -813,11 +841,14 @@ impl Drop for BackupPayload {
     }
 }
 fn backup_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    backup_key_with_rounds(password, salt, BACKUP_ROUNDS)
+}
+fn backup_key_with_rounds(password: &str, salt: &[u8], rounds: u32) -> Result<Zeroizing<[u8; 32]>> {
     ensure!(
         password.len() >= 12 && password.len() <= 1024,
         "Use a backup password between 12 and 1024 bytes"
     );
-    pbkdf2_backup_key(password, salt, BACKUP_ROUNDS)
+    pbkdf2_backup_key(password, salt, rounds)
 }
 fn pbkdf2_backup_key(password: &str, salt: &[u8], rounds: u32) -> Result<Zeroizing<[u8; 32]>> {
     use hmac::{Hmac, Mac};
@@ -863,12 +894,23 @@ fn copy_database(source: &Path) -> Result<Zeroizing<Vec<u8>>> {
     taken
 }
 
+#[cfg(test)]
 fn encrypt_native_backup(
     owner: &str,
     seed: &[u8; 64],
     database: &[u8],
     money: Vec<browser::Money>,
     password: &str,
+) -> Result<String> {
+    encrypt_native_backup_with_rounds(owner, seed, database, money, password, BACKUP_ROUNDS)
+}
+fn encrypt_native_backup_with_rounds(
+    owner: &str,
+    seed: &[u8; 64],
+    database: &[u8],
+    money: Vec<browser::Money>,
+    password: &str,
+    rounds: u32,
 ) -> Result<String> {
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
     use chacha20poly1305::{
@@ -879,7 +921,7 @@ fn encrypt_native_backup(
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut salt);
     OsRng.fill_bytes(&mut nonce);
-    let key = backup_key(password, &salt)?;
+    let key = backup_key_with_rounds(password, &salt, rounds)?;
     let seed: String = seed.iter().map(|b| format!("{b:02x}")).collect();
     let owner = PublicKey::parse(owner)
         .context("Invalid backup profile")?
@@ -907,7 +949,7 @@ fn encrypt_native_backup(
         .map_err(|_| anyhow::anyhow!("Could not encrypt backup"))?;
     Ok(serde_json::to_string(&BackupEnvelope {
         schema: BACKUP_SCHEMA.into(),
-        rounds: BACKUP_ROUNDS,
+        rounds,
         salt: B64.encode(salt),
         nonce: B64.encode(nonce),
         ciphertext: B64.encode(ciphertext),
@@ -919,6 +961,14 @@ fn decrypt_native_backup(
     backup: &str,
     password: &str,
     expected_owner: &str,
+) -> Result<DecryptedNativeBackup> {
+    decrypt_native_backup_with_rounds(backup, password, expected_owner, BACKUP_ROUNDS)
+}
+fn decrypt_native_backup_with_rounds(
+    backup: &str,
+    password: &str,
+    expected_owner: &str,
+    expected_rounds: u32,
 ) -> Result<DecryptedNativeBackup> {
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
     use chacha20poly1305::{
@@ -932,7 +982,7 @@ fn decrypt_native_backup(
     let value: BackupEnvelope =
         serde_json::from_str(backup).context("Invalid native wallet backup")?;
     ensure!(
-        value.schema == BACKUP_SCHEMA && value.rounds == BACKUP_ROUNDS,
+        value.schema == BACKUP_SCHEMA && value.rounds == expected_rounds,
         "Unsupported wallet backup format"
     );
     let salt = B64.decode(value.salt)?;
@@ -941,7 +991,7 @@ fn decrypt_native_backup(
         salt.len() == 16 && nonce.len() == 24,
         "Invalid wallet backup"
     );
-    let key = backup_key(password, &salt)?;
+    let key = backup_key_with_rounds(password, &salt, expected_rounds)?;
     let cipher = XChaCha20Poly1305::new_from_slice(key.as_ref())
         .map_err(|_| anyhow::anyhow!("Could not decrypt backup"))?;
     let ciphertext = Zeroizing::new(B64.decode(value.ciphertext)?);
@@ -1019,7 +1069,25 @@ pub fn restore_native_backup(
     password: &str,
     saved_seed: &str,
 ) -> Result<()> {
-    let (seed, database) = decrypt_native_backup(backup, password, expected_owner)?;
+    restore_native_backup_with_rounds(
+        directory,
+        expected_owner,
+        backup,
+        password,
+        saved_seed,
+        BACKUP_ROUNDS,
+    )
+}
+fn restore_native_backup_with_rounds(
+    directory: &Path,
+    expected_owner: &str,
+    backup: &str,
+    password: &str,
+    saved_seed: &str,
+    expected_rounds: u32,
+) -> Result<()> {
+    let (seed, database) =
+        decrypt_native_backup_with_rounds(backup, password, expected_owner, expected_rounds)?;
     ensure!(
         *seed == *parse_seed(saved_seed)?,
         "Save the imported recovery key securely before restoring"
@@ -1032,9 +1100,43 @@ pub fn restore_native_backup(
     Ok(())
 }
 
+/// Runs up to `limit` borrowed futures concurrently without requiring `'static` tasks.
+pub(super) async fn run_bounded<T, F>(items: Vec<T>, limit: usize, mut f: impl FnMut(T) -> F)
+where
+    F: std::future::Future<Output = ()>,
+{
+    let cap = limit.max(1);
+    let mut iter = items.into_iter();
+    let mut active: Vec<std::pin::Pin<Box<F>>> = Vec::with_capacity(cap);
+    std::future::poll_fn(|cx| {
+        while active.len() < cap {
+            let Some(item) = iter.next() else { break };
+            active.push(Box::pin(f(item)));
+        }
+        let mut i = 0;
+        while i < active.len() {
+            if active[i].as_mut().poll(cx).is_ready() {
+                active.swap_remove(i);
+                if let Some(item) = iter.next() {
+                    active.push(Box::pin(f(item)));
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if active.is_empty() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEST_BACKUP_ROUNDS: u32 = 1_000;
     #[test]
     fn password_kdf_matches_pbkdf2_sha256_vectors() {
         let value = pbkdf2_backup_key("password", b"salt", 1).unwrap();
@@ -1050,26 +1152,88 @@ mod tests {
         assert!(backup_key("short", b"salt").is_err());
     }
     #[test]
+    fn default_backup_uses_production_600k_rounds() {
+        let owner = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let seed = [7; 64];
+        let database = b"SQLite format 3\0default-rounds";
+        let password = "a private testing password";
+        let backup = encrypt_native_backup(owner, &seed, database, Vec::new(), password).unwrap();
+        let envelope: BackupEnvelope = serde_json::from_str(&backup).unwrap();
+        assert_eq!(envelope.rounds, BACKUP_ROUNDS);
+        assert_eq!(BACKUP_ROUNDS, 600_000);
+        let (restored_seed, restored_database) =
+            decrypt_native_backup(&backup, password, owner).unwrap();
+        assert_eq!(*restored_seed, seed);
+        assert_eq!(restored_database.as_slice(), database);
+        // A backup encrypted with fewer rounds is always rejected by the production decryptor.
+        let low = encrypt_native_backup_with_rounds(
+            owner,
+            &seed,
+            database,
+            Vec::new(),
+            password,
+            TEST_BACKUP_ROUNDS,
+        )
+        .unwrap();
+        assert!(decrypt_native_backup(&low, password, owner).is_err());
+    }
+    #[test]
     fn encrypted_backup_is_authenticated_randomized_and_owner_bound() {
         let owner = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let other = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
         let seed = [42; 64];
         let database = b"SQLite format 3\0test-database";
         let password = "a private testing password";
-        let backup = encrypt_native_backup(owner, &seed, database, Vec::new(), password).unwrap();
+        let backup = encrypt_native_backup_with_rounds(
+            owner,
+            &seed,
+            database,
+            Vec::new(),
+            password,
+            TEST_BACKUP_ROUNDS,
+        )
+        .unwrap();
         assert!(!backup.contains("test-database"));
         let (restored_seed, restored_database) =
-            decrypt_native_backup(&backup, password, owner).unwrap();
+            decrypt_native_backup_with_rounds(&backup, password, owner, TEST_BACKUP_ROUNDS)
+                .unwrap();
         assert_eq!(*restored_seed, seed);
         assert_eq!(restored_database.as_slice(), database);
-        assert!(decrypt_native_backup(&backup, password, other).is_err());
-        assert!(decrypt_native_backup(&backup, "a wrong testing password", owner).is_err());
+        assert!(
+            decrypt_native_backup_with_rounds(&backup, password, other, TEST_BACKUP_ROUNDS)
+                .is_err()
+        );
+        assert!(
+            decrypt_native_backup_with_rounds(
+                &backup,
+                "a wrong testing password",
+                owner,
+                TEST_BACKUP_ROUNDS
+            )
+            .is_err()
+        );
         let mut changed: serde_json::Value = serde_json::from_str(&backup).unwrap();
         changed["rounds"] = 1.into();
-        assert!(decrypt_native_backup(&changed.to_string(), password, owner).is_err());
-        changed["rounds"] = BACKUP_ROUNDS.into();
+        assert!(
+            decrypt_native_backup_with_rounds(
+                &changed.to_string(),
+                password,
+                owner,
+                TEST_BACKUP_ROUNDS
+            )
+            .is_err()
+        );
+        changed["rounds"] = TEST_BACKUP_ROUNDS.into();
         changed["ciphertext"] = "AAAAAAAA".into();
-        assert!(decrypt_native_backup(&changed.to_string(), password, owner).is_err());
+        assert!(
+            decrypt_native_backup_with_rounds(
+                &changed.to_string(),
+                password,
+                owner,
+                TEST_BACKUP_ROUNDS
+            )
+            .is_err()
+        );
     }
     #[tokio::test]
     async fn backup_restore_preflights_binding_and_supports_fresh_device() {
@@ -1078,11 +1242,24 @@ mod tests {
         let source = tempfile::TempDir::new().unwrap();
         let seed = generate_seed();
         let wallet = Wallet::open(source.path(), &seed).await.unwrap();
-        let backup = wallet.export_backup(owner, password).await.unwrap();
+        let backup = wallet
+            .export_backup_with_rounds(owner, password, TEST_BACKUP_ROUNDS)
+            .await
+            .unwrap();
         let conflict = tempfile::TempDir::new().unwrap();
         bind_seed(conflict.path(), &parse_seed(&generate_seed()).unwrap()).unwrap();
         let original_binding = fs::read(conflict.path().join("cashu/seed-binding")).unwrap();
-        assert!(restore_native_backup(conflict.path(), owner, &backup, password, &seed).is_err());
+        assert!(
+            restore_native_backup_with_rounds(
+                conflict.path(),
+                owner,
+                &backup,
+                password,
+                &seed,
+                TEST_BACKUP_ROUNDS,
+            )
+            .is_err()
+        );
         assert!(!cashu_service::cashu_wallet_database_exists(
             conflict.path()
         ));
@@ -1092,12 +1269,30 @@ mod tests {
             original_binding
         );
         let fresh = tempfile::TempDir::new().unwrap();
-        restore_native_backup(fresh.path(), owner, &backup, password, &seed).unwrap();
+        restore_native_backup_with_rounds(
+            fresh.path(),
+            owner,
+            &backup,
+            password,
+            &seed,
+            TEST_BACKUP_ROUNDS,
+        )
+        .unwrap();
         let restored = Wallet::open(fresh.path(), &seed).await.unwrap();
         assert!(restored.snapshot(false).await.unwrap().review_required);
         drop(restored);
         let installed = fs::read(cashu_service::cashu_wallet_db_path(fresh.path())).unwrap();
-        assert!(restore_native_backup(fresh.path(), owner, &backup, password, &seed).is_err());
+        assert!(
+            restore_native_backup_with_rounds(
+                fresh.path(),
+                owner,
+                &backup,
+                password,
+                &seed,
+                TEST_BACKUP_ROUNDS,
+            )
+            .is_err()
+        );
         assert_eq!(
             fs::read(cashu_service::cashu_wallet_db_path(fresh.path())).unwrap(),
             installed
@@ -1141,7 +1336,10 @@ mod tests {
         let source = tempfile::TempDir::new().unwrap();
         let seed = generate_seed();
         let wallet = Wallet::open(source.path(), &seed).await.unwrap();
-        let backup = wallet.export_backup(owner, password).await.unwrap();
+        let backup = wallet
+            .export_backup_with_rounds(owner, password, TEST_BACKUP_ROUNDS)
+            .await
+            .unwrap();
         let looked = tempfile::TempDir::new().unwrap();
         let old = generate_seed();
         let wallet = Wallet::open(looked.path(), &old).await.unwrap();
@@ -1153,7 +1351,15 @@ mod tests {
         drop(wallet);
         clear_empty_wallet(looked.path(), &old, &[]).await.unwrap();
         assert!(!has_wallet_data(looked.path()));
-        restore_native_backup(looked.path(), owner, &backup, password, &seed).unwrap();
+        restore_native_backup_with_rounds(
+            looked.path(),
+            owner,
+            &backup,
+            password,
+            &seed,
+            TEST_BACKUP_ROUNDS,
+        )
+        .unwrap();
         // The keys of a protected order make it worth keeping, also before any money.
         let wallet = Wallet::open(looked.path(), &seed).await.unwrap();
         let ask = serde_json::json!({"op":"key","trade_id":"00".repeat(32)}).to_string();

@@ -1,13 +1,12 @@
 <script lang="ts">
-  import type {formatPrice} from '../currency.ts'
+  import {formatRateTime, type formatPrice} from '../currency.ts'
 
   type Props = {quote?: string; info: ReturnType<typeof formatPrice>; className: string}
   let {quote, info, className}: Props = $props()
   const detail = $derived(className === 'detail-price')
   const source = $derived.by(() => {
     if (quote || !info.source) return ''
-    const when = new Intl.DateTimeFormat(undefined, {dateStyle: info.stale ? 'medium' : undefined, timeStyle: 'short'}).format(info.updatedAt * 1000)
-    return `${info.source} · ${info.stale ? 'Last known' : 'Retrieved'} ${when}`
+    return `${info.source} · ${info.stale ? 'Last known' : 'Retrieved'} ${formatRateTime(info.updatedAt, info.stale)}`
   })
 </script>
 

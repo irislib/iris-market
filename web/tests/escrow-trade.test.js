@@ -653,9 +653,9 @@ async function screenOf(p,who,{elsewhere=false,answers={}}={}){
     return api(method,args);
   },{trade_id:id,listing_id:listing.id},{inline:true});
   opened.add(page);
-  const until=async text=>{for(let i=0;i<30 && !text.test(host.textContent);i++)await settle();assert.match(host.textContent,text);};
+  const until=async text=>{const end=Date.now()+2000;while(!text.test(host.textContent)&&Date.now()<end)await settle();assert.match(host.textContent,text);};
   const buttons=()=>[...host.querySelectorAll('button')].map(b=>b.textContent);
-  const press=async label=>{const find=()=>[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));for(let i=0;i<30&&!find();i++)await settle();const b=find();assert.ok(b,`no button ${label} among ${buttons()}`);b.click();for(let i=0;i<20;i++)await settle();};
+  const press=async label=>{const find=()=>[...host.querySelectorAll('button')].find(b=>label.test(b.textContent));const end=Date.now()+2000;while(!find()&&Date.now()<end)await settle();const b=find();assert.ok(b,`no button ${label} among ${buttons()}`);b.click();for(let i=0;i<10;i++)await settle();};
   return {host,page,until,buttons,press,calls,settle};
 }
 

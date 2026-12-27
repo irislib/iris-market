@@ -196,28 +196,34 @@ impl CashuPayment {
         self.token == other.token || self.coins.iter().any(|coin| other.coins.contains(coin))
     }
 }
+/// The coins inside an already-parsed token. Falls back to the raw token string if empty.
+fn coins_from_token(token: &cashu::Token, raw: &str) -> Vec<String> {
+    let read: Vec<String> = token
+        .token_secrets()
+        .iter()
+        .map(|coin| coin.to_string())
+        .collect();
+    if read.is_empty() {
+        vec![raw.trim().to_owned()]
+    } else {
+        read
+    }
+}
 /// The coins that a code consists of. One that cannot be read stands for itself.
 fn coins(token: &str) -> Vec<String> {
     use std::str::FromStr;
-    let read = cashu::Token::from_str(token.trim())
-        .map(|code| {
-            code.token_secrets()
-                .iter()
-                .map(|coin| coin.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    if Vec::is_empty(&read) {
-        return vec![token.trim().to_owned()];
+    match cashu::Token::from_str(token.trim()) {
+        Ok(code) => coins_from_token(&code, token),
+        Err(_) => vec![token.trim().to_owned()],
     }
-    read
 }
 /// Whether a message holds this code, or another one made of the same coins.
 fn holds(text: &str, token: &str, coins: &[String]) -> bool {
     text.contains(token)
-        || cashu_content(text)
-            .1
-            .is_some_and(|sent| sent.coins.iter().any(|coin| coins.contains(coin)))
+        || (text.contains("cashu")
+            && cashu_content(text)
+                .1
+                .is_some_and(|sent| sent.coins.iter().any(|coin| coins.contains(coin))))
 }
 
 /// Written the way orders write it, without a slash at the end.
@@ -228,7 +234,10 @@ fn bare_url(url: &url::Url) -> String {
 const PAYMENT_COPY: &str = "Cashu payment";
 pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
     use std::str::FromStr;
-    let mut clean = String::new();
+    if !text.contains("cashu") {
+        return (text.to_owned(), None);
+    }
+    let mut clean = String::with_capacity(text.len());
     let mut payment = None;
     let mut rest = text;
     while let Some(start) = rest.find("cashu") {
@@ -265,7 +274,7 @@ pub fn cashu_content(text: &str) -> (String, Option<CashuPayment>) {
                     .map(|u| u.to_string())
                     .unwrap_or_else(|| "sat".into()),
                 status: "unverified".into(),
-                coins: coins(candidate),
+                coins: coins_from_token(&token, candidate),
             });
         }
         // Never render bearer material, including malformed payment strings.
@@ -395,9 +404,26 @@ fn code_name(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.trim()))
 }
 
+const MAX_CASHU_CACHE: usize = 1024;
+
+fn state_hash(json: &str) -> [u8; 32] {
+    use sha2::Digest;
+    Sha256::digest(json.as_bytes()).into()
+}
+
+fn cashu_content_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    crate::escrow::local_test_mint().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// All protocol keys, plaintext messages and queued ciphertext are encrypted at
 /// rest. SQLite transaction boundaries cover both the protocol checkpoint and the
 /// user-visible state/outbox, including rollback/reload on failed mutations.
+type CashuCacheMap = HashMap<(String, u64), (String, Option<CashuPayment>)>;
+
 pub struct Messaging {
     keys: Keys,
     owner: PublicKey,
@@ -410,6 +436,11 @@ pub struct Messaging {
     read_index: HashSet<String>,
     auth_cache: RefCell<HashMap<String, Arc<CachedOwnerAuth>>>,
     handoff_pubkeys: RefCell<HashMap<String, String>>,
+    cashu_cache: RefCell<CashuCacheMap>,
+    #[cfg(test)]
+    cashu_decodes: std::cell::Cell<usize>,
+    outbox_generation: u64,
+    last_saved_state_hash: Option<[u8; 32]>,
 }
 
 impl Messaging {
@@ -456,11 +487,13 @@ impl Messaging {
                 .authenticate_local_owner_for_sending(keys)
                 .map_err(protocol_error)?;
         }
-        let mut state = read_state(&store)?;
+        let (mut state, last_saved_state_hash) = read_state_with_hash(&store)?;
         // Earlier versions opened an empty chat with oneself for every further device.
         let own = owner.to_hex();
+        let mut last_saved_state_hash = last_saved_state_hash;
         if (state.conversations.get(&own)).is_some_and(|chat| chat.messages.is_empty()) {
             state.conversations.remove(&own);
+            last_saved_state_hash = None;
         }
         let mut seen_index = HashSet::with_capacity(state.seen.len());
         state.seen.retain(|id| seen_index.insert(id.clone()));
@@ -481,6 +514,11 @@ impl Messaging {
             read_index,
             auth_cache: RefCell::default(),
             handoff_pubkeys: RefCell::default(),
+            cashu_cache: RefCell::default(),
+            #[cfg(test)]
+            cashu_decodes: std::cell::Cell::new(0),
+            outbox_generation: 0,
+            last_saved_state_hash,
         };
         if this.follow_devices() {
             this.transaction(|_| Ok(()))?;
@@ -599,6 +637,37 @@ impl Messaging {
     #[cfg(test)]
     pub(crate) fn write_count(&self) -> usize {
         self.store.writes.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn outbox_generation(&self) -> u64 {
+        self.outbox_generation
+    }
+
+    pub(super) fn bump_outbox_generation(&mut self) {
+        self.outbox_generation = self.outbox_generation.wrapping_add(1);
+    }
+
+    fn cashu_content_cached(&self, message_id: &str, text: &str) -> (String, Option<CashuPayment>) {
+        if !text.contains("cashu") {
+            return (text.to_owned(), None);
+        }
+        let hash = cashu_content_hash(text);
+        if let Some(cached) = self
+            .cashu_cache
+            .borrow()
+            .get(&(message_id.to_owned(), hash))
+        {
+            return cached.clone();
+        }
+        #[cfg(test)]
+        self.cashu_decodes.set(self.cashu_decodes.get() + 1);
+        let parsed = cashu_content(text);
+        let mut cache = self.cashu_cache.borrow_mut();
+        if cache.len() >= MAX_CASHU_CACHE {
+            cache.clear();
+        }
+        cache.insert((message_id.to_owned(), hash), parsed.clone());
+        parsed
     }
 
     pub(crate) fn is_message_read(&self, id: &str) -> bool {
@@ -1443,6 +1512,130 @@ impl Messaging {
         Ok(())
     }
 
+    fn project_thread(
+        &self,
+        conversation: &mut Conversation,
+        at: u64,
+        mine: &str,
+        reactions: Option<&HashMap<(&str, &str), Vec<Reaction>>>,
+    ) {
+        // Nothing to open or to group by until that order is here.
+        for message in conversation.messages.iter_mut() {
+            let names_order =
+                |c: &mut crate::conversation_context::MessageContext| c.order_id.is_some();
+            if message.order_id.is_none() {
+                message.context.take_if(names_order);
+            }
+        }
+        conversation
+            .messages
+            .retain(|m| self.retention().visible(m.created_at, m.expires_at, at));
+        // One payment settles an order. Another code sent about it is not that payment.
+        let mut settled = std::collections::HashSet::new();
+        // The same code sent again holds no more money.
+        let mut codes = std::collections::HashSet::new();
+        for message in &mut conversation.messages {
+            if message.mine
+                && message.delivery == "pending"
+                && message.expires_at.is_some_and(|t| t <= at)
+            {
+                message.delivery = "failed".into();
+            }
+            if let Some(index) = reactions {
+                message.reactions = index
+                    .get(&(conversation.id.as_str(), message.id.as_str()))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            if message.text.contains("cashu") {
+                let (text, payment) = self.cashu_content_cached(&message.id, &message.text);
+                message.text = text;
+                if message.cashu.is_none() {
+                    message.cashu = payment;
+                }
+            }
+            if let (Some(payment), Some(found)) = (&mut message.cashu, message.money) {
+                if message.mine && found == MoneyFound::Gone {
+                    settled.insert(message.order_id.clone());
+                }
+                payment.status = match found {
+                    MoneyFound::Kept => "kept",
+                    MoneyFound::Gone => "gone",
+                }
+                .into();
+            } else if let Some(payment) = &mut message.cashu
+                && message.mine
+                && message
+                    .order_id
+                    .as_ref()
+                    .and_then(|id| self.state.orders.get(id))
+                    .is_some_and(|order| order.buyer == mine && order.has_received(payment))
+                && settled.insert(message.order_id.clone())
+            {
+                payment.status = "gone".into();
+            }
+            message.refund = !message.mine
+                && message
+                    .order_id
+                    .as_ref()
+                    .and_then(|id| self.state.orders.get(id))
+                    .is_some_and(|order| {
+                        let due = order.payment.as_ref().zip(message.cashu.as_ref());
+                        order.buyer == mine
+                            && order.status == crate::orders::OrderStatus::Cancelled
+                            && due.is_some_and(|(due, sent)| due.is_returned_by(sent))
+                    });
+            if let Some(payment) = &mut message.cashu
+                && message.delivery != "failed"
+                && !codes.insert((message.mine, payment.token.clone()))
+                && message.money != Some(MoneyFound::Kept)
+            {
+                payment.status = "again".into();
+            }
+        }
+    }
+
+    fn single_conversation(&self, peer: &str) -> Option<Conversation> {
+        let at = now();
+        let mine = self.owner.to_hex();
+        let mut thread = self.state.conversations.get(peer)?.clone();
+        if let Some(dates) = self.state.notice_history.get(peer) {
+            let mut added = false;
+            for &created in dates
+                .iter()
+                .filter(|&&t| self.retention().visible(t, None, at))
+            {
+                added = true;
+                thread.messages.push(Message {
+                    id: format!("notice-{created}"),
+                    text: crate::merchant_notice::MESSAGE.into(),
+                    mine: true,
+                    created_at: created,
+                    created_at_ms: created.saturating_mul(1000),
+                    delivery: "sent".into(),
+                    expires_at: None,
+                    context: None,
+                    order_id: None,
+                    cashu: None,
+                    money: None,
+                    came: None,
+                    refund: false,
+                    other_order: false,
+                    escrow: None,
+                    reactions: vec![],
+                    update: false,
+                    read: false,
+                });
+            }
+            if added {
+                thread.messages.sort_by_key(message_sort_millis);
+            }
+        }
+        self.project_thread(&mut thread, at, &mine, None);
+        self.settle_once_single(&mut thread, at, &mine);
+        Some(thread)
+    }
+
     pub fn conversations(&self) -> Vec<Conversation> {
         let at = now();
         let mut threads = self.state.conversations.clone();
@@ -1488,75 +1681,9 @@ impl Messaging {
             .chain(self.alias_conversations())
             .collect::<Vec<_>>();
         let mine = self.owner.to_hex();
+        let reactions = self.reaction_index(&mine);
         for conversation in &mut items {
-            // Nothing to open or to group by until that order is here.
-            for message in conversation.messages.iter_mut() {
-                let names_order =
-                    |c: &mut crate::conversation_context::MessageContext| c.order_id.is_some();
-                if message.order_id.is_none() {
-                    message.context.take_if(names_order);
-                }
-            }
-            conversation
-                .messages
-                .retain(|m| self.retention().visible(m.created_at, m.expires_at, at));
-            // One payment settles an order. Another code sent about it is not that payment.
-            let mut settled = std::collections::HashSet::new();
-            // The same code sent again holds no more money.
-            let mut codes = std::collections::HashSet::new();
-            for message in &mut conversation.messages {
-                if message.mine
-                    && message.delivery == "pending"
-                    && message.expires_at.is_some_and(|t| t <= now())
-                {
-                    message.delivery = "failed".into();
-                }
-                message.reactions =
-                    self.reactions_for_with_owner(&conversation.id, &message.id, &mine);
-                let (text, payment) = cashu_content(&message.text);
-                message.text = text;
-                if message.cashu.is_none() {
-                    message.cashu = payment;
-                }
-                if let (Some(payment), Some(found)) = (&mut message.cashu, message.money) {
-                    if message.mine && found == MoneyFound::Gone {
-                        settled.insert(message.order_id.clone());
-                    }
-                    payment.status = match found {
-                        MoneyFound::Kept => "kept",
-                        MoneyFound::Gone => "gone",
-                    }
-                    .into();
-                } else if let Some(payment) = &mut message.cashu
-                    && message.mine
-                    && message
-                        .order_id
-                        .as_ref()
-                        .and_then(|id| self.state.orders.get(id))
-                        .is_some_and(|order| order.buyer == mine && order.has_received(payment))
-                    && settled.insert(message.order_id.clone())
-                {
-                    payment.status = "gone".into();
-                }
-                message.refund = !message.mine
-                    && message
-                        .order_id
-                        .as_ref()
-                        .and_then(|id| self.state.orders.get(id))
-                        .is_some_and(|order| {
-                            let due = order.payment.as_ref().zip(message.cashu.as_ref());
-                            order.buyer == mine
-                                && order.status == crate::orders::OrderStatus::Cancelled
-                                && due.is_some_and(|(due, sent)| due.is_returned_by(sent))
-                        });
-                if let Some(payment) = &mut message.cashu
-                    && message.delivery != "failed"
-                    && !codes.insert((message.mine, payment.token.clone()))
-                    && message.money != Some(MoneyFound::Kept)
-                {
-                    payment.status = "again".into();
-                }
-            }
+            self.project_thread(conversation, at, &mine, Some(&reactions));
         }
         self.settle_once(&mut items, &mine);
         items.sort_by(|a, b| {
@@ -1778,6 +1905,23 @@ impl Messaging {
         self.state.orders.set_developer_mint(mint)
     }
 
+    /// Shifts stored message timestamps backward to test expiry without wall-clock sleeps.
+    #[doc(hidden)]
+    pub fn backdate_messages_for_test(&mut self, seconds: u64) -> MessagingResult<()> {
+        let delta_ms = seconds.saturating_mul(1000);
+        self.transaction(|this| {
+            for thread in this.state.conversations.values_mut() {
+                for message in &mut thread.messages {
+                    message.created_at = message.created_at.saturating_sub(seconds);
+                    message.created_at_ms = message.created_at_ms.saturating_sub(delta_ms);
+                    if let Some(exp) = message.expires_at.as_mut() {
+                        *exp = exp.saturating_sub(seconds);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
     /// Money on its way to an order is noted before it leaves the wallet, so that it is never lost sight of.
     pub fn payment_started(&mut self, id: &str, request_id: &str) -> MessagingResult<()> {
         self.transaction(|this| {
@@ -1795,8 +1939,7 @@ impl Messaging {
         let order = self.state.orders.get(id)?;
         let buyer = order.buyer == owner;
         let peer = if buyer { &order.seller } else { &order.buyer };
-        let threads = self.conversations();
-        let thread = threads.iter().find(|thread| thread.id == *peer)?;
+        let thread = self.single_conversation(peer)?;
         match direct_money(order, buyer, &thread.messages)?.money {
             Money::Sent | Money::Elsewhere | Money::Taken if buyer => {
                 Some("You already paid for this order, here or on another device.")
@@ -1951,19 +2094,16 @@ impl Messaging {
     /// The payment code of an order that waits to be collected, for whoever has the order open.
     pub fn uncollected(&self, order_id: &str) -> Vec<String> {
         use crate::order_next_step::{Money, direct_money, twice};
-        let (owner, device) = (self.owner.to_hex(), self.keys.public_key().to_hex());
-        let views = self.state.orders.views(&owner, &device, now());
-        let Some(order) = views.iter().find(|view| view.order.id == order_id) else {
+        let owner = self.owner.to_hex();
+        let Some(order) = self.state.orders.get(order_id) else {
             return Vec::new();
         };
-        let order = &order.order;
         let buyer = order.buyer == owner;
         if !buyer && order.seller != owner {
             return Vec::new();
         }
         let other = if buyer { &order.seller } else { &order.buyer };
-        let threads = self.conversations();
-        let Some(thread) = threads.iter().find(|thread| thread.id == *other) else {
+        let Some(thread) = self.single_conversation(other) else {
             return Vec::new();
         };
         let messages = &thread.messages;
@@ -1996,17 +2136,135 @@ impl Messaging {
 
     /// The newest codes this person sent in a chat that nobody is known to have collected.
     pub fn sent_codes(&self, peer: &str) -> Vec<String> {
-        let threads = self.conversations();
-        let messages = threads.iter().find(|thread| thread.id == peer);
-        messages
-            .into_iter()
-            .flat_map(|thread| thread.messages.iter().rev())
+        let Some(thread) = self.single_conversation(peer) else {
+            return Vec::new();
+        };
+        thread
+            .messages
+            .iter()
+            .rev()
             .filter(|message| message.mine && message.money.is_none())
             .filter_map(|message| message.cashu.as_ref())
             .filter(|sent| sent.status == "unverified")
             .take(LOOK_FOR)
             .map(|sent| sent.token.clone())
             .collect()
+    }
+
+    /// Single-thread equivalent of `settle_once` that avoids cloning or decoding unrelated chats.
+    fn settle_once_single(&self, target: &mut Conversation, at: u64, mine: &str) {
+        let has_ours = target.messages.iter().any(|m| {
+            m.mine
+                && m.money != Some(MoneyFound::Kept)
+                && m.delivery != "failed"
+                && m.cashu.is_some()
+        });
+        if !has_ours {
+            return;
+        }
+        let rank_to = |peer: &str, message: &Message| {
+            let order = (message.order_id.as_ref())
+                .and_then(|id| self.state.orders.get(id))
+                .filter(|order| order.buyer == mine);
+            match order {
+                Some(order) => {
+                    let received = order
+                        .payment
+                        .as_ref()
+                        .is_some_and(|due| due.status == crate::orders::PaymentStatus::Received);
+                    let over = order.status == crate::orders::OrderStatus::Cancelled;
+                    (u8::from(!received) * (1 + u8::from(over)), order.id.clone())
+                }
+                None => (1, peer.to_owned()),
+            }
+        };
+        let mut sent = Vec::new();
+        for message in &target.messages {
+            if message.mine
+                && message.money != Some(MoneyFound::Kept)
+                && message.delivery != "failed"
+                && let Some(payment) = &message.cashu
+            {
+                let (rank, to) = rank_to(&target.id, message);
+                sent.push((
+                    message_sort_millis(message),
+                    message.id.clone(),
+                    (payment.coins.clone(), rank, to),
+                ));
+            }
+        }
+        for (peer_id, chat) in &self.state.conversations {
+            if peer_id == &target.id {
+                continue;
+            }
+            for message in &chat.messages {
+                if !message.mine
+                    || message.money == Some(MoneyFound::Kept)
+                    || message.delivery == "failed"
+                    || (message.delivery == "pending"
+                        && message.expires_at.is_some_and(|t| t <= at))
+                    || !self
+                        .retention()
+                        .visible(message.created_at, message.expires_at, at)
+                {
+                    continue;
+                }
+                let payment = if let Some(p) = &message.cashu {
+                    Some(p.clone())
+                } else if message.text.contains("cashu") {
+                    self.cashu_content_cached(&message.id, &message.text).1
+                } else {
+                    None
+                };
+                if let Some(payment) = payment {
+                    let (rank, to) = rank_to(peer_id, message);
+                    sent.push((
+                        message_sort_millis(message),
+                        message.id.clone(),
+                        (payment.coins, rank, to),
+                    ));
+                }
+            }
+        }
+        sent.sort_by_key(|(at, ..)| *at);
+        let mut first: BTreeMap<usize, String> = BTreeMap::new();
+        let mut pays: BTreeMap<usize, (u8, String)> = BTreeMap::new();
+        let mut money: BTreeMap<String, usize> = BTreeMap::new();
+        for (_, id, (coins, rank, to)) in sent {
+            let same = coins.iter().find_map(|coin| money.get(coin).copied());
+            let name = same.unwrap_or(first.len());
+            for coin in coins {
+                money.entry(coin).or_insert(name);
+            }
+            first.entry(name).or_insert(id);
+            match pays.get(&name) {
+                Some((best, _)) if *best <= rank => {}
+                _ => drop(pays.insert(name, (rank, to))),
+            }
+        }
+        for message in &mut target.messages {
+            if !message.mine
+                || message.money == Some(MoneyFound::Kept)
+                || message.delivery == "failed"
+            {
+                continue;
+            }
+            let Some(payment) = &message.cashu else {
+                continue;
+            };
+            let Some(token) = payment.coins.iter().find_map(|coin| money.get(coin)) else {
+                continue;
+            };
+            let (_, to) = rank_to(&target.id, message);
+            let paid = pays.get(token).map(|(_, paid)| paid);
+            message.other_order =
+                to != target.id && paid.is_some_and(|paid| *paid != to && *paid != target.id);
+            if first.get(token).is_some_and(|id| *id != message.id)
+                && let Some(payment) = &mut message.cashu
+            {
+                payment.status = "again".into();
+            }
+        }
     }
 
     /// A code that this buyer sent for several orders pays one of them: the one whose seller says that the
@@ -2467,37 +2725,59 @@ impl Messaging {
 
     /// Relay acknowledgement means stored by a relay, not read by the peer.
     pub fn acknowledge_published(&mut self, event_id: &str) -> MessagingResult<()> {
-        let id = event_id.to_string();
+        self.acknowledge_published_batch(&[event_id.to_owned()])
+            .map(|_| ())
+    }
+
+    /// Acknowledge multiple published outbound events in one encrypted transaction.
+    pub fn acknowledge_published_batch(&mut self, event_ids: &[String]) -> MessagingResult<usize> {
+        if event_ids.is_empty() {
+            return Ok(0);
+        }
+        if !event_ids
+            .iter()
+            .any(|id| self.state.outbox.contains_key(id) || self.has_alias_outbound(id))
+        {
+            return Ok(0);
+        }
         self.transaction(|this| {
-            if this.alias_published(&id) {
-                return Ok(());
-            }
-            if let Some(queued) = this.state.outbox.remove(&id)
-                && let Some(inner_id) = queued.inner_id
-            {
-                let delivered_to_peer = queued
-                    .recipient_device_owner
-                    .is_some_and(|owner| owner.to_hex() == queued.peer_id);
-                if delivered_to_peer {
-                    this.state.orders.sent(&inner_id, &queued.peer_id);
+            let mut acknowledged = 0usize;
+            for id in event_ids {
+                if this.alias_published(id) {
+                    acknowledged += 1;
+                    continue;
                 }
-                let remaining = this
-                    .state
-                    .outbox
-                    .values()
-                    .any(|other| other.inner_id.as_ref() == Some(&inner_id));
-                if !remaining
-                    && delivered_to_peer
-                    && let Some(thread) = this.state.conversations.get_mut(&queued.peer_id)
-                    && let Some(message) = thread
-                        .messages
-                        .iter_mut()
-                        .find(|message| message.id == inner_id)
-                {
-                    controls::advance_delivery(message, "sent");
+                if let Some(queued) = this.state.outbox.remove(id) {
+                    acknowledged += 1;
+                    if let Some(inner_id) = queued.inner_id {
+                        let delivered_to_peer = queued
+                            .recipient_device_owner
+                            .is_some_and(|owner| owner.to_hex() == queued.peer_id);
+                        if delivered_to_peer {
+                            this.state.orders.sent(&inner_id, &queued.peer_id);
+                        }
+                        let remaining = this
+                            .state
+                            .outbox
+                            .values()
+                            .any(|other| other.inner_id.as_ref() == Some(&inner_id));
+                        if !remaining
+                            && delivered_to_peer
+                            && let Some(thread) = this.state.conversations.get_mut(&queued.peer_id)
+                            && let Some(message) = thread
+                                .messages
+                                .iter_mut()
+                                .find(|message| message.id == inner_id)
+                        {
+                            controls::advance_delivery(message, "sent");
+                        }
+                    }
                 }
             }
-            Ok(())
+            if acknowledged > 0 {
+                this.bump_outbox_generation();
+            }
+            Ok(acknowledged)
         })
     }
 
@@ -2675,6 +2955,7 @@ impl Messaging {
                     recipient_device,
                 },
             );
+            self.bump_outbox_generation();
         }
         Ok(())
     }
@@ -2905,7 +3186,11 @@ impl Messaging {
         let result = mutate(self).and_then(|result| {
             let state = serde_json::to_string(&self.state)
                 .map_err(|_| "Unable to save conversations".to_string())?;
-            self.store.put(APP_STATE, state).map_err(storage_error)?;
+            let hash = state_hash(&state);
+            if self.last_saved_state_hash != Some(hash) {
+                self.store.put(APP_STATE, state).map_err(storage_error)?;
+                self.last_saved_state_hash = Some(hash);
+            }
             self.store.sql("COMMIT")?;
             Ok(result)
         });
@@ -2915,11 +3200,15 @@ impl Messaging {
             // Protocol operations may have mutated memory before SQLite failed.
             // Reload the committed snapshot instead of continuing a divergent ratchet.
             let mint = self.state.orders.developer_mint().map(str::to_owned);
-            self.state = read_state(&self.store)?;
+            let (state, hash) = read_state_with_hash(&self.store)?;
+            self.state = state;
+            self.last_saved_state_hash = hash;
             self.state.orders.set_developer_mint(mint.as_deref())?;
             self.seen_index = self.state.seen.iter().cloned().collect();
             self.read_index = self.state.controls.read.iter().cloned().collect();
             self.auth_cache.borrow_mut().clear();
+            self.cashu_cache.borrow_mut().clear();
+            self.bump_outbox_generation();
             self.engine = make_engine(Arc::clone(&self.store), self.owner, &self.keys)?;
             if let Some(keys) = &self.owner_keys {
                 self.engine
@@ -2954,12 +3243,18 @@ fn make_engine(
 ) -> MessagingResult<ProtocolEngine> {
     ProtocolEngine::load_or_create_for_local_device(store, owner, keys).map_err(protocol_error)
 }
-fn read_state(store: &EncryptedStore) -> MessagingResult<PrivateState> {
+fn read_state_with_hash(
+    store: &EncryptedStore,
+) -> MessagingResult<(PrivateState, Option<[u8; 32]>)> {
     match store.get(APP_STATE).map_err(storage_error)? {
-        Some(json) => serde_json::from_str(&json).map_err(|_| {
-            "Saved conversations could not be read; existing data was preserved".into()
-        }),
-        None => Ok(PrivateState::default()),
+        Some(json) => {
+            let hash = state_hash(&json);
+            let state: PrivateState = serde_json::from_str(&json).map_err(|_| {
+                "Saved conversations could not be read; existing data was preserved".to_owned()
+            })?;
+            Ok((state, Some(hash)))
+        }
+        None => Ok((PrivateState::default(), None)),
     }
 }
 fn now() -> u64 {
@@ -3105,25 +3400,49 @@ impl EncryptedStore {
         String::from_utf8(plain).map_err(|_| StorageError::new("Invalid private state encoding"))
     }
 }
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    for (idx, ch) in prefix.char_indices().rev() {
+        let code = ch as u32;
+        let next = if code == 0xD7FF {
+            Some('\u{E000}')
+        } else if code < 0x10FFFF {
+            char::from_u32(code + 1)
+        } else {
+            None
+        };
+        if let Some(next_char) = next {
+            let mut upper = String::with_capacity(idx + next_char.len_utf8());
+            upper.push_str(&prefix[..idx]);
+            upper.push(next_char);
+            return Some(upper);
+        }
+    }
+    None
+}
 impl StorageAdapter for EncryptedStore {
     fn get(&self, key: &str) -> StorageResult<Option<String>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| StorageError::new("Storage lock failed"))?;
-        let bytes: Option<Vec<u8>> = conn
-            .query_row(
-                "SELECT value FROM sealed_state WHERE key=?1",
-                [key],
-                |row| row.get(0),
-            )
+        let mut stmt = conn
+            .prepare_cached("SELECT value FROM sealed_state WHERE key=?1")
+            .map_err(|_| StorageError::new("Storage read failed"))?;
+        let bytes: Option<Vec<u8>> = stmt
+            .query_row([key], |row| row.get(0))
             .optional()
             .map_err(|_| StorageError::new("Storage read failed"))?;
         bytes.map(|value| self.unseal(key, &value)).transpose()
     }
     fn put(&self, key: &str, value: String) -> StorageResult<()> {
         let sealed = self.seal(key, &value)?;
-        self.conn.lock().map_err(|_| StorageError::new("Storage lock failed"))?.execute("INSERT INTO sealed_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, sealed]).map_err(|_| StorageError::new("Storage write failed"))?;
+        self.conn
+            .lock()
+            .map_err(|_| StorageError::new("Storage lock failed"))?
+            .prepare_cached("INSERT INTO sealed_state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            .map_err(|_| StorageError::new("Storage write failed"))?
+            .execute(params![key, sealed])
+            .map_err(|_| StorageError::new("Storage write failed"))?;
         #[cfg(test)]
         self.writes
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -3133,7 +3452,9 @@ impl StorageAdapter for EncryptedStore {
         self.conn
             .lock()
             .map_err(|_| StorageError::new("Storage lock failed"))?
-            .execute("DELETE FROM sealed_state WHERE key=?1", [key])
+            .prepare_cached("DELETE FROM sealed_state WHERE key=?1")
+            .map_err(|_| StorageError::new("Storage removal failed"))?
+            .execute([key])
             .map_err(|_| StorageError::new("Storage removal failed"))?;
         Ok(())
     }
@@ -3142,11 +3463,35 @@ impl StorageAdapter for EncryptedStore {
             .conn
             .lock()
             .map_err(|_| StorageError::new("Storage lock failed"))?;
+        if prefix.is_empty() {
+            let mut statement = conn
+                .prepare_cached("SELECT key FROM sealed_state ORDER BY key")
+                .map_err(|_| StorageError::new("Storage list failed"))?;
+            let keys = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|_| StorageError::new("Storage list failed"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| StorageError::new("Storage list failed"))?;
+            return Ok(keys);
+        }
+        if let Some(upper) = prefix_upper_bound(prefix) {
+            let mut statement = conn
+                .prepare_cached(
+                    "SELECT key FROM sealed_state WHERE key >= ?1 AND key < ?2 ORDER BY key",
+                )
+                .map_err(|_| StorageError::new("Storage list failed"))?;
+            let keys = statement
+                .query_map(params![prefix, upper], |row| row.get::<_, String>(0))
+                .map_err(|_| StorageError::new("Storage list failed"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| StorageError::new("Storage list failed"))?;
+            return Ok(keys);
+        }
         let mut statement = conn
-            .prepare("SELECT key FROM sealed_state ORDER BY key")
+            .prepare_cached("SELECT key FROM sealed_state WHERE key >= ?1 ORDER BY key")
             .map_err(|_| StorageError::new("Storage list failed"))?;
         let keys = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([prefix], |row| row.get::<_, String>(0))
             .map_err(|_| StorageError::new("Storage list failed"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| StorageError::new("Storage list failed"))?;
@@ -3356,5 +3701,85 @@ mod chronology_tests {
             let queued = &chat.state.pending_contact_messages[&message.id];
             assert_eq!(message_millis(&queued.rumor), message.created_at_ms);
         }
+    }
+
+    #[test]
+    fn cashu_content_memoizes_parsed_tokens_and_handles_plain_text() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let token_json = serde_json::json!({
+            "token": [{
+                "mint": "https://mint.example",
+                "proofs": [{
+                    "id": "009a1f293253e41e",
+                    "amount": 21,
+                    "secret": "a-plain-test-secret",
+                    "C": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }]
+            }],
+            "unit": "sat"
+        });
+        let encoded = format!("cashuA{}", URL_SAFE_NO_PAD.encode(token_json.to_string()));
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key().to_hex();
+        let mut chat = Messaging::open(dir.path(), owner).unwrap();
+        chat.open_contact(&peer).unwrap();
+        chat.send(&peer, "Plain hello without tokens").unwrap();
+        chat.send(&peer, &format!("Payment: {encoded} thanks"))
+            .unwrap();
+        assert!(chat.cashu_cache.borrow().is_empty());
+
+        let first = chat.conversations();
+        assert_eq!(first[0].messages.len(), 2);
+        assert!(first[0].messages[0].cashu.is_none());
+        assert_eq!(first[0].messages[1].text, "Payment: Cashu payment thanks");
+        let payment = first[0].messages[1]
+            .cashu
+            .as_ref()
+            .expect("parsed cashu payment");
+        assert_eq!(payment.amount, "21");
+        assert_eq!(payment.mint, "https://mint.example");
+        // Plain messages skip the cache; token-bearing messages populate exactly one entry.
+        assert_eq!(chat.cashu_cache.borrow().len(), 1);
+        assert_eq!(chat.cashu_decodes.get(), 1);
+
+        // Second snapshot rebuild hits the memoized entry without re-decoding CBOR.
+        let second = chat.conversations();
+        assert_eq!(chat.cashu_cache.borrow().len(), 1);
+        assert_eq!(chat.cashu_decodes.get(), 1);
+        assert_eq!(second[0].messages[1].text, "Payment: Cashu payment thanks");
+        assert_eq!(second[0].messages[1].cashu.as_ref().unwrap().amount, "21");
+    }
+
+    #[test]
+    fn acknowledge_published_batch_clears_multiple_outbox_events_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let a_keys = Keys::generate();
+        let b_keys = Keys::generate();
+        let b_dir = tempfile::tempdir().unwrap();
+        let mut a = Messaging::open(dir.path(), a_keys.clone()).unwrap();
+        let mut b = Messaging::open(b_dir.path(), b_keys.clone()).unwrap();
+        let b_pub = b_keys.public_key().to_hex();
+        a.accept_invite(&b.invite().unwrap()).unwrap();
+        for ev in a.pending_outbound() {
+            b.receive(&ev).unwrap();
+        }
+        let ids: Vec<String> = a.pending_outbound().iter().map(|e| e.id.to_hex()).collect();
+        assert!(!ids.is_empty());
+        a.acknowledge_published_batch(&ids).unwrap();
+        assert!(a.pending_outbound().is_empty());
+
+        a.send(&b_pub, "msg 1").unwrap();
+        a.send(&b_pub, "msg 2").unwrap();
+        a.send(&b_pub, "msg 3").unwrap();
+        let out_ids: Vec<String> = a.pending_outbound().iter().map(|e| e.id.to_hex()).collect();
+        assert!(out_ids.len() >= 3);
+        let gen_before = a.outbox_generation();
+        a.acknowledge_published_batch(&out_ids).unwrap();
+        assert!(a.pending_outbound().is_empty());
+        assert!(a.outbox_generation() > gen_before);
+        drop(a);
+        let reopened = Messaging::open(dir.path(), a_keys).unwrap();
+        assert!(reopened.pending_outbound().is_empty());
     }
 }

@@ -428,6 +428,42 @@ impl Dice {
 }
 
 #[test]
+fn a_hundred_requests_and_a_hundred_providers() {
+    for (name, spread, radius, mostly_everyone) in [
+        ("a region", 100.0, 25.0, 45),
+        ("one city, everyone suits everyone", 20.0, 40.0, 100),
+    ] {
+        let mut dice = Dice(42);
+        let place = |dice: &mut Dice| at(dice.roll(spread), dice.roll(spread));
+        let requests: Vec<_> = (0..100)
+            .map(|n| {
+                let mut r = request(&format!("r{n}"));
+                r.pickup = place(&mut dice);
+                r.destination = [r.pickup[0] + 0.02, r.pickup[1] + 0.01];
+                r.waiting_since = NOW - dice.roll(3600.0) as u64;
+                r
+            })
+            .collect();
+        let providers: Vec<_> = (0..100)
+            .map(|n| {
+                let mut p = provider(&format!("p{n}"), 0.0);
+                p.near = place(&mut dice);
+                p.services[0].areas = around(p.near, radius);
+                p.services[0].price = eur(5.0 + dice.roll(10.0));
+                p
+            })
+            .collect();
+        let input = input(requests, providers);
+        let plan = plan(&input).unwrap();
+        let couriers: BTreeSet<_> = plan.suggestions.iter().map(|s| &s.provider).collect();
+        assert_eq!(couriers.len(), plan.suggestions.len());
+        assert_eq!(plan.suggestions.len() + plan.waiting.len(), 100);
+        assert!(plan.suggestions.len() >= mostly_everyone, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "large 1000x1000 matcher scale benchmark"]
 fn a_thousand_requests_and_a_thousand_providers() {
     for (name, spread, radius, mostly_everyone) in [
         ("a region", 100.0, 15.0, 700),

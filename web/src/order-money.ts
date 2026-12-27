@@ -43,9 +43,12 @@ interface MoneyOrder {id:string; status:string; escrowTradeId?:string; payment?:
  * code in another chat before (`given`) has that money, too. The messages come oldest first. */
 export function paysOther(messages:readonly (MoneyMessage & {given?:boolean})[], orders:readonly MoneyOrder[]):Set<string> {
   const nameOf = moneyNames(), pays = new Map<string, {rank:number; order:string}>(), codes = new Map<string, {code:string; order:string}>();
+  const orderById = new Map<string, MoneyOrder>();
+  for (const order of orders) orderById.set(order.id, order);
   for (const message of messages) {
     if (!message.mine || message.money === 'kept' || message.delivery === 'failed') continue;
-    const order = orders.find(order => order.id === message.context?.order_id);
+    const orderId = message.context?.order_id;
+    const order = orderId ? orderById.get(orderId) : undefined;
     const sent = order || message.given ? cashuTokens(message.text)[0] : undefined;
     if (!sent) continue;
     const code = nameOf(sent);

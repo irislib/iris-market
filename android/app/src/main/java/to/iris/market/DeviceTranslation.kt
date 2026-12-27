@@ -1,6 +1,8 @@
 package to.iris.market
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.icu.util.ULocale
 import android.os.Build
 import android.os.SystemClock
@@ -64,16 +66,20 @@ internal val LocalReader = staticCompositionLocalOf<TranslationPreferences?> { n
 internal data class ReaderLanguagePair(val source: String, val target: String, val installed: Boolean)
 
 internal class DeviceTranslation(private val context: Context) {
+    private val appContext = context.applicationContext ?: context
     private val classifier = context.getSystemService(TextClassificationManager::class.java)?.textClassifier
     private val system = if (Build.VERSION.SDK_INT >= 31) SystemTranslation(context) else null
     private val google = GoogleDeviceTranslation()
     private val refreshMutex = Mutex()
+    private val rawIdCache = BoundedLruMap<String, String>(256)
     private val idCache = BoundedLruMap<String, String>(256)
     private val translationCache = BoundedLruMap<String, List<String>>(128)
     @Volatile private var lastRefreshElapsedMs = 0L
     @Volatile private var pendingSettingsReturn = false
     private var byLanguage by mutableStateOf(emptyMap<Pair<String, String>, ReaderLanguagePair>())
-    val pairs get() = byLanguage.values
+    private var googleCatalog by mutableStateOf<GoogleLanguageCatalog?>(null)
+    val pairs: Collection<ReaderLanguagePair>
+        get() = if (usesGoogle) googleCatalog?.toPairs().orEmpty() else byLanguage.values
     var targets by mutableStateOf(emptySet<String>())
         private set
     var scriptVariants by mutableStateOf(emptyList<String>())
@@ -81,6 +87,25 @@ internal class DeviceTranslation(private val context: Context) {
     var usesGoogle by mutableStateOf(false)
         private set
     private val downloads = mutableStateMapOf<String, String>()
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = clearMemoryCaches()
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clearMemoryCaches()
+        }
+    }
+
+    init {
+        runCatching { appContext.registerComponentCallbacks(memoryCallbacks) }
+    }
+
+    private fun clearMemoryCaches() {
+        google.closeAll()
+        rawIdCache.clear()
+        idCache.clear()
+        translationCache.clear()
+    }
 
     suspend fun refreshIfDue(minIntervalMs: Long = 60_000L) {
         val now = SystemClock.elapsedRealtime()
@@ -94,26 +119,41 @@ internal class DeviceTranslation(private val context: Context) {
             if (Build.VERSION.SDK_INT >= 31) try { system?.refresh().orEmpty() } catch (_: Exception) { emptyList() }
             else emptyList()
         }
-        val available = if (systemPairs.isEmpty()) google.pairs() else systemPairs
-        val computed = withContext(Dispatchers.Default) {
-            val map = available.associateBy { it.source to it.target }
-            val targetSet = available.mapTo(HashSet()) { it.target }
-            val variants = available.flatMap { listOf(it.source, it.target) }.distinct()
-                .groupBy { Locale.forLanguageTag(it).language }.values.filter { it.size > 1 }.flatten()
-            Triple(map, targetSet, variants)
+        if (systemPairs.isEmpty()) {
+            val catalog = google.catalog()
+            usesGoogle = true
+            byLanguage = emptyMap()
+            googleCatalog = catalog
+            targets = catalog.supported
+            scriptVariants = catalog.scriptVariants
+        } else {
+            val computed = withContext(Dispatchers.Default) {
+                val map = systemPairs.associateBy { it.source to it.target }
+                val targetSet = systemPairs.mapTo(HashSet()) { it.target }
+                val tags = HashSet<String>()
+                for (item in systemPairs) {
+                    tags.add(item.source)
+                    tags.add(item.target)
+                }
+                val variants = tags.groupBy { Locale.forLanguageTag(it).language }.values.filter { it.size > 1 }.flatten()
+                Triple(map, targetSet, variants)
+            }
+            usesGoogle = false
+            googleCatalog = null
+            byLanguage = computed.first
+            targets = computed.second
+            scriptVariants = computed.third
         }
-        usesGoogle = systemPairs.isEmpty()
-        byLanguage = computed.first
-        targets = computed.second
-        scriptVariants = computed.third
         lastRefreshElapsedMs = SystemClock.elapsedRealtime()
     }
 
     fun close() {
-        google.closeAll()
+        runCatching { appContext.unregisterComponentCallbacks(memoryCallbacks) }
+        clearMemoryCaches()
     }
 
-    fun pair(source: String, target: String) = byLanguage[source to target]
+    fun pair(source: String, target: String): ReaderLanguagePair? =
+        if (usesGoogle) googleCatalog?.pair(source, target) else byLanguage[source to target]
     fun downloadStatus(pair: ReaderLanguagePair) = downloads[pair.source + "/" + pair.target]
 
     fun prepare(pair: ReaderLanguagePair, scope: CoroutineScope) {
@@ -138,6 +178,23 @@ internal class DeviceTranslation(private val context: Context) {
                 downloads[key] = "Language download failed. Try again."
             }
         }
+    }
+
+    suspend fun identifyRaw(sample: String): String? = withContext(Dispatchers.IO) {
+        val bounded = sample.take(4096)
+        rawIdCache.get(bounded)?.let { cached -> return@withContext cached.ifEmpty { null } }
+        if (bounded.count(Char::isLetter) < 4) {
+            rawIdCache.put(bounded, "")
+            return@withContext null
+        }
+        val cleaned = TranslationText(bounded).phrases.joinToString(" ")
+        if (cleaned.isEmpty()) {
+            rawIdCache.put(bounded, "")
+            return@withContext null
+        }
+        val detected = identify(cleaned)
+        rawIdCache.put(bounded, detected.orEmpty())
+        detected
     }
 
     suspend fun identify(sample: String): String? = withContext(Dispatchers.IO) {
@@ -206,7 +263,7 @@ internal data class ReadingTranslation(
     val engine = LocalDeviceTranslation.current
     val target = translationTarget()
     val targetTag = remember(target) { translationTag(ULocale.forLocale(target)) }
-    if (prefs == null || engine == null || targetTag !in engine.targets) {
+    if (prefs == null || engine == null || targetTag !in engine.targets || fields.none { it.any(Char::isLetter) }) {
         return ReadingTranslation(fields)
     }
     return key(fields, sample, target, prefs.languagesRead, prefs.automatic) {
@@ -218,22 +275,17 @@ internal data class ReadingTranslation(
     fields: List<String>, sample: String, engine: DeviceTranslation,
     prefs: TranslationPreferences, targetTag: String
 ): ReadingTranslation {
-    var parts by remember { mutableStateOf<List<TranslationText>?>(null) }
     var source by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(engine) {
-        val (parsed, samplePhrases) = withContext(Dispatchers.IO) {
-            val textParts = fields.map(::TranslationText)
-            val cleaned = if (textParts.any { it.phrases.isNotEmpty() }) TranslationText(sample.take(4096)).phrases.joinToString(" ") else ""
-            textParts to cleaned
-        }
-        parts = parsed
-        if (samplePhrases.isNotEmpty()) {
-            source = try { engine.identify(samplePhrases) }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val detected = try { engine.identifyRaw(sample) }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        if (detected != null && translationNeeded(detected, targetTag, prefs.languagesRead)) {
+            val hasPhrases = if (fields.size == 1 && fields[0] == sample) true
+                else withContext(Dispatchers.Default) { fields.any { TranslationText(it).phrases.isNotEmpty() } }
+            if (hasPhrases) source = detected
         }
     }
     val from = source ?: return ReadingTranslation(fields)
-    if (!translationNeeded(from, targetTag, prefs.languagesRead)) return ReadingTranslation(fields)
     val pair = engine.pair(from, targetTag) ?: return ReadingTranslation(fields)
     val sourceName = remember(from) { Locale.forLanguageTag(from).displayLanguage }
     val manualAction = if (engine.usesGoogle) "Translate with Google" else "Translate from $sourceName"
@@ -250,12 +302,13 @@ internal data class ReadingTranslation(
     }
     var result by remember { mutableStateOf<List<String>?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    val readyParts = parts
-    LaunchedEffect(show, pair, readyParts) {
-        if (show && result == null && readyParts != null) {
+    LaunchedEffect(show, pair) {
+        if (show && result == null) {
             status = "Translating…"
-            result = try { engine.translate(pair, readyParts) }
-            catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            result = try {
+                val readyParts = withContext(Dispatchers.Default) { fields.map(::TranslationText) }
+                engine.translate(pair, readyParts)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             status = if (result == null) "Translation unavailable." else null
             if (result == null) show = false
         }

@@ -15,6 +15,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
@@ -23,7 +26,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -159,28 +161,59 @@ internal class BoundedPhotoDiskCache(
     }
 }
 
-/** Deduplicates concurrent loads for the same key and bounds concurrency via a semaphore. */
+/** Deduplicates concurrent loads for the same key, bounds concurrency, and cancels work once all waiters leave. */
 internal class InFlightDeduplicator<K : Any, V>(
     private val scope: CoroutineScope,
     maxConcurrent: Int = 6,
 ) {
+    private class Entry<V>(
+        val deferred: Deferred<V>,
+        var waiters: Int = 1,
+    )
+
     private val semaphore = if (maxConcurrent > 0) Semaphore(maxConcurrent) else null
-    private val tasks = ConcurrentHashMap<K, Deferred<V>>()
+    private val lock = Any()
+    private val entries = HashMap<K, Entry<V>>()
 
     suspend fun getOrLoad(key: K, loader: suspend () -> V): V {
-        val existing = tasks[key]
-        if (existing != null) return existing.await()
-        val created = scope.async(start = CoroutineStart.LAZY) {
-            if (semaphore != null) semaphore.withPermit { loader() } else loader()
+        currentCoroutineContext().ensureActive()
+        var started = false
+        val entry: Entry<V> = synchronized(lock) {
+            val existing = entries[key]
+            if (existing != null && !existing.deferred.isCancelled) {
+                existing.waiters++
+                existing
+            } else {
+                val created = scope.async(start = CoroutineStart.LAZY) {
+                    if (semaphore != null) semaphore.withPermit { loader() } else loader()
+                }
+                val next = Entry(created, waiters = 1)
+                entries[key] = next
+                started = true
+                next
+            }
         }
-        val active = tasks.putIfAbsent(key, created)
-        if (active != null) {
-            created.cancel()
-            return active.await()
+        if (started) {
+            entry.deferred.invokeOnCompletion {
+                synchronized(lock) {
+                    if (entries[key] === entry) entries.remove(key)
+                }
+            }
+            entry.deferred.start()
         }
-        created.invokeOnCompletion { tasks.remove(key, created) }
-        created.start()
-        return created.await()
+        try {
+            return entry.deferred.await()
+        } finally {
+            var cancelDeferred: Deferred<V>? = null
+            synchronized(lock) {
+                entry.waiters--
+                if (entry.waiters == 0 && !entry.deferred.isCompleted) {
+                    if (entries[key] === entry) entries.remove(key)
+                    cancelDeferred = entry.deferred
+                }
+            }
+            cancelDeferred?.cancel()
+        }
     }
 }
 
@@ -232,9 +265,14 @@ internal object MarketPhotoCache {
         return try {
             decodeDedup.getOrLoad(key) {
                 memoryCache?.get(key)?.let { return@getOrLoad it }
+                currentCoroutineContext().ensureActive()
                 val bytes = diskCache?.get(source)
-                    ?: fetchDedup.getOrLoad(source) { fetchBytes(url)?.also { diskCache?.put(source, it) } }
+                    ?: fetchDedup.getOrLoad(source) {
+                        val ctx = currentCoroutineContext()
+                        fetchBytes(url) { !ctx.isActive }?.also { diskCache?.put(source, it) }
+                    }
                     ?: return@getOrLoad null
+                currentCoroutineContext().ensureActive()
                 decodeScaledBitmap(bytes, targetEdge)?.also { bitmap ->
                     memoryCache?.put(key, bitmap)
                 }
@@ -249,18 +287,20 @@ internal object MarketPhotoCache {
         }
     }
 
-    private fun fetchBytes(url: java.net.URL): ByteArray? = runCatching {
+    private fun fetchBytes(url: java.net.URL, isCancelled: () -> Boolean = { false }): ByteArray? = runCatching {
+        if (isCancelled()) return null
         val c = url.openConnection() as HttpURLConnection
         c.connectTimeout = 6_000
         c.readTimeout = 6_000
         c.instanceFollowRedirects = false
         try {
-            if (c.responseCode != 200 || c.contentLengthLong > PHOTO_MAX_BYTES) return null
+            if (isCancelled() || c.responseCode != 200 || c.contentLengthLong > PHOTO_MAX_BYTES) return null
             c.inputStream.use { input ->
                 val initial = c.contentLength.takeIf { it in 1..PHOTO_MAX_BYTES } ?: 16_384
                 val out = ByteArrayOutputStream(initial)
                 val chunk = ByteArray(16_384)
                 while (true) {
+                    if (isCancelled()) return null
                     val count = input.read(chunk)
                     if (count < 0) break
                     if (out.size() + count > PHOTO_MAX_BYTES) return null

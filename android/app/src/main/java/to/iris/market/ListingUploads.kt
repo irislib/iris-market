@@ -16,7 +16,7 @@ internal class PreparedListingFile(val data:ByteArray,val name:String,val mime:S
         if(!mime.startsWith("image/"))return null
         val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
         BitmapFactory.decodeByteArray(data,0,data.size,bounds)
-        var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/(sample*2)>=480)sample*=2
+        val sample=computeInSampleSize(bounds.outWidth,bounds.outHeight,320)
         return BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply {inSampleSize=sample})
     }
 }

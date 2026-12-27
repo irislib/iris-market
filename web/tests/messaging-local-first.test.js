@@ -110,11 +110,13 @@ test('queued public publication keeps its exact event across restart until ackno
 test('unknown or revoked destination devices never receive queued ciphertext',()=>{
   const owner='1'.repeat(64),device='2'.repeat(64),event={kind:1060,tags:[['v','2'],['header','sealed']]};
   const direct={recipientOwnerPubkey:owner,recipientDeviceOwnerPubkey:owner,recipientDevicePubkey:owner};
-  const delegated={...direct,recipientDevicePubkey:device};
+  const delegated={...direct,recipientDevicePubkey:device,createdAt:1};
   const records=new Map([[owner,{appKeysCreatedAt:0,devices:new Map([[owner,{activeSession:{}}],[device,{activeSession:{}}]])}]]);
   assert.equal(canPublishToDevice(event,direct,[],records),true);
   assert.equal(canPublishToDevice(event,direct,[]),false);
   assert.equal(canPublishToDevice(event,delegated,[],records),false);
+  assert.equal(canPublishToDevice(event,delegated,[{ownerPubkey:owner,appKeys:new AppKeys([{identityPubkey:device,createdAt:1}])}]),true);
+  assert.equal(canPublishToDevice(event,delegated,[{ownerPubkey:owner,appKeys:new AppKeys([])}]),false);
   assert.equal(canPublishToDevice(event,undefined,[],records),false);
   assert.equal(canPublishToDevice(event,direct,[{ownerPubkey:owner,appKeys:new AppKeys([])}],records),false);
   assert.equal(canPublishToDevice({...event,tags:[['p',owner]]},direct,[],records),false);

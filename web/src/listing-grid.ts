@@ -21,7 +21,8 @@ export class ListingWindow {
     if (this.key !== key) { this.reset(); this.key = key; }
     const byId = new Map(items.map(item => [item.id, item]));
     const pinned = this.pinned ? this.ids.slice(0, this.pinnedCount) : [];
-    const shown:T[] = leads ? items.filter(item => !pinned.includes(item.id) && leads(item)) : [];
+    const pinnedSet = pinned.length ? new Set(pinned) : null;
+    const shown:T[] = leads ? items.filter(item => !pinnedSet?.has(item.id) && leads(item)) : [];
     for (const item of shown) byId.delete(item.id);
     const lead = shown.length;
     for (const id of pinned) {
@@ -78,7 +79,7 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
       if (previous?.key === key) {
         entry = previous;
       } else {
-        entry = {key, node:makeCard(item)};
+        entry = {key, node:makeCard(item, index)};
         if (previous) { previous.node.remove(); discardCard(previous.node); }
       }
       entry.node.dataset.listingId = item.id;
@@ -145,11 +146,19 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
   const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     if (scrolled && entries.some(entry => entry.isIntersecting) && !autoPaused && !document.querySelector('dialog[open]')) void more();
   }, {rootMargin:'600px 0px'}) : null;
-  const pinOnScroll = () => {
+  let scrollRaf: number | null = null;
+  const runScrollPin = () => {
+    scrollRaf = null;
+    if (disposed) return;
     pinVisible();
     if (window.scrollY > 0 && !scrolled) {
       scrolled = true; paint();
     }
+  };
+  const pinOnScroll = () => {
+    if (scrollRaf !== null) return;
+    if (typeof requestAnimationFrame === 'function') scrollRaf = requestAnimationFrame(runScrollPin);
+    else runScrollPin();
   };
   window.addEventListener('scroll', pinOnScroll, {passive:true});
   button.onclick = () => more(true);
@@ -168,6 +177,6 @@ export function setupListingGrid({grid, controls, button, status, makeCard, card
     pin() { pinVisible(); },
     setVisible(value) { if (!value) pinVisible(); visible = value; paint(); },
     reset() {pageFeedback = ''; loadGeneration++; loading = false; autoPaused = false; scrolled = false; windowed.reset(); },
-    dispose() { disposed = true; loadGeneration++; observing = false; observer?.disconnect(); window.removeEventListener('scroll', pinOnScroll); },
+    dispose() { disposed = true; loadGeneration++; observing = false; if (scrollRaf !== null && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(scrollRaf); scrollRaf = null; } observer?.disconnect(); window.removeEventListener('scroll', pinOnScroll); },
   };
 }

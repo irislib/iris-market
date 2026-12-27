@@ -1,6 +1,8 @@
 use serde_json::Value;
 use std::{
-    io::Write,
+    collections::HashMap,
+    ffi::OsString,
+    io::{Cursor, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -119,32 +121,16 @@ fn offline_command(
     args: &[&str],
     input: Option<&str>,
 ) -> Value {
-    let mut cmd = cli();
-    cmd.env("IRIS_MARKET_SECRET_KEY", key)
-        .arg(command)
-        .arg(profile)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().unwrap();
-    if let Some(input) = input {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-    } else {
-        drop(child.stdin.take());
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    let mut env = HashMap::new();
+    env.insert("IRIS_MARKET_SECRET_KEY".to_owned(), OsString::from(key));
+    let mut full_args = Vec::with_capacity(2 + args.len());
+    full_args.push(command.to_owned());
+    full_args.push(profile.to_str().unwrap().to_owned());
+    full_args.extend(args.iter().map(|s| (*s).to_owned()));
+    let mut stdin = Cursor::new(input.unwrap_or_default().as_bytes());
+    let mut stdout = Vec::new();
+    iris_market::run_with_io(full_args, &env, &mut stdin, &mut stdout).unwrap();
+    serde_json::from_slice(&stdout).unwrap()
 }
 
 #[test]

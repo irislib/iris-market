@@ -208,10 +208,12 @@ impl Wallet {
         let db = self.escrow_db().await?;
         let refunds = db.kv_list("iris_market", "refunds").await?;
         for row in activity {
-            if row.status == "reclaimed"
-                && let Some(id) = &row.operation_id
-            {
+            if let Some(id) = &row.operation_id {
                 row.back = self.returned(id).await?;
+                // It came back although the answer got lost.
+                if row.back.is_some() {
+                    row.status = "reclaimed".into();
+                }
             }
             if row.kind == "escrow_received" && refunds.contains(&row.id) {
                 row.kind = "escrow_refunded".into();
@@ -656,7 +658,11 @@ async fn matches_token(
         s.inputs(),
     ))
 }
-async fn decode_token(raw: &str, mint: &str, client: &reqwest::Client) -> Result<Vec<Proof>> {
+pub(super) async fn decode_token(
+    raw: &str,
+    mint: &str,
+    client: &reqwest::Client,
+) -> Result<Vec<Proof>> {
     ensure!(raw.len() <= 32768, "Escrow token too large");
     let token: Token = raw
         .parse()

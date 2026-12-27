@@ -230,7 +230,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     if(!trades.length)return;
     const group=document.createElement('section');group.dataset.escrowTrades='true';group.setAttribute('aria-label','Protected payments');
     for(const t of trades){
-      const row=entry(['Protected payment',t.title,Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),standing(t)].join(' · '),{trade_id:t.id});
+      const row=entry(['Protected payment',t.title,Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint,t.deal.sats),standing(t)].join(' · '),{trade_id:t.id});
       row.dataset.trade=t.id;group.append(row);
     }
     const heading=host.querySelector(':scope > h2');if(heading)heading.after(group);else host.append(group);
@@ -264,7 +264,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
       for(const t of items){
         const card=entry('',{trade_id:t.id});card.className='order-card';
         const copy=node('span',undefined,'order-card-copy');const people=node('span',undefined,'small muted');people.append(createUserName(t.deal.buyer),' · ',createUserName(t.deal.seller));warmProfiles([t.deal.buyer,t.deal.seller]);copy.append(node('strong',t.title,'order-card-title'),people);
-        const aside=node('span',undefined,'order-card-aside');aside.append(node('strong',Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint),'order-card-price'),node('span',progress(t),t.status==='Help requested'?'order-status order-status-requested':'order-status'));
+        const aside=node('span',undefined,'order-card-aside');aside.append(node('strong',Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint,t.deal.sats),'order-card-price'),node('span',progress(t),t.status==='Help requested'?'order-status order-status-requested':'order-status'));
         card.append(copy,aside);list.append(card);
       }
       host.append(list);
@@ -282,7 +282,7 @@ export function setupEscrowTrade({account,wallet,lookup,isPreview,relays,invento
     return declined>=0&&declined>=approved?'declined':approved<0?'awaited':undefined;
   }
   /** What the two of them agreed to lock. */
-  function amount(order:OrderView){const s=account()?.state(),t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;return t?Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint):'';}
+  function amount(order:OrderView){const s=account()?.state(),t=order.escrowTradeId&&s?.status==='ready'?matchingTrade(order,s):undefined;return t?Number(t.deal.sats).toLocaleString()+' '+mintUnitLabel(t.deal.mint,t.deal.sats):'';}
   /** Another of this person's devices started or joined this trade, so paying and collecting happen there. */
   function elsewhere(order:OrderView){
     const s=account()?.state();if(!order.escrowTradeId||s?.status!=='ready')return false;

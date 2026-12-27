@@ -310,7 +310,7 @@ struct MarketListing: Decodable, Identifiable, Hashable {
     var formattedPrice: String {
         if let order = externalOrder { return order.amounts.joined(separator: "–") + " " + currency }
         if isBitcoinOffer { return "\(price) \(currency)" }
-        guard !price.isEmpty else { return side == "request" ? "Make an offer" : "Ask for price" }
+        guard !price.isEmpty else { return side == "request" ? "Make an offer" : "Negotiable" }
         guard let amount = displayPrice?.amount ?? Double(price), amount.isFinite else { return "\(price) \(currency)" }
         if amount == 0 { return "Free" }
         return (displayPrice ?? MarketDisplayPrice(amount: amount, currency: currency, approximate: false, source: nil, updatedAt: nil, stale: false)).formatted

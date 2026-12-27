@@ -5,14 +5,15 @@
   const caption=s=>node('p',s,'esc-caption');
   /** Apps pass the person's own locale; a web page already knows it. */
   let locale;
-  const amount=(s,m)=>s.toLocaleString(locale) + (E.isTestMint(m)?' test sats':' sats');
+  const inSatsText=(value,test)=>Number(value).toLocaleString(locale)+(test?' test sat':' sat')+(Number(value)===1?'':'s');
+  const amount=(s,m)=>inSatsText(s,E.isTestMint(m));
   const fiatPayment=f=>f.price+' '+f.currency+(f.method==='cash'?' in cash':' by bank transfer');
   const money=(value,currency)=>{try{return value.toLocaleString(locale,{style:'currency',currency});}catch{return Number(value.toFixed(2)).toLocaleString(locale)+' '+currency;}};
   /** What a provider asks in their public service. Nothing when they left the price open. */
   const asks=p=>{
     const price=Number(p?.price), sats=/^(?:TEST)?SATS?$/i.test(p?.currency||'');
     if(!p?.price || !Number.isFinite(price))return '';
-    return price<=0?'Free':sats?price.toLocaleString(locale)+(/^TEST/i.test(p.currency)?' test sats':' sats'):money(price,p.currency);
+    return price<=0?'Free':sats?inSatsText(price,/^TEST/i.test(p.currency)):money(price,p.currency);
   };
   const day=at=>new Date(at*1000).toLocaleDateString(locale,{day:'numeric',month:'long',year:'numeric'});
   const RETRY=15000, LONGEST=600000;
@@ -119,15 +120,15 @@
         ? l.side==='offer' ? [other+' locks the bitcoin.','You pay '+fiat+'.','They release the bitcoin to you.'] : ['You lock the bitcoin.',other+' pays you '+fiat+'.','You release the bitcoin to them.']
         : wanted ? [other+' pays, and the money is locked.','You hand over what they asked for.',other+' releases the money to you.']
         : ['You pay, and the money is locked.',l.trip?'The job is done.':'You get your order.','You release the money to '+other+'.'])how.append(node('li',line));
-      form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, the payer can take the money back.'));
+      form.append(how,caption('If something goes wrong, an escrow provider helps you settle it. If nobody settles it within '+E.REFUND_DAYS+' days, '+(wanted||bitcoin&&l.side==='offer'?other:'you')+' can take the '+(bitcoin?'bitcoin':'money')+' back.'));
       const cost=E.orderCost(l,order);
       // Nobody sends an order at a price they have not seen, so every change since this form opened is named.
       const price=x=>x.price+' '+x.currency, costs=x=>[price(x),x.delivery?.price,x.delivery?.currency].join(' ');
-      const named=x=>!(Number(x.price)>0)?price(x):inSats?Number(x.price).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(x.price),x.currency);
+      const named=x=>!(Number(x.price)>0)?price(x):inSats?inSatsText(x.price,testMoney):money(Number(x.price),x.currency);
       draft.opened??=l;
       const changed=costs(draft.opened)===costs(l)?'':other+(price(draft.opened)!==price(l)?' changed the price from '+named(draft.opened)+' to '+named(l):' changed the delivery cost')+'. Check it before you send.';
       if(order&&order.quantity>1)form.append(row('Quantity',String(order.quantity)));
-      if(!bitcoin&&cost.delivery!==undefined)form.append(row('Delivery',!(Number(cost.delivery)>0)?'Free':inSats?Number(cost.delivery).toLocaleString(locale)+(testMoney?' test sats':' sats'):money(Number(cost.delivery),l.currency)));
+      if(!bitcoin&&cost.delivery!==undefined)form.append(row('Delivery',!(Number(cost.delivery)>0)?'Free':inSats?inSatsText(cost.delivery,testMoney):money(Number(cost.delivery),l.currency)));
       const sats=node('input');sats.type='number';sats.inputMode='numeric';sats.min='1';sats.max='1000000000000';sats.step='1';sats.required=true;
       let known=false;
       if(bitcoin){sats.value=String(l.escrow.sats);known=true;}
@@ -139,7 +140,7 @@
       const mints=E.mintsFor(context,l);
       const mint=node('select');for(const url of mints){const option=node('option',new URL(url).hostname);option.value=url;mint.append(option);}
       mint.value=draft.mint && [...mint.options].some(o=>o.value===draft.mint)?draft.mint:E.mintFor(context,l,Number(sats.value))||'';
-      if(known)form.append(row(bitcoin?'Bitcoin amount':wanted?'You get':'You pay',Number(sats.value).toLocaleString(locale)+(testMoney?' test sats':' sats')));
+      if(known)form.append(row(bitcoin?'Bitcoin amount':wanted?'You get':'You pay',inSatsText(sats.value,testMoney)));
       else{
         form.append(field((order?'Order total in ':wanted?'You get, in ':'Amount in ')+(testMoney?'test sats':'sats'),sats));
         if(wanted&&Number(l.price)>0){

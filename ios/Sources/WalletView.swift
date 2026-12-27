@@ -135,7 +135,7 @@ private struct WalletPage: View {
     private var session: some View {
         page
             .task(id: money.filter { $0.sats > 0 }.map(\.mint)) { await mints.check(money.filter { $0.sats > 0 }.map(\.mint)) }
-            .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
+            .onAppear { wallet.found = { store.foundMoney($0, came: $1) }; wallet.collecting = { store.collectingMoney($0) }; if let incomingToken, step == .receive { setIncoming(incomingToken) }; start() }
             .task(id: waiting) { goOn() }
             .task(id: moving) {
                 guard moving else { return }
@@ -295,7 +295,7 @@ private struct WalletPage: View {
         let rate = store.snapshot.satsDisplayPrice
         return NativeMoney.display(sats: sats, currency: store.snapshot.settings.currency, testOnly: isTest(mint, test), rate: rate?.amount, rateCurrency: rate?.currency, stale: rate?.stale ?? false)
     }
-    private func exact(_ sats: UInt64, _ mint: String, test: Bool? = nil) -> String { sats.formatted() + (isTest(mint, test) ? " test sats" : " sats") }
+    private func exact(_ sats: UInt64, _ mint: String, test: Bool? = nil) -> String { NativeMoney.sats(sats, test: isTest(mint, test)) }
     private func small(_ value: String) -> some View { Text(value).marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true) }
     private func quiet(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -372,7 +372,7 @@ private struct WalletPage: View {
         let total = WalletWords.totals(money), rate = store.snapshot.satsDisplayPrice
         // How old the rate is belongs in the small line.
         let big = NativeMoney.display(sats: total.real, currency: store.snapshot.settings.currency, testOnly: false, rate: rate?.amount, rateCurrency: rate?.currency)
-        let sats = total.real.formatted() + " sats"
+        let sats = NativeMoney.sats(total.real)
         return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 if total.real > 0 {
@@ -382,7 +382,7 @@ private struct WalletPage: View {
                     Text("No money yet").marketFont(size: 34, weight: .semibold).accessibilityIdentifier("walletBalance")
                     Text("Add money to pay for orders. What you earn lands here too.").marketFont(size: 15).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                if total.test > 0 { small("Test money: " + total.test.formatted() + " test sats").accessibilityIdentifier("walletTestMoney") }
+                if total.test > 0 { small("Test money: " + NativeMoney.sats(total.test, test: true)).accessibilityIdentifier("walletTestMoney") }
             }
             Spacer(minLength: 0)
             if wallet.busy { ProgressView().controlSize(.small).accessibilityLabel("Checking your money").padding(.top, 14) }

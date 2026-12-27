@@ -38,7 +38,7 @@ test('one matching house is taken as typed, and a longer number is another addre
  t.mock.timers.enable({apis:['setTimeout']});
  let found=[house('Helsinginkatu 1')],hint;const ui=createDeliveryPlaceInput({label:'Destination',near:()=>[24.9,60.1],createMap:async()=>({resize(){},setDark:async()=>{},destroy:async()=>{}}),searchPlaces:async(_query,given)=>{hint=given;return found;}});
  const input=find(ui,'Destination address or meeting point'),type=async value=>{input.value=value;fire(input,'input');await tick(t);};
- await type('Helsinginkatu 1 A 5');assert.deepEqual(ui.read(),{label:'Helsinginkatu 1',address:'Helsinginkatu 1 A 5',coordinates:[24.95,60.18]});
+ await type('Helsinginkatu 1 A 5');assert.equal(input.value,'Helsinginkatu 1 A 5','the field stays as typed');assert.deepEqual(ui.read(),{label:'Helsinginkatu 1',address:'Helsinginkatu 1 A 5, Helsinki',coordinates:[24.95,60.18]},'whoever reads it needs the town');
  assert.deepEqual(hint.near,[24.9,60.1]);assert.match(ui.element.textContent,/Found on the map/);
  await type('Helsinginkatu 1');found=[];await type('Helsinginkatu 12');assert.equal(ui.read().coordinates,undefined);
  found=[house('Kalevankatu 40'),house('Kalevankatu 40','Kerava')];await type('Kalevankatu 40 B 2');assert.equal(ui.read().coordinates,undefined);

@@ -5,7 +5,7 @@ type StepKey = keyof typeof steps;
 /** Questions before cancelling share the texts, but are never a step of their own. */
 type QuestionKey = Extract<StepKey, `cancel-${string}`>;
 /** Added to whatever else is said, while the goods of an order that is over are still out there. */
-type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped'>;
+type NoteKey = Extract<StepKey, `${string}-out-${string}` | `job-sale-over${string}` | 'courier-asks' | 'courier-owes' | 'courier-take-back' | 'courier-sent-back' | 'courier-sent' | 'courier-paid' | 'courier-gone' | 'courier-dropped' | 'pay-finish' | 'pay-moving' | 'return-finish' | 'return-moving' | 'unsent'>;
 /** Where the money is that somebody paid a courier who cancelled: the courier has it, never collected it, or sent it back. */
 /** `asked`: the courier waits for payment. The others are about one who cancelled. */
 export type CourierMoney = 'asked'|'owed'|'take-back'|'sent-back'|'sent'|'paid';
@@ -32,6 +32,9 @@ export interface OrderFacts {
   /** Something is wrong with a protected payment: tell or wait for help, money back asked, money on its way back or there,
    * or the escrow provider decided that the seller gets it. */
   trouble?:'tell'|'wait'|'return'|'returning'|'refunded'|'decided';
+  /** A payment was started on this device and has not reached the other person: the one that is due now, which may be on
+   * its way at this moment, or another. */
+  unsent?:'due'|'moving'|'other';
   /** The seller gave protected money back though nobody had asked for it: they cancelled. */
   givenBack?:boolean;
   /** The escrow provider decided that the money goes back. */
@@ -109,8 +112,15 @@ export function saleOver(order:OrderFacts, role:string):NoteKey|undefined {
 /** Whoever booked a courier reads on the order too when that courier waits for money, or cancelled and still has some. */
 export function courierMoney(job:OrderFacts):CourierMoney|undefined {
   const key = usualKey(job, 'buyer');
-  return key === 'pay' || key === 'pay-again' ? 'asked' : key === 'cancelled-owed' || key === 'cancelled-unclear' ? 'owed' : key === 'cancelled-take-back' ? 'take-back' : key === 'cancelled-collect' ? 'sent-back'
+  return key === 'pay' || key === 'pay-again' ? 'asked' : key === 'cancelled-owed' || key === 'cancelled-unclear' ? 'owed' : key === 'cancelled-take-back' || key === 'cancelled-unsent' ? 'take-back' : key === 'cancelled-collect' ? 'sent-back'
     : key === 'wait-collect' || key === 'wait-confirm' ? 'sent' : job.payment?.status === 'received' && job.status !== 'cancelled' ? 'paid' : undefined;
+}
+/** What the order says about a payment that was started here and never reached the other person. */
+export function unsentNote(order:OrderFacts, step?:NextStepKey):NoteKey|undefined {
+  if (!order.unsent || !step || step === 'cancelled-unsent') return;
+  if (order.unsent === 'other') return 'unsent';
+  const now = order.unsent === 'moving' ? 'moving' : 'finish';
+  return /^pay(-|$)/.test(step) ? `pay-${now}` : step.startsWith('cancelled-return') ? `return-${now}` : undefined;
 }
 /** What the order says about a courier's money, or one who cancelled, unless its step says it already. */
 export function courierGone(order:OrderFacts, role:string, step?:NextStepKey):NoteKey|undefined {
@@ -166,10 +176,11 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
     if (order.money === 'returning') return buyer ? 'cancelled-collect' : 'refund-sent';
     if (order.money === 'returned-elsewhere') return buyer ? 'cancelled-back-elsewhere' : 'refund-sent';
     if (order.money === 'returned') return buyer ? 'refunded-buyer' : 'refunded-seller';
-    if (order.money === 'back' && buyer) return 'refunded-buyer';
+    if (order.money === 'back' && buyer && !order.unsent) return 'refunded-buyer';
     if (received || order.money === 'taken') return !buyer ? 'cancelled-return' : received ? 'cancelled-owed' : 'cancelled-unclear';
     if (order.money === 'gone' && !buyer && !order.deliveryRequest && !courier) return 'cancelled-gone';
     if (sent) return !buyer ? 'cancelled-uncollected' : order.money === 'sent' ? 'cancelled-take-back' : 'cancelled-elsewhere';
+    if (buyer && order.unsent) return 'cancelled-unsent';
   }
   // Money that goes back closes a protected order too, and nobody cancelled that. Money that is
   // still locked when somebody cancels is what has to be settled.
@@ -238,7 +249,7 @@ function usualKey(order:OrderFacts, role:string):NextStepKey|undefined {
 export const nothingLeft = (key?:string) => ['done-buyer', 'done-check', 'done-check-unpaid', 'done-check-pickup', 'done-check-pickup-unpaid', 'done-seller', 'job-paid', 'wait-late-request', 'cancelled', 'cancelled-courier', 'cancelled-job'].includes(key ?? '');
 
 /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-export const moneyWaits = (key?:string) => ['check-arrival', 'check-collected', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
+export const moneyWaits = (key?:string) => ['check-arrival', 'check-collected', 'wait-release', 'job-release', 'job-wait-release', 'trouble-tell', 'trouble-wait', 'return-decide', 'return-wait', 'returning-buyer', 'other-device', 'cancelled-take-back', 'cancelled-unsent', 'cancelled-elsewhere', 'cancelled-collect'].includes(key ?? '');
 
 function words(key:keyof typeof steps, other:string) {
   const {yours, title, detail, protected:covered, apart} = steps[key] as Omit<NextStep, 'key'>, named = (text:string) => text.replaceAll('{other}', () => other);
@@ -257,6 +268,7 @@ export function cancelQuestionKey(order:OrderFacts, role:string):QuestionKey|und
     if (paid) return `cancel-paid-${who}`;
     if (order.money === 'taken' || order.money === 'again') return 'cancel-unclear-buyer';
     if (order.money === 'sent' || order.money === 'elsewhere') return `cancel-uncollected-${who}`;
+    if (order.unsent && who === 'buyer') return 'cancel-unsent-buyer';
   }
   if (moving) return order.deliveryRequest ? 'cancel-trip' : 'cancel-left';
   if (order.status === 'accepted' && role === 'seller' && isParcel(order)) return 'cancel-job';
@@ -266,9 +278,11 @@ export function cancelQuestion(order:OrderFacts, role:string, other:string):{tit
   return key && words(key, other);
 }
 
+/** An earlier payment that the buyer took back says nothing about a later one that was cut off and still waits. */
+export const tookBackBefore = (order:OrderFacts, buyer:boolean) => buyer && order.status === 'cancelled' && order.money === 'back' && !!order.unsent;
 /** The heading above the amount of a direct payment. */
 export function paymentTitle(order:OrderFacts, role:string):string {
-  const {money} = order, buyer = role === 'buyer', cancelled = order.status === 'cancelled';
+  const buyer = role === 'buyer', cancelled = order.status === 'cancelled', money = tookBackBefore(order, buyer) ? undefined : order.money;
   if (cancelled && (money === 'back' || money === 'returned')) return 'Money back';
   if (cancelled && money === 'returning') return 'Sent back';
   // How much came back is known only where it was collected.
@@ -276,7 +290,7 @@ export function paymentTitle(order:OrderFacts, role:string):string {
   if (order.payment?.status === 'received') return buyer ? 'Paid' : 'Payment received';
   if (money === 'taken') return buyer ? 'Collected, not confirmed' : 'Payment received';
   if (money === 'sent' || money === 'elsewhere') return buyer ? 'Sent, not collected yet' : 'Not collected yet';
-  return cancelled ? 'Not paid' : 'Payment requested';
+  return cancelled ? order.unsent && buyer ? 'Never arrived' : 'Not paid' : 'Payment requested';
 }
 
 export function orderNextStep(order:OrderFacts, role:string, other:string):NextStep|undefined {
@@ -284,6 +298,9 @@ export function orderNextStep(order:OrderFacts, role:string, other:string):NextS
   if (!key) return;
   const step = words(key, other), note = goodsOut(order, role), courier = courierGone(order, role, key);
   if (courier) step.detail = [step.detail, words(courier, other).detail].filter(Boolean).join(' ');
+  const unsent = unsentNote(order, key), cut = unsent && words(unsent, other);
+  if (cut?.title) Object.assign(step, cut);
+  else if (cut) step.detail = [step.detail, cut.detail].filter(Boolean).join(' ');
   const over = saleOver(order, role);
   if (over) return {key, ...step, detail:[words(over, other).detail, step.detail].filter(Boolean).join(' ')};
   if (!note) return {key, ...step};

@@ -41,6 +41,35 @@ export function expectedPlace(text:string,place:{lng:number;lat:number;context?:
   return !!wanted&&[place.context,...place.contextParts??[]].some(name=>!!name&&normalizeMapSearchText(name)===wanted)||!!near&&km(at,near)<LOCAL_KM;
 }
 
+async function townsAround(at:Point,readTile:TileReader,most=4):Promise<string[]> {
+  const [tile]=tilesAround([at],0,TOWNS_ZOOM),layer=(await readTile(tile).catch(()=>null))?.layers.place,found:{name:string;away:number}[]=[];
+  for(let i=0;i<(layer?.length??0);i++) {
+    const {properties,extent}=layer!.feature(i),[point]=layer!.feature(i).loadGeometry()[0]??[];
+    if(point&&typeof properties.name==='string'&&/^(city|town)$/.test(String(properties.class)))found.push({name:properties.name,away:km(at,tilePoint(tile,point.x/extent,point.y/extent))});
+  }
+  return found.filter(place=>place.away<LOCAL_KM).sort((a,b)=>a.away-b.away).slice(0,most).map(place=>place.name);
+}
+/**
+ * Any place by its name or its kind. “Airport” or “Helsinki airport” means the one around here, which may be in the next
+ * town, and not a better known one far away.
+ */
+export async function findPlace(query:string,{places,readTile,near}:{places:(query:string)=>Promise<SearchResult[]>;readTile?:TileReader;near?:Point}):Promise<SearchResult[]> {
+  const words=query.split(/[\s,]+/).filter(Boolean),city=words.find(word=>townPoint(word)),center=city?townPoint(city)!:near;
+  const text=words.filter(word=>word!==city).join(' ');
+  const [known,around]=await Promise.all([places(query),center&&readTile&&normalizeMapSearchText(text).length>1
+    ?townsAround(center,readTile,6).then(towns=>Promise.all(towns.map(town=>places(`${text}, ${town}`).catch(()=>[])))).then(lists=>lists.flat()):[]]);
+  const wanted=[query,text].map(normalizeMapSearchText).filter(Boolean),seen=new Set<string>();
+  const here=(place:SearchResult)=>!!center&&km([place.lng,place.lat],center)<LOCAL_KM;
+  const named=(place:SearchResult)=>[place.name,...place.aliases??[]].some(name=>wanted.includes(normalizeMapSearchText(name)));
+  const town=(place:SearchResult)=>/^(city|town)$/.test(place.type),begun=(place:SearchResult)=>town(place)&&wanted.some(text=>normalizeMapSearchText(place.name).startsWith(text));
+  const rank=(place:SearchResult)=>here(place)?named(place)||place.class==='aeroway'?0:place.class==='highway'?3:1:named(place)?town(place)?0:2:begun(place)?2:4;
+  const ranked=[...around.filter(here),...known].filter(place=>{const key=place.id??`${place.name}/${place.lat}/${place.lng}`;return !seen.has(key)&&!!seen.add(key);})
+    .map(place=>({place,rank:rank(place)})).sort((a,b)=>a.rank-b.rank);
+  // Something of that kind on another continent is no help once there is one here.
+  const local=ranked.some(({place})=>here(place));
+  return ranked.filter(({rank})=>rank<4||!local).map(({place})=>place);
+}
+
 type Area={centers:Point[];context?:string[];tiles:number;reach:number;name?:string};
 /**
  * Finds a typed street address, or at least its street. `streets` searches the catalog and `readTile` reads the map.
@@ -61,7 +90,7 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
   const around=town??(inTown.length?undefined:near),known=inTown.length||town?inTown:await search(address.street);
   // The catalog names only a few streets of many with the same name, so the towns nearby are asked for theirs.
   if(around&&!town&&known.length&&!known.some(street=>km([street.lng,street.lat],around)<LOCAL_KM))
-    known.push(...(await Promise.all((await townsAround(around)).map(place=>search(`${address.street}, ${place}`).catch(()=>[])))).flat());
+    known.push(...(await Promise.all((await townsAround(around,readTile)).map(place=>search(`${address.street}, ${place}`).catch(()=>[])))).flat());
   const suggested=inTown.length||known.length&&around?[]:await suggestions();
   if(!active())return [];
   // A named town decides. Without one, the other end of the trip is the best hint.
@@ -90,7 +119,7 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
   async function suggestions():Promise<SearchResult[]> {
     const at=town??near??guess;
     if(!at&&!address.town)return [];
-    const places=address.town?[address.town]:await townsAround(at!);
+    const places=address.town?[address.town]:await townsAround(at!,readTile);
     const lists=await Promise.all(places.map(place=>streets(`${address.street}, ${place}`).catch(()=>[])));
     if(!active())return [];
     const areas=new Map<string,Area&{name:string}>(),add=(name:string,center:Point,context?:string[])=>{
@@ -107,18 +136,10 @@ export async function findAddress(address:TypedAddress,{streets,readTile,near,gu
     const read=await Promise.all([...areas.values()].sort((a,b)=>away(a)-away(b)).slice(0,5).map(readArea));
     return active()?doors(read.filter((place):place is SearchResult=>!!place)).map(place=>({...place,suggested:true})):[];
   }
-  async function townsAround(at:Point):Promise<string[]> {
-    const [tile]=tilesAround([at],0,TOWNS_ZOOM),layer=(await readTile(tile).catch(()=>null))?.layers.place,found:{name:string;away:number}[]=[];
-    for(let i=0;i<(layer?.length??0);i++) {
-      const {properties,extent}=layer!.feature(i),[point]=layer!.feature(i).loadGeometry()[0]??[];
-      if(point&&typeof properties.name==='string'&&/^(city|town)$/.test(String(properties.class)))found.push({name:properties.name,away:km(at,tilePoint(tile,point.x/extent,point.y/extent))});
-    }
-    return found.filter(place=>place.away<LOCAL_KM).sort((a,b)=>a.away-b.away).slice(0,4).map(place=>place.name);
-  }
   /** The town of a street the catalog misses: the one its neighbours are in. The closest town is often the wrong one. */
   async function contextAt(at:Point,lines:Line[]):Promise<string[]> {
     const beside=[...new Set(lines.filter(line=>!line.mine).map(line=>({name:line.name,away:metersToLine(at,line.points)})).sort((a,b)=>a.away-b.away).map(line=>line.name))].slice(0,3);
-    const places=await townsAround(at),lists=await Promise.all(places.flatMap(place=>beside.map(name=>streets(`${name}, ${place}`).catch(()=>[]))));
+    const places=await townsAround(at,readTile),lists=await Promise.all(places.flatMap(place=>beside.map(name=>streets(`${name}, ${place}`).catch(()=>[]))));
     return lists.flat().filter(street=>street.class==='highway'&&street.contextParts?.length&&km([street.lng,street.lat],at)<NEIGHBOUR_KM)
       .sort((a,b)=>km([a.lng,a.lat],at)-km([b.lng,b.lat],at))[0]?.contextParts??[];
   }

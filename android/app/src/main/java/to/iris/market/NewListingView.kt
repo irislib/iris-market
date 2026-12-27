@@ -65,8 +65,10 @@ internal class ListingDraft(val kind: NewListing, state: MarketSnapshot) {
     /** Something a buyer may want brought to them. */
     val delivers: Boolean get() = offer && !bitcoinTrade && !kind.provider && transport == null && category.lowercase() !in setOf("services", "work", "transport")
     val servesArea: Boolean get() = transport != null && category == "Transport"
+    /** A named place is enough to be found. Boundaries on the map make it exact. */
+    val missingArea: Boolean get() = servesArea && serviceAreas == null && location.isBlank()
     fun escrow(state: MarketSnapshot) = protectedPayment && state.escrowUi && !kind.provider
-    fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && readablePrice(price) && (!delivers || readablePrice(deliveryCost)) && (!servesArea || serviceAreas != null) &&
+    fun ready(state: MarketSnapshot): Boolean = title.isNotBlank() && readablePrice(price) && (!delivers || readablePrice(deliveryCost)) && !missingArea &&
         (!escrow(state) || !bitcoinTrade || (bitcoinAmount.toLongOrNull() ?: 0) > 0 && currency != "BTC" && expiry != NativeListingExpiry.NEVER && (price.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0)
 
     fun json(state: MarketSnapshot): JSONObject {
@@ -169,7 +171,7 @@ private class Publishing(val progress: String?, val problem: String?, val start:
         else if (!state.canSign) Text("Sign in with your backup key or a signer app to publish listings.", color = Muted, style = MaterialTheme.typography.bodySmall)
         PublishListing(draft, state, busy || preparing, publishing)
         TextButton(review, Modifier.align(Alignment.CenterHorizontally).testTag("reviewListing"), enabled = !preparing && publishing.progress == null && draft.ready(state)) { Text("Preview") }
-        if (draft.servesArea && draft.serviceAreas == null) Text("Choose the areas you serve first.", Modifier.align(Alignment.CenterHorizontally), color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (draft.missingArea) Text("Say where you work first: a city, or an area on the map.", Modifier.align(Alignment.CenterHorizontally), color = Muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -272,7 +274,7 @@ internal fun readablePrice(text: String): Boolean = text.filterNot(Char::isWhite
         if (draft.category == "Transport") ReviewLine("Service type", draft.transport?.label ?: "Other transport")
         if (draft.location.isNotBlank()) ReviewLine("Location", draft.location.trim())
         ReviewLine("Expires in", draft.expiry.label)
-        if (draft.servesArea) ReviewLine("Service areas", if (draft.serviceAreas == null) "Not selected" else "Pickup and destination areas selected")
+        if (draft.servesArea) ReviewLine("Service areas", if (draft.serviceAreas == null) "Not drawn on the map" else "Pickup and destination areas selected")
         if (draft.imageUrl.isNotBlank()) Text("Linked photo included")
         PublishListing(draft, state, busy, publishing)
     }

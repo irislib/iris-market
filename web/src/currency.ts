@@ -313,8 +313,8 @@ function displayAmount(value, currency, locale, original = false) {
   // Preserve high-precision original text instead of rounding through Number.
   if (original && String(value).replace(/[^0-9]/g, '').replace(/^0+/, '').length > 15) return `${value} ${currency}`
   if (currency === 'SATS' || currency === 'BTC' || currency.length !== 3) {
-    const digits = original ? fractionDigits(value) : currency === 'BTC' ? 8 : 0
-    return `${cachedNumberFormat(locale, { maximumFractionDigits: digits }).format(number)} ${currency === 'SATS' ? 'sats' : currency === 'TESTSAT' ? 'test sats' : currency}`
+    const many = number === 1 ? '' : 's', digits = original ? fractionDigits(value) : currency === 'BTC' ? 8 : 0
+    return `${cachedNumberFormat(locale, { maximumFractionDigits: digits }).format(number)} ${currency === 'SATS' ? 'sat' + many : currency === 'TESTSAT' ? 'test sat' + many : currency}`
   }
   try {
     const baseDigits = currencyBaseDigits(locale, currency)

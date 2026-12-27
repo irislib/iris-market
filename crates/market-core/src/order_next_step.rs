@@ -110,9 +110,22 @@ impl Cost {
     }
 }
 
+/// A payment that was started on this device and has not reached the other person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unsent {
+    /// The one that is due now, cut off.
+    Due,
+    /// The one that is due now, on its way at this moment.
+    Moving,
+    /// Another one: the order was cancelled first, or a different amount was asked for.
+    Other,
+}
+
 /// What the order itself does not say, known only on this device.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
+    pub unsent: Option<Unsent>,
     pub trouble: Option<Trouble>,
     /// The seller gave protected money back though nobody had asked for it: they cancelled.
     pub given_back: bool,
@@ -331,19 +344,45 @@ impl CourierMoney {
         matches!(self, Self::Sent | Self::Paid)
     }
 }
-pub fn courier_money(job: &Order, money: Option<Money>) -> Option<CourierMoney> {
+pub fn courier_money(
+    job: &Order,
+    money: Option<Money>,
+    unsent: Option<Unsent>,
+) -> Option<CourierMoney> {
     let facts = Facts {
         money,
+        unsent,
         ..Facts::default()
     };
     let paid = (job.payment.as_ref()).is_some_and(|due| due.status == PaymentStatus::Received);
     match usual_key(job, "buyer", facts)? {
         "pay" | "pay-again" => Some(CourierMoney::Asked),
         "cancelled-owed" | "cancelled-unclear" => Some(CourierMoney::Owed),
-        "cancelled-take-back" => Some(CourierMoney::TakeBack),
+        "cancelled-take-back" | "cancelled-unsent" => Some(CourierMoney::TakeBack),
         "cancelled-collect" => Some(CourierMoney::SentBack),
         "wait-collect" | "wait-confirm" => Some(CourierMoney::Sent),
         _ if paid && job.status != OrderStatus::Cancelled => Some(CourierMoney::Paid),
+        _ => None,
+    }
+}
+impl Facts {
+    /// The money that still says something about the order. An earlier payment that the buyer took back says nothing
+    /// about a later one that was cut off and still waits.
+    pub(crate) fn unsettled(&self, order: &Order, buyer: bool) -> Option<Money> {
+        let waits = buyer && order.status == OrderStatus::Cancelled && self.unsent.is_some();
+        self.money.filter(|money| !(waits && *money == Money::Back))
+    }
+}
+/// What the order says about a payment that was started here and never reached the other person.
+fn unsent_note(step: &str, facts: &Facts) -> Option<&'static str> {
+    let unsent = facts.unsent.filter(|_| step != "cancelled-unsent")?;
+    let pays = step == "pay" || step.starts_with("pay-");
+    match unsent {
+        Unsent::Other => Some("unsent"),
+        Unsent::Due if pays => Some("pay-finish"),
+        Unsent::Moving if pays => Some("pay-moving"),
+        Unsent::Due if step.starts_with("cancelled-return") => Some("return-finish"),
+        Unsent::Moving if step.starts_with("cancelled-return") => Some("return-moving"),
         _ => None,
     }
 }
@@ -401,7 +440,8 @@ fn usual_key(order: &Order, role: &str, facts: Facts) -> Option<&'static str> {
     if *status == Cancelled {
         if !escrow
             && (buyer || role == "seller")
-            && let Some(key) = cancelled_money(order, buyer, facts.money, courier)
+            && let Some(key) = cancelled_money(order, buyer, facts.unsettled(order, buyer), courier)
+                .or((buyer && facts.unsent.is_some()).then_some("cancelled-unsent"))
         {
             return Some(key);
         }
@@ -867,6 +907,7 @@ fn cancel_key(order: &Order, buyer: bool, facts: &Facts) -> Option<&'static str>
             (false, Some(Money::Sent | Money::Elsewhere)) => {
                 return Some("cancel-uncollected-seller");
             }
+            (true, _) if facts.unsent.is_some() => return Some("cancel-unsent-buyer"),
             _ => {}
         }
     }
@@ -887,7 +928,8 @@ pub fn cancel_question(order: &Order, role: &str, facts: &Facts, other: &str) ->
 }
 
 /// The heading above the amount of a direct payment.
-pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<&'static str> {
+pub fn payment_title(order: &Order, role: &str, facts: &Facts) -> Option<&'static str> {
+    let money = facts.unsettled(order, role == "buyer");
     let payment = order.payment.as_ref()?;
     if order.escrow.escrow_trade_id.is_some() {
         return None;
@@ -905,6 +947,7 @@ pub fn payment_title(order: &Order, role: &str, money: Option<Money>) -> Option<
         }
         Some(Money::Sent | Money::Elsewhere) if buyer => "Sent, not collected yet",
         Some(Money::Sent | Money::Elsewhere) => "Not collected yet",
+        _ if cancelled && buyer && facts.unsent.is_some() => "Never arrived",
         _ if cancelled => "Not paid",
         _ => "Payment requested",
     })
@@ -929,6 +972,13 @@ pub fn next_step(order: &Order, role: &str, facts: Facts, other: &str) -> Option
     }
     if let Some(courier) = courier {
         step.detail = format!("{} {}", step.detail, courier.detail);
+    }
+    if let Some(unsent) = unsent_note(key, &facts).and_then(|key| words(key, other)) {
+        if unsent.title.is_empty() {
+            step.detail = format!("{} {}", step.detail, unsent.detail);
+        } else {
+            (step.yours, step.title, step.detail) = (unsent.yours, unsent.title, unsent.detail);
+        }
     }
     Some(step)
 }
@@ -1103,8 +1153,16 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         && payment == Some(&PaymentStatus::Requested)
         && matches!(facts.money, None | Some(Money::Back | Money::Again))
         && order.status != OrderStatus::Cancelled
+        && facts.unsent != Some(Unsent::Moving)
     {
-        add("pay", "Pay", !facts.asks_more, false);
+        let cut_off = facts.unsent == Some(Unsent::Due);
+        let label = if cut_off { "Finish paying" } else { "Pay" };
+        add("pay", label, !facts.asks_more, false);
+    }
+    // Money that never went anywhere is one press away.
+    if !view.unsent.is_empty() {
+        let now = step == "cancelled-unsent";
+        add("bring-back", "Take your money back", now, false);
     }
     // Money sent straight to somebody stays the sender's until it is collected.
     let cancelled = order.status == OrderStatus::Cancelled;
@@ -1115,7 +1173,11 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
     match step {
         "cancelled-collect" => add("collect", "Collect the money", true, false),
         "cancelled-return" | "cancelled-return-other" | "cancelled-return-left" => {
-            add("send-back", "Send the money back", true, false)
+            match facts.unsent {
+                Some(Unsent::Moving) => {}
+                Some(Unsent::Due) => add("send-back", "Finish sending it back", true, false),
+                _ => add("send-back", "Send the money back", true, false),
+            }
         }
         "cancelled-owed"
         | "cancelled-unclear"
@@ -1149,6 +1211,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         let money = matches!(
             step,
             "cancelled-take-back"
+                | "cancelled-unsent"
                 | "cancelled-collect"
                 | "cancelled-return"
                 | "cancelled-return-other"
@@ -1171,6 +1234,7 @@ pub fn actions(view: &OrderView, facts: &Facts, held: bool) -> Vec<Action> {
         | "cancelled-unclear"
         | "cancelled-collect"
         | "cancelled-take-back"
+        | "cancelled-unsent"
         | "cancelled-elsewhere"
         | "cancelled-back-elsewhere"
             if facts.cancelled_by_other
@@ -1425,6 +1489,7 @@ mod tests {
             }
             let order: Order = serde_json::from_value(full).unwrap();
             let facts = Facts {
+                unsent: serde_json::from_value(given["unsent"].clone()).unwrap(),
                 trouble: serde_json::from_value(given["trouble"].clone()).unwrap(),
                 given_back: given["givenBack"] == true,
                 decided_back: given["decidedBack"] == true,
@@ -1462,13 +1527,14 @@ mod tests {
                 acknowledged: given.get("pickupReceipt").is_some(),
                 confirmed: given["pickupReceipt"]["state"] == "confirmed",
             };
-            let (role, money) = (case["role"].as_str().unwrap(), facts.money);
+            let role = case["role"].as_str().unwrap();
             let found = key(&order, role, facts.clone());
             assert_eq!(found, case["key"].as_str(), "{}", case["name"]);
             seen.extend(found);
             let note = goods_out(&order, role, &facts)
                 .or(sale_over(&order, role, &facts))
-                .or(found.and_then(|key| courier_gone(&order, role, key, &facts)));
+                .or(found.and_then(|key| courier_gone(&order, role, key, &facts)))
+                .or(found.and_then(|key| unsent_note(key, &facts)));
             assert_eq!(note, case["note"].as_str(), "{}", case["name"]);
             seen.extend(note);
             if let Some(question) = case["cancel"].as_str() {
@@ -1478,7 +1544,7 @@ mod tests {
             }
             if let Some(title) = case["paymentTitle"].as_str() {
                 assert_eq!(
-                    payment_title(&order, role, money),
+                    payment_title(&order, role, &facts),
                     Some(title),
                     "{}",
                     case["name"]
@@ -1686,6 +1752,27 @@ mod tests {
         assert!(of("buyer", json!({"status":"requested"})).0.is_empty());
         assert_eq!(of("seller", json!({})).0, ["request-payment"]);
         assert_eq!(of("buyer", json!({"payment":paid("requested")})).0, ["pay"]);
+        // A payment that was cut off is finished or brought back, and one on its way is left alone.
+        let cut = |unsent, status: &str| {
+            let left = json!([{"requestId":"r","orderId":"o","mint":"m","amount":"1"}]);
+            let facts = Facts {
+                unsent: Some(unsent),
+                ..Facts::default()
+            };
+            let mut change = json!({"status":status,"payment":paid("requested")});
+            if unsent == Unsent::Other {
+                change["unsent"] = left;
+            }
+            let (first, rest, _) = view("buyer", change, &facts, false);
+            (first, rest.contains(&"bring-back".to_owned()))
+        };
+        assert_eq!(cut(Unsent::Due, "accepted"), (vec!["pay".into()], false));
+        assert_eq!(cut(Unsent::Moving, "accepted"), (vec![], false));
+        assert_eq!(cut(Unsent::Other, "accepted"), (vec!["pay".into()], true));
+        assert_eq!(
+            cut(Unsent::Other, "cancelled"),
+            (vec!["bring-back".into()], false)
+        );
         let sent = Facts {
             money: Some(Money::Sent),
             ..Facts::default()

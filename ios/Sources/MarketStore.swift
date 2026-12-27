@@ -506,11 +506,11 @@ final class MarketStore: ObservableObject {
             return
         }
         let cmdType = value["type"] as? String ?? ""
-        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent"].contains(cmdType)
+        let backgroundReview = ["begin_local_curation", "apply_search_plan", "apply_local_curation", "cancel_local_curation", "curate", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped"].contains(cmdType)
         do {
             let request = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
             if !backgroundReview { alert = nil }
-            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
+            let showsBusy = !["save", "send_trade_step", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped"].contains(cmdType) && (value["patch"] as? [String: Any])?["location"] == nil
             if showsBusy { operationCount += 1; busy = true }
             let generation = accountGeneration
             let gate = aiIntentGate
@@ -702,11 +702,21 @@ final class MarketStore: ObservableObject {
     func updateOrder(_ id: String, patch: [String: Any], completion: ((Bool) -> Void)? = nil) {
         command(["type": "update_order", "order_id": id, "patch": patch], completion: completion)
     }
+    /// The order knows about a payment before the wallet makes it, so its money is never lost sight of.
+    func paymentStarted(orderID: String, requestID: String, expectedOwner: String) async throws {
+        guard !demo, snapshot.publicKey == expectedOwner else { throw CancellationError() }
+        let known = await withCheckedContinuation { continuation in
+            command(["type": "payment_started", "order_id": orderID, "request_id": requestID]) { continuation.resume(returning: $0) }
+        }
+        guard known else { throw NativeWalletProblem(message: alert ?? "There is nothing to pay on this order now.") }
+    }
+    /// It isn't on its way any more. `over` when nothing of it is left to finish or to bring back.
+    func paymentStopped(_ requestID: String, over: Bool) { command(["type": "payment_stopped", "request_id": requestID, "over": over]) }
+    /// The money is on its way already, also when its page was closed meanwhile.
     func sendOrderPaymentToken(orderID: String, token: String, expectedOwner: String) async throws {
-        try Task.checkCancellation()
-        guard !demo, snapshot.publicKey == expectedOwner,
-              let order = snapshot.orders.first(where: { $0.id == orderID }),
-              order.buyer == expectedOwner && order.payment?.status == "requested" || order.returnsMoney(expectedOwner) else { throw CancellationError() }
+        guard !demo, snapshot.publicKey == expectedOwner else { throw CancellationError() }
+        guard let order = snapshot.orders.first(where: { $0.id == orderID }),
+              order.buyer == expectedOwner && order.payment?.status == "requested" || order.returnsMoney(expectedOwner) else { throw NativeWalletProblem(message: "This order changed before your payment reached them. The money is still yours.") }
         let generation = accountGeneration
         let success = await withCheckedContinuation { continuation in
             command(["type": "send_order_payment_token", "order_id": orderID, "token": token]) { continuation.resume(returning: $0) }
@@ -714,6 +724,8 @@ final class MarketStore: ObservableObject {
         guard generation == accountGeneration else { throw CancellationError() }
         guard success else { throw NativeWalletProblem(message: "Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once." + (alert.map { "\n" + $0 } ?? "")) }
     }
+    /// Until the wallet says what came of it, a code that looks used may have been used right here.
+    func collectingMoney(_ token: String) { command(["type": "collecting_money", "token": token]) }
     /// What the wallet found out about a payment code from a message: it is here now, or somebody used it.
     func foundMoney(_ token: String, came: UInt64?, orderID: String? = nil) {
         var command: [String: Any] = ["type": "found_money", "token": token, "found": came == nil ? "gone" : "kept"]

@@ -2,7 +2,7 @@ import {PMTiles} from 'pmtiles';
 import {MapBlockCache} from '../map/cache.ts';
 import {ArchiveCache,createPatience} from '../map/patience.ts';
 import {createPmtilesSource} from '../map/source.ts';
-import {findAddress,parseAddress,townPoint,type Tile,type TileReader} from './address.ts';
+import {findAddress,findPlace,parseAddress,townPoint,type Tile,type TileReader} from './address.ts';
 import {createAsyncCache} from './asyncCache.ts';
 import {createMapPlaceSearchSource,type MapPlaceSearchManifest} from './index.ts';
 import {matchesMapSearchQuery} from './mapSearchText.ts';
@@ -42,7 +42,8 @@ export function createPlaceSearch({source,readTile,timeoutMs=15000}:{source?:{se
         const catalog=source,address=readTile&&parseAddress(query);
         const lookup=async()=>{
           const addresses=address?await findAddress(address,{streets:street=>catalog.search(street,8),readTile,near:near&&[...near],guess:homeTown(),active:()=>!closed&&active()}):[];
-          return addresses.length||!active()?addresses:catalog.search(query,8);
+          if(addresses.length||!active())return addresses;
+          return (await findPlace(query,{places:text=>catalog.search(text,8),readTile,near:near?[...near]:homeTown()})).slice(0,8);
         };
         const results=await Promise.race([lookup(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Place search unavailable')),timeoutMs);})]);
         return closed?[]:results.length?results:local(query);

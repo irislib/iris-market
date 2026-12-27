@@ -698,6 +698,171 @@ async fn local_mint_direct_payment_survives_a_lost_answer() -> Result<()> {
     Ok(())
 }
 
+/// A payment of an order that was cancelled, or got another price, before anybody was given its code.
+#[tokio::test]
+#[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]
+async fn local_mint_unsent_payment_survives_a_lost_answer() -> Result<()> {
+    use crate::wallet::BroughtBack::{Came, Here};
+    let mint = crate::escrow::local_test_mint().context("Choose a free loopback port")?;
+    let line = Line::new(&mint, &std::env::var("MARKET_TEST_MINT_URL")?).await?;
+    for cut in [0, ANSWER, PAYMENT] {
+        let dir = tempfile::tempdir()?;
+        let seed = super::super::generate_seed();
+        let mut buyer = Wallet::open(dir.path(), &seed).await?;
+        assert!(!buyer.is_unsent("order").await?);
+        assert_eq!(buyer.bring_back("order").await?, Here);
+        for had in [4096, 8192] {
+            buyer.top_up(&mint, 4096).await?;
+            for _ in 0..120 {
+                if buyer.snapshot(true).await?.test_sats == had {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        // Without small coins the mint has to change a big one.
+        let wallet = buyer.mint_wallet(&mint).await?;
+        let mut small = wallet.get_unspent_proofs().await?;
+        small.retain(|coin| coin.amount.to_u64() < 1024);
+        let small: Vec<_> = small
+            .iter()
+            .map(|coin| coin.y())
+            .collect::<Result<_, _>>()?;
+        let store = &wallet.localstore;
+        store
+            .update_proofs_state(small.clone(), cashu::State::Reserved)
+            .await?;
+        let review = buyer.preview_send(&mint, 700, "order").await?;
+        assert!(!buyer.is_unsent("order").await?);
+        line.cut(cut);
+        let service = &buyer.service;
+        let pay = service.send_payment_token_reviewed(&mint, 700, review.fee_sat, "order");
+        assert_eq!(pay.await.is_ok(), cut == 0);
+        store
+            .update_proofs_state(small, cashu::State::Unspent)
+            .await?;
+        drop(buyer);
+        buyer = Wallet::open(dir.path(), &seed).await?;
+        assert!(buyer.is_unsent("order").await?);
+        // Looking for lost coins needs nothing that is cut off here.
+        if cut == 0 {
+            line.cut(PAYMENT);
+            assert!(buyer.bring_back("order").await.is_err());
+            assert!(buyer.is_unsent("order").await?);
+            line.cut(0);
+        }
+        match buyer.bring_back("order").await? {
+            Came(back) => assert!(cut == 0 && back > 690, "{cut} {back}"),
+            other => assert!(cut != 0 && other == Here, "{cut} {other:?}"),
+        }
+        line.cut(0);
+        assert!(!buyer.is_unsent("order").await?);
+        assert_eq!(buyer.bring_back("order").await?, Here);
+        let has = buyer.snapshot(true).await?.test_sats;
+        assert!((8176..=8192).contains(&has), "{cut}: {has}");
+        // All of it is real, and the order can still be paid.
+        let review = buyer.preview_send(&mint, 700, "order").await?;
+        assert!(!review.existing);
+        let paid = (buyer.send_reviewed(&mint, 700, review.fee_sat, "order")).await?;
+        let rest = buyer.send(&mint, has - 760).await?;
+        let shop = tempfile::tempdir()?;
+        let shop = Wallet::open(shop.path(), &super::super::generate_seed()).await?;
+        assert!(shop.receive(&paid.token, &mint).await?.amount > 690);
+        assert!(shop.receive(&rest.token, &mint).await?.amount + 800 > has);
+        // Money that somebody has does not come back.
+        assert!(buyer.bring_back("order").await.is_err());
+    }
+    Ok(())
+}
+
+/// Money that came although the answer got lost is never called somebody else's.
+#[tokio::test]
+#[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]
+async fn local_mint_collecting_survives_a_lost_answer() -> Result<()> {
+    let mint = crate::escrow::local_test_mint().context("Choose a free loopback port")?;
+    let line = Line::new(&mint, &std::env::var("MARKET_TEST_MINT_URL")?).await?;
+    let (one, two) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let (seed, other) = (super::super::generate_seed(), super::super::generate_seed());
+    let mut buyer = Wallet::open(one.path(), &seed).await?;
+    let mut shop = Wallet::open(two.path(), &other).await?;
+    buyer.top_up(&mint, 4096).await?;
+    for _ in 0..120 {
+        if buyer.snapshot(true).await?.test_sats == 4096 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    for (cut, restart) in [(ANSWER, false), (ANSWER, true), (PAYMENT, true)] {
+        let turn = format!("cut {cut} restart {restart}");
+        // The seller collects.
+        let had = shop.snapshot(true).await?.test_sats;
+        let sent = buyer.send(&mint, 100).await?;
+        line.cut(cut);
+        let first = shop.receive(&sent.token, &mint).await;
+        if restart {
+            drop(shop);
+            shop = Wallet::open(two.path(), &other).await?;
+        }
+        line.cut(0);
+        if restart {
+            shop.snapshot(true).await?;
+        }
+        let came = match first {
+            Ok(got) => got.amount,
+            Err(_) => shop.receive(&sent.token, &mint).await?.amount,
+        };
+        assert!(came > 90 && came <= 100, "{turn}: {came}");
+        assert_eq!(shop.snapshot(true).await?.test_sats, had + came, "{turn}");
+        // A code that somebody else used stays used, also after a try that was cut off.
+        let lost = shop.receive(&sent.token, &mint).await.err();
+        let lost = lost.context("Collected twice")?.to_string();
+        assert!(lost.contains("already spent"), "{turn}: {lost}");
+        let lost = buyer.take_back(&sent.token, &mint).await.err();
+        assert!(lost.is_some_and(|lost| lost.to_string().contains("already spent")));
+        let sent = buyer.send(&mint, 60).await?;
+        line.cut(PAYMENT);
+        assert!(shop.receive(&sent.token, &mint).await.is_err());
+        line.cut(0);
+        let third = tempfile::tempdir()?;
+        let third = Wallet::open(third.path(), &super::super::generate_seed()).await?;
+        third.receive(&sent.token, &mint).await?;
+        let lost = shop.receive(&sent.token, &mint).await.err();
+        let lost = lost.context("Took somebody else's money")?.to_string();
+        assert!(lost.contains("already spent"), "{turn}: {lost}");
+        assert_eq!(shop.snapshot(true).await?.test_sats, had + came, "{turn}");
+
+        // The buyer takes a payment back.
+        let had = buyer.snapshot(true).await?.test_sats;
+        let sent = buyer.send(&mint, 200).await?;
+        line.cut(cut);
+        let first = buyer.take_back(&sent.token, &mint).await;
+        if restart {
+            drop(buyer);
+            buyer = Wallet::open(one.path(), &seed).await?;
+        }
+        line.cut(0);
+        if restart {
+            buyer.snapshot(true).await?;
+        }
+        let back = match first {
+            Ok(back) => back,
+            Err(_) => buyer.take_back(&sent.token, &mint).await?,
+        };
+        assert!(back > 185 && back <= 200, "{turn}: {back}");
+        assert_eq!(buyer.take_back(&sent.token, &mint).await?, back, "{turn}");
+        let now = buyer.snapshot(true).await?;
+        assert!(now.test_sats <= had && now.test_sats + 24 > had, "{turn}");
+        let row = now.activity.iter().find(|row| row.amount == 200);
+        let row = row.context("The payment is not listed")?;
+        assert_eq!((row.status.as_str(), row.back), ("reclaimed", Some(back)));
+    }
+    // All of it is real.
+    let rest = buyer.snapshot(true).await?.test_sats - 60;
+    let sent = buyer.send(&mint, rest).await?;
+    assert!(shop.receive(&sent.token, &mint).await?.amount + 60 > rest);
+    Ok(())
+}
+
 /// Coins that the mint holds on to make room for another payment, and come back when it lets go of them.
 #[tokio::test]
 #[ignore = "requires MARKET_TEST_MINT_URL pointing to an owned fresh loopback CDK test mint, and MARKET_ESCROW_TEST_MINT to a free loopback port"]

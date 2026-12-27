@@ -1,6 +1,7 @@
 //! Optional native Cashu adapter. Account snapshots never contain wallet state.
 //! Platform callers own the independent 64-byte seed in secure storage, scoped
 //! by owner and device. This module never derives money keys from Nostr keys.
+mod arriving;
 mod browser;
 mod counting;
 mod escrow;
@@ -13,6 +14,7 @@ use cashu_service::{CashuWalletSeedStore, CashuWalletService};
 pub use counting::Checked;
 use nostr::PublicKey;
 use rand::{RngCore, rngs::OsRng};
+pub use sending::BroughtBack;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -486,6 +488,9 @@ impl Wallet {
     }
     pub async fn receive(&self, encoded: &str, approved_mint: &str) -> Result<TokenPreview> {
         let _guard = self.operation.lock().await;
+        Box::pin(self.take_in(encoded, approved_mint)).await
+    }
+    async fn take_in(&self, encoded: &str, approved_mint: &str) -> Result<TokenPreview> {
         let preview = preview_token_with_mint(encoded, self.developer_mint.as_deref())?;
         ensure!(
             preview.mint == normalize_mint(approved_mint, self.developer_mint.as_deref())?,
@@ -496,21 +501,20 @@ impl Wallet {
             self.count_on().await?;
         }
         let token = normalize_token(encoded);
-        let received = match self.service.receive_payment_token(token).await {
-            // The same wallet was used somewhere else, so the mint has seen the next coins. Nothing has moved yet.
-            Err(error) if signed_before(&error) => {
-                self.repair(&preview.mint).await?;
-                self.service.receive_payment_token(token).await
-            }
-            other => other,
-        }
-        .map_err(used)?;
-        Ok(TokenPreview {
-            test_only: test_mint(&received.mint_url),
-            mint: received.mint_url,
-            amount: received.amount_sat,
-            unit: received.unit,
-        })
+        let swap = async {
+            let received = match self.service.receive_payment_token(token).await {
+                // The same wallet was used somewhere else, so the mint has seen the next coins. Nothing has moved yet.
+                Err(error) if signed_before(&error) => {
+                    self.repair(&preview.mint).await?;
+                    self.note_arriving(&preview.mint, token, true).await?;
+                    self.service.receive_payment_token(token).await
+                }
+                other => other,
+            };
+            Ok(received.map_err(used)?.amount_sat)
+        };
+        let amount = Box::pin(self.arriving(&preview.mint, token, swap)).await?;
+        Ok(TokenPreview { amount, ..preview })
     }
     pub async fn send(&self, mint: &str, amount: u64) -> Result<SentToken> {
         let _guard = self.operation.lock().await;
@@ -713,7 +717,10 @@ impl Wallet {
         Ok(amount)
     }
     pub async fn reclaim(&self, mint: &str, operation_id: &str) -> Result<u64> {
-        let guard = self.operation.lock().await;
+        let _guard = self.operation.lock().await;
+        if let Some(came) = self.returned(operation_id).await? {
+            return Ok(came);
+        }
         // Only an ordinary token issued through the wallet's Activity can be reclaimed here.
         // Escrow CDK send operations must go through the agreed settlement.
         let sent = self
@@ -727,19 +734,23 @@ impl Wallet {
             })
             .context("This wallet token cannot be reclaimed")?;
         let from = normalize_mint(mint, self.developer_mint.as_deref())?;
-        let back = self
-            .counted_on(
-                &from,
-                self.service.revoke_pending_payment(&from, operation_id),
-            )
-            .await;
-        drop(guard);
-        let back = match (back, sent.token) {
-            // The wallet has already closed this payment. Only the mint can say why.
-            (Err(error), Some(token)) if format!("{error:#}").contains("Saga not found") => {
-                self.receive(&token, mint).await?.amount
+        let revoke = self.counted_on(
+            &from,
+            self.service.revoke_pending_payment(&from, operation_id),
+        );
+        let closed = |error: &anyhow::Error| format!("{error:#}").contains("Saga not found");
+        let back = match &sent.token {
+            Some(token) => {
+                let swap = async { revoke.await.map_err(used) };
+                match Box::pin(self.arriving(&from, token, swap)).await {
+                    // The wallet has already closed this payment. Only the mint can say why.
+                    Err(error) if closed(&error) => {
+                        Box::pin(self.take_in(token, mint)).await?.amount
+                    }
+                    back => back?,
+                }
             }
-            (back, _) => back.map_err(used)?,
+            None => revoke.await.map_err(used)?,
         };
         // The money is here by now, so a note that fails only leaves the older, rounder words.
         let _ = self.note_returned(operation_id, back).await;

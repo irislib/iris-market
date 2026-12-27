@@ -16,7 +16,7 @@ function fixture(t,{status='ready',mint=TEST_MINT,balance='128',overrides={},ord
  let state={status,selectedMint:mint,balance,mints:status==='ready'?[{url:mint,supported:true,balance}]:[],history:[],invoices:[],pending:[]},onChange;
  const calls={send:[],add:[],receive:[],enable:[],estimates:[],preview:[]},tokens=new Map();
  const client={state:()=>state,restore:async()=>state,checkInvoice:async()=>{},checkSent:async()=>state,getToken:async()=>'cashuBsaved',destroy(){},enable:async({mintUrl})=>{calls.enable.push(mintUrl);state={...state,status:'ready',selectedMint:mintUrl,mints:[{url:mintUrl}]};onChange(state);},addMint:async url=>{calls.add.push(url);state.mints.push({url});onChange(state);},selectMint:async url=>{state.selectedMint=url;onChange(state);},previewSend:async amount=>{calls.preview.push(amount);return{amount,fee:'2'};},send:async options=>{calls.send.push(options);if(!tokens.has(options.idempotencyKey))tokens.set(options.idempotencyKey,'cashuBtest');return{token:tokens.get(options.idempotencyKey)};},previewReceive:async()=>({mint:TEST_MINT,amount:'128',received:'127',fee:'1',unknownMint:false}),receive:async token=>{calls.receive.push(token);return{amount:'127'};},...overrides};
- const ui=setupWallet({...options,page,order:id=>orders?.get(id),isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
+ const ui=setupWallet({...options,page,...(orders?{order:id=>orders.get(id)}:{}),isPreview:()=>false,formatEstimate:amount=>{calls.estimates.push(amount);return '€0.01';},loadClient:async()=>({DEFAULT_MINT:'https://mint.coinos.io',createCashuWallet:options=>{onChange=options.onChange;return client;}})});
  t.after(()=>{window.dispatchEvent(new window.Event('pagehide'));page.remove();});return{ui,calls,client,field:id=>page.querySelector('#'+id),state};
 }
 const order=(id='one',mint=TEST_MINT)=>({id,items:[{title:'Coffee'}],payment:{status:'requested',mint,amount:'16'}});
@@ -105,10 +105,11 @@ test('sending back a little less than was paid says why',async t=>{
  if(!field('wallet-order-less'))await click(field('wallet-order-pay'));
  assert.equal(field('wallet-order-less').textContent,'They paid 16 test sats. Payment fees take the rest.');assert.equal(field('wallet-order-pay').textContent,'Send back 14 test sats');
 });
-test('a late send result cannot deliver token using a different order callback',async t=>{
+test('a payment goes on after its page was left, and never reaches somebody else',async t=>{
  const wait=defer();const {ui,field}=fixture(t,{overrides:{send:()=>wait.promise}});let first=0,second=0;
  await ui.payOrder(order(),async()=>first++,()=>{});await click(field('wallet-order-pay'));field('wallet-order-pay').click();await settle();
- ui.hide();await ui.payOrder(order('two'),async()=>second++,()=>{});wait.resolve({token:'cashuBfixture'});await settle();assert.equal(first,0);assert.equal(second,0);assert.equal(field('wallet-order-fee'),null);
+ ui.hide();const next=ui.payOrder(order('two'),async()=>second++,()=>{});await settle();assert.equal(first,0);
+ wait.resolve({token:'cashuBfixture'});await next;await settle();assert.equal(first,1);assert.equal(second,0);assert.match(field('wallet-order-fee').textContent,/2 test sats/,'the other order is about to be paid');
 });
 test('a payment code comes with a picture the other person can scan, unless it is too long for one',async()=>{
  const {paymentCodeImage,SCANNABLE}=await import('../src/wallet/lightning-presentation.ts');
@@ -134,7 +135,7 @@ test('a pasted payment code goes into the wallet by itself, and its text leaves 
  await paste('Here you go: '+value+' Thanks!');
  assert.deepEqual(calls.receive,[value]);assert.equal(field('wallet-receive-form').querySelector('textarea'),null);assert.doesNotMatch(document.body.innerHTML,/cashu[AB]/);
  wait.resolve();await settle();
- assert.equal(field('wallet-status').textContent,'You got 127 test sats. Fee 1 test sats');assert.equal(field('wallet-receive').hidden,true);
+ assert.equal(field('wallet-status').textContent,'You got 127 test sats. Fee 1 test sat');assert.equal(field('wallet-receive').hidden,true);
 });
 test('a payment code can be scanned from a picture, and something else says so',async t=>{
  const {default:qrcode}=await import('qrcode-generator'),{ui,field,calls}=fixture(t);let shown='';
@@ -242,7 +243,7 @@ test('fake-mint invoices never expose a real-wallet link or payable QR',async t=
 
 test('reclaim reviews fee and invalidation before spending and ignores a closed review',async t=>{
  let reclaimed=0;const {ui,field,state}=fixture(t,{overrides:{previewReclaimToken:async()=>({mint:TEST_MINT,amount:'16',fee:'1',received:'15'}),reclaimToken:async(id,options)=>{reclaimed++;assert.equal(id,'sent');assert.equal(options.maxFee,'1');return{amount:'15'};}}});state.history.push({id:'sent',mint:TEST_MINT,type:'send',amount:'16',fee:'1',state:'complete',createdAt:1700000000,canReclaim:true});await ui.open();
- const reclaim=buttons(field('wallet-history')).find(el=>el.textContent==='Take back');await click(reclaim);assert.equal(reclaimed,0);assert.equal(field('wallet-reclaim').hidden,false);assert.match(field('wallet-reclaim-summary').textContent,/15 test sats.*1 test sats/);await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
+ const reclaim=buttons(field('wallet-history')).find(el=>el.textContent==='Take back');await click(reclaim);assert.equal(reclaimed,0);assert.equal(field('wallet-reclaim').hidden,false);assert.match(field('wallet-reclaim-summary').textContent,/15 test sats.*1 test sat$/);await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
  await click(reclaim);ui.hide();await click(field('wallet-reclaim-confirm'));assert.equal(reclaimed,1);
 });
 
@@ -299,6 +300,43 @@ test('money taken back in the wallet before its code went out can pay the order 
  await ui.payOrder(order('back'),async code=>delivered.push(code),()=>{});await settle();assert.match(field('wallet-order-pay').textContent,/^Pay /);
  await click(field('wallet-order-pay'));if(!calls.send.length)await click(field('wallet-order-pay'));
  assert.deepEqual(calls.send.map(call=>call.idempotencyKey),[id+':again1']);assert.equal(delivered.length,1);assert.equal(paymentUnfinished(id),false);
+});
+/** Order numbers start with the buyer's key. */
+const GONE='ab12:5f-gone';
+/** A wallet that keeps what it sent, and can take it back. */
+const remembering=calls=>{const sent=[];return{sent,overrides:{
+ send:async({amount,idempotencyKey})=>{sent.push(idempotencyKey);calls.state.history.push({id:idempotencyKey,type:'send',mint:TEST_MINT,amount,fee:'2',state:'complete',canReclaim:true,createdAt:1700000000});await calls.wait;return{token:'code:'+idempotencyKey};},
+ getToken:async id=>'code:'+id,previewReclaimToken:async()=>({mint:TEST_MINT,amount:'16',fee:'1',received:'15'}),
+ reclaimToken:async(id,options)=>{assert.equal(options.maxFee,'1');calls.back.push(id);Object.assign(calls.state.history.find(item=>item.id===id),{state:'cancelled',canReclaim:false,back:'15'});return{amount:'15'};}}};};
+test('a payment of an order that was cancelled meanwhile is not handed over, and comes back in one press',async t=>{
+ const {unfinishedFor}=await import('../src/wallet/unfinished.ts'),wait=defer(),calls={back:[],wait:wait.promise},open=order(GONE),orders=new Map([[GONE,open]]),delivered=[];let done=0;
+ const {ui,field,state}=fixture(t,{orders,...remembering(calls)});calls.state=state;
+ await ui.payOrder(open,async code=>delivered.push(code),()=>done++);await settle();field('wallet-order-pay').click();if(!state.history.length){await settle();field('wallet-order-pay').click();}await settle();
+ assert.equal(field('wallet-order-unfinished'),null,'nobody has to finish what is still going on');assert.deepEqual(unfinishedFor(GONE),[]);
+ orders.set(GONE,{...open,status:'cancelled'});wait.resolve();await settle();
+ assert.deepEqual(delivered,[]);assert.equal(done,1,'back on the order');assert.deepEqual(unfinishedFor(GONE).map(entry=>[entry.mint,entry.amount]),[[TEST_MINT,'16']]);
+ await ui.open();await settle();const row=field('wallet-history').firstElementChild;assert.equal(row.querySelector('strong').textContent,'Payment that never arrived');assert.match(row.textContent,/Coffee · Still yours/);ui.hide();
+ assert.equal(await ui.bringBack(GONE),'The money is back in your wallet');assert.equal(calls.back.length,1);assert.deepEqual(unfinishedFor(GONE),[]);
+ await ui.bringBack(GONE);assert.equal(calls.back.length,1);
+});
+test('a payment that never arrived comes back before another amount is paid',async t=>{
+ const {paymentStarted,unfinishedFor}=await import('../src/wallet/unfinished.ts'),calls={back:[]},id='order-payment:ab12:more:'+TEST_MINT+':16',asked={...order('ab12:more'),payment:{...order().payment,amount:'20'}},seen=[];
+ const kept=remembering(calls);kept.overrides.previewSend=async amount=>{seen.push([amount,calls.back.length]);return{amount,fee:'2'};};
+ const {ui,field,state}=fixture(t,{orders:new Map([['ab12:more',asked]]),...kept});calls.state=state;
+ state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',fee:'2',state:'complete',canReclaim:true,createdAt:1700000000});paymentStarted(id,{mint:TEST_MINT,amount:'16'});
+ const delivered=[];await ui.payOrder(asked,async code=>delivered.push(code),()=>{});await settle();
+ assert.deepEqual(seen,[['20',1]],'the money is there again before the fee is asked');assert.deepEqual(unfinishedFor('ab12:more'),[]);
+ await click(field('wallet-order-pay'));assert.deepEqual(delivered,['code:order-payment:ab12:more:'+TEST_MINT+':20']);
+});
+test('bringing back what never left the wallet, or what somebody used, asks nothing more of anybody',async t=>{
+ const {paymentStarted,unfinishedFor}=await import('../src/wallet/unfinished.ts'),id='order-payment:odd:'+TEST_MINT+':16';
+ const {ui,state}=fixture(t,{overrides:{previewReclaimToken:async()=>{throw Error('This token has already been used.');},received:async()=>false,recover:async()=>({}),setAside:async()=>false}});
+ paymentStarted(id);assert.equal(await ui.bringBack('odd'),'The money is in your wallet');assert.deepEqual(unfinishedFor('odd'),[]);
+ paymentStarted(id);state.history.push({id,type:'send',mint:TEST_MINT,amount:'16',state:'complete',createdAt:1700000000});
+ await assert.rejects(ui.bringBack('odd'),/This money is gone/);assert.deepEqual(unfinishedFor('odd'),[]);
+ // While its service is busy it stays on the order.
+ Object.assign(state.history.at(-1),{state:'pending'});paymentStarted(id);await assert.rejects(ui.bringBack('odd'),/still working on this/);assert.equal(unfinishedFor('odd').length,1);
+ window.localStorage?.removeItem('iris-market:unfinished-payments:v1');
 });
 test('a payment that its service holds on to makes room for another try, and nobody is paid twice',async t=>{
  const id='order-payment:one:'+TEST_MINT+':16';let delivered,long=false;const aside=[];

@@ -23,15 +23,15 @@ const all=node=>[node,...node.querySelectorAll('*')];
 const find=(node,text)=>all(node).filter(element=>element.textContent===text).at(-1);
 const submit=form=>{form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));flushSync();};
 const buyer='b'.repeat(64),seller='a'.repeat(64),courier='c'.repeat(64);
-function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onLookFor,onFindOther,onSale,onTakeDown,backup,current,satsFor}={}){
+function fixture({signedOut=false,delivered=false,eta=undefined,buyerView=false,offers=[],payment=undefined,escrow,basket,requestOrder,pagination,loadMore,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onSale,onTakeDown,backup,current,satsFor}={}){
   visibility='visible';geo.calls=[];geo.cleared=[];
   let state={status:signedOut?'signed-out':'ready',ownerPubkey:signedOut?undefined:buyerView?buyer:courier,orders:[],conversations:[]},reads=0,signIns=0;
   const listeners=new Set(),updates=[],reviews=[],announced=[],deliveries=[],payments=[];
   const job={id:'job',buyer,seller,payment,items:[{id:'item',title:'Private parcel',price:'10',currency:'EUR',quantity:1}],status:delivered?'delivered':'accepted',createdAt:100,updatedAt:100,shipment:{eta,stops:[{id:'pickup',label:'Pickup',address:'Private pickup',status:'pending',...(buyerView?{}:{courierPubkey:courier})}]},archived:false,sync:'queued',locationFresh:false};state.orders=[job];
   const account={state:()=>state,backup:()=>backup??null,showAccount:()=>signIns++,closeAccount(){},onState:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},messaging:{requestOrder,requestDelivery:async(id,service,destination,pickup,note)=>{deliveries.push({id,service,destination,pickup,note});const result={...job,id:'delivery',seller:service.author,deliveryRequest:{pickup:job.shipment.stops[0],destination}};state.orders.push(result);return result;},updateOrder:async(id,patch)=>{updates.push({id,patch});}}};
   const page=document.createElement('main');document.body.append(page);
-  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onLookFor,onFindOther,onSale,onTakeDown,current,satsFor,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
-  return{ui,page,job,account,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
+  const ui=setupOrders({searchPlaces:async()=>[],account,page,escrow,basket,onCollect,onTakeBack,onBringBack,onLookFor,onFindOther,onSale,onTakeDown,current,satsFor,onReceiveToken(){},onPay:(order,{warning,...options})=>payments.push({id:order.id,...options,...(warning?.(order)?{warning:warning(order)}:{})}),onReview:key=>reviews.push(key),courier:{pagination,loadMore,getListings:()=>{reads++;return[...offers,{id:'public',author:seller,title:'Public parcel request',tags:['parcel'],category:'transport',side:'request',status:'active'}];},onListing(){},onAnnounce:value=>announced.push(value)}});
+  return{ui,page,job,account,updates,reviews,announced,deliveries,payments,get reads(){return reads;},get signIns(){return signIns;},setState:patch=>{state={...state,...patch};for(const fn of listeners)fn(state);},cleanup(){try{globalThis.sessionStorage?.clear();}catch{}window.dispatchEvent(new window.Event('pagehide'));page.remove();}};
 }
 
 test('arrival countdown advances without network updates or replacing controls and disappears on completion',t=>{
@@ -290,6 +290,7 @@ test('checkout shows what delivery costs and counts it, or says to agree on it',
     enter(form.querySelector('input[type=number]'),'2');assert.match(form.textContent,/Total with delivery\D*23/);
     pick(form.querySelector('select'),'pickup');assert.doesNotMatch(form.textContent,/Total with delivery/);assert.equal(asked.at(-1).fulfillment,'pickup');
     f.ui.buy({...camera(),deliveryCost:{price:'0',currency:camera().currency}});form=f.page.querySelector('form.order-review');
+    assert.equal(form.querySelector('select').value,'pickup','their choice is kept');pick(form.querySelector('select'),'merchant-delivery');
     assert.match(form.textContent,/Seller arranges delivery · free/);assert.doesNotMatch(form.textContent,/Total with delivery|Agree on the delivery cost/);
     f.ui.buy(camera());assert.match(f.page.querySelector('form.order-review').textContent,/Agree on the delivery cost with them in messages/);
   }finally{f.cleanup();}
@@ -305,6 +306,17 @@ test('checkout without a rate says what comes next and continues in one step whe
     rate=20000;t.mock.timers.tick(2000);flushSync();
     assert(find(form,'Send order request'));assert(form.textContent.includes('sats at today’s rate'));assert(!form.textContent.includes('isn’t available'));
     rate=undefined;f.ui.buy({...camera(),price:'',currency:'EUR'});assert.match(f.page.querySelector('form.order-review').textContent,/This has no fixed price\. Next, you set the amount in sats\./);
+  }finally{f.cleanup();}
+});
+
+test('an order form that was left keeps what was typed, only for the same person and listing, until it is sent',async()=>{
+  let f=fixture({buyerView:true,requestOrder:async()=>assert.fail('not yet')});const lamp={...camera(),escrow:undefined};
+  const form=()=>f.page.querySelector('form.order-review'),how=()=>[...form().querySelectorAll('select')].find(field=>field.querySelector('[value=pickup]'));
+  try{
+    f.ui.buy(lamp);enter(addressField(form()),home.address);enter(form().querySelector('input[type=number]'),'2');enter(form().querySelector('textarea'),'Ring twice');
+    f.ui.buy({...lamp,id:seller+':other'});assert.equal(addressField(form()).value,'','another listing starts empty');
+    f.ui.buy(lamp);assert.deepEqual([addressField(form()).value,form().querySelector('input[type=number]').value,form().querySelector('textarea').value],[home.address,'2','Ring twice']);
+    f.setState({ownerPubkey:courier});f.ui.buy(lamp);assert.equal(addressField(form()).value,'','another person sees nothing of it');
   }finally{f.cleanup();}
 });
 
@@ -986,6 +998,25 @@ test('an order whose payment was cut off says so, on its page and in the list',a
     // Another amount is another payment.
     f.job.payment={...payment,amount:'12'};f.setState({});await settle();assert(find(f.page,'Pay 12 test sats'));
     f.job.payment=payment;paymentOver(name);f.setState({});await settle();assert(find(f.page,'Pay 10 test sats'));
+  }finally{paymentOver(name);f.cleanup();}
+});
+test('a payment that was cut off is never lost sight of when the order is cancelled or its amount changes',async()=>{
+  const {paymentStarted,paymentOver,paymentName,carrying}=await import('../src/wallet/unfinished.ts'),mint='https://testnut.cashu.space',payment={amount:'10',mint,status:'requested'},name=paymentName({id:'job',payment}),brought=[];
+  const f=fixture({buyerView:true,payment,onCollect:async()=>{},onBringBack:async id=>{brought.push(id);paymentOver(name);return 'The money is back in your wallet';}}),title=()=>f.page.querySelector('.order-next h3').textContent;
+  try{
+    paymentStarted(name,{mint,amount:'10'});f.ui.open('job');await settle();
+    // On its way right now, there is nothing to press.
+    let arrive;const way=carrying(name,()=>new Promise(resolve=>{arrive=resolve;}));await settle();
+    assert.match(title(),/^Paying /);assert(!find(f.page,'Finish paying'));assert(!find(f.page,'Pay 10 test sats'));arrive();await way;await settle();assert.match(title(),/^Finish paying /);
+    find(f.page,'Cancel order').click();await settle();assert.match(f.page.textContent,/Your payment hasn’t reached .* you can take that money back here\./);
+    // Another amount: the first money is still there to take.
+    f.job.payment={...payment,amount:'12'};f.setState({});await settle();assert(find(f.page,'Pay 12 test sats'));assert(find(f.page,'Take back 10 test sats'));assert.match(f.page.textContent,/An earlier payment never reached /);
+    f.job.payment=payment;f.job.status='cancelled';f.setState({});await settle();
+    assert.equal(title(),'Take your money back');assert.equal(f.page.querySelector('.order-payment h3').textContent,'Never arrived');assert(!find(f.page,'Archive order'));
+    find(f.page,'Take back 10 test sats').click();await settle();assert.deepEqual(brought,['job']);
+    assert.equal(title(),'Order cancelled');assert.equal(f.page.querySelector('.order-payment h3').textContent,'Not paid');assert(!find(f.page,'Take back 10 test sats'));
+    // Payments that an older version remembered by name alone.
+    window.localStorage?.setItem('iris-market:unfinished-payments:v1',JSON.stringify([name]));if(window.localStorage&&globalThis.localStorage){f.setState({});await settle();assert(find(f.page,'Take your money back'));}
   }finally{paymentOver(name);f.cleanup();}
 });
 test('both hear that a payment was used as soon as the order is opened, once for each payment, and the buyer can pay again when asked',async()=>{

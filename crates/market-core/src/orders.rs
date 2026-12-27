@@ -314,6 +314,11 @@ impl Order {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderView {
+    /// Payments that were started here and never reached the other person, whose money can come back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsent: Vec<UnsentPayment>,
+    #[serde(skip)]
+    pub cut_off: Option<crate::order_next_step::Unsent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous_pickup_receipts: Vec<PreviousPickupReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -537,7 +542,28 @@ pub struct OrderBook {
     blocked: BTreeSet<String>,
     #[serde(default)]
     pending: Vec<Pending>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<UnsentPayment>,
+    /// Those that are on their way at this moment, by the wallet's name for them. A restart forgets this.
+    #[serde(skip)]
+    moving: BTreeSet<String>,
 }
+
+/// A payment for an order that was started on this device and has not reached the other person. The money itself
+/// stays in the wallet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsentPayment {
+    /// The wallet's name for it.
+    pub request_id: String,
+    pub order_id: String,
+    pub mint: String,
+    pub amount: String,
+    /// The seller of a cancelled order sends the money back.
+    #[serde(default)]
+    pub returning: bool,
+}
+const MOST_UNSENT: usize = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ephemeral {
@@ -1612,6 +1638,91 @@ impl OrderBook {
             .flat_map(|record| recipients(&record.order))
             .collect()
     }
+    /// What this person sends for the order now: the payment, or money of a cancelled order that goes back.
+    fn due<'a>(order: &'a Order, owner: &str) -> Option<(&'a OrderPayment, bool)> {
+        let cancelled = order.status == OrderStatus::Cancelled;
+        let payment = order.payment.as_ref()?;
+        if order.escrow.escrow_trade_id.is_some() {
+            return None;
+        }
+        let pays = order.buyer == owner && !cancelled && payment.status == PaymentStatus::Requested;
+        let returns = order.seller == owner && cancelled;
+        (pays || returns).then_some((payment, returns))
+    }
+    /// Before the wallet makes a payment, so that its money is never lost sight of.
+    pub fn payment_started(&mut self, id: &str, request_id: &str, owner: &str) -> Result<()> {
+        require(
+            (1..=128).contains(&request_id.len()),
+            "Invalid payment request",
+        )?;
+        let order = self.get(id).ok_or("Order not found")?;
+        let (due, returning) =
+            Self::due(order, owner).ok_or("There is nothing to pay on this order now")?;
+        let unsent = UnsentPayment {
+            request_id: request_id.into(),
+            order_id: id.into(),
+            mint: due.mint.clone(),
+            amount: due.amount.clone(),
+            returning,
+        };
+        self.unsent.retain(|other| other.request_id != request_id);
+        self.unsent.push(unsent);
+        let extra = self.unsent.len().saturating_sub(MOST_UNSENT);
+        self.unsent.drain(..extra);
+        self.moving.insert(request_id.into());
+        Ok(())
+    }
+    /// `over` when nothing of it is left to finish or to bring back.
+    pub fn payment_stopped(&mut self, request_id: &str, over: bool) {
+        self.moving.remove(request_id);
+        if over {
+            self.unsent.retain(|unsent| unsent.request_id != request_id);
+        }
+    }
+    /// The other person gets it now.
+    pub fn payment_arrived(&mut self, id: &str, owner: &str) {
+        let Some((due, returning)) = self.get(id).and_then(|order| Self::due(order, owner)) else {
+            return;
+        };
+        let (mint, amount) = (due.mint.clone(), due.amount.clone());
+        let (moving, unsent) = (&mut self.moving, &mut self.unsent);
+        unsent.retain(|unsent| {
+            let arrived = unsent.order_id == id
+                && unsent.returning == returning
+                && (&unsent.mint, &unsent.amount) == (&mint, &amount);
+            if arrived {
+                moving.remove(&unsent.request_id);
+            }
+            !arrived
+        });
+    }
+    /// How far the payment that is due now got, and the others that this person can bring back.
+    pub(crate) fn unsent(
+        &self,
+        order: &Order,
+        owner: &str,
+    ) -> (Option<crate::order_next_step::Unsent>, Vec<UnsentPayment>) {
+        use crate::order_next_step::Unsent;
+        let due = Self::due(order, owner);
+        let mut now = None;
+        let mut others = Vec::new();
+        for unsent in self.unsent.iter().filter(|u| u.order_id == order.id) {
+            let moving = self.moving.contains(&unsent.request_id);
+            let is_due = due.is_some_and(|(due, returning)| {
+                (returning, &due.mint, &due.amount)
+                    == (unsent.returning, &unsent.mint, &unsent.amount)
+            });
+            if is_due {
+                now = Some(if moving { Unsent::Moving } else { Unsent::Due });
+            } else if !moving {
+                others.push(unsent.clone());
+            }
+        }
+        (
+            now.or((!others.is_empty()).then_some(Unsent::Other)),
+            others,
+        )
+    }
     /// Everybody whose name an order shows, also a courier who has only been named for the pickup.
     pub(crate) fn people(&self) -> BTreeSet<String> {
         let mut people = self.participants();
@@ -1648,7 +1759,10 @@ impl OrderBook {
                         r.delivery_order_id.is_some() || order.pickup_authorization.is_some();
                     let share_to = crate::live_delivery::share_to(&order, owner, booked);
                     let (pickup_receipt_role, pickup_receipt) = r.pickup_view(owner);
+                    let (cut_off, unsent) = self.unsent(&r.order, owner);
                     OrderView {
+                        cut_off,
+                        unsent,
                         previous_pickup_receipts: r.previous_receipt_views(owner),
                         pickup_receipt_role,
                         pickup_receipt,

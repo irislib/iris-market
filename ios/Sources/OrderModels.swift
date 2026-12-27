@@ -41,6 +41,9 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     let deliveryOrderId: String?
     /// The cancelled delivery of this order whose courier still has this person's money.
     var courierOwes: String? = nil
+    /// Payments that were started here and never reached the other person, whose money can come back.
+    var unsent: [UnsentPayment]? = nil
+    struct UnsentPayment: Decodable, Hashable { let requestId: String, mint: String, amount: String }
     /// What the seller charges to bring it. Nil means they agree on it.
     var deliveryCost: MarketDeliveryCost? = nil
     var displayDelivery: MarketOrderDisplayPrice? = nil
@@ -109,8 +112,8 @@ struct MarketOrder: Decodable, Hashable, Identifiable {
     /// What stands beside the order. A price that was open is what they agreed on, once that is known.
     func headline(_ isTest: (String) -> Bool) -> String {
         guard lines.count == 1, let item = lines.first, item.price.isEmpty, item.quantity == 1 else { return formattedTotal }
-        if let payment, let sats = UInt64(payment.amount) { return sats.formatted() + (isTest(payment.mint) ? " test sats" : " sats") }
-        if let protectedPay { return protectedPay.sats.formatted() + (isTest(protectedPay.mint) ? " test sats" : " sats") }
+        if let payment, let sats = UInt64(payment.amount) { return NativeMoney.sats(sats, test: isTest(payment.mint)) }
+        if let protectedPay { return NativeMoney.sats(protectedPay.sats, test: isTest(protectedPay.mint)) }
         return escrowTradeId == nil ? formattedTotal : ""
     }
     /// The money this person can collect or take back now.
@@ -183,7 +186,7 @@ extension MarketOrder {
     /// This person's money is still locked or waits to be collected, so the order must not be put away.
     /// What is in it, for somebody who carries it.
     var contents: String { String(items.map { ($0.quantity > 1 ? "\($0.quantity) × " : "") + $0.title }.joined(separator: ", ").prefix(300)) }
-    var moneyWaits: Bool { ["check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
+    var moneyWaits: Bool { ["check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect"].contains(nextStep?.key) }
     /// The next move is this person's, so the Orders tab says so.
     var waitsForMe: Bool { !archived && openStep?.yours == true }
     /// A job that was cancelled or paid back is history, unless this person still has something to do.
@@ -376,7 +379,7 @@ struct MarketOrderItem: Decodable, Hashable, Identifiable {
     var eventId: String? = nil
     var formattedPrice: String {
         guard !price.isEmpty else { return "Negotiable" }
-        if ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) { return price + " test sats" }
+        if ["TESTSAT", "TESTSATS"].contains(currency.uppercased()) { return price + (price == "1" ? " test sat" : " test sats") }
         if Decimal(string: price) == 0 { return "Free" }
         guard let amount = Double(price), amount.isFinite else { return price + " " + currency }
         return NativeMoney.amount(amount, currency)
@@ -447,7 +450,7 @@ struct CashuPayment: Decodable, Hashable {
     let unit: String
     let status: String
     var isTestMoney: Bool { testOnly == true || ["testnut.cashu.space", "nofees.testnut.cashu.space"].contains(URL(string: mint)?.host ?? "") }
-    var formattedAmount: String { amount + " " + (["sat", "sats"].contains(unit.lowercased()) ? (isTestMoney ? "test sats" : "sats") : unit.uppercased()) }
+    var formattedAmount: String { amount + " " + (["sat", "sats"].contains(unit.lowercased()) ? (isTestMoney ? "test sat" : "sat") + (amount == "1" ? "" : "s") : unit.uppercased()) }
     var mintLabel: String { URL(string: mint)?.host ?? "Mint" }
     /// A wallet found that the money is here, or that somebody used the code, or the same code came before.
     var used: Bool { ["kept", "gone", "again"].contains(status) }

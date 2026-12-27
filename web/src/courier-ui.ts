@@ -6,7 +6,7 @@ import Workspace from './courier/Workspace.svelte';
 import {CourierWorkspaceState,type CourierWorkspaceOptions} from './courier/state.svelte.ts';
 import type {ServiceAreas} from './service-area.ts';
 
-import {courierListingType} from './transport-type.ts';
+import {courierListingType,serviceWords} from './transport-type.ts';
 import type {CourierType} from './transport-type.ts';
 export {courierListingType} from './transport-type.ts';
 export type {CourierType} from './transport-type.ts';
@@ -48,8 +48,7 @@ export function courierServiceDraft(type:CourierType, area:string,serviceAreas?:
   if(serviceAreas&&!serviceAreas.pickup)throw new Error('Choose a pickup area.');
   if(serviceAreas&&!serviceAreas.destination)throw new Error('Choose a destination area.');
   const checked=serviceAreas&&{pickup:validateServiceArea(serviceAreas.pickup),destination:validateServiceArea(serviceAreas.destination)};
-  const title=type==='parcel'?'Deliveries':type==='passenger'?'Rides':'Deliveries and rides';
-  return {side:'offer',category:'transport',title,description:`${title}${location?` in ${location}`:''}.`,location,price:'',tags:['courier',...(type!=='passenger'?['parcel']:[]),...(type!=='parcel'?['passenger']:[])],...(checked?{serviceAreas:checked}:{})};
+  return {side:'offer',category:'transport',...serviceWords(type,location),location,price:'',tags:['courier',...(type!=='passenger'?['parcel']:[]),...(type!=='parcel'?['passenger']:[])],...(checked?{serviceAreas:checked}:{})};
 }
 export function courierJobs(orders:readonly OrderView[], owner?:string):OrderView[] {
   if(!owner)return[];

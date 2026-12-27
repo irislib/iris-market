@@ -32,3 +32,8 @@ export function transportTypeTags(type:unknown):string[] {
   if(!['parcel','passenger','both'].includes(String(type)))throw Error('Choose a transport type.');
   return ['courier',...(type!=='passenger'?['parcel']:[]),...(type!=='parcel'?['passenger']:[])];
 }
+/** What a listing for this service says until somebody writes their own. */
+export function serviceWords(type:CourierType,location=''):{title:string;description:string} {
+  const title=type==='parcel'?'Deliveries':type==='passenger'?'Rides':'Deliveries and rides';
+  return {title,description:`${title}${location.trim()?` in ${location.trim()}`:''}.`};
+}

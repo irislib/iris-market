@@ -14,6 +14,10 @@ function continues(typed: string, named: string) {
   const town = /,.*\p{L}{3}/u
   return text.startsWith(start) && !(town.test(text) && !town.test(start)) && !(/\d/.test(last) && /\d/.test(next) || /\p{L}/u.test(last) && /\p{L}/u.test(next))
 }
+/** The typed address with the town it was found in, for whoever reads it. */
+function withTown(text: string, town: string | undefined) {
+  return town && !parseAddress(text)?.town ? `${text}, ${town}`.slice(0, 500) : text
+}
 
 export interface DeliveryPlaceInputOptions {
   label: string
@@ -62,6 +66,8 @@ export class DeliveryPlaceState {
   private named = ''
   /** The map did not know the house number, and nobody has moved the pin to it. */
   private rough = false
+  /** Where the typed address was found. The field stays as typed, but whoever reads the address needs the town too. */
+  private town: string | undefined
   /** Someone put the pin there, so only they move it. */
   private pinned = false
   private destroyed = false
@@ -89,7 +95,7 @@ export class DeliveryPlaceState {
   }
 
   private draft(address: string): DeliveryPlace {
-    return {label: this.placeLabel.slice(0, 120), address, ...(this.point ? {coordinates: [...this.point] as Coordinates} : {})}
+    return {label: this.placeLabel.slice(0, 120), address: this.point ? withTown(address, this.town) : address, ...(this.point ? {coordinates: [...this.point] as Coordinates} : {})}
   }
   read = (): DeliveryPlace => {
     const address = this.input.value.trim()
@@ -105,7 +111,7 @@ export class DeliveryPlaceState {
   }
   cancelSearch() { this.searchTicket++; clearTimeout(this.timer); this.suggestions = [] }
 
-  choose = (next: Coordinates) => this.place(next, false)
+  choose = (next: Coordinates) => { this.town = undefined; this.place(next, false) }
   private place(next: Coordinates, rough: boolean) {
     if (this.destroyed || next.length !== 2 || !next.every(Number.isFinite) || Math.abs(next[0]) > 180 || Math.abs(next[1]) > 90) return
     this.point = [...next] as Coordinates
@@ -176,7 +182,7 @@ export class DeliveryPlaceState {
             if (!typed || place.type !== 'house' && place.type !== 'street') input.value = [place.name, town].filter(Boolean).join(', ').slice(0, 500)
             else if (place.suggested) input.value = [suggestedAddress(place.type === 'house' ? place.name : writtenAddress(place.name, typed.number, place.contextParts), typed), town].filter(Boolean).join(', ').slice(0, 500)
             // Whoever reads the address needs the town as much as the map does.
-            else if (!typed.town && town) input.value = `${text}, ${town}`.slice(0, 500)
+            else input.value = withTown(text, town)
             this.take(place)
           },
         }))
@@ -191,8 +197,10 @@ export class DeliveryPlaceState {
 
   private take(place: FoundPlace) {
     this.placeLabel = place.name.slice(0, 120)
+    const town = place.context || place.contextParts?.[0]
+    this.town = place.type === 'house' ? town : undefined
     this.cancelSearch(); this.place([place.lng, place.lat], !!place.approximate); this.pinned = false
-    const town = place.context || place.contextParts?.[0], where = town ? ` in ${town}` : ''
+    const where = town ? ` in ${town}` : ''
     this.status = place.type === 'house' ? place.approximate ? `Placed near this address${where}.${this.plain ? '' : ' Move the pin on the map if needed.'}` : `Found on the map${where}.`
       : place.approximate ? 'The map doesn’t know this number. Move the pin on the map to the door.' : 'Place selected. Add any entrance or meeting details.'
     this.rawMap?.jumpTo({center: [place.lng, place.lat], zoom: place.type === 'house' ? 17 : 15})
@@ -261,7 +269,7 @@ export class DeliveryPlaceState {
   setValue(next: DeliveryPlace) {
     if (this.destroyed) return
     this.cancelSearch(); this.locationTicket++
-    this.input.value = next.address
+    this.input.value = next.address; this.town = undefined
     this.written = !!next.address.trim()
     this.placeLabel = next.label || this.label
     this.point = next.coordinates ? [...next.coordinates] as Coordinates : undefined

@@ -203,7 +203,7 @@ struct NewListingView: View {
                     VStack(alignment: .leading, spacing: 14) { publishListing("publishListing", inset: 16) }
                     Button("Preview") { problem = nil; reviewPublish = true }.buttonStyle(.borderless).frame(maxWidth: .infinity)
                         .disabled(!complete || filesPreparing || publishing).accessibilityIdentifier("reviewListing")
-                    if servesArea && serviceAreas == nil { Text("Choose the areas you serve first.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
+                    if missingArea { Text("Say where you work first: a city, or an area on the map.").font(.footnote).foregroundStyle(MarketTheme.muted).frame(maxWidth: .infinity) }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
             }.formStyle(.grouped).disabled(publishing).interactiveDismissDisabled(publishing).scrollContentBackground(.hidden).background(MarketTheme.paper).marketKeyboardDismissal().navigationTitle(knownService ? "Your service" : "New listing").marketInlineTitle()
                 .onAppear { if currency.isEmpty { let own = store.snapshot.settings.currency.uppercased(); currency = Self.currencies.contains(own) ? own : "EUR" } }
@@ -247,7 +247,7 @@ struct NewListingView: View {
                     if category == "Transport" { reviewDetail("Service type", transport?.label ?? "Other transport") }
                     if !location.isEmpty { reviewDetail("Location", location) }
                     reviewDetail("Expires in", expiry.label)
-                    if category == "Transport", transport != nil { reviewDetail("Service areas", serviceAreas == nil ? "Not selected" : "Pickup and destination areas selected") }
+                    if category == "Transport", transport != nil { reviewDetail("Service areas", serviceAreas == nil ? "Not drawn on the map" : "Pickup and destination areas selected") }
                     if !imageURL.isEmpty { Label("Linked photo included", systemImage: "photo.fill") }
                     publishListing("confirmPublishListing")
                 }.padding(24).frame(maxWidth: 600, alignment: .leading).frame(maxWidth: .infinity)
@@ -255,7 +255,9 @@ struct NewListingView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Keep editing") { publishTask?.cancel(); progress = nil; reviewPublish = false } } }
         }
     }
-    private var complete: Bool { readablePrices && validBitcoin && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !(servesArea && serviceAreas == nil) }
+    /// A named place is enough to be found. Boundaries on the map make it exact.
+    private var missingArea: Bool { servesArea && serviceAreas == nil && location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var complete: Bool { readablePrices && validBitcoin && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !missingArea }
     /// Who will see the listing, what goes on while it is sent, and the one button that sends it.
     /// The words need the inset in the form, whose rounded corners would cut them off.
     @ViewBuilder private func publishListing(_ identifier: String, inset: CGFloat = 0) -> some View {

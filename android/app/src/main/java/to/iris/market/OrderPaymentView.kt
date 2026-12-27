@@ -48,6 +48,7 @@ internal fun orderPaymentRequestId(orderId: String, mint: String, amount: String
     fun review() = session.run {
         if (!this.state.value.ready) open()
         if (this.state.value.snapshot.optBoolean("review_required")) refresh(true)
+        bringBackEarlier(order.unsent)
         if (returning) reviewRefund(payment.mint, payment.amount.toULong(), request) else reviewSend(payment.mint, payment.amount.toULong(), request)
     }
     LaunchedEffect(session) { review() }

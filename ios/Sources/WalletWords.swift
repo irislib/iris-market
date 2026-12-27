@@ -66,6 +66,7 @@ enum WalletWords {
     }
     /// A payment code of this person that somebody else used before they took it back.
     static let used = "Somebody has already used this code, so the money is theirs now. It can’t come back."
+    static let held = "The payment service still holds this money. It isn’t lost, and comes back later."
     /// Tells backups apart by person and day. Only letters and digits of the name go into it.
     static func backupName(_ person: String, _ day: Date = Date(), zone: TimeZone = .current) -> String {
         let name = person.split { !$0.isLetter && !$0.isNumber }.joined(separator: "-").prefix(40)

@@ -80,3 +80,26 @@ test('place catalog rejects malformed and unknown object keys', async () => {
     assert.throws(() => deserializeCid({hash, key}));
   }
 });
+
+test('a place near the other end of the trip comes before better known ones far away',async()=>{
+  const {findPlace}=await import('../src/places/address.ts');
+  const at=(name,cls,type,lng,lat,aliases)=>({id:name+lng,name,displayName:name,class:cls,type,lng,lat,aliases});
+  const tokyo=at('Haneda','place','island',139.78,35.55,['Airport']),vantaa=at('Helsinki-Vantaan lentoasema','aeroway','international',24.95,60.32,['Helsinki Airport']);
+  const road=at('Airport Road','highway','minor',24.96,60.31),city=at('Tampere','place','city',23.76,61.5),lane=at('Tampere Street','highway','minor',24.94,60.17);
+  const asked=[],places=async text=>{asked.push(text);return {Airport:[tokyo],'Airport, Vantaa':[road,vantaa],Tampere:[city],'Tampere, Vantaa':[lane]}[text]??[];};
+  // One map square that names the towns around.
+  const n=2**8,towns=[['Vantaa',25.04,60.29],['Espoo',24.65,60.2]],spot=([,lng,lat])=>[(lng+180)/360*n,(1-Math.asinh(Math.tan(lat*Math.PI/180))/Math.PI)/2*n];
+  const readTile=async({x,y})=>({layers:{place:{length:towns.length,feature:i=>({extent:4096,properties:{name:towns[i][0],class:'town'},loadGeometry:()=>[[{x:(spot(towns[i])[0]-x)*4096,y:(spot(towns[i])[1]-y)*4096}]]})}}});
+  const names=async(text,near)=>(await findPlace(text,{places,readTile,near})).map(place=>place.name);
+  assert.deepEqual(await names('Airport',[24.9,60.2]),['Helsinki-Vantaan lentoasema','Haneda','Airport Road']);
+  // The town that was typed says where, although the airport is in the next one.
+  assert.deepEqual(await names('Helsinki Airport'),['Helsinki-Vantaan lentoasema','Airport Road']);
+  assert.ok(asked.includes('Airport, Espoo'));
+  assert.deepEqual(await names('Tampere',[24.9,60.2]),['Tampere'],'a town by its own name is that town');
+  assert.deepEqual(await names('Airport'),['Haneda'],'nothing says where');
+  // Of what only sounds alike, a town far away is worth a line, and nothing else once there is something here.
+  const kobe=at('Kobe','place','island',135.22,34.64),portland=at('Portland','place','city',-122.67,45.52),bay=at('Harbour','natural','bay',24.96,60.16);
+  const port=async near=>(await findPlace('Port',{places:async text=>text==='Port'?[kobe,portland,bay]:[],readTile,near})).map(place=>place.name);
+  assert.deepEqual(await port([24.9,60.2]),['Harbour','Portland']);assert.deepEqual(await port(),['Portland','Kobe','Harbour']);
+  assert.deepEqual((await findPlace('Airport',{places})).map(place=>place.name),['Haneda'],'without a map');
+});

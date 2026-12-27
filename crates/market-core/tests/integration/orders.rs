@@ -577,6 +577,69 @@ fn a_basket_order_reaches_the_seller_with_every_line() {
     assert_eq!(order.note, "Both please");
 }
 
+/// Money that left the wallet for an order stays in sight until the other person has it, or it is back.
+#[test]
+fn a_payment_that_never_arrived_is_never_lost_sight_of() {
+    use iris_market_core::order_next_step::Unsent;
+    let (bd, md) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (bk, mk) = (Keys::generate(), Keys::generate());
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    b.accept_invite(&m.invite().unwrap()).unwrap();
+    exchange(&mut b, &mut m);
+    let id = b.request_order(&listing(&mk), 1, "").unwrap();
+    exchange(&mut b, &mut m);
+    let mint = "https://testnut.cashu.space";
+    let asks = |amount: &str| json!({"payment":{"mint":mint,"amount":amount,"unit":"sat","status":"requested"}});
+    assert!(b.payment_started(&id, "nothing is asked yet").is_err());
+    m.update_order(&id, json!({"status":"accepted"})).unwrap();
+    m.update_order(&id, asks("16")).unwrap();
+    exchange(&mut b, &mut m);
+    let seen = |who: &Messaging| {
+        let view = who.orders().remove(0);
+        let back = view.unsent.into_iter().map(|unsent| unsent.request_id);
+        (view.cut_off, back.collect::<Vec<_>>())
+    };
+    assert_eq!(seen(&b), (None, vec![]));
+    assert!(m.payment_started(&id, "not the seller's").is_err());
+
+    // On its way, then cut off: a restart makes it something to finish.
+    b.payment_started(&id, "first").unwrap();
+    assert_eq!(seen(&b), (Some(Unsent::Moving), vec![]));
+    drop(b);
+    let mut b = Messaging::open(bd.path(), bk.clone()).unwrap();
+    assert_eq!(seen(&b), (Some(Unsent::Due), vec![]));
+    // Another amount is another payment, and the first one can come back.
+    m.update_order(&id, asks("32")).unwrap();
+    exchange(&mut b, &mut m);
+    assert_eq!(seen(&b), (Some(Unsent::Other), vec!["first".into()]));
+    b.payment_started(&id, "second").unwrap();
+    b.payment_stopped("second", false).unwrap();
+    assert_eq!(seen(&b), (Some(Unsent::Due), vec!["first".into()]));
+    b.payment_stopped("first", true).unwrap();
+    assert_eq!(seen(&b), (Some(Unsent::Due), vec![]));
+
+    // Once the seller gets it nothing is left to finish.
+    let token = named_token(32, mint, "second");
+    b.send_order_payment_token(&id, &token).unwrap();
+    assert_eq!(seen(&b), (None, vec![]));
+    b.payment_started(&id, "second").unwrap();
+    b.send_order_payment_token(&id, &token).unwrap();
+    assert_eq!(seen(&b), (None, vec![]), "also when it had arrived before");
+
+    // Cancelled while a payment is on its way: it is not sent, and its money can come back.
+    b.payment_started(&id, "third").unwrap();
+    m.update_order(&id, json!({"status":"cancelled"})).unwrap();
+    exchange(&mut b, &mut m);
+    let late = named_token(32, mint, "third");
+    assert!(b.send_order_payment_token(&id, &late).is_err());
+    assert_eq!(seen(&b), (None, vec![]), "not while the wallet works on it");
+    b.payment_stopped("third", false).unwrap();
+    assert_eq!(seen(&b), (Some(Unsent::Other), vec!["third".into()]));
+    // It is nobody else's business.
+    assert_eq!(seen(&m), (None, vec![]));
+}
+
 /// A direct payment is the buyer's until it is collected, and the seller's to give back afterwards.
 #[test]
 fn money_for_a_cancelled_order_finds_its_way_back() {
@@ -625,6 +688,12 @@ fn money_for_a_cancelled_order_finds_its_way_back() {
     assert_eq!(b.uncollected(&id).as_ref(), Some(&token));
     b.found_money(&token, MoneyFound::Kept, Some(1019), None)
         .unwrap();
+    // While the wallet of the seller has not told the end of its own try, a used code says nothing yet.
+    m.collecting(&token).unwrap();
+    drop(m);
+    let mut m = Messaging::open(md.path(), mk.clone()).unwrap();
+    m.found_used(&token).unwrap();
+    assert_eq!(m.uncollected(&id).as_ref(), Some(&token));
     m.found_money(&token, MoneyFound::Gone, None, None).unwrap();
     assert_eq!(m.uncollected(&id), None);
     assert_eq!(money(&b, true), Some((Money::Back, false)));

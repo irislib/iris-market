@@ -177,6 +177,11 @@ enum class OrderFulfillment(val wire: String, val statusLabel: String, val check
 /** The job of whoever carries it now, or of the courier who dropped out last. */
 internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = firstOrNull { it.id == order.deliveryOrderId } ?: filter { it.sourceOrderId == order.id && it.status == "cancelled" }.maxByOrNull { it.createdAt }
 
+@Immutable data class UnsentPayment(val requestId: String, val mint: String, val amount: String) {
+    companion object {
+        fun parse(values: JSONArray?): List<UnsentPayment> = (0 until (values?.length() ?: 0)).map { values!!.getJSONObject(it) }.map { UnsentPayment(it.getString("requestId"), it.getString("mint"), it.getString("amount")) }
+    }
+}
 @Immutable data class MarketOrder(
     val id: String, val buyer: String, val seller: String, val items: List<OrderItem>, val note: String,
     val status: String, val createdAt: Long, val updatedAt: Long, val shipment: Shipment,
@@ -225,14 +230,16 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
     /** What the two of them agreed to lock, when the order itself names no price. */
     val protectedPay: ProtectedPay? = null,
     /** The cancelled delivery of this order whose courier still has this person's money. */
-    val courierOwes: String? = null
+    val courierOwes: String? = null,
+    /** Payments that were started here and never reached the other person, whose money can come back. */
+    val unsent: List<UnsentPayment> = emptyList()
 ) {
     private val active: Boolean get() = status == "accepted" || status == "in-transit"
     val isPickup: Boolean get() = fulfillment == OrderFulfillment.PICKUP.wire
     /** A finished order's status already says so. */
     val openStep: OrderNextStep? get() = nextStep?.takeIf { it.key !in setOf("done-buyer", "done-check", "done-check-unpaid", "done-check-pickup", "done-check-pickup-unpaid", "done-seller", "job-paid", "wait-late-request", "cancelled", "cancelled-courier", "cancelled-job") }
     /** This person's money is still locked or waits to be collected, so the order must not be put away. */
-    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-elsewhere", "cancelled-collect")
+    val moneyWaits: Boolean get() = nextStep?.key in setOf("check-arrival", "check-collected", "wait-release", "job-release", "job-wait-release", "trouble-tell", "trouble-wait", "return-decide", "return-wait", "returning-buyer", "cancelled-take-back", "cancelled-unsent", "cancelled-elsewhere", "cancelled-collect")
     /** The next move is this person's, so the Orders tab says so. */
     val waitsForMe: Boolean get() = !archived && openStep?.yours == true
     /** A protected payment shows its own step; collecting and delivering are the order page's. */
@@ -358,7 +365,7 @@ internal fun List<MarketOrder>.courierJob(order: MarketOrder): MarketOrder? = fi
                 value.optJSONObject("live")?.let(LiveDelivery::parse), value.textOrNull("shareTo"), value.optBoolean("otherDevice"), value.textOrNull("cancelledBy"),
                 DeliveryCost.parse(value.optJSONObject("deliveryCost"), value.optJSONObject("display_delivery")), value.textOrNull("moneyMessage"), value.optInt("takenBack"), value.textOrNull("refunded"),
                 value.textOrNull("paymentTitle"), value.optJSONObject("cancelQuestion")?.let(OrderNextStep::parse), value.optLong("agreedSats").takeIf { it > 0 }, value.optBoolean("declined"), value.optLong("wholeSats").takeIf { it > 0 },
-                value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) }, value.textOrNull("courierOwes"))
+                value.optJSONObject("protectedPay")?.let { ProtectedPay(it.getString("mint"), it.getLong("sats")) }, value.textOrNull("courierOwes"), UnsentPayment.parse(value.optJSONArray("unsent")))
         }
         private fun coordinates(value: JSONArray?): List<Double>? = value?.takeIf { it.length() == 2 }?.let { listOf(it.optDouble(0), it.optDouble(1)) }?.takeIf { it.all(Double::isFinite) && kotlin.math.abs(it[0]) <= 180 && kotlin.math.abs(it[1]) <= 90 }
     }

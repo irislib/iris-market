@@ -48,11 +48,12 @@ internal object MarketMoney {
 
     /** Prices already written in the unit that is paid. */
     fun inSats(currency: String): Boolean = currency.uppercase() in allSats
+    private fun satsLabel(one: Boolean, test: Boolean) = (if (test) " test sat" else " sat") + if (one) "" else "s"
     fun amount(value: Double, currency: String): String {
         val code = currency.uppercase()
         if (code == "BTC" || inSats(code)) {
             val text = decimal(value, if (code == "BTC") 8 else 0)
-            return text + if (code == "BTC") " BTC" else if (code in testSats) " test sats" else " sats"
+            return text + if (code == "BTC") " BTC" else satsLabel(value == 1.0, code in testSats)
         }
         return runCatching {
             val unit = Currency.getInstance(code)

@@ -19,7 +19,8 @@
   let listing = $state.raw(s.listing)
   const selection = s.basketSelection
   let lines = $state.raw(selection?.items ?? [])
-  const firstQuantity = lines[0]?.quantity ?? 1
+  const typed = s.typed(), form = s.typedForm
+  const firstQuantity = lines[0]?.quantity ?? typed?.quantity ?? 1
   const extra = $derived(lines.slice(1))
   const places = [...s.editors]
   const escrowable = !!(escrow && !extra.length && listing && listing.author !== s.owner() && offersOrderEscrow(listing))
@@ -29,14 +30,14 @@
   const either = service && courierListingType(listing) === 'both'
   /** Somebody looking for another driver has said this before. */
   const dropped = service ? s.dropped() : undefined, before = dropped?.trip
-  let cargo = $state<string | undefined>(either && before ? before.passengers ? 'People' : 'A parcel' : undefined)
+  let cargo = $state<string | undefined>(!either ? undefined : typed?.cargo ?? (before ? before.passengers ? 'People' : 'A parcel' : undefined))
   /** A minibus. Whoever needs more agrees on it in messages. */
   const mostPeople = 20
-  let people = $state(Math.min(before?.passengers ?? 1, mostPeople))
+  let people = $state(Math.min(typed?.people ?? before?.passengers ?? 1, mostPeople))
   const riding = $derived(service && (either ? cargo === 'People' : courierListingType(listing) === 'passenger'))
   let addressMissing = $state(false)
   /** Empty leaves it to the chat with the seller. */
-  let fulfillment = $state<Fulfillment | ''>('merchant-delivery')
+  let fulfillment = $state<Fulfillment | ''>(typed?.fulfillment ?? 'merchant-delivery')
   const named = $derived(physical ? deliveryCostOf([listing, ...extra.map(item => item.listing)]) : undefined)
   /** What the seller changed since this page opened. */
   let changed = $state.raw<string[]>([])
@@ -67,6 +68,12 @@
   let looked = $state(0)
   const total = $derived.by(() => { void looked; return escrowable && counted ? escrow.total(listing, {quantity, ...(physical && fulfillment ? {fulfillment} : {})}) : null })
   $effect(() => { if (!escrowable || !counted || total) return; const timer = setInterval(() => { looked++ }, 2000); return () => clearInterval(timer) })
+  let opened = false
+  $effect(() => {
+    const now = {quantity, fulfillment, cargo, people}
+    if (opened) s.keepTyped(now)
+    opened = true
+  })
   const inOneStep = $derived(!!provider && !otherProvider && !!total)
 
   function editor(anchor: HTMLElement, value: ReturnType<typeof createDeliveryPlaceInput>) {
@@ -93,6 +100,7 @@
           s.basket?.consume([{id: listing.id, quantity: count}, ...extra.map(item => ({id: item.listing.id, quantity: item.quantity}))], selection.owner)
           s.basketChanged()
         }
+        s.forgetTyped(form)
         s.data = account.state()
         s.showDetail(order)
         s.announce('Order requested')
@@ -160,7 +168,7 @@
         </span>
       </div>
     {/if}
-    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value={dropped?.note ?? ''} maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
+    <label class="order-field"><span>{service ? 'Notes' : 'Message to the seller'}</span><textarea bind:this={note} value={typed?.note ?? dropped?.note ?? ''} oninput={() => s.keepTyped({note: note.value})} maxlength="2000" placeholder={service ? 'Optional. When, and anything they should know, like what you’re sending or the door code' : 'Optional'} rows="3"></textarea></label>
     {#if escrowable}
       <fieldset class="order-protection">
         <legend>Payment</legend>

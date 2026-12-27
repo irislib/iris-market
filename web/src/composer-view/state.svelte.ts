@@ -10,7 +10,7 @@ import {byId, formFields} from '../dom.ts'
 import {parseEvent} from '../market.ts'
 import {createDraftFiles, type DraftFile, type PriceNode} from '../composer-preview.ts'
 import {DEFAULT_EXPIRY, relativeExpiry} from '../expiry.ts'
-import {courierListingType,isTransportCategory,isTransportTag} from '../transport-type.ts'
+import {courierListingType,isTransportCategory,isTransportTag,serviceWords} from '../transport-type.ts'
 import {validateDelivery} from '../delivery.ts'
 import {typedPrice} from '../currency.ts'
 import {listingDrafts, type KeptListing, type ListingDrafts} from '../composer-draft.ts'
@@ -499,9 +499,11 @@ export class ComposerState {
   prefill(values) {
     this.resetExpiry(); this.refill()
     const fields = this.fields
-    if (this.busy || this.editing || this.reviewedValues || this.written) {
+    if (this.busy || this.editing || this.reviewedValues || this.written && this.formText() !== this.filledWith) {
       this.open(); this.wanted = values; return false
     }
+    // What was filled in for them before, and left as it was, makes room.
+    if (this.written) this.clear()
     // A service announcement is an ordinary editable listing; publishing still
     // requires the normal explicit preview and Publish action.
     this.side = String(values.side ?? '')
@@ -512,7 +514,25 @@ export class ComposerState {
     fields.transportType.value = values.category === 'transport' ? courierListingType({tags: incomingTags}) || '' : ''
     fields.tags.value = incomingTags.filter(tag => values.category !== 'transport' || !isTransportTag(tag)).join(', ')
     this.areaPicker.setValue(values.serviceAreas ?? null); this.areaTouched = Object.hasOwn(values, 'serviceAreas'); this.areaEditor.open = !!values.serviceAreas
-    this.showEditor(); this.open(true); return true
+    this.showEditor(); this.open(true); flushSync()
+    this.filledWith = this.formText(); this.wordedAs = this.transportWords(); return true
+  }
+
+  /** The form as it was filled in for somebody who then at most chose another kind of transport. */
+  private filledWith = ''
+  private formText() { return JSON.stringify([this.side, this.areaPicker.getValue(), this.selection.items().length, ...this.ownFields().filter(field => field.name !== 'transportType').map(field => field.type === 'checkbox' ? field.checked : field.value)]) }
+  /** The title and text that came with the kind of transport, until somebody writes their own. */
+  private wordedAs?: {title: string; description: string}
+  private transportWords() {
+    const type = this.fields.transportType.value
+    return type === 'parcel' || type === 'passenger' || type === 'both' ? serviceWords(type, this.fields.location.value) : undefined
+  }
+  changeTransport() {
+    const words = this.transportWords(), before = this.wordedAs, untouched = this.formText() === this.filledWith
+    if (this.editing || !words) return
+    for (const key of ['title', 'description'] as const) if (!this.fields[key].value.trim() || this.fields[key].value === before?.[key]) this.fields[key].value = words[key]
+    this.wordedAs = words
+    if (untouched) this.filledWith = this.formText()
   }
 
   async close(listing) {

@@ -121,8 +121,12 @@ import Foundation
         protected["escrowTradeId"] = "trade-fixture"
         protected["escrowProvider"] = "provider-fixture"
         let linked = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
+        var cut = checkout
+        cut["unsent"] = [["requestId": "order-payment:a", "orderId": "o", "mint": "https://mint.example", "amount": "24"]]
+        let left = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: cut)).unsent
+        check(left?.map(\.requestId) == ["order-payment:a"] && left?.first?.amount == "24", "Money that never arrived can come back")
         check(linked.escrowTradeId == "trade-fixture" && linked.escrowProvider == "provider-fixture", "Checkout keeps the exact trade and provider")
-        for (key, waits) in [("check-arrival", true), ("trouble-wait", true), ("cancelled-take-back", true), ("cancelled-elsewhere", true), ("cancelled-collect", true), ("cancelled", false), ("refunded-buyer", false), ("done-buyer", false)] {
+        for (key, waits) in [("check-arrival", true), ("trouble-wait", true), ("cancelled-take-back", true), ("cancelled-unsent", true), ("cancelled-elsewhere", true), ("cancelled-collect", true), ("cancelled", false), ("refunded-buyer", false), ("done-buyer", false)] {
             protected["nextStep"] = ["key": key, "yours": true, "title": "", "detail": ""]
             let stored = try decoder.decode(MarketOrder.self, from: JSONSerialization.data(withJSONObject: protected))
             check(stored.moneyWaits == waits, "Locked money keeps the order in the list: \(key)")

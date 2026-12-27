@@ -63,7 +63,7 @@
   <div class="form-pair"><label>Price<input name="price" inputmode="decimal" placeholder="Negotiable" disabled={c.busy}></label><label>Currency<input name="currency" maxlength="12" autocapitalize="characters" disabled={c.busy}></label></div>
   <label>Description<textarea name="description" rows="4" maxlength="12000" placeholder={hint} disabled={c.busy}></textarea></label>
   <label hidden={c.escrowService}>Category<select name="category" disabled={c.busy} onchange={() => c.syncAreaEditor()}>{#each LISTING_CATEGORIES as [value, label]}<option {value}>{label}</option>{/each}{#each LEGACY_CATEGORIES as value}<option {value} hidden>{value[0].toUpperCase() + value.slice(1)}</option>{/each}</select></label>
-  <label id="post-transport-type" hidden={c.category !== 'transport'}>Transport type<select name="transportType" disabled={c.controls.transportDisabled}><option value="">Not specified</option><option value="parcel">Delivery</option><option value="passenger">Passenger ride</option><option value="both">Both</option></select></label>
+  <label id="post-transport-type" hidden={c.category !== 'transport'}>Transport type<select name="transportType" disabled={c.controls.transportDisabled} onchange={() => c.changeTransport()}><option value="">Not specified</option><option value="parcel">Delivery</option><option value="passenger">Passenger ride</option><option value="both">Both</option></select></label>
   <label hidden={c.escrowService}>Location <span class="muted">· optional</span><input name="location" maxlength="160" placeholder="e.g. Lisbon, Portugal" autocomplete="off" disabled={c.busy} oninput={() => c.searchPlace()}></label>
   {#if c.placeSuggestions.length}
     <ul class="post-place-suggestions" aria-label="Places">

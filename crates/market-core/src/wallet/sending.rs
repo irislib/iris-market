@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, future::Future};
 const PLANS: (&str, &str, &str) = ("iris_wallet", "reviewed_send", "v1");
 const MANY: usize = 400;
 const KEEP: usize = 200;
-const APP: &str = "iris_market";
+pub(super) const APP: &str = "iris_market";
 const COUNTS: &str = "sending";
 const COPIES: (&str, &str) = ("copies", "saved");
 const USED: (&str, &str) = ("copies", "used");
@@ -37,6 +37,18 @@ const ASIDE: &str = "aside:";
 
 /// So often is enough to ask about it until then.
 const ONCE_IN: u64 = 10;
+
+/// What became of a payment that nobody was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state", content = "amount")]
+pub enum BroughtBack {
+    /// It never left this wallet, or came back before.
+    Here,
+    /// So much came back, after fees.
+    Came(u64),
+    /// The mint holds on to it. It comes back once the mint lets go.
+    Held,
+}
 
 /// How far each keyset had counted before something that was cut off.
 #[derive(Serialize, Deserialize)]
@@ -66,7 +78,7 @@ impl Open {
     }
 }
 
-fn key(mint: &str) -> String {
+pub(super) fn key(mint: &str) -> String {
     format!("{:x}", Sha256::digest(mint))
 }
 
@@ -139,6 +151,69 @@ impl Wallet {
         Ok(())
     }
 
+    /// Whether a payment was started under this name, so that there is something to finish or to bring back.
+    pub async fn is_unsent(&self, name: &str) -> Result<bool> {
+        let _guard = self.operation.lock().await;
+        self.start_over(name).await?;
+        Ok(self.plans().await?.contains_key(name))
+    }
+
+    /// Brings back a payment that was made here and never handed to anybody.
+    pub async fn bring_back(&self, name: &str) -> Result<BroughtBack> {
+        let guard = self.operation.lock().await;
+        self.start_over(name).await?;
+        let Some(plan) = self.plans().await?.get(name).cloned() else {
+            return Ok(BroughtBack::Here);
+        };
+        let text = |key: &str| plan[key].as_str().unwrap_or_default().to_owned();
+        let (mint, mut operation) = (text("mint_url"), text("operation_id"));
+        if plan["reclaiming"] != true {
+            if plan["token"].is_null() {
+                self.settle(&mint, true).await?;
+                let plans = self.plans().await?;
+                if !plans.contains_key(name) {
+                    let held = plans.contains_key(&format!("{ASIDE}{operation}"));
+                    return Ok(if held {
+                        BroughtBack::Held
+                    } else {
+                        BroughtBack::Here
+                    });
+                }
+                if self.let_go(&mint, name).await? {
+                    return Ok(BroughtBack::Here);
+                }
+            }
+            // Its code is made already, and is handed out when it is asked for again.
+            let number = |key: &str| plan[key].as_u64().unwrap_or_default();
+            let (amount, fee) = (number("amount_sat"), number("fee_sat"));
+            let made = (self.service).send_payment_token_reviewed(&mint, amount, fee, name);
+            operation = made.await?.operation_id;
+        }
+        drop(guard);
+        let came = self.reclaim(&mint, &operation).await?;
+        ensure!(came > 0, "This money was already spent");
+        Ok(BroughtBack::Came(came))
+    }
+    /// Forgets a payment whose coins never left. False when a code was made for it.
+    async fn let_go(&self, mint: &str, name: &str) -> Result<bool> {
+        let open = self.open_plans(mint).await?;
+        let Some(plan) = open.into_iter().find(|plan| plan.name == name) else {
+            return Ok(false);
+        };
+        let store = &self.mint_wallet(mint).await?.localstore;
+        let reserved = WalletSagaState::Send(SendSagaState::ProofsReserved);
+        let saga = store.get_saga(&plan.operation).await?;
+        if saga.is_some_and(|saga| saga.state != reserved) {
+            return Ok(false);
+        }
+        store.release_proofs(&plan.operation).await?;
+        store.delete_saga(&plan.operation).await?;
+        let mut plans = self.plans().await?;
+        plans.remove(name);
+        self.save_plans(&plans).await?;
+        Ok(true)
+    }
+
     /// Runs something that asks the mint for new coins, so that they are found again when its answer gets lost.
     pub(super) async fn counted_on<T>(
         &self,
@@ -159,6 +234,15 @@ impl Wallet {
         if self.noted(mint).await?.is_some() {
             return Ok(false);
         }
+        let note = Note {
+            at: crate::listing::now(),
+            looked: 0,
+            counts: self.counts(mint).await?,
+        };
+        self.save_note(mint, &note).await?;
+        Ok(true)
+    }
+    pub(super) async fn counts(&self, mint: &str) -> Result<BTreeMap<String, u32>> {
         let wallet = self.mint_wallet(mint).await?;
         let mut counts = BTreeMap::new();
         for keyset in wallet.keysets(KeysetLoadPolicy::default()).await? {
@@ -168,13 +252,7 @@ impl Wallet {
                 .await?;
             counts.insert(keyset.id.to_string(), count);
         }
-        let note = Note {
-            at: crate::listing::now(),
-            looked: 0,
-            counts,
-        };
-        self.save_note(mint, &note).await?;
-        Ok(true)
+        Ok(counts)
     }
     async fn save_note(&self, mint: &str, note: &Note) -> Result<()> {
         let (db, bytes) = (self.escrow_db().await?, serde_json::to_vec(note)?);

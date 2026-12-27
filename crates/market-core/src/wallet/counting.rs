@@ -215,7 +215,11 @@ impl Wallet {
         }
         Ok(false)
     }
-    async fn signed(&self, mint: &str, outputs: Vec<BlindedMessage>) -> Result<RestoreResponse> {
+    pub(super) async fn signed(
+        &self,
+        mint: &str,
+        outputs: Vec<BlindedMessage>,
+    ) -> Result<RestoreResponse> {
         let request = RestoreRequest { outputs };
         let client = self.escrow_client(mint);
         let found: RestoreResponse =

@@ -17,7 +17,7 @@ export function configuredLocalTestMint(doc=globalThis.document,location=globalT
   try{return localTestMint(value);}catch{return;}
 }
 export const isTestMint = (mint:string) => {if(mint.replace(/\/+$/, '')===TEST_MINT)return true;try{return localTestMint(mint)===mint.replace(/\/+$/, '');}catch{return false;}};
-export const mintUnitLabel = (mint:string) => isTestMint(mint) ? 'test sats' : 'sats';
+export const mintUnitLabel = (mint:string,amount?:string|number|bigint) => (isTestMint(mint) ? 'test sat' : 'sat')+(String(amount)==='1'?'':'s');
 
 export interface MintStatus {
   /** New money can go in, and come out again later. */

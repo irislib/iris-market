@@ -40,6 +40,7 @@ internal object WalletWords {
 
     /** A payment code of this person that somebody else used before they took it back. */
     const val USED = "Somebody has already used this code, so the money is theirs now. It can’t come back."
+    const val HELD = "The payment service still holds this money. It isn’t lost, and comes back later."
 
     /** A payment code that was already used, which the wallet only names in its own terms. */
     const val GONE = "This money is gone: it was already collected, or the sender took it back. Check your wallet."

@@ -37,12 +37,14 @@ struct NativeOrderPaymentView: View {
                             if review.feeSat > 0 { Text("Plus " + display(review.feeSat, mint: review.mintUrl) + " payment fee").foregroundStyle(MarketTheme.muted) }
                             if review.existing && wallet.error == nil { Text("You started this payment earlier. You only pay once.").foregroundStyle(MarketTheme.muted) }
                             Button(review.existing ? "Finish the payment" : returning ? "Send back " + display(amount, mint: review.mintUrl) : "Pay " + display(review.maxTotalSat, mint: review.mintUrl)) {
-                                let capturedOwner = owner, capturedMint = approvedMint, capturedAmount = approvedAmount
-                                wallet.payOrder(review) { token in
-                                    guard owner == capturedOwner, store.snapshot.publicKey == capturedOwner,
-                                          store.snapshot.orders.first(where: { $0.id == orderID })?.payment?.mint == capturedMint, store.snapshot.orders.first(where: { $0.id == orderID })?.payment?.amount == capturedAmount else { throw WalletCredentials.Failure.invalidIdentity }
-                                    try await store.sendOrderPaymentToken(orderID: orderID, token: token, expectedOwner: capturedOwner)
-                                    dismiss() // The order page shows what happens next.
+                                // The page may be closed while the money is on its way.
+                                let store = store, owner = owner, mint = approvedMint, amount = approvedAmount, close = dismiss
+                                wallet.stopped = { store.paymentStopped($0, over: $1) }
+                                wallet.payOrder(review, started: { try await store.paymentStarted(orderID: orderID, requestID: review.requestId, expectedOwner: owner) }) { token in
+                                    let asked = store.snapshot.orders.first { $0.id == orderID }?.payment
+                                    guard asked?.mint == mint, asked?.amount == amount else { throw NativeWalletProblem(message: "This order changed before your payment reached them. The money is still yours.") }
+                                    try await store.sendOrderPaymentToken(orderID: orderID, token: token, expectedOwner: owner)
+                                    close() // The order page shows what happens next.
                                 }
                             }.buttonStyle(PrimaryButton()).disabled(wallet.busy || store.snapshot.publicKey != owner || payment.mint != approvedMint || payment.amount != approvedAmount)
                         } else {
@@ -72,14 +74,15 @@ struct NativeOrderPaymentView: View {
     private func review(_ payment: MarketOrderPayment, _ amount: UInt64) {
         let currentOwner = store.snapshot.publicKey
         let isReturning = returning
-        let round = order?.takenBack ?? 0
+        let round = order?.takenBack ?? 0, earlier = order?.unsent?.map(\.requestId) ?? []
+        wallet.stopped = { store.paymentStopped($0, over: $1) }
         owner = currentOwner; approvedMint = payment.mint; approvedAmount = payment.amount
         Task {
             do {
                 let creds = try await store.loadWalletCredentials()
                 guard store.snapshot.publicKey == currentOwner, approvedMint == payment.mint, approvedAmount == payment.amount else { return }
                 wallet.reviewOrder(material: creds, mint: payment.mint, amount: amount,
-                    requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount, returning: isReturning, round: round), returning: isReturning)
+                    requestID: NativeOrderPaymentIdentity.request(orderID: orderID, mint: payment.mint, amount: payment.amount, returning: isReturning, round: round), returning: isReturning, earlier: earlier)
             } catch {
                 if store.snapshot.publicKey == currentOwner { wallet.error = error.localizedDescription }
             }

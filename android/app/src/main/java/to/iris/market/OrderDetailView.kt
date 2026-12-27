@@ -37,7 +37,7 @@ import org.json.JSONObject
 private enum class OrderPage { Route, PickupPlace, Courier, Pay, Request, Chat }
 /** Only actions this version can carry out are shown. */
 private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "already-paid", "confirm-payment",
-    "confirm-collected", "confirm-here", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
+    "confirm-collected", "confirm-here", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source")
 
 @Composable fun OrderDetail(order: MarketOrder, state: MarketSnapshot, model: MarketModel, busy: Boolean, openProfile: (String) -> Unit, openOrder: (String) -> Unit = {}, findOther: (String) -> Unit = {}, close: () -> Unit) {
     val owner = state.publicKey
@@ -120,6 +120,7 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
                 else { uncollected = true; session.run { collect(money.token, money.mint, order.id); withContext(Dispatchers.Main) { uncollected = false; if (seller) received(money) } } }
             }
             "take-back" -> money?.let { error = null; session.run { takeBack(it.token, it.mint); withContext(Dispatchers.Main) { tookBack = it.token } } }
+            "bring-back" -> { error = null; session.run { bringBack(order.unsent); withContext(Dispatchers.Main) { tookBack = "" } } }
             "send-back" -> { paysFor = order.id; page = OrderPage.Pay }
             "message" -> chat()
             "find-other" -> findOther((if (order.deliveryRequest?.passengers != null || order.items.firstOrNull()?.let { state.latest(it.id) }?.let { NativeTransportType.classify(it.tags) } == NativeTransportType.PASSENGER) NativeTransportType.PASSENGER else NativeTransportType.PARCEL).searchWord)
@@ -193,8 +194,10 @@ private val KNOWN_ACTIONS = setOf("close-listing", "accept", "accept-ask", "ask"
         return when (action.id) {
             "collect" -> money?.let { "Collect " + it.displayAmount }
             "take-back" -> money?.let { "Take back " + it.displayAmount }
-            "send-back" -> due?.let { "Send back $it" }
-            "pay" -> due?.let { "Pay $it" }
+            "bring-back" -> order.unsent.singleOrNull()?.let { "Take back " + CashuPayment("", it.amount, it.mint, "sat", "").displayAmount }
+            // One that was cut off is finished, and says so.
+            "send-back" -> due?.takeIf { action.label.startsWith("Send") }?.let { "Send back $it" }
+            "pay" -> due?.takeIf { action.label == "Pay" }?.let { "Pay $it" }
             "accept-ask" -> order.askSats?.let { "Accept and ask for " + MarketMoney.whole(it, order.testPriced) + worth }
             "ask" -> order.askSats?.let { "Ask for " + MarketMoney.whole(it, order.testPriced) + worth }
             else -> null

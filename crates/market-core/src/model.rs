@@ -821,6 +821,18 @@ pub enum Command {
         order_id: String,
         token: String,
     },
+    /// The wallet is about to make a payment for an order. Sending its code ends it.
+    PaymentStarted {
+        order_id: String,
+        /// The name the wallet knows it by.
+        request_id: String,
+    },
+    /// It is not on its way any more. `over` when nothing of it is left to finish or to bring back.
+    PaymentStopped {
+        request_id: String,
+        #[serde(default)]
+        over: bool,
+    },
     /// Whether the codes this person sent in an open chat were collected.
     CheckSent {
         peer: String,
@@ -828,6 +840,10 @@ pub enum Command {
     /// Asks where the money is, in case the buyer took it back or it was collected elsewhere.
     CheckMoney {
         order_id: String,
+    },
+    /// The wallet begins to collect a payment code from a message, or to take it back.
+    CollectingMoney {
+        token: String,
     },
     /// What the wallet found out about a payment code from a message.
     FoundMoney {

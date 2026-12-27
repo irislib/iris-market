@@ -113,6 +113,7 @@ const MAX_THREAD_MESSAGES: usize = 10_000;
 const MAX_SEEN: usize = 8192;
 /// Codes in one chat whose money is asked about at once.
 const LOOK_FOR: usize = 4;
+const MOST_COLLECTING: usize = 64;
 const INVITE_PREFIX: &str = "double-ratchet/invites/";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -326,6 +327,9 @@ struct PrivateState {
     pending_contact_messages: BTreeMap<String, PendingContactMessage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     names: BTreeMap<String, Event>,
+    /// Codes that the wallet here began to collect and has not told the end of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    collecting: Vec<String>,
 }
 
 struct VerifiedSingleAuth {
@@ -347,6 +351,12 @@ impl CachedOwnerAuth {
             .as_ref()
             .is_some_and(|valid| valid.devices.contains(&device))
     }
+}
+
+/// The state needs to know a code again, not to hold a second copy of the money.
+fn code_name(token: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", Sha256::digest(token.trim()))
 }
 
 /// All protocol keys, plaintext messages and queued ciphertext are encrypted at
@@ -1734,6 +1744,20 @@ impl Messaging {
         self.state.orders.set_developer_mint(mint)
     }
 
+    /// Money on its way to an order is noted before it leaves the wallet, so that it is never lost sight of.
+    pub fn payment_started(&mut self, id: &str, request_id: &str) -> MessagingResult<()> {
+        self.transaction(|this| {
+            let owner = this.owner.to_hex();
+            this.state.orders.payment_started(id, request_id, &owner)
+        })
+    }
+    pub fn payment_stopped(&mut self, request_id: &str, over: bool) -> MessagingResult<()> {
+        self.transaction(|this| {
+            this.state.orders.payment_stopped(request_id, over);
+            Ok(())
+        })
+    }
+
     /// Metadata validation is not redemption. Only a seller confirmation changes payment status.
     pub fn send_order_payment_token(&mut self, id: &str, encoded: &str) -> MessagingResult<()> {
         use std::str::FromStr;
@@ -1765,7 +1789,7 @@ impl Messaging {
                     && message.text == token
             })
         }) {
-            return Ok(());
+            return self.payment_arrived(id);
         }
         let request = if returning {
             self.state.orders.returned_payment(id, &owner)?
@@ -1806,7 +1830,15 @@ impl Messaging {
             &peer,
             token,
             Some(crate::conversation_context::MessageContext::for_order(id)),
-        )
+        )?;
+        self.payment_arrived(id)
+    }
+    fn payment_arrived(&mut self, id: &str) -> MessagingResult<()> {
+        self.transaction(|this| {
+            let owner = this.owner.to_hex();
+            this.state.orders.payment_arrived(id, &owner);
+            Ok(())
+        })
     }
 
     pub fn update_order(&mut self, id: &str, mut patch: serde_json::Value) -> MessagingResult<()> {
@@ -1951,6 +1983,31 @@ impl Messaging {
 
     /// Remembers what became of a payment code, so that nobody is asked to collect it again. Money comes in once: when
     /// somebody sent the same code twice, only the message it was collected from says so, and the others are used up.
+    /// The wallet begins to collect or to take back a code. Until it tells what came of it, a code that looks used
+    /// may have been used right here.
+    pub fn collecting(&mut self, token: &str) -> MessagingResult<()> {
+        let token = token.trim();
+        if token.is_empty() || token.len() > LONGEST_MESSAGE {
+            return Err("Invalid payment token size".into());
+        }
+        let name = code_name(token);
+        self.transaction(|this| {
+            let collecting = &mut this.state.collecting;
+            collecting.retain(|other| *other != name);
+            collecting.push(name);
+            let extra = collecting.len().saturating_sub(MOST_COLLECTING);
+            collecting.drain(..extra);
+            Ok(())
+        })
+    }
+    /// The mint says that a code was used, which only the wallet can tell apart from its own doing.
+    pub fn found_used(&mut self, token: &str) -> MessagingResult<()> {
+        let name = code_name(token);
+        if self.state.collecting.contains(&name) {
+            return Ok(());
+        }
+        self.found_money(token, MoneyFound::Gone, None, None)
+    }
     pub fn found_money(
         &mut self,
         token: &str,
@@ -1962,7 +2019,9 @@ impl Messaging {
         if token.is_empty() || token.len() > LONGEST_MESSAGE {
             return Err("Invalid payment token size".into());
         }
+        let name = code_name(token);
         self.transaction(|this| {
+            this.state.collecting.retain(|other| *other != name);
             let came_with = this
                 .codes_from_others(token)
                 .min_by_key(|message| {

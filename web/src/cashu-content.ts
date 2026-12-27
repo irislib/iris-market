@@ -61,7 +61,7 @@ export async function cashuParts(text) {
 }
 
 export function cashuAmount(part) {
-  return new Intl.NumberFormat().format(BigInt(part.amount)) + ' ' + (part.unit === 'sat' ? mintUnitLabel(part.mint||'') : part.unit);
+  return new Intl.NumberFormat().format(BigInt(part.amount)) + ' ' + (part.unit === 'sat' ? mintUnitLabel(part.mint||'',part.amount) : part.unit);
 }
 
 const element = <K extends keyof HTMLElementTagNameMap>(doc:Document,tag:K,text?:string,className?:string) => {const node=doc.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;};

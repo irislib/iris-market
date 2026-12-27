@@ -82,18 +82,19 @@ enum NativeMoney {
         let range = NSRange(price.startIndex..., in: price)
         return readablePattern.firstMatch(in: price, range: range) != nil
     }
+    static func sats(_ value: UInt64, test: Bool = false) -> String { value.formatted() + (test ? " test sat" : " sat") + (value == 1 ? "" : "s") }
     static func display(sats: UInt64, currency: String, testOnly: Bool, rate: Double?, rateCurrency: String?, stale: Bool = false) -> String {
-        if testOnly { return sats.formatted() + " test sats" }
+        if testOnly { return self.sats(sats, test: true) }
         let currency = currency.uppercased()
-        if ["SAT", "SATS"].contains(currency) { return sats.formatted() + " sats" }
+        if ["SAT", "SATS"].contains(currency) { return self.sats(sats) }
         let value: Double
         if currency == "BTC" { value = Double(sats) / 100_000_000 }
         else if sats == 0 { value = 0 }
         else {
-            guard let rate, rate.isFinite, rate > 0, rateCurrency?.uppercased() == currency else { return sats.formatted() + " sats" }
+            guard let rate, rate.isFinite, rate > 0, rateCurrency?.uppercased() == currency else { return self.sats(sats) }
             value = Double(sats) * rate
         }
-        guard value.isFinite else { return sats.formatted() + " sats" }
+        guard value.isFinite else { return self.sats(sats) }
         return amount(value, currency) + (stale && sats > 0 ? " · older rate" : "")
     }
     /// One way to write every price, however small.
@@ -101,7 +102,7 @@ enum NativeMoney {
         let code = currency.uppercased()
         if ["SAT", "SATS", "BTC", "TESTSAT", "TESTSATS"].contains(code) {
             let formatted = decimal(value, maxFractionDigits: code == "BTC" ? 8 : 0) ?? String(value)
-            return formatted + (code == "BTC" ? " BTC" : code.hasPrefix("TEST") ? " test sats" : " sats")
+            return formatted + (code == "BTC" ? " BTC" : (code.hasPrefix("TEST") ? " test sat" : " sat") + (value == 1 ? "" : "s"))
         }
         return currencyString(value, code: code) ?? "\(value) \(code)"
     }

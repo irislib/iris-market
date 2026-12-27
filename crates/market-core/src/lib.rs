@@ -682,8 +682,11 @@ impl State {
                 let money = thread.and_then(|thread| {
                     order_next_step::direct_money(&job.order, true, &thread.messages)
                 });
-                let owes =
-                    order_next_step::courier_money(&job.order, money.map(|direct| direct.money))?;
+                let owes = order_next_step::courier_money(
+                    &job.order,
+                    money.map(|direct| direct.money),
+                    job.cut_off,
+                )?;
                 Some((job.source_order_id.clone()?, (job.order.id.clone(), owes)))
             });
         for (sale, job) in owed {
@@ -1003,6 +1006,7 @@ impl State {
         view.courier_owes =
             (owes.filter(|(_, money)| !money.settled())).map(|(job, _)| job.clone());
         let facts = order_next_step::Facts {
+            unsent: view.cut_off,
             trouble,
             given_back,
             decided_back,
@@ -1039,6 +1043,10 @@ impl State {
         view.protected_pay = pay;
         (view.money_message, view.refunded) =
             direct.map_or((None, None), |direct| (direct.message, direct.refunded));
+        // What came back earlier is not what is waiting now.
+        if facts.unsettled(&view.order, role == "buyer") != facts.money {
+            view.refunded = None;
+        }
         view.taken_back = thread.map_or(0, |thread| {
             let id = Some(&view.order.id);
             let about = |m: &&messaging::Message| m.order_id.as_ref() == id;
@@ -1050,7 +1058,7 @@ impl State {
             thread.messages.iter().filter(about).filter(back).count()
         });
         view.payment_title =
-            order_next_step::payment_title(&view.order, &role, money).map(String::from);
+            order_next_step::payment_title(&view.order, &role, &facts).map(String::from);
         view.cancel_question = order_next_step::cancel_question(&view.order, &role, &facts, &name);
         view.pickup_code = order_next_step::pickup_code(view, held, facts.courier.as_ref());
         if let Some(hint) = order_next_step::unpaid_scan(view) {
@@ -2590,6 +2598,30 @@ impl Market {
                     .map_err(anyhow::Error::msg)?;
                 self.notify.notify_waiters();
             }
+            Command::PaymentStarted {
+                order_id,
+                request_id,
+            } => {
+                s.messaging
+                    .as_mut()
+                    .context("Private orders unavailable")?
+                    .payment_started(&order_id, &request_id)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Command::PaymentStopped { request_id, over } => {
+                s.messaging
+                    .as_mut()
+                    .context("Private orders unavailable")?
+                    .payment_stopped(&request_id, over)
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Command::CollectingMoney { token } => {
+                s.messaging
+                    .as_mut()
+                    .context("Private messaging unavailable")?
+                    .collecting(&token)
+                    .map_err(anyhow::Error::msg)?;
+            }
             Command::FoundMoney {
                 token,
                 found,
@@ -2656,9 +2688,8 @@ impl Market {
                     return;
                 }
                 // Another profile opened meanwhile has no such message, so nothing changes there.
-                let found = messaging::MoneyFound::Gone;
                 if let Some(chat) = s.messaging.as_mut()
-                    && chat.found_money(&token, found, None, None).is_ok()
+                    && chat.found_used(&token).is_ok()
                 {
                     s.revision += 1;
                 }

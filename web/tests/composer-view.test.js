@@ -200,6 +200,18 @@ test('a prefilled announcement stays an editable draft',()=>{
   assert.equal(f.$('#post-form').hidden,false);assert.equal(f.signed.length,0);assert.equal(f.published.length,0);
 });
 
+test('the words of a service follow its kind until somebody writes their own',()=>{
+  const f=fixture(),offer=(title,...tags)=>f.composer.prefill({side:'offer',category:'transport',title,description:title+' in Espoo.',location:'Espoo',tags:['courier',...tags]});
+  const kind=value=>{f.field('transportType').value=value;fire(f.field('transportType'),'change');return [f.field('title').value,f.field('description').value];};
+  assert.equal(offer('Rides','passenger'),true);
+  assert.deepEqual(kind('parcel'),['Deliveries','Deliveries in Espoo.']);assert.deepEqual(kind('both'),['Deliveries and rides','Deliveries and rides in Espoo.']);
+  // Nothing was written yet, so another choice on the page before starts over.
+  f.composer.hide();assert.equal(offer('Rides','passenger'),true);
+  f.composer.hide();assert.equal(offer('Deliveries','parcel'),true);assert.equal(f.field('title').value,'Deliveries');assert.equal(f.field('transportType').value,'parcel');assert.equal(f.$('.post-resumed'),null);
+  f.type('title','Cargo bike');assert.deepEqual(kind('passenger'),['Cargo bike','Rides in Espoo.']);
+  f.composer.hide();assert.equal(offer('Rides','passenger'),false,'what somebody wrote is kept');assert.equal(f.field('title').value,'Cargo bike');
+});
+
 /** What a browser keeps between two visits. */
 function browserDrafts(){
   const rows=new Map(),calls=[];

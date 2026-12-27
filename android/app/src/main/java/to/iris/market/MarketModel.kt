@@ -137,7 +137,7 @@ import to.iris.market.core.secretKeyBackup
     val displayPrice: String get() {
         externalOrder?.let { return it.amounts.joinToString("–") + " " + currency }
         if(isBitcoinOffer) return "$price $currency"
-        if (price.isBlank()) return if (side == "request") "Make an offer" else "Ask for price"
+        if (price.isBlank()) return if (side == "request") "Make an offer" else "Negotiable"
         val shown = priceDisplay ?: PriceDisplay(price.toDoubleOrNull() ?: return "$price $currency", currency, false, false)
         return if (!shown.amount.isFinite()) "$price $currency" else if (shown.amount == 0.0) "Free" else shown.formatted
     }
@@ -179,7 +179,7 @@ import to.iris.market.core.secretKeyBackup
     val bitcoinTerms: String? get() {
         if(trade!="bitcoin_fiat" || sats==null)return null
         val methodLabel=if(method=="cash") "Cash in person" else "Bank transfer"
-        return MarketMoney.integer(sats) + " sats · " + methodLabel
+        return MarketMoney.amount(sats.toDouble(), "SATS") + " · " + methodLabel
     }
 }
 @Immutable data class PriceDisplay(val amount: Double, val currency: String, val approximate: Boolean, val stale: Boolean) {
@@ -1082,17 +1082,30 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         }
         submit(request, onSuccess, onError)
     }
+    /** The order knows about a payment before the wallet makes it, so its money is never lost sight of. */
+    suspend fun paymentStarted(orderID:String,requestID:String,expectedOwner:String) {
+        check(!preview&&state.value.publicKey==expectedOwner)
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+            submit(JSONObject().put("type","payment_started").put("order_id",orderID).put("request_id",requestID),
+                {if(continuation.isActive)continuation.resumeWith(Result.success(Unit))},
+                {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(WalletProblem(reason)))})
+        }
+    }
+    /** It isn't on its way any more. [over] when nothing of it is left to finish or to bring back. */
+    internal fun paymentStopped(requestID:String,over:Boolean) = submit(JSONObject().put("type","payment_stopped").put("request_id",requestID).put("over",over),null,{})
     suspend fun sendOrderPaymentToken(orderID:String,token:String,expectedOwner:String) {
         val generation=accountGeneration
         check(!preview&&state.value.publicKey==expectedOwner)
         val order=state.value.orders.firstOrNull {it.id==orderID} ?: error("Order unavailable")
-        check(order.buyer==expectedOwner&&order.payment?.status=="requested"||order.returnsMoney(expectedOwner))
+        if(!(order.buyer==expectedOwner&&order.payment?.status=="requested"||order.returnsMoney(expectedOwner)))throw WalletProblem("This order changed before your payment reached them. The money is still yours.")
         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
             submit(JSONObject().put("type","send_order_payment_token").put("order_id",orderID).put("token",token),
                 {if(continuation.isActive)continuation.resumeWith(if(generation==accountGeneration)Result.success(Unit)else Result.failure(kotlinx.coroutines.CancellationException()))},
                 {reason->if(continuation.isActive)continuation.resumeWith(Result.failure(WalletProblem("Your payment is saved in your wallet but hasn’t been sent yet. Try again, you only pay once.\n$reason")))})
         }
     }
+    /** Until the wallet says what came of it, a code that looks used may have been used right here. */
+    internal fun collectingMoney(token:String) = submit(JSONObject().put("type","collecting_money").put("token",token),null,{})
     /** What the wallet found out about a payment code from a message: it is here now, or somebody used it. */
     internal fun foundMoney(token:String,kept:Boolean,came:Long=0,orderID:String?=null) = submit(JSONObject().put("type","found_money").put("token",token).put("found",if(kept)"kept" else "gone").apply {if(kept&&came>0)put("came",came);if(orderID!=null)put("order_id",orderID)},null,{})
     /** Finds out whether money that waits for this seller is still there. */
@@ -1166,7 +1179,7 @@ class MarketModel(application: Application, private val preview: Boolean) : Andr
         val generation = accountGeneration
         if (request.optString("type") in setOf("set_filter", "set_settings")) cancelLocalAI()
         val preferenceEpoch = if(request.optString("type")=="set_settings") expectedAIIntent ?: aiIntentEpoch else null
-        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "check_money", "check_sent") &&
+        val showsBusy = request.optString("type") !in setOf("save", "record_listing_view", "load_variations", "close_variations", "found_money", "collecting_money", "check_money", "check_sent", "payment_started", "payment_stopped") &&
             request.optJSONObject("patch")?.has("location") != true
         viewModelScope.launch {
             if (showsBusy) { operationCount += 1; working.value = true }

@@ -239,6 +239,12 @@ impl MarketWallet {
     pub fn pending_token(&self, operation_id: String) -> Result<String, MarketError> {
         self.json(move |wallet| async move { wallet.pending_token(&operation_id).await })
     }
+    pub fn is_unsent(&self, request_id: String) -> Result<bool, MarketError> {
+        self.run(move |wallet| async move { wallet.is_unsent(&request_id).await })
+    }
+    pub fn bring_back(&self, request_id: String) -> Result<String, MarketError> {
+        self.json(move |wallet| async move { wallet.bring_back(&request_id).await })
+    }
     pub fn take_back(&self, token: String, mint: String) -> Result<u64, MarketError> {
         self.run(move |wallet| async move { wallet.take_back(&token, &mint).await })
     }

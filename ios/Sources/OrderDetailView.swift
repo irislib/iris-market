@@ -97,8 +97,14 @@ struct OrderDetailView: View {
         guard let payment = money(order) else { return }
         withWallet(order) { wallet.takeBack(material: $0, token: payment.token, mint: payment.mint) { tookBack = payment.token } }
     }
+    private func bringBack(_ order: MarketOrder) {
+        guard let payments = order.unsent?.map(\.requestId) else { return }
+        withWallet(order) { wallet.bringBack(material: $0, payments: payments) { tookBack = "" } }
+    }
     private func withWallet(_ order: MarketOrder, _ move: @escaping (WalletCredentials.Material) -> Void) {
         wallet.found = { store.foundMoney($0, came: $1, orderID: order.id) }
+        wallet.collecting = { store.collectingMoney($0) }
+        wallet.stopped = { store.paymentStopped($0, over: $1) }
         let expectedOwner = owner
         Task {
             do {
@@ -147,6 +153,7 @@ struct OrderDetailView: View {
         case "collect": collect(order)
         case "pay", "send-back": paying = OrderSelection(id: order.id)
         case "take-back": takeBack(order)
+        case "bring-back": bringBack(order)
         case "message": message(order)
         case "find-other": store.findOther((order.deliveryRequest?.passengers != nil || store.snapshot.listings.first { $0.id == order.items.first?.id }?.transportType == .passenger ? NativeTransportType.passenger : .parcel).searchWord)
         case "message-courier": if let job = store.snapshot.orders.courierJob(of: order) { message(job) }
@@ -165,17 +172,20 @@ struct OrderDetailView: View {
     /// The delivery whose courier dropped out and still has this person's money.
     private func owedJob(_ order: MarketOrder) -> MarketOrder? { store.snapshot.orders.first { $0.id == order.courierOwes } }
     /// Only actions this version can carry out are shown.
-    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "confirm-here", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
+    private static let known: Set = ["close-listing", "accept", "accept-ask", "ask", "send", "finish", "cancel", "book-courier", "pickup-address", "request-payment", "change-payment", "ask-again", "confirm-here", "already-paid", "confirm-payment", "confirm-collected", "collect", "pay", "take-back", "bring-back", "send-back", "message", "message-courier", "find-other", "collected", "confirm-handover", "open-delivery", "open-owed", "take-back-owed", "collect-owed", "open-source"]
     private func label(_ action: MarketOrderAction, _ order: MarketOrder) -> String {
         let due = order.payment.map { CashuPayment(testOnly: nil, token: "", amount: $0.amount, mint: $0.mint, unit: $0.unit, status: "") }
         func amount(_ payment: CashuPayment) -> String { UInt64(payment.amount).map { NativeWalletUnits.amount($0, mint: payment.mint) } ?? payment.formattedAmount }
         switch action.id {
         case "collect": if let money = money(order) { return "Collect " + amount(money) }
         case "take-back": if let money = money(order) { return "Take back " + amount(money) }
-        case "send-back": if let due { return "Send back " + amount(due) }
-        case "pay": if let due { return "Pay " + amount(due) }
+        case "bring-back":
+            if let unsent = order.unsent, unsent.count == 1 { return "Take back " + amount(CashuPayment(testOnly: nil, token: "", amount: unsent[0].amount, mint: unsent[0].mint, unit: "sat", status: "")) }
+        // One that was cut off is finished, and says so.
+        case "send-back": if let due, action.label.hasPrefix("Send") { return "Send back " + amount(due) }
+        case "pay": if let due, action.label == "Pay" { return "Pay " + amount(due) }
         case "accept-ask", "ask":
-            if let sats = order.askSats { return (action.id == "ask" ? "Ask for " : "Accept and ask for ") + sats.formatted() + (order.testPriced ? " test sats" : " sats") + (order.askWorth.map { " (" + $0 + ")" } ?? "") }
+            if let sats = order.askSats { return (action.id == "ask" ? "Ask for " : "Accept and ask for ") + NativeMoney.sats(sats, test: order.testPriced) + (order.askWorth.map { " (" + $0 + ")" } ?? "") }
         default: break
         }
         return action.label

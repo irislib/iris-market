@@ -227,6 +227,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     private suspend fun known(kept:Boolean,token:String,came:Long=0,orderID:String?=null)=withContext(Dispatchers.Main){if(token.isNotBlank())model.foundMoney(token,kept,came,orderID)}
     /** [move] tells how much came in, after fees. */
     private suspend fun settling(token:String,orderID:String?=null,move:()->Long){
+        withContext(Dispatchers.Main){model.collectingMoney(token)}
         val came=try {move()} catch(e:Exception){if(WalletWords.gone(marketErrorMessage(e))!=null)known(false,token);throw e}
         known(true,token,came,orderID)
     }
@@ -247,7 +248,32 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     /** Money for a cancelled order goes back whole, or a little less when fees take the rest. */
     fun reviewRefund(mint:String,amount:ULong,id:String){state.value=state.value.copy(sendReview=JSONObject(requireNotNull(wallet).previewRefund(mint,amount,id)))}
     fun sendReviewed(review:JSONObject):JSONObject {val token=JSONObject(requireNotNull(wallet).sendReviewed(review.getString("mint_url"),review.getLong("amount_sat").toULong(),review.getLong("fee_sat").toULong(),review.getString("request_id")));refresh(false);state.value=state.value.copy(token=token,sendReview=null);return token}
-    suspend fun payOrder(review:JSONObject,orderID:String){val token=sendReviewed(review);withContext(Dispatchers.Main){model.sendOrderPaymentToken(orderID,token.getString("token"),owner)};state.value=state.value.copy(message="Sent privately.")}
+    suspend fun payOrder(review:JSONObject,orderID:String){
+        val name=review.getString("request_id")
+        withContext(Dispatchers.Main){model.paymentStarted(orderID,name,owner)}
+        try {
+            val token=sendReviewed(review)
+            withContext(Dispatchers.Main){model.sendOrderPaymentToken(orderID,token.getString("token"),owner)}
+        } catch(e:Exception){
+            val over=runCatching {!requireNotNull(wallet).isUnsent(name)}.getOrDefault(false)
+            withContext(kotlinx.coroutines.NonCancellable+Dispatchers.Main){model.paymentStopped(name,over)}
+            throw e
+        }
+        state.value=state.value.copy(message="Sent privately.")
+    }
+    /** Money of payments that were started here and never reached anybody. */
+    suspend fun bringBack(payments:List<UnsentPayment>)=once {
+        var held=false
+        payments.forEach {payment->
+            held=held||JSONObject(requireNotNull(wallet).bringBack(payment.requestId)).getString("state")=="held"
+            withContext(Dispatchers.Main){model.paymentStopped(payment.requestId,true)}
+        }
+        if(held)throw WalletProblem(WalletWords.HELD)
+    }
+    /** Before another payment for the same order: what an earlier one left behind is spent first. */
+    suspend fun bringBackEarlier(payments:List<UnsentPayment>)=payments.forEach {payment->
+        if(runCatching {requireNotNull(wallet).bringBack(payment.requestId)}.isSuccess)withContext(Dispatchers.Main){model.paymentStopped(payment.requestId,true)}
+    }
     fun reviewLightning(mint:String,invoice:String){state.value=state.value.copy(lightningReview=JSONObject(requireNotNull(wallet).previewLightning(mint,invoice)))}
     fun payLightning(review:JSONObject){val result=JSONObject(requireNotNull(wallet).payLightning(review.getString("mint_url"),review.getString("quote_id"),review.getLong("fee_sat").toULong()));refresh(false);state.value=state.value.copy(lightningReview=null,message=if(result.optString("state")=="paid")"Paid." else "Your payment is on its way. Refresh later to see it arrive.")}
     fun exportBackup(password:String){state.value=state.value.copy(backup=requireNotNull(wallet).exportBackup(password))}
@@ -282,6 +308,7 @@ internal class NativeWalletSession(private val model:MarketModel,private val own
     fun pending(id:String){state.value=state.value.copy(token=JSONObject(requireNotNull(wallet).pendingToken(id)))}
     suspend fun reclaim(mint:String,id:String){
         val token=runCatching {JSONObject(requireNotNull(wallet).pendingToken(id)).getString("token")}.getOrDefault("")
+        if(token.isNotBlank())withContext(Dispatchers.Main){model.collectingMoney(token)}
         val reclaimed=try {requireNotNull(wallet).reclaim(mint,id)} catch(e:Exception){
             if(WalletWords.gone(marketErrorMessage(e))==null)throw e
             known(false,token);refresh(false);state.value=state.value.copy(token=null,message=WalletWords.USED);return

@@ -311,6 +311,34 @@ test('a saved payment whose money came back to this wallet is paid anew, and one
   assert.equal(delivered.length, 3);
 });
 
+test('a payment through the shared wallet for an order that was cancelled meanwhile comes back in one press', async (t) => {
+  const { unfinishedFor, paymentStarted, paymentOver } = await import('../src/wallet/unfinished.ts');
+  const mint = 'https://mint.coinos.io', sale = order('ord-gone', mint, '210'), delivered = [];
+  let now = sale, history = [];
+  const { ui, field, calls } = sharedFixture(t, { options: { order: () => now, isCodeUsed: async () => false }, clientOverrides: {
+    getSnapshot: async () => ({ walletId: 'default', balances: [{ mintUrl: mint, spendableBits: 1000 }], mints: [], history }),
+    sendToken: async () => { now = { ...sale, status: 'cancelled' }; return { token: 'cashuBshared', feeBits: 0 }; },
+  } });
+  await ui.payOrder(sale, async (code) => { delivered.push(code); }, () => {});
+  await settle();
+  await click(field('wallet-order-pay'));
+  assert.deepEqual(delivered, []);
+  assert.equal(unfinishedFor('ord-gone').length, 1);
+  assert.equal(await ui.bringBack('ord-gone'), 'The money is back in your wallet');
+  assert.deepEqual(calls.receiveToken.map(call => call.token), ['cashuBshared']);
+  assert.deepEqual(unfinishedFor('ord-gone'), []);
+  // The wallet never answered, so only it knows the payment.
+  const name = `order-payment:ord-gone:${mint}:210`;
+  paymentStarted(name, { mint, amount: '210' });
+  history = [{ id: 'x', kind: 'send', state: 'pending', amountBits: 210, mintUrl: mint, createdAt: 1 }];
+  assert.match(await ui.bringBack('ord-gone'), /Open your wallet and choose “Take back”/);
+  assert.equal(unfinishedFor('ord-gone').length, 1);
+  history = [];
+  assert.equal(await ui.bringBack('ord-gone'), 'The money is in your wallet');
+  assert.deepEqual(unfinishedFor('ord-gone'), []);
+  paymentOver(name);
+});
+
 test('the shared wallet collects a code by itself, and asks only about a service nobody here knows', async (t) => {
   const { ui, calls, field } = sharedFixture(t);
   let receivedDone = 0;

@@ -149,19 +149,24 @@ internal class CameraPhoto(private val context: Context) {
 @Composable internal fun ListingPhotosView(listing: Listing, demo: Boolean) {
     val photos = if (demo) emptyList() else listing.allPhotos
     val pages = rememberPagerState { photos.size }
+    val scope = rememberCoroutineScope()
+    var large by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().height(if (photos.isEmpty()) 120.dp else if (photos.size > 1) 340.dp else 285.dp).clip(RoundedCornerShape(24.dp)).testTag("listingPhotos")) {
         if (photos.isEmpty()) ListingPlaceholder(listing, Modifier.fillMaxSize())
-        else HorizontalPager(pages, Modifier.fillMaxSize(), key = { photos.getOrNull(it) ?: it }) { index -> photos.getOrNull(index)?.let { ListingPhoto(it, listing) } }
+        else HorizontalPager(pages, Modifier.fillMaxSize(), key = { photos.getOrNull(it) ?: it }) { index -> photos.getOrNull(index)?.let { ListingPhoto(it, listing) { large = true } } }
         if (photos.size > 1) Text("${pages.currentPage + 1} / ${photos.size}", Modifier.align(Alignment.BottomEnd).padding(14.dp).background(Color.Black.copy(alpha = .55f), CircleShape).padding(horizontal = 10.dp, vertical = 5.dp)
             .semantics { contentDescription = "Photo ${pages.currentPage + 1} of ${photos.size}" }, color = Color.White, style = MaterialTheme.typography.labelMedium)
     }
+    if (large) PhotoPages(listing.title, remember(photos) { photos.map { url -> PhotoItem(url, MarketPhotoCache.peek(url, LISTING_EDGE)) { loadPhoto(url, CHAT_FULLSCREEN_EDGE) } } }, pages.currentPage) { last -> large = false; scope.launch { pages.scrollToPage(last) } }
 }
 
-@Composable private fun ListingPhoto(url: String, listing: Listing) {
-    val cached = MarketPhotoCache.peek(url, 1280)
+private const val LISTING_EDGE = 1280
+
+@Composable private fun ListingPhoto(url: String, listing: Listing, open: () -> Unit) {
+    val cached = MarketPhotoCache.peek(url, LISTING_EDGE)
     val photo by produceState<Bitmap?>(cached, url) {
         value = cached
-        if (value == null) value = loadPhoto(url, 1280)
+        if (value == null) value = loadPhoto(url, LISTING_EDGE)
     }
-    photo?.let { Image(remember(it) { it.asImageBitmap() }, listing.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ListingPlaceholder(listing, Modifier.fillMaxSize())
+    photo?.let { Image(remember(it) { it.asImageBitmap() }, listing.title, Modifier.fillMaxSize().clickable(onClickLabel = "Open photo in full size", onClick = open), contentScale = ContentScale.Crop) } ?: ListingPlaceholder(listing, Modifier.fillMaxSize())
 }

@@ -7,6 +7,13 @@ import UIKit
 
 /// Small presentation adapters shared by the iOS and macOS targets.
 enum MarketPlatform {
+    #if os(macOS)
+    /// Nearly the whole screen, as a photo is opened to be seen large.
+    static var photoWindow: CGSize {
+        let space = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1200, height: 800)
+        return CGSize(width: (space.width * 0.85).rounded(), height: (space.height * 0.85).rounded())
+    }
+    #endif
     static func copyToClipboard(_ text: String) {
         #if os(macOS)
         NSPasteboard.general.clearContents()

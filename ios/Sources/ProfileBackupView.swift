@@ -29,16 +29,15 @@ struct ProfileBackupView: View {
                         }
                         if let error { Text(error).foregroundStyle(.red) }
                         if let copy = store.snapshot.serverCopy { ServerCopyView(copy: copy) }
-                        Button(copied ? "Copied. Copy again" : "Copy a key for other apps") { copy() }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("copyProfileBackup")
+                        Button(copied ? "Copied" : "Copy a key for other apps") { copy() }.marketFont(size: 15, weight: .semibold).accessibilityIdentifier("copyProfileBackup")
                     } else {
                     Image(systemName: "key.fill").marketFont(size: 30).foregroundStyle(MarketTheme.green)
                     Text("This key is the only way back into your profile on another device. Nobody can reset it for you.").marketFont(size: 17).fixedSize(horizontal: false, vertical: true)
                     Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.").foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    Button(copied ? "Copied. Copy again" : "Copy backup key") { copy() }.buttonStyle(PrimaryButton(dark: !copied, fullWidth: true)).accessibilityIdentifier("copyProfileBackup")
-                    if copied {
-                        Text("Paste it somewhere safe now. It leaves the clipboard in two minutes.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
-                        Button("I saved it") { ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss() }.buttonStyle(PrimaryButton(fullWidth: true)).accessibilityIdentifier("profileBackupSaved")
-                    }
+                    Button(copied ? "Copied" : "Copy backup key") { copy() }.buttonStyle(PrimaryButton(dark: !copied, fullWidth: true)).accessibilityIdentifier("copyProfileBackup")
+                    // Always here, so nothing moves once the key is copied.
+                    Text("Then paste it somewhere safe. It leaves the clipboard in two minutes.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    Button("I saved it") { ProfileBackupReminder.saved(store.snapshot.publicKey); dismiss() }.buttonStyle(PrimaryButton(dark: copied, fullWidth: true)).disabled(!copied).opacity(copied ? 1 : 0.45).accessibilityIdentifier("profileBackupSaved")
                     if let error { Text(error).foregroundStyle(.red) }
                     Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.").marketFont(size: 13).foregroundStyle(MarketTheme.muted).fixedSize(horizontal: false, vertical: true)
                     }

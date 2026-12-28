@@ -139,7 +139,9 @@ struct ChatFileView: View {
         }
         .buttonStyle(.plain).marketFont(size: 14).foregroundStyle(MarketTheme.ink)
         .frame(width: 220, height: 165).background(MarketTheme.paper).clipShape(RoundedRectangle(cornerRadius: 14))
-        .sheet(isPresented: $large) { if let image { ChatPhotoPage(file: file, preview: image) } }
+        .photoPages(isPresented: $large, title: "Photo", page: .constant(0)) {
+            [PhotoItem(id: file.nhash, preview: store.privatePhoto(file, maxPixelSize: PhotoItem.maxPixelSize) ?? image) { try? await store.openPrivatePhoto(file, maxPixelSize: PhotoItem.maxPixelSize) }]
+        }
     }
     private func load() async {
         working = true; failed = false; defer { working = false }
@@ -148,42 +150,6 @@ struct ChatFileView: View {
     private func save() async {
         working = true; failed = false; defer { working = false }
         do { saving = PrivateFileDocument(data: try await store.openPrivateFile(file.nhash)) } catch { failed = true }
-    }
-}
-
-/// One photo as large as the screen. Tap twice for details.
-private struct ChatPhotoPage: View {
-    @EnvironmentObject private var store: MarketStore
-    @Environment(\.dismiss) private var dismiss
-    let file: MarketFile
-    let preview: CGImage
-    @State private var fullImage: CGImage?
-    @State private var close = false
-    var body: some View {
-        let shown = fullImage ?? preview
-        GeometryReader { space in
-            ScrollView([.horizontal, .vertical]) {
-                Image(decorative: shown, scale: 1).resizable().scaledToFit()
-                    .frame(width: space.size.width * (close ? 2.5 : 1), height: space.size.height * (close ? 2.5 : 1))
-                    .accessibilityElement().accessibilityLabel("Photo").accessibilityAddTraits(.isImage)
-                    .onTapGesture(count: 2) { withAnimation { close.toggle() } }
-            }
-        }
-        .background(Color.black.ignoresSafeArea())
-        .overlay(alignment: .topTrailing) {
-            Button { dismiss() } label: { Image(systemName: "xmark").marketFont(size: 15, weight: .bold).foregroundStyle(.white).frame(width: 44, height: 44).background(.black.opacity(0.55), in: Circle()) }
-                .buttonStyle(.plain).padding(14).keyboardShortcut(.cancelAction).accessibilityLabel("Close photo")
-        }
-        .task(id: file.nhash) {
-            if let cached = store.privatePhoto(file, maxPixelSize: 2048) {
-                fullImage = cached
-                return
-            }
-            if let loaded = try? await store.openPrivatePhoto(file, maxPixelSize: 2048), !Task.isCancelled {
-                fullImage = loaded
-            }
-        }
-        .marketSheetFrame()
     }
 }
 

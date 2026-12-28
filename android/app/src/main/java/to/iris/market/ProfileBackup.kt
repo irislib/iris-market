@@ -52,17 +52,16 @@ internal object ProfileBackupReminder {
         if (kept != null) {
             RecoveryWordsPage(kept, ProfileBackupReminder.isSaved(context, owner)) { ProfileBackupReminder.saved(context, owner); close() }
             state.serverCopy?.let { ServerCopyCard(it, model) }
-            TextButton(onClick = { copySensitive(context, key); copied = true }, modifier = Modifier.testTag("copyProfileBackup"), enabled = key.isNotEmpty(), contentPadding = PaddingValues(0.dp)) { Text(if (copied) "Copied. Copy again" else "Copy a key for other apps") }
+            TextButton(onClick = { copySensitive(context, key); copied = true }, modifier = Modifier.testTag("copyProfileBackup"), enabled = key.isNotEmpty(), contentPadding = PaddingValues(0.dp)) { Text(if (copied) "Copied" else "Copy a key for other apps") }
             return@Column
         }
         Icon(Icons.Filled.Key, null, Modifier.size(34.dp))
         Text("This key is the only way back into your profile on another device. Nobody can reset it for you.", style = MaterialTheme.typography.bodyLarge)
         Text("Anyone who has it can act as you. Keep it somewhere private, such as a password manager.", color = Muted)
-        MarketButton(if (copied) "Copied. Copy again" else "Copy backup key", Modifier.testTag("copyProfileBackup"), primary = !copied, enabled = key.isNotEmpty()) { copySensitive(context, key); copied = true }
-        if (copied) {
-            Text("Paste it somewhere safe now.", color = Muted, style = MaterialTheme.typography.bodySmall)
-            MarketButton("I saved it", Modifier.testTag("profileBackupSaved")) { ProfileBackupReminder.saved(context, owner); close() }
-        }
+        MarketButton(if (copied) "Copied" else "Copy backup key", Modifier.testTag("copyProfileBackup"), primary = !copied, enabled = key.isNotEmpty()) { copySensitive(context, key); copied = true }
+        // Always here, so nothing moves once the key is copied.
+        Text("Then paste it somewhere safe.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        MarketButton("I saved it", Modifier.testTag("profileBackupSaved"), enabled = copied) { ProfileBackupReminder.saved(context, owner); close() }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("The key doesn’t bring back your orders. To keep a copy of those, sign in on a second device too. Money in your wallet has its own backup. Find it in Wallet.", color = Muted, style = MaterialTheme.typography.bodySmall)
     }

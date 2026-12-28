@@ -158,27 +158,5 @@ internal fun decodePhoto(bytes: ByteArray, maxEdge: Int = CHAT_FULLSCREEN_EDGE):
         if (shown != null) Image(remember(shown) { shown.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(if (working) "Opening photo…" else if (failed) "Photo not available. Try again" else "Show photo", Modifier.padding(12.dp), color = Ink, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
     }
-    if (large && shown != null) ChatPhotoPage(file, shown, model) { large = false }
-}
-
-/** One photo as large as the screen. Pinch or tap twice for details. */
-@Composable private fun ChatPhotoPage(file: MessageFile, preview: Bitmap, model: MarketModel, close: () -> Unit) = Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val full by produceState<Bitmap?>(model.privatePhoto(file, CHAT_FULLSCREEN_EDGE), file) {
-        if (value == null) {
-            value = try { model.openPrivatePhoto(file, CHAT_FULLSCREEN_EDGE) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-            catch (_: OutOfMemoryError) { null }
-        }
-    }
-    val photo = full ?: preview
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Image(remember(photo) { photo.asImageBitmap() }, "Photo", Modifier.fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f }) }
-            .pointerInput(Unit) { detectTransformGestures { _, pan, zoom, _ -> scale = (scale * zoom).coerceIn(1f, 5f); offset = if (scale == 1f) Offset.Zero else offset + pan * scale } }
-            .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
-        IconButton(close, Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(12.dp).background(Color.Black.copy(alpha = .55f), CircleShape)) { Icon(Icons.Filled.Close, "Close photo", tint = Color.White) }
-    }
+    if (large && shown != null) PhotoPages("Photo", listOf(PhotoItem(file.nhash, model.privatePhoto(file, CHAT_FULLSCREEN_EDGE) ?: shown) { model.openPrivatePhoto(file, CHAT_FULLSCREEN_EDGE) })) { large = false }
 }

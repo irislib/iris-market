@@ -126,6 +126,13 @@ struct ListingDraftPhotos: View {
 struct ListingPhotosView: View {
     let listing: MarketListing
     @State private var page = 0
+    @State private var large = false
+    @Environment(\.displayScale) private var displayScale
+    #if os(macOS)
+    private let targetSize = CGSize(width: 760, height: 340)
+    #else
+    private let targetSize = CGSize(width: 600, height: 340)
+    #endif
     private var photos: [URL] { ([listing.imageUrl].compactMap { $0 } + (listing.photos ?? [])).compactMap(URL.init(string:)) }
     var body: some View {
         let photos = photos
@@ -146,15 +153,16 @@ struct ListingPhotosView: View {
             else { ListingPlaceholder(category: listing.category) }
         }.frame(height: photos.isEmpty ? 120 : photos.count > 1 ? 340 : 285).clipped().clipShape(RoundedRectangle(cornerRadius: 28))
             .accessibilityElement(children: .contain).accessibilityIdentifier("listingPhotos")
+            .photoPages(isPresented: $large, title: listing.title, page: $page) {
+                let known = MarketImageCache.quantizedPixels(points: targetSize.width, scale: displayScale)
+                return photos.map { url in
+                    PhotoItem(id: url.absoluteString, preview: MarketImageCache.shared.cachedImage(for: url, maxPixelSize: known)) { await MarketImageCache.shared.image(for: url, maxPixelSize: PhotoItem.maxPixelSize) }
+                }
+            }
     }
     private func photo(_ url: URL) -> some View {
-        #if os(macOS)
-        let targetSize = CGSize(width: 760, height: 340)
-        #else
-        let targetSize = CGSize(width: 600, height: 340)
-        #endif
-        return CachedAsyncImage(url: url, targetSize: targetSize) { image in
-            Color.clear.overlay { image.resizable().scaledToFill() }.clipped()
+        CachedAsyncImage(url: url, targetSize: targetSize) { image in
+            Button { large = true } label: { Color.clear.overlay { image.resizable().scaledToFill() }.clipped().contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Open photo in full size")
         } placeholder: {
             ListingPlaceholder(category: listing.category)
         }

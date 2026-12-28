@@ -132,6 +132,41 @@ mod snapshot_cpu_tests {
     }
 
     #[test]
+    fn one_stored_listing_that_cannot_be_read_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("market.sqlite")).unwrap();
+        let seller = Keys::generate();
+        let owner = seller.public_key().to_hex();
+        let at = listing::now();
+        let draft: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Bike", "description": "", "side": "offer"
+        }))
+        .unwrap();
+        let bike = listing::build(&seller, &draft, "bike", at, false).unwrap();
+        store.ingest(&bike, at, false).unwrap();
+        // Stored by a version with other rules, damaged, or from before the clock was set back.
+        let later = listing::build(&seller, &draft, "later", at + 9000, false).unwrap();
+        for (id, raw) in [
+            ("other:rules", "{}".to_owned()),
+            ("other:later", later.as_json()),
+        ] {
+            store
+                .db
+                .execute(
+                    "INSERT INTO events VALUES (?1,?1,?2,?3)",
+                    rusqlite::params![id, at, raw],
+                )
+                .unwrap();
+        }
+        let shown = store.listings(&owner, at).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title, "Bike");
+        assert!(store.verified_listing("other:rules", at).unwrap().is_none());
+        assert_eq!(store.listing_authors().unwrap(), [owner]);
+        store.has_foreign_currency_listing("EUR", at).unwrap();
+    }
+
+    #[test]
     fn warm_listing_polls_do_not_repeat_signature_verification() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("market.sqlite");
@@ -207,7 +242,9 @@ mod snapshot_cpu_tests {
                 params![raw.to_string(), coordinate],
             )
             .unwrap();
-        assert!(store.listings(&owner, at + 1).is_err());
+        let shown = store.listings(&owner, at + 1).unwrap();
+        assert_eq!(shown.len(), count - 1, "Only the changed one is left out");
+        assert!(shown.iter().all(|listing| listing.id != *coordinate));
     }
 }
 
@@ -350,6 +387,8 @@ struct WarmListingRow {
 
 struct WarmListingIndex {
     token: (i64, i64),
+    /// Every stored listing was looked at, so one that is missing here is not to be had.
+    complete: bool,
     rows: Vec<WarmListingRow>,
     by_coordinate: HashMap<String, usize>,
 }
@@ -437,10 +476,15 @@ impl Store {
         let mut cache = self.verified_listings.borrow_mut();
         let mut rows = Vec::new();
         let mut by_coordinate = HashMap::new();
+        let mut stored = 0;
         for row in rows_iter {
             let (raw, saved, queued, relevance) = row?;
-            let verified = cache.parse(&raw, at)?;
-            let relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
+            stored += 1;
+            // One listing that can't be read must never keep the others, or the app, from opening.
+            let Ok(verified) = cache.parse(&raw, at) else {
+                continue;
+            };
+            let relevance = relevance.and_then(|r| serde_json::from_str(&r).ok());
             let idx = rows.len();
             by_coordinate.insert(verified.listing.id.clone(), idx);
             rows.push(WarmListingRow {
@@ -452,6 +496,7 @@ impl Store {
         }
         *self.warm_listings.borrow_mut() = Some(WarmListingIndex {
             token,
+            complete: stored < 5000,
             rows,
             by_coordinate,
         });
@@ -795,7 +840,7 @@ impl Store {
                 );
                 return Ok(Some(listing.clone()));
             }
-            if warm.rows.len() < 5000 {
+            if warm.complete {
                 return Ok(None);
             }
         }
@@ -830,7 +875,7 @@ impl Store {
         {
             let warm_ref = self.warm_listings.borrow();
             if let Some(warm) = warm_ref.as_ref().filter(|w| w.token == token) {
-                let complete = warm.rows.len() < 5000;
+                let complete = warm.complete;
                 for &coord in coordinates {
                     if found.contains_key(coord) {
                         continue;
@@ -975,7 +1020,7 @@ impl Store {
             let warm_ref = self.warm_listings.borrow();
             warm_ref
                 .as_ref()
-                .is_some_and(|warm| author.is_none() || warm.rows.len() < 5000)
+                .is_some_and(|warm| author.is_none() || warm.complete)
         };
         if use_warm {
             let warm_ref = self.warm_listings.borrow();
@@ -1028,7 +1073,9 @@ impl Store {
         })?;
         for row in rows {
             let (raw, saved, queued, relevance) = row?;
-            let verified = cache.parse(&raw, at)?;
+            let Ok(verified) = cache.parse(&raw, at) else {
+                continue;
+            };
             if !verified.listing.visible_at(at) {
                 continue;
             }
@@ -1041,7 +1088,7 @@ impl Store {
             if queued {
                 l.delivery = "queued".into();
             }
-            l.relevance = relevance.map(|r| serde_json::from_str(&r)).transpose()?;
+            l.relevance = relevance.and_then(|r| serde_json::from_str(&r).ok());
             listings.push(l);
         }
         Ok((listings, next_expiration))
@@ -1072,7 +1119,9 @@ impl Store {
                 records.len() < max_records && bytes <= max_bytes,
                 "Public reconciliation snapshot exceeds its budget"
             );
-            let verified = cache.parse(&raw, until)?;
+            let Ok(verified) = cache.parse(&raw, until) else {
+                continue;
+            };
             anyhow::ensure!(
                 verified.listing.created_at >= since && verified.listing.created_at <= until,
                 "Public snapshot is outside its budget/window"

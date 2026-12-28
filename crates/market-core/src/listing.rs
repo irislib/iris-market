@@ -131,7 +131,22 @@ fn in_sats(currency: &str) -> bool {
     ["SAT", "SATS", "TESTSAT", "TESTSATS"].contains(&currency.to_ascii_uppercase().as_str())
 }
 
+/// What somebody may publish. Listings that are read only need to be readable: see `readable`.
 pub fn validate(d: &Draft) -> Result<()> {
+    readable(d)?;
+    if in_sats(&d.currency)
+        && [&d.price, &d.delivery_cost]
+            .into_iter()
+            .any(|amount| amount.parse::<f64>().is_ok_and(|n| n.fract() != 0.0))
+    {
+        bail!("Sats are whole numbers. Leave out the decimals.");
+    }
+    Ok(())
+}
+
+/// Listings from other apps and from earlier versions of this one have to pass this too,
+/// so a rule for new listings belongs in `validate`.
+fn readable(d: &Draft) -> Result<()> {
     if let Some(offer) = &d.escrow {
         offer.validate(d)?;
     }
@@ -165,16 +180,6 @@ pub fn validate(d: &Draft) -> Result<()> {
         if !price.is_finite() || price < 0.0 || d.price.len() > 24 {
             bail!("Enter a non-negative price");
         }
-        if in_sats(&d.currency) && price.fract() != 0.0 {
-            bail!("Sats are whole numbers. Leave out the decimals.");
-        }
-    }
-    if in_sats(&d.currency)
-        && d.delivery_cost
-            .parse::<f64>()
-            .is_ok_and(|cost| cost.fract() != 0.0)
-    {
-        bail!("Sats are whole numbers. Leave out the decimals.");
     }
     if !d.delivery_cost.is_empty() && !crate::delivery_cost::valid_price(&d.delivery_cost) {
         bail!("Enter what delivery costs, or 0 when it is free");
@@ -365,7 +370,8 @@ pub(crate) fn builder(
     created_at: u64,
     closed: bool,
 ) -> Result<EventBuilder> {
-    validate(d)?;
+    // An old listing can always be taken down.
+    if closed { readable(d) } else { validate(d) }?;
     let mut tags = vec![
         vec!["d".into(), identifier.into()],
         vec!["title".into(), d.title.trim().into()],
@@ -543,7 +549,7 @@ pub(crate) fn parse_verified_with_raw(event: &Event, raw: &str, at: u64) -> Resu
     } else {
         field(event, "status")?.unwrap_or_else(|| "active".into())
     };
-    validate(&draft)?;
+    readable(&draft)?;
     if !["active", "sold"].contains(&status.as_str()) {
         bail!("Unknown listing status");
     }
@@ -829,6 +835,25 @@ mod price_tests {
             of(currency, "12", "3").unwrap();
         }
         of("EUR", "12.50", "0.5").unwrap();
+    }
+
+    #[test]
+    fn a_listing_with_part_of_a_sat_can_still_be_read_and_closed() {
+        let keys = nostr::Keys::generate();
+        let tag = |values: &[&str]| nostr::Tag::parse(values.iter().copied()).unwrap();
+        let event = nostr::EventBuilder::new(nostr::Kind::from(30402), "Small")
+            .tags([
+                tag(&["d", "stock"]),
+                tag(&["title", "Stock"]),
+                tag(&["price", "0.00025922131213939887", "SATS"]),
+            ])
+            .sign_with_keys(&keys)
+            .unwrap();
+        let read = super::parse(&event, super::now()).unwrap();
+        assert_eq!(read.price, "0.00025922131213939887");
+        let draft = super::draft_from(&read);
+        assert!(super::build(&keys, &draft, "stock", super::now(), false).is_err());
+        super::build(&keys, &draft, "stock", super::now(), true).unwrap();
     }
 }
 #[cfg(test)]

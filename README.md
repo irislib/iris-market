@@ -100,6 +100,7 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 **Verification and releases**
 
 - Check focused production flows, including posting, browsing, search, saved items and settings. Inspect native screenshots visually.
+- **Updates open what is already there:** Before a release, start the new build over data that an earlier public version saved from the public listings. A stricter rule applies to what people publish from now on, never to what is already stored, and one record that can't be read must not keep the app from opening.
 - Use lockfiles and locked or frozen builds. Pin external source and binaries, and verify their cryptographic hashes. Release builds must not depend on sibling checkouts.
 - Do not embed signing teams, private identities, host paths or credentials. Build locally without signing where possible.
 - A new release channel or domain is not live until its deployment is verified.

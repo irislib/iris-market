@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 lauri000. Adapted under the MIT license (../LICENSE).
-"""Install reviewed Android build inputs in an owned directory, on hosted CI only.
+"""Install reviewed Android build inputs in an owned directory on Linux x64.
+
+--local writes environment.json for our own computers; hosted CI gets its own files.
 
 --check is source-only. Downloads reuse the release installer's bounded verifier;
 no SDK manager, mutable Java resolver, system SDK changes or rustup are used.
@@ -135,14 +137,14 @@ def unpack_sdk(archive_path, pin, destination):
     return package
 
 
-def rust_environment(rust_work):
+def rust_environment(rust_work, local=False):
     receipt = json.loads((rust_work / "receipt.json").read_text())
     require(receipt.get("passed") is True and receipt["sourceCommit"] == SHARED.checkout_commit() and
             receipt["pinsSHA256"] == digest(SHARED.PINS) and
             receipt["installerSHA256"] == digest(ROOT / "scripts/release-build-inputs.py"),
             "Android requires this source's successful pinned Rust installation")
     prefix = rust_work / "toolchain"
-    env = dict(os.environ)
+    env = SHARED.local_environment(rust_work) if local else dict(os.environ)
     for key, binary in (("CARGO", "cargo"), ("RUSTC", "rustc"), ("RUSTDOC", "rustdoc")):
         require(env.get(key) == str(prefix / "bin" / binary), "Pinned Rust executable differs: " + key)
     SHARED.validate_install(prefix, "x86_64-unknown-linux-gnu",
@@ -199,15 +201,16 @@ def prepare_web(work, receipt, environment, acquire):
     subprocess.run([*ci, "--offline"], cwd=web, env=environment, check=True)
 
 
-def install(pins, work, rust_work):
+def install(pins, work, rust_work, local=False):
     check_pins(pins)
-    require(os.environ.get("GITHUB_ACTIONS") == "true" and platform.system() == "Linux" and
-            platform.machine() == "x86_64", "Android installation requires hosted Linux x64 CI")
+    context = SHARED.installation_context(local)
+    require(platform.system() == "Linux" and platform.machine() == "x86_64",
+            "Android installation requires Linux x64")
     require(hasattr(tarfile, "data_filter"), "Python with tarfile.data_filter is required")
     require(work.is_absolute() and rust_work.is_absolute() and not any(c in str(work) for c in "\r\n"),
             "Absolute safe work directories are required")
     require(not (ROOT / "android/local.properties").exists(), "Preexisting SDK override requires review")
-    env, rust_receipt_sha = rust_environment(rust_work)
+    env, rust_receipt_sha = rust_environment(rust_work, local)
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
     archives, sdk = work / "archives", work / "sdk"
     archives.mkdir()
@@ -215,6 +218,7 @@ def install(pins, work, rust_work):
     receipt = {"passed": False, "pinsSHA256": digest(PINS), "installerSHA256": digest(Path(__file__)),
                "sharedInstallerSHA256": digest(ROOT / "scripts/release-build-inputs.py"),
                "sourceCommit": SHARED.checkout_commit(), "rustReceiptSHA256": rust_receipt_sha,
+               "executionContext": context,
                "sdk": [], "externalAssumptions": pins["external_assumptions"]}
     try:
         gradle_home = prepare_gradle_home()
@@ -253,11 +257,14 @@ def install(pins, work, rust_work):
                    **HOST_TOOL_EXPORTS,
                    "GRADLE_USER_HOME": str(gradle_home),
                    "ANDROID_NDK_HOME": str(sdk / "ndk/28.2.13676358")}
-        with open(os.environ["GITHUB_ENV"], "a") as output:
-            for key, value in exports.items():
-                output.write(key + "=" + value + "\n")
-        with open(os.environ["GITHUB_PATH"], "a") as output:
-            output.write(str(java.parent) + "\n")
+        if local:
+            (work / "environment.json").write_text(json.dumps({"variables": exports, "path": [str(java.parent)]}, indent=2))
+        else:
+            with open(os.environ["GITHUB_ENV"], "a") as output:
+                for key, value in exports.items():
+                    output.write(key + "=" + value + "\n")
+            with open(os.environ["GITHUB_PATH"], "a") as output:
+                output.write(str(java.parent) + "\n")
         receipt["passed"] = True
     finally:
         (work / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -270,12 +277,13 @@ def main():
     mode.add_argument("--install", action="store_true")
     parser.add_argument("--work", type=Path)
     parser.add_argument("--rust-work", type=Path)
+    parser.add_argument("--local", action="store_true", help="Install on this computer instead of hosted CI")
     args = parser.parse_args()
     pins = json.loads(PINS.read_text())
     check_pins(pins)
     if args.install:
         require(args.work is not None and args.rust_work is not None, "--work and --rust-work are required")
-        install(pins, args.work, args.rust_work)
+        install(pins, args.work, args.rust_work, args.local)
     else:
         print("Reviewed Android SDK, JDK and Node/npm pins; no native process or download executed.")
 

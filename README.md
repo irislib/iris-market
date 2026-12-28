@@ -101,6 +101,7 @@ The native API is specified separately in [CONTRACT.md](./crates/market-app/CONT
 
 - Check focused production flows, including posting, browsing, search, saved items and settings. Inspect native screenshots visually.
 - **Updates open what is already there:** Before a release, start the new build over data that an earlier public version saved from the public listings. A stricter rule applies to what people publish from now on, never to what is already stored, and one record that can't be read must not keep the app from opening.
+- **We build on our own computers:** Release files come from `scripts/build-release.py` and `scripts/native-alpha.py`, run here with pinned inputs and a clean checkout. No release waits for a hosted build service; the GitHub workflow is only a spare.
 - Use lockfiles and locked or frozen builds. Pin external source and binaries, and verify their cryptographic hashes. Release builds must not depend on sibling checkouts.
 - Do not embed signing teams, private identities, host paths or credentials. Build locally without signing where possible.
 - A new release channel or domain is not live until its deployment is verified.
@@ -222,11 +223,30 @@ services.
 - **Hashtree static sites (`market` and `getmarket`):** Inspect, publish, and
   verify builds with `node scripts/publish-hashtree.mjs` (`inspect`, `publish`,
   `verify`) using a verified `HTREE_BIN`.
-- **Native and CLI releases:** `scripts/alpha-release.py`,
-  `scripts/native-alpha.py`, `scripts/linux-package.py`,
-  `scripts/prepare-zapstore.py`, and `scripts/publish-alpha.mjs` build, verify,
-  and publish signed macOS, iOS, Android, Linux, and CLI artifacts and the
-  Hashtree `releases/iris-market` update tree.
+- **Command line and Android builds:** One command builds all four CLI files and
+  the unsigned Android app at the same time, into `work/alpha/TAG`:
+
+  ```sh
+  export MARKET_LINUX_DOCKER=…  # Docker context of an x64 computer
+  export MARKET_WINDOWS_SSH=…   # Windows computer with Git and the C++ build tools
+  python3 scripts/build-release.py --tag v0.2.0-alpha.1 --build-number 50
+  ```
+
+  The Mac files are built on this Mac, the Linux file and the Android app in a
+  fresh Ubuntu container, and the Windows file on the Windows computer. They get
+  the source from this checkout, so nothing has to be published first. `--only
+  mac` (or `linux`, `windows`) builds a part. Then `scripts/android-sign.py`
+  signs the Android app here.
+- **iPhone and Mac apps:** `scripts/native-alpha.py` builds and signs them on a
+  Mac, with tools from `scripts/release-build-inputs.py --install --local`.
+- **Linux app:** `scripts/linux-package.py` packages the web build and the CLI.
+- **Publishing:** `scripts/alpha-release.py` seals and checks the files,
+  `scripts/publish-alpha.mjs` publishes them on GitHub and in the Hashtree
+  `releases/iris-market` update tree, and `scripts/prepare-zapstore.py` prepares
+  Zapstore.
+- **Spare builder:** The manually started GitHub workflow
+  `.github/workflows/alpha-build.yml` builds the same five files. Sign an
+  Android app from there with `--github-build`, which checks its origin.
 
 ## License
 

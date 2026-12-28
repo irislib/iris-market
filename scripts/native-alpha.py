@@ -35,46 +35,17 @@ def rust(environment, *arguments):
     run([environment.get('CARGO', 'cargo'), *arguments], environment)
 
 
-def private_path_remaps(environment):
-    """Stable virtual source roots; no local identity enters release diagnostics."""
-    roots = [(Path.home().resolve(), '/build/home')]
-    cargo_home = Path(environment.get('CARGO_HOME', Path.home()/'.cargo')).resolve()
-    roots += [(cargo_home, '/build/cargo'), (ROOT.resolve(), '/source/iris-market')]
-    return roots
-
-
-def release_environment(environment):
-    result = dict(environment)
-    # An empty override also disables wrappers inherited from Cargo config files.
-    # Release inputs must execute the verified compiler directly, without a
-    # host-wide compiler cache or an unrecorded wrapper executable.
-    result['RUSTC_WRAPPER'] = ''
-    result['RUSTC_WORKSPACE_WRAPPER'] = ''
-    # Encoded flags avoid shell splitting when a legitimate source path has spaces.
-    flags = (result.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if result.get('CARGO_ENCODED_RUSTFLAGS')
-             else shlex.split(result.get('RUSTFLAGS', '')))
-    flags += ['--remap-path-prefix='+str(path)+'='+virtual for path, virtual in private_path_remaps(result)]
-    result['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
-    result.pop('RUSTFLAGS', None)
-    return result
-
-
 def verify_release_paths(artifact, environment):
-    markers = [str(path).encode() for path, _ in private_path_remaps(environment)]
     # Apple's SQLite is as old as the phone or Mac it is on, and an app that asks
     # it for a newer function does not start there. The apps bring their own.
     apple_sqlite = b'/usr/lib/libsqlite3'
-    overlap = max(map(len, [*markers, apple_sqlite])) - 1
     with zipfile.ZipFile(artifact) as archive:
         release.require(sum(entry.file_size for entry in archive.infolist()) <= 1024**3, 'Native archive exceeds verification bound')
         for entry in archive.infolist():
-            previous = b''
             with archive.open(entry) as stream:
-                while block := stream.read(1024*1024):
-                    data = previous + block
-                    release.require(not any(marker in data for marker in markers), 'Native release payload contains a private build path')
-                    release.require(apple_sqlite not in data, 'The app depends on the SQLite of the device: '+entry.filename)
-                    previous = data[-overlap:]
+                found = release.private_paths_in(stream, environment, [apple_sqlite])
+            release.require(found != apple_sqlite, 'The app depends on the SQLite of the device: '+entry.filename)
+            release.require(found is None, 'Native release payload contains a private build path')
 
 
 def binding_library(cache, host, target=None):
@@ -263,7 +234,7 @@ def build_ios(args, stage, cache, environment):
     ios_signing_preflight(environment)
     bindings(stage, cache, environment, 'swift')
     environment.update(IPHONEOS_DEPLOYMENT_TARGET='16.0', CFLAGS_aarch64_apple_ios='-miphoneos-version-min=16.0', MARKET_APS_ENVIRONMENT='production')
-    environment['CFLAGS_aarch64_apple_ios'] += ' '+ ' '.join(shlex.quote('-ffile-prefix-map='+str(path)+'='+virtual) for path, virtual in private_path_remaps(environment))
+    environment['CFLAGS_aarch64_apple_ios'] += ' '+ ' '.join(shlex.quote('-ffile-prefix-map='+str(path)+'='+virtual) for path, virtual in release.private_path_remaps(environment))
     ios_env = dict(environment)
     ios_flags = ios_env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if ios_env.get('CARGO_ENCODED_RUSTFLAGS') else []
     ios_flags += ['-C', 'link-arg=-Wl,-install_name,@rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI']
@@ -315,6 +286,11 @@ def build_android(args, stage, cache, environment):
     android = release.read_json(args.android_inputs)
     release.require(android.get('passed') is True and android.get('sourceCommit') == args.commit and android.get('pinsSHA256') == release.sha256(ROOT/'scripts/android-release-inputs.json') and android.get('installerSHA256') == release.sha256(ROOT/'scripts/android-release-inputs.py') and android.get('rustReceiptSHA256') == release.sha256(args.inputs), 'Android input receipt does not match this source and Rust toolchain')
     work = args.android_inputs.resolve().parent
+    spec = importlib.util.spec_from_file_location("android_release_inputs", ROOT/"scripts/android-release-inputs.py")
+    android_inputs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(android_inputs)
+    if android.get('executionContext') == 'local':
+        environment.update(android_inputs.SHARED.local_environment(work, environment))
     sdk = work/'sdk'
     release.require(environment.get('ANDROID_HOME') == str(sdk) and environment.get('ANDROID_SDK_ROOT') == str(sdk), 'Android environment differs from verified SDK input')
     java = Path(environment.get('JAVA_HOME', ''))
@@ -324,9 +300,6 @@ def build_android(args, stage, cache, environment):
     release.require('Pkg.Revision = 28.2.13676358' in (ndk/'source.properties').read_text(), 'Unexpected Android NDK revision')
     release.require((ROOT/'android/gradle/wrapper/gradle-wrapper.jar').is_file(), 'Missing Gradle wrapper')
     release.require(release.sha256(ROOT/'android/gradle/wrapper/gradle-wrapper.jar') == 'b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13', 'Gradle wrapper checksum mismatch')
-    spec = importlib.util.spec_from_file_location("android_release_inputs", ROOT/"scripts/android-release-inputs.py")
-    android_inputs = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(android_inputs)
     android_inputs.prepare_web(work, android, environment, args.acquire_android_dependencies)
     bindings(stage, cache, environment, 'kotlin')
     host = 'darwin-x86_64' if sys.platform == 'darwin' else 'linux-x86_64'
@@ -393,7 +366,7 @@ def main():
     args.output = args.output.resolve(); args.output.mkdir(parents=True, exist_ok=True)
     release.require(not (args.output/artifact_name(args)).exists(), 'Never overwrite an existing release artifact')
     stage = args.output/(args.platform+'-staging'); stage.mkdir(mode=0o700, exist_ok=False)
-    environment = release_environment(release.verified_environment(args.inputs, inputs))
+    environment = release.release_environment(release.verified_environment(args.inputs, inputs))
     if args.platform in ('ios-arm64', 'macos-arm64'):
         generator = next((tool for tool in inputs.get('nativeTools', []) if tool.get('name') == 'xcodegen'), None)
         release.require(generator is not None, 'Apple release requires checksum-verified XcodeGen in its input receipt')

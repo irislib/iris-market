@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Sign an attested release APK locally without exporting its signing key.
+"""Sign a release APK on this computer without exporting its signing key.
 
-The Linux builder aligns the unsigned release. This step verifies GitHub's
-provenance, then proves signing preserved every application ZIP entry. It never
-publishes or substitutes for runtime acceptance of the final signed bytes.
+The Linux builder aligns the unsigned release. This step checks that the file is
+the one its build receipt names, for this exact source, and proves that signing
+preserved every application ZIP entry. A file that GitHub built also needs
+--github-build, which checks GitHub's provenance. It never publishes or
+substitutes for runtime acceptance of the final signed bytes.
 """
 import argparse
 import importlib.util
@@ -73,6 +75,7 @@ def main():
     parser.add_argument('--unsigned',type=Path,required=True); parser.add_argument('--receipt',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True); parser.add_argument('--work',type=Path,required=True)
     parser.add_argument('--java',type=Path,required=True,help='Installed Java 17+; recorded host prerequisite, no installer downloaded')
+    parser.add_argument('--github-build',action='store_true',help='The file comes from the GitHub workflow; verify its provenance there')
     args = parser.parse_args(); release.exact_source(args.tag,args.commit)
     receipt=release.read_json(args.receipt); verify_handoff(receipt,args.unsigned,args.tag,args.commit)
     for key in release.REQUIRED_ENV['android-arm64']: release.require(os.environ.get(key),'Missing '+key)
@@ -82,7 +85,8 @@ def main():
     release.require(version and int(version.group(1)) >= 17,'Java 17 or newer is required')
     release.require(args.work.is_absolute() and not args.work.exists(),'Use a new absolute signing work directory')
     args.work.mkdir(mode=0o700,parents=True)
-    attest(args.unsigned,args.commit,args.work); attest(args.receipt,args.commit,args.work)
+    if args.github_build:
+        attest(args.unsigned,args.commit,args.work); attest(args.receipt,args.commit,args.work)
     before=payload(args.unsigned)
     pins=release.read_json(release.ROOT/'scripts/android-release-inputs.json')
     pin=next(p for p in pins['sdk_linux'] if p['package']=='build-tools;36.0.0')
@@ -102,7 +106,7 @@ def main():
     checked=subprocess.run([str(args.java),'-jar',str(jar),'verify','--verbose',str(output)],check=True,capture_output=True,text=True)
     release.require(payload(output,signed=True)==before,'Signing changed application payload or executable metadata')
     release.exact_source(args.tag,args.commit)
-    evidence={'sourceCommit':args.commit,'tag':args.tag,'unsignedSHA256':release.sha256(args.unsigned),
+    evidence={'sourceCommit':args.commit,'builtOn':'github' if args.github_build else 'local','tag':args.tag,'unsignedSHA256':release.sha256(args.unsigned),
         'signedSHA256':release.sha256(output),'payloadUnchanged':True,'signed':True,'readyForPublication':False,
         'javaVersion':java.strip(),'javaSHA256':release.sha256(args.java),'signerArchiveSHA256':pin['sha256'],
         'signerSHA256':release.sha256(jar),'verification':checked.stdout.strip()}

@@ -5,7 +5,7 @@
 Adapted from irislib/iris-chat-rs commit 7a8f6d53b273af98ce4451ab3b3b429f5fdfe6d6
 (MIT, Martti Malmi); originally from the NDR verified-component installer. Native OS/compiler and other
 build-tool assumptions are listed in release-build-inputs.json. --check is pure;
---install requires hosted CI or explicit --local-macos, and a new absolute work
+--install requires explicit --local or hosted CI, and a new absolute work
 directory. Local mode writes environment.json instead of changing the shell.
 """
 import argparse
@@ -413,19 +413,26 @@ def validate_install(prefix, host, targets, components, env):
     return versions
 
 
-def installation_context(local_macos=False):
-    if local_macos:
-        require(platform.system() == 'Darwin' and os.environ.get('GITHUB_ACTIONS') != 'true',
-                '--local-macos requires a local macOS host')
-        return 'local-macos'
+def installation_context(local=False):
+    if local:
+        require(os.environ.get('GITHUB_ACTIONS') != 'true', '--local is for our own computers, not hosted CI')
+        return 'local'
     require(os.environ.get('GITHUB_ACTIONS') == 'true' and
             all(os.environ.get(key) for key in ('GITHUB_ENV', 'GITHUB_PATH')),
-            'Use hosted CI or explicit --local-macos')
+            'Use explicit --local or hosted CI')
     return 'github-actions'
 
 
-def install(pins, work, targets, components, bash=None, tools=None, local_macos=False, reuse=False):
-    context = installation_context(local_macos)
+def local_environment(work, previous=None):
+    """The environment that a --local installation recorded instead of changing the shell."""
+    recorded = json.loads((Path(work)/'environment.json').read_text())
+    environment = {**(os.environ if previous is None else previous), **recorded['variables']}
+    environment['PATH'] = os.pathsep.join([*recorded['path'], environment.get('PATH', '')])
+    return environment
+
+
+def install(pins, work, targets, components, bash=None, tools=None, local=False, reuse=False):
+    context = installation_context(local)
     host = host_target()
     targets, selected = selected_components(pins, host, targets, components)
     if tools:
@@ -437,7 +444,7 @@ def install(pins, work, targets, components, bash=None, tools=None, local_macos=
     require(hasattr(tarfile, 'data_filter'), 'Python with tarfile.data_filter is required')
     require(work.is_absolute() and not any(c in str(work) for c in '\r\n'), 'absolute safe work path required')
     if reuse:
-        require(local_macos and work.is_dir() and not work.is_symlink(), '--reuse requires an existing local Apple input directory')
+        require(local and work.is_dir() and not work.is_symlink(), '--reuse requires an existing local input directory')
         prior = json.loads((work/'receipt.json').read_text())
         require(prior.get('passed') is True and prior.get('pinsSHA256') == digest(PINS) and prior.get('host') == host and
                 prior.get('targets') == targets and prior.get('components') == selected and
@@ -478,7 +485,7 @@ def install(pins, work, targets, components, bash=None, tools=None, local_macos=
                                if path.is_file()}
         # Publish paths only after the complete requested installation validates.
         values = {key:env[key] for key in ('CARGO', 'RUSTC', 'RUSTDOC')} | exports
-        if local_macos:
+        if local:
             destination = work/'environment.json'
             with destination.open('w' if reuse else 'x') as stream:
                 json.dump({'variables':values, 'path':[str(prefix/'bin'), *native_paths]}, stream, indent=2)
@@ -505,14 +512,14 @@ def main():
     parser.add_argument('--work', type=Path)
     parser.add_argument('--bash', help='Exact Git Bash executable from the Windows workflow $BASH')
     parser.add_argument('--tools', choices=sorted(TOOL_PROFILES))
-    parser.add_argument('--local-macos', action='store_true', help='Explicit local Apple installation; never mutates global toolchains or CI state')
-    parser.add_argument('--reuse', action='store_true', help='Reinstall identical pinned Rust components and verify every native tool byte in the existing local Apple directory; preserve its previous source receipt')
+    parser.add_argument('--local', action='store_true', help='Install on this computer; never changes its global toolchains or CI state')
+    parser.add_argument('--reuse', action='store_true', help='Reinstall identical pinned Rust components and verify every native tool byte in the existing local directory; preserve its previous source receipt')
     args = parser.parse_args()
     pins = json.loads(PINS.read_text())
     check_pins(pins)
     if args.install:
         require(args.work is not None, '--work is required for installation')
-        install(pins, args.work, args.target, args.component, args.bash, args.tools, args.local_macos, args.reuse)
+        install(pins, args.work, args.target, args.component, args.bash, args.tools, args.local, args.reuse)
     else:
         print('Reviewed Rust 1.99.0 pins (four hosts, seven targets) and seven native tool archives.')
 

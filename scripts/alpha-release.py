@@ -174,6 +174,43 @@ def package_cli(binary, output, tag, platform, epoch):
                     archive.addfile(info, content)
 
 
+def private_path_remaps(environment):
+    """Stable virtual source roots; no local identity enters release diagnostics."""
+    roots = [(Path.home().resolve(), '/build/home')]
+    cargo_home = Path(environment.get('CARGO_HOME', Path.home()/'.cargo')).resolve()
+    roots += [(cargo_home, '/build/cargo'), (ROOT.resolve(), '/source/iris-market')]
+    return roots
+
+
+def release_environment(environment):
+    result = dict(environment)
+    # An empty override also disables wrappers inherited from Cargo config files.
+    # Release inputs must execute the verified compiler directly, without a
+    # host-wide compiler cache or an unrecorded wrapper executable.
+    result['RUSTC_WRAPPER'] = ''
+    result['RUSTC_WORKSPACE_WRAPPER'] = ''
+    # Encoded flags avoid shell splitting when a legitimate source path has spaces.
+    flags = (result.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if result.get('CARGO_ENCODED_RUSTFLAGS')
+             else shlex.split(result.get('RUSTFLAGS', '')))
+    flags += ['--remap-path-prefix='+str(path)+'='+virtual for path, virtual in private_path_remaps(result)]
+    result['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
+    result.pop('RUSTFLAGS', None)
+    return result
+
+
+def private_paths_in(stream, environment, also=()):
+    """The first private folder (or other marker) in a built file, or None."""
+    markers = [*(str(path).encode() for path, _ in private_path_remaps(environment)), *also]
+    overlap = max(map(len, markers)) - 1
+    previous = b''
+    while block := stream.read(1024*1024):
+        data = previous + block
+        for marker in markers:
+            if marker in data: return marker
+        previous = data[-overlap:]
+    return None
+
+
 def build_cli(args):
     receipt = preflight(args.tag, args.commit, args.platform, args.inputs)
     require(args.platform.startswith('cli-'), 'Use the native release wrapper for app builds')
@@ -181,16 +218,15 @@ def build_cli(args):
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
     artifact = output / asset_name(args.tag, args.platform)
     require(not artifact.exists(), 'Never overwrite an existing release artifact')
-    environment = verified_environment(args.inputs, receipt)
+    environment = release_environment(verified_environment(args.inputs, receipt))
     environment['MARKET_RELEASE_VERSION'] = args.tag[1:]
     if 'apple-darwin' in target:
         environment['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
     if not target.endswith('windows-msvc'):
-        flags = (environment.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if environment.get('CARGO_ENCODED_RUSTFLAGS')
-                 else shlex.split(environment.get('RUSTFLAGS', '')))
-        flags += ['-C', 'force-unwind-tables=no']
-        environment['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
-        environment.pop('RUSTFLAGS', None)
+        environment['CARGO_ENCODED_RUSTFLAGS'] += '\x1f-C\x1fforce-unwind-tables=no'
+        # C dependencies name their source files in checks and messages too.
+        prefixes = shlex.join('-ffile-prefix-map='+str(path)+'='+virtual for path, virtual in private_path_remaps(environment))
+        for key in ('CFLAGS', 'CXXFLAGS'): environment[key] = (environment.get(key, '')+' '+prefixes).strip()
     cargo = environment.get('CARGO', 'cargo')
     subprocess.run([cargo, 'build', '--locked', '--release', '-p', 'iris-market', '--target', target], cwd=ROOT, env=environment, check=True)
     cache = Path(environment.get('CARGO_TARGET_DIR', ROOT/'target'))
@@ -198,6 +234,8 @@ def build_cli(args):
     binary = cache/target/'release'/('iris-market.exe' if target.endswith('windows-msvc') else 'iris-market')
     if target == receipt['host']:
         subprocess.run([str(binary), '--help'], cwd=ROOT, env=environment, check=True, stdout=subprocess.DEVNULL)
+    with binary.open('rb') as stream:
+        require(private_paths_in(stream, environment) is None, 'The command-line file contains a private build path')
     package_cli(binary, artifact, args.tag, args.platform, int(git('show', '-s', '--format=%ct', args.commit)))
     exact_source(args.tag, args.commit)
     build = {'platform': args.platform, 'asset': artifact.name, 'sha256': sha256(artifact), 'sourceCommit': args.commit,

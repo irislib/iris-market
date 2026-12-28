@@ -27,6 +27,7 @@ installer=load('release_inputs_test','release-build-inputs.py')
 signer=load('android_sign_test','android-sign.py')
 native=load('native_alpha_test','native-alpha.py')
 android_inputs=load('android_inputs_test','android-release-inputs.py')
+builder=load('build_release_test','build-release.py')
 TAG, COMMIT, DIGEST = 'v0.1.0-alpha.1', 'a'*40, 'b'*64
 
 
@@ -308,8 +309,8 @@ class AlphaContract(unittest.TestCase):
     def test_release_path_remaps_preserve_flags_and_paths_with_spaces(self):
         home = self.root/'private user'
         source = home/'accepted source'
-        with patch.object(native.Path, 'home', return_value=home), patch.object(native, 'ROOT', source):
-            result = native.release_environment({'RUSTFLAGS':'-C opt-level=3', 'CARGO_HOME':str(home/'cargo')})
+        with patch.object(release.Path, 'home', return_value=home), patch.object(release, 'ROOT', source):
+            result = release.release_environment({'RUSTFLAGS':'-C opt-level=3', 'CARGO_HOME':str(home/'cargo')})
         flags = result['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
         self.assertEqual(flags[:2], ['-C','opt-level=3'])
         self.assertEqual(flags[-1], '--remap-path-prefix='+str(source.resolve())+'=/source/iris-market')
@@ -318,13 +319,13 @@ class AlphaContract(unittest.TestCase):
 
     def test_native_release_disables_inherited_compiler_wrappers(self):
         inherited={'RUSTC_WRAPPER':'/host/cache-wrapper','RUSTC_WORKSPACE_WRAPPER':'/host/workspace-wrapper'}
-        result=native.release_environment(inherited)
+        result=release.release_environment(inherited)
         self.assertEqual(result['RUSTC_WRAPPER'],'')
         self.assertEqual(result['RUSTC_WORKSPACE_WRAPPER'],'')
         self.assertEqual(inherited['RUSTC_WRAPPER'],'/host/cache-wrapper')
         # Explicit empties also override wrappers from user Cargo config when
         # neither variable was set in the process environment.
-        defaults=native.release_environment({})
+        defaults=release.release_environment({})
         self.assertEqual(defaults['RUSTC_WRAPPER'],'')
         self.assertEqual(defaults['RUSTC_WORKSPACE_WRAPPER'],'')
 
@@ -512,15 +513,65 @@ class AlphaContract(unittest.TestCase):
             with self.assertRaises(ValueError): release.seal(args)
         self.assertFalse(manifest.exists())
 
-    def test_local_install_is_explicit_and_macos_only(self):
-        with patch.dict(os.environ,{},clear=True),patch.object(installer.platform,'system',return_value='Darwin'):
+    def test_local_install_is_explicit_and_never_runs_as_hosted_ci(self):
+        with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(ValueError):installer.installation_context()
-            self.assertEqual(installer.installation_context(True),'local-macos')
-        with patch.dict(os.environ,{},clear=True),patch.object(installer.platform,'system',return_value='Linux'):
-            with self.assertRaises(ValueError):installer.installation_context(True)
+            self.assertEqual(installer.installation_context(True),'local')
         with patch.dict(os.environ,{'GITHUB_ACTIONS':'true','GITHUB_ENV':'/env','GITHUB_PATH':'/path'},clear=True):
             self.assertEqual(installer.installation_context(),'github-actions')
             with self.assertRaises(ValueError):installer.installation_context(True)
+
+    def test_local_tools_come_from_the_recorded_installation(self):
+        (self.root/'environment.json').write_text(json.dumps({'variables':{'JAVA_HOME':'/pinned/jdk'},'path':['/pinned/jdk/bin','/pinned/rust/bin']}))
+        environment=installer.local_environment(self.root,{'PATH':'/usr/bin','JAVA_HOME':'/system/jdk'})
+        self.assertEqual(environment['JAVA_HOME'],'/pinned/jdk')
+        self.assertEqual(environment['PATH'].split(os.pathsep),['/pinned/jdk/bin','/pinned/rust/bin','/usr/bin'])
+
+    def test_command_line_file_with_a_private_build_path_is_not_packaged(self):
+        home=self.root/'private user'
+        with patch.object(release.Path,'home',return_value=home), patch.object(release,'ROOT',self.root/'elsewhere'):
+            good=io.BytesIO(b'/source/iris-market/src/main.rs')
+            bad=io.BytesIO(b'x'*(1024*1024-3)+str(home.resolve()).encode()+b'/src/main.rs')
+            self.assertIsNone(release.private_paths_in(good,{}))
+            self.assertIsNotNone(release.private_paths_in(bad,{}))
+
+    def built(self, folder, platform, commit=COMMIT):
+        """What one computer hands back: a file and the receipt that names it."""
+        folder.mkdir(parents=True,exist_ok=True)
+        name=builder.asset_name(TAG,platform)
+        (folder/name).write_bytes(b'built '+platform.encode())
+        (folder/(name+'.build.json')).write_text(json.dumps({'asset':name,'tag':TAG,'platform':platform,'sourceCommit':commit,'sha256':release.sha256(folder/name)}))
+        return folder/name
+
+    def test_each_computer_hands_back_exactly_its_files(self):
+        self.assertEqual({p for platforms in builder.PLATFORMS.values() for p in platforms},{'cli-macos-arm64','cli-macos-x64','cli-linux-x64','cli-windows-x64','android-arm64'})
+        out=self.root/'release'; out.mkdir(); partial=self.root/'partial'
+        for platform in builder.PLATFORMS['linux']: self.built(partial,platform)
+        (partial/'inputs-linux.json').write_text('{}')
+        self.assertEqual(len(builder.collect('linux',partial,out,TAG,COMMIT)),2)
+        self.assertTrue((out/'iris-market-v0.1.0-alpha.1-android-arm64.unsigned.apk').is_file())
+        self.assertTrue((out/'inputs-linux.json').is_file())
+        for platform in builder.PLATFORMS['linux']: self.built(partial,platform)
+        with self.assertRaisesRegex(ValueError,'overwrite'):builder.collect('linux',partial,out,TAG,COMMIT)
+
+    def test_a_missing_changed_or_older_file_is_refused(self):
+        for case in ('missing','changed','older'):
+            partial=self.root/case; out=self.root/(case+'-out'); out.mkdir()
+            file=self.built(partial,'cli-windows-x64','c'*40 if case=='older' else COMMIT)
+            if case=='missing':file.unlink()
+            if case=='changed':file.write_bytes(b'other bytes')
+            with self.assertRaises(ValueError):builder.collect('windows',partial,out,TAG,COMMIT)
+            self.assertEqual(list(out.iterdir()),[])
+
+    def test_builds_name_no_computer_and_say_which_setting_is_missing(self):
+        with patch.dict(os.environ,{},clear=True):
+            self.assertEqual(builder.docker(),['docker'])
+            with self.assertRaisesRegex(ValueError,'MARKET_WINDOWS_SSH'):builder.windows_host()
+        with patch.dict(os.environ,{'MARKET_LINUX_DOCKER':'fixture','MARKET_WINDOWS_SSH':'fixture'},clear=True):
+            self.assertEqual(builder.docker(),['docker','--context','fixture'])
+            self.assertEqual(builder.windows_host(),'fixture')
+        with patch.dict(os.environ,{'MARKET_WINDOWS_SSH':'-oProxyCommand=fixture'},clear=True):
+            with self.assertRaises(ValueError):builder.windows_host()
 
     def test_native_tool_mutation_is_rejected(self):
         prefix=self.root/'toolchain/bin';prefix.mkdir(parents=True)

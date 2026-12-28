@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {lookupGitHubRelease, previousRelease, publicationRecord, recordFrom, requireListed, validateGitHubRelease, validateOptionalGitHubProof, validatePublicProof} from './publish-alpha.mjs';
+import {eventually, lookupGitHubRelease, previousRelease, publicationRecord, recordFrom, requireListed, validateGitHubRelease, validateOptionalGitHubProof, validatePublicProof} from './publish-alpha.mjs';
 
 const expected={tag:'v0.1.3-alpha.1',sourceCommit:'a'.repeat(40),files:Array.from({length:11},(_,index)=>({name:`asset-${index}`,bytes:index+1,sha256:String(index%10).repeat(64)}))};
 const github=()=>({tag_name:expected.tag,target_commitish:expected.sourceCommit,draft:true,prerelease:true,assets:expected.files.map(file=>({name:file.name,size:file.bytes,digest:`sha256:${file.sha256}`,state:'uploaded'}))});
@@ -80,4 +80,12 @@ test('hashtree publication does not require a prior GitHub release proof but rej
   } finally {
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+test('a read is asked again, and its last failure is not hidden',async()=>{
+  const answers=[undefined,Error('no answer'),'draft'];let asked=0;
+  const read=()=>{const answer=answers[asked++];if(answer instanceof Error)throw answer;return answer;};
+  assert.equal(await eventually(read,{wait:0}),'draft');assert.equal(asked,3);
+  assert.equal(await eventually(()=>undefined,{tries:2,wait:0}),undefined);
+  await assert.rejects(eventually(()=>{throw Error('still down');},{tries:2,wait:0}),/still down/);
 });

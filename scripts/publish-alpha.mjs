@@ -70,6 +70,14 @@ export function lookupGitHubRelease(tag, get = value => gh(`releases/tags/${valu
     return matches[0];
   }
 }
+/** Ask again for a while: a new draft shows up late, and a relay can miss one question. Only for reading. */
+export async function eventually(read, {tries=5, wait=3000}={}) {
+  for(let attempt=1;;attempt++) {
+    try { const value=await read(); if(value!==undefined || attempt===tries)return value; }
+    catch(error) { if(attempt===tries)throw error; }
+    await new Promise(resolve=>setTimeout(resolve,wait));
+  }
+}
 async function github(operation, options, expected) {
   if(operation==='github-verify') {
     const release=validateGitHubRelease(await publicJSON(`https://api.github.com/repos/${repo}/releases/tags/${expected.tag}`),expected,false);
@@ -90,7 +98,7 @@ async function github(operation, options, expected) {
     let release=lookupGitHubRelease(expected.tag);
     if (!release) {
       run('gh',['release','create',expected.tag,'--repo',repo,'--verify-tag','--target',expected.sourceCommit,'--draft','--prerelease','--title',`Iris Market ${expected.tag}`,'--notes-file',path.resolve(options.notes)]);
-      release=lookupGitHubRelease(expected.tag);
+      release=await eventually(()=>lookupGitHubRelease(expected.tag));
     }
     require(release && release.draft && release.prerelease && release.target_commitish===expected.sourceCommit,'Existing release is not this draft; no assets replaced');
     require(release.assets.every(asset=>expected.files.some(file=>file.name===asset.name && file.bytes===asset.size && asset.digest===`sha256:${file.sha256}`)),'Existing draft assets differ; no assets replaced');
@@ -157,10 +165,11 @@ async function hashtree(operation,options,expected) {
     const env={...process.env,NOSTR_PREFER_LOCAL:'0',HTREE_PREFER_LOCAL_DAEMON:'0',HTREE_PREFER_LOCAL_RELAY:'0',HTREE_DATA_DIR:path.join(work,'publisher-data')};
     for(const name of ['NOSTR_SECRET_KEY','HTREE_LOCAL_DAEMON_ONLY','HTREE_GIT_REBUILD_FROM_LOCAL'])delete env[name];
     require(htree(binary,['user'],env).includes(prior.owner),'Current publisher is not the established release owner');
-    const priorRecord=recordFrom(htree(binary,['cat',`${prior.versionNhash}/release.json`],env));
+    const read=args=>eventually(()=>htree(binary,args,env));
+    const priorRecord=recordFrom(await read(['cat',`${prior.versionNhash}/release.json`]));
     require(priorRecord.tag===prior.tag && priorRecord.commit===prior.commit,'Previous immutable release differs from its proof');
     const list=`${prior.owner}/${encodeURIComponent(tree)}`;
-    requireListed(htree(binary,['info',list],env),prior.tag);
+    requireListed(await read(['info',list]),prior.tag);
     const stage=path.join(work,'stage');await mkdir(stage);await mkdir(path.join(stage,'assets'));
     for(const file of expected.files)await copyFile(path.join(options.assets,file.name),path.join(stage,'assets',file.name));
     const notes=await readFile(options.notes);require(notes.length<=1024*1024,'Release notes exceed their bound');await writeFile(path.join(stage,'notes.md'),notes,{flag:'wx'});
@@ -169,10 +178,18 @@ async function hashtree(operation,options,expected) {
     const added=htree(binary,['add',stage],env);const hashes=added.match(/nhash1[ac-hj-np-z02-9]+/gi);
     require(hashes?.length,'No immutable release hash returned');const versionNhash=hashes.at(-1);
     await checked(options); // Recheck sealed artifacts immediately before public mutation.
-    const output=htree(binary,['release','publish',tree,expected.tag,versionNhash],env);
-    require(output.includes('Loading existing release path'),'Existing release inventory was not loaded; inspect before proceeding');
-    const extended=htree(binary,['info',list],env);
-    for(const tag of [prior.tag,expected.tag])requireListed(extended,tag);
+    // One relay that doesn't take the new list fails the whole command, also when the
+    // others have it. What counts is the list that people get now.
+    let failure;
+    try {
+      const output=htree(binary,['release','publish',tree,expected.tag,versionNhash],env);
+      require(output.includes('Loading existing release path'),'Existing release inventory was not loaded; inspect before proceeding');
+    } catch(error) { failure=error; }
+    try {
+      const extended=await read(['info',list]);
+      for(const tag of [prior.tag,expected.tag])requireListed(extended,tag);
+    } catch(error) { throw failure ?? error; }
+    if(failure)console.error('The new version is listed, but not every relay took it. Send them the list again.');
     await save(path.join(work,'publication.json'),{...expected,published:true,versionNhash,releaseTree:tree,owner:prior.owner,previous:prior});
     return;
   }

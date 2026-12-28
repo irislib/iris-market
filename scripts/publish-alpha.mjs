@@ -135,6 +135,10 @@ export function previousRelease(proof) {
   require(/^v\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(proof.tag??'') && /^[a-f0-9]{40}$/.test(proof.sourceCommit??''),'Previous release identity is invalid');
   return {owner,tag:proof.tag,commit:proof.sourceCommit,versionNhash:proof.versionNhash};
 }
+/** Some relays answer with a version list from long ago. Extending that one would drop every release since. */
+export function requireListed(listing, tag) {
+  require(listing.split('\n').some(line=>/^\s*\[dir\]\s/.test(line) && line.trim().split(/\s+/)[1]===tag),`The version list to extend lacks ${tag}; use relays that have the current list`);
+}
 export async function validateOptionalGitHubProof(proofPath, expected) {
   let raw;
   try { raw = await readFile(proofPath, 'utf8'); }
@@ -155,6 +159,8 @@ async function hashtree(operation,options,expected) {
     require(htree(binary,['user'],env).includes(prior.owner),'Current publisher is not the established release owner');
     const priorRecord=recordFrom(htree(binary,['cat',`${prior.versionNhash}/release.json`],env));
     require(priorRecord.tag===prior.tag && priorRecord.commit===prior.commit,'Previous immutable release differs from its proof');
+    const list=`${prior.owner}/${encodeURIComponent(tree)}`;
+    requireListed(htree(binary,['info',list],env),prior.tag);
     const stage=path.join(work,'stage');await mkdir(stage);await mkdir(path.join(stage,'assets'));
     for(const file of expected.files)await copyFile(path.join(options.assets,file.name),path.join(stage,'assets',file.name));
     const notes=await readFile(options.notes);require(notes.length<=1024*1024,'Release notes exceed their bound');await writeFile(path.join(stage,'notes.md'),notes,{flag:'wx'});
@@ -165,6 +171,8 @@ async function hashtree(operation,options,expected) {
     await checked(options); // Recheck sealed artifacts immediately before public mutation.
     const output=htree(binary,['release','publish',tree,expected.tag,versionNhash],env);
     require(output.includes('Loading existing release path'),'Existing release inventory was not loaded; inspect before proceeding');
+    const extended=htree(binary,['info',list],env);
+    for(const tag of [prior.tag,expected.tag])requireListed(extended,tag);
     await save(path.join(work,'publication.json'),{...expected,published:true,versionNhash,releaseTree:tree,owner:prior.owner,previous:prior});
     return;
   }

@@ -4,6 +4,7 @@ pub mod collections;
 pub mod conversation_context;
 pub mod delivery_cost;
 pub mod escrow;
+mod feed_history;
 pub mod geo;
 pub mod home_linear;
 pub mod identity;

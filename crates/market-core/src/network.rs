@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, Semaphore, mpsc},
+    sync::{Notify, Semaphore, mpsc, oneshot},
     time::Instant,
 };
 
@@ -173,30 +173,15 @@ pub(crate) async fn run(
                 continue;
             }
         };
-        if let Ok(report) = bus
-            .query(
-                listing::filters(filter.until(live_since)),
-                QueryOptions {
-                    limit: Some(browse_limit),
-                },
-            )
-            .await
-        {
-            let now = listing::now();
-            let prepared: Vec<_> = report
-                .events
-                .into_iter()
-                .filter_map(|event| {
-                    crate::store::PreparedListing::parse_verified(&event.event, now).ok()
-                })
-                .collect();
-            if !prepared.is_empty() {
-                let mut s = state.lock().unwrap();
-                if s.store.ingest_batch(prepared).unwrap_or(0) > 0 {
-                    s.note_listings_changed();
-                }
-            }
-        }
+        let (enough, loaded) = oneshot::channel();
+        let history = tokio::spawn(crate::feed_history::load(
+            bus.clone(),
+            state.clone(),
+            listing::filters(filter.until(live_since)),
+            enough,
+        ));
+        // Listings show meanwhile. Everything below is better asked once most of them are here.
+        let _ = loaded.await;
         let mut metadata_queried = std::collections::HashSet::new();
         let mut metadata_listings_gen: Option<u64> = None;
         let mut buying_request = 0;
@@ -279,6 +264,18 @@ pub(crate) async fn run(
                     }
                 }
             }
+            // The list is complete without the names of its sellers, which follow.
+            let connected = bus
+                .client()
+                .relays()
+                .await
+                .values()
+                .any(|r| r.is_connected());
+            state.lock().unwrap().set_status(if connected {
+                "Connected"
+            } else {
+                "Offline · changes queued"
+            });
             // These are authors of the public marketplace feed, never inbox peers.
             let (authors, public_cache) = {
                 let s = state.lock().unwrap();
@@ -355,17 +352,6 @@ pub(crate) async fn run(
                     }
                 }
             }
-            let connected = bus
-                .client()
-                .relays()
-                .await
-                .values()
-                .any(|r| r.is_connected());
-            state.lock().unwrap().set_status(if connected {
-                "Connected"
-            } else {
-                "Offline · changes queued"
-            });
             let changed = {
                 let s = state.lock().unwrap();
                 s.buying_request != buying_request
@@ -377,6 +363,7 @@ pub(crate) async fn run(
             }
             tokio::select! { _ = &mut notified => {}, _ = tokio::time::sleep(Duration::from_secs(20)) => {} }
         }
+        history.abort();
         drop(subscription);
         bus.client().shutdown().await;
     }

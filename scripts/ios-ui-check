@@ -13,6 +13,8 @@ if [[ -n "${MARKET_IOS_TEST_ONLY:-}" ]]; then
   set -- "-only-testing:$MARKET_IOS_TEST_ONLY"
 else
   "$TASK_ROOT/scripts/ios-core" test
+  "$TASK_ROOT/scripts/ios-core"
+  "$TASK_ROOT/scripts/ios-build" framework
 fi
 if [[ ! -f "$TASK_ROOT/ios/IrisMarket.xcodeproj/project.pbxproj" || "$TASK_ROOT/ios/project.yml" -nt "$TASK_ROOT/ios/IrisMarket.xcodeproj/project.pbxproj" ]]; then
   (cd "$TASK_ROOT/ios" && xcodegen generate --spec project.yml)

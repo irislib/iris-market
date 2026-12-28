@@ -61,7 +61,10 @@ def release_environment(environment):
 
 def verify_release_paths(artifact, environment):
     markers = [str(path).encode() for path, _ in private_path_remaps(environment)]
-    overlap = max(map(len, markers)) - 1
+    # Apple's SQLite is as old as the phone or Mac it is on, and an app that asks
+    # it for a newer function does not start there. The apps bring their own.
+    apple_sqlite = b'/usr/lib/libsqlite3'
+    overlap = max(map(len, [*markers, apple_sqlite])) - 1
     with zipfile.ZipFile(artifact) as archive:
         release.require(sum(entry.file_size for entry in archive.infolist()) <= 1024**3, 'Native archive exceeds verification bound')
         for entry in archive.infolist():
@@ -70,6 +73,7 @@ def verify_release_paths(artifact, environment):
                 while block := stream.read(1024*1024):
                     data = previous + block
                     release.require(not any(marker in data for marker in markers), 'Native release payload contains a private build path')
+                    release.require(apple_sqlite not in data, 'The app depends on the SQLite of the device: '+entry.filename)
                     previous = data[-overlap:]
 
 
@@ -155,7 +159,7 @@ def apple_project(stage, platform, environment):
             info['MarketNotificationKeychainGroup'] = '$(AppIdentifierPrefix)to.iris.market.notifications'
             text = text.replace('CODE_SIGN_ENTITLEMENTS: NonPush.entitlements', 'CODE_SIGN_ENTITLEMENTS: Market.entitlements')
             dependency = '      - target: MarketNotificationService\n        embed: true\n'
-            marker = '      - sdk: libsqlite3.tbd\n'
+            marker = '      - sdk: Security.framework\n'
             release.require(marker in text, 'Expected iOS app framework dependencies')
             text = text.replace(marker, marker+dependency, 1)
             nse_info = plistlib.loads((source/'NotificationService/Info.plist').read_bytes())
@@ -260,13 +264,7 @@ def build_ios(args, stage, cache, environment):
     bindings(stage, cache, environment, 'swift')
     environment.update(IPHONEOS_DEPLOYMENT_TARGET='16.0', CFLAGS_aarch64_apple_ios='-miphoneos-version-min=16.0', MARKET_APS_ENVIRONMENT='production')
     environment['CFLAGS_aarch64_apple_ios'] += ' '+ ' '.join(shlex.quote('-ffile-prefix-map='+str(path)+'='+virtual) for path, virtual in private_path_remaps(environment))
-    sdk = Path(subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip())
-    release.require((sdk/'usr/lib/libsqlite3.tbd').is_file(), 'Selected iOS SDK lacks system SQLite')
-    # libsqlite3-sys supports explicit system linkage even when another crate
-    # enables its bundled feature. Never resolve a host Homebrew/pkg-config lib.
     ios_env = dict(environment)
-    ios_env.update(LIBSQLITE3_SYS_USE_PKG_CONFIG='1', SQLITE3_NO_PKG_CONFIG='1',
-                   SQLITE3_STATIC='0', SQLITE3_LIB_DIR=str(sdk/'usr/lib'), SQLITE3_INCLUDE_DIR=str(sdk/'usr/include'))
     ios_flags = ios_env.get('CARGO_ENCODED_RUSTFLAGS', '').split('\x1f') if ios_env.get('CARGO_ENCODED_RUSTFLAGS') else []
     ios_flags += ['-C', 'link-arg=-Wl,-install_name,@rpath/IrisMarketCoreFFI.framework/IrisMarketCoreFFI']
     ios_env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(ios_flags)
@@ -294,10 +292,6 @@ def build_ios(args, stage, cache, environment):
 def build_macos(args, stage, cache, environment):
     release.require(sys.platform == 'darwin', 'macOS release requires macOS/Xcode')
     environment['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
-    sdk = Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
-    release.require((sdk/'usr/lib/libsqlite3.tbd').is_file(), 'Selected macOS SDK lacks system SQLite')
-    environment.update(LIBSQLITE3_SYS_USE_PKG_CONFIG='1', SQLITE3_NO_PKG_CONFIG='1',
-                       SQLITE3_STATIC='0', SQLITE3_LIB_DIR=str(sdk/'usr/lib'), SQLITE3_INCLUDE_DIR=str(sdk/'usr/include'))
     if bindings(stage, cache, environment, 'swift', target='aarch64-apple-darwin') != 'aarch64-apple-darwin':
         rust(environment, 'build', '--locked', '--release', '-p', 'iris-market-app', '--features', 'iris-market-app/cashu-wallet', '--target', 'aarch64-apple-darwin')
     apple_project(stage, args.platform, environment)

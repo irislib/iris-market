@@ -64,7 +64,7 @@ targets:
         INFOPLIST_FILE: Info.plist
         ENABLE_APP_SANDBOX: NO
         SWIFT_INCLUDE_PATHS: '$(inherited) "$(PROJECT_DIR)/.build/headers"'
-        OTHER_LDFLAGS: '$(inherited) "$(MARKET_MACOS_STATIC_LIB)" -framework Security -framework SystemConfiguration -lresolv -lsqlite3'
+        OTHER_LDFLAGS: '$(inherited) "$(MARKET_MACOS_STATIC_LIB)" -framework Security -framework SystemConfiguration -lresolv'
         COMPILER_INDEX_STORE_ENABLE: NO
       configs:
         Debug:

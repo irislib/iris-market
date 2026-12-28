@@ -157,19 +157,18 @@ class AlphaContract(unittest.TestCase):
                 native.apple_project(stage,'ios-arm64',{'MARKET_IOS_PUSH_ENABLED':'1','MARKET_IOS_PROFILE_UUID':'fixture-main'})
             (stage/'Info.plist').unlink()
             (stage/'NotificationService-Info.plist').unlink()
-            (source/'ios/project.yml').write_text('PRODUCT_BUNDLE_IDENTIFIER: to.iris.market\n      - sdk: libsqlite3.tbd\n')
+            (source/'ios/project.yml').write_text('PRODUCT_BUNDLE_IDENTIFIER: to.iris.market\n      - sdk: Security.framework\n')
             with self.assertRaisesRegex(ValueError,'Expected exactly one iOS signing target'):
                 native.apple_project(stage,'ios-arm64',{'MARKET_IOS_PUSH_ENABLED':'1','MARKET_IOS_PROFILE_UUID':'fixture-main','MARKET_IOS_NSE_PROFILE_UUID':'fixture-nse'})
             run.assert_not_called()
 
     def test_ios_archive_uses_target_profiles_and_exports_both_bundles(self):
         source=self.root/'source'; icon=source/'ios/Assets.xcassets/AppIcon.appiconset/Contents.json'; icon.parent.mkdir(parents=True);icon.write_text('{}')
-        sdk=self.root/'sdk';(sdk/'usr/lib').mkdir(parents=True);(sdk/'usr/lib/libsqlite3.tbd').write_text('fixture')
         stage=self.root/'stage';stage.mkdir();(stage/'export').mkdir();(stage/'export/fixture.ipa').write_bytes(b'fixture')
         output=self.root/'output';output.mkdir()
         args=SimpleNamespace(tag=TAG,build_number=12,platform='ios-arm64',output=output)
         environment={'MARKET_IOS_PUSH_ENABLED':'1','MARKET_APPLE_TEAM_ID':'fixture-team','MARKET_IOS_SIGNING_IDENTITY':'fixture-identity','MARKET_IOS_PROFILE_UUID':'fixture-main','MARKET_IOS_NSE_PROFILE_UUID':'fixture-nse'}
-        with patch.object(native,'ROOT',source),patch.object(native.sys,'platform','darwin'),patch.object(native,'ios_signing_preflight'),patch.object(native,'bindings'),patch.object(native,'rust'),patch.object(native,'apple_headers'),patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'),patch.object(native,'apple_project'),patch.object(native.subprocess,'check_output',return_value=str(sdk)),patch.object(native,'run') as run:
+        with patch.object(native,'ROOT',source),patch.object(native.sys,'platform','darwin'),patch.object(native,'ios_signing_preflight'),patch.object(native,'bindings'),patch.object(native,'rust'),patch.object(native,'apple_headers'),patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'),patch.object(native,'apple_project'),patch.object(native,'run') as run:
             native.build_ios(args,stage,self.root/'cache',environment)
         xcfw = next(call.args[0] for call in run.call_args_list if '-create-xcframework' in call.args[0])
         self.assertIn('-framework', xcfw)
@@ -209,12 +208,11 @@ class AlphaContract(unittest.TestCase):
 
     def test_ios_nonpush_archive_exports_only_main_profile(self):
         source=self.root/'source'; icon=source/'ios/Assets.xcassets/AppIcon.appiconset/Contents.json'; icon.parent.mkdir(parents=True); icon.write_text('{}')
-        sdk=self.root/'sdk'; (sdk/'usr/lib').mkdir(parents=True); (sdk/'usr/lib/libsqlite3.tbd').write_text('fixture')
         stage=self.root/'stage'; stage.mkdir(); (stage/'export').mkdir(); (stage/'export/fixture.ipa').write_bytes(b'fixture')
         output=self.root/'output'; output.mkdir()
         args=SimpleNamespace(tag=TAG,build_number=13,platform='ios-arm64',output=output)
         environment={'MARKET_IOS_PUSH_ENABLED':'0','MARKET_APPLE_TEAM_ID':'fixture-team','MARKET_IOS_SIGNING_IDENTITY':'fixture-identity','MARKET_IOS_PROFILE_UUID':'fixture-main'}
-        with patch.object(native,'ROOT',source), patch.object(native.sys,'platform','darwin'), patch.object(native,'ios_signing_preflight') as signing, patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_headers'), patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'), patch.object(native,'apple_project'), patch.object(native.subprocess,'check_output',return_value=str(sdk)), patch.object(native,'run') as run:
+        with patch.object(native,'ROOT',source), patch.object(native.sys,'platform','darwin'), patch.object(native,'ios_signing_preflight') as signing, patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_headers'), patch.object(native,'apple_ios_framework',return_value=stage/'IrisMarketCoreFFI.framework'), patch.object(native,'apple_project'), patch.object(native,'run') as run:
             native.build_ios(args,stage,self.root/'cache',environment)
         signing.assert_called_once_with(environment)
         archive=next(call.args[0] for call in run.call_args_list if 'archive' in call.args[0])
@@ -332,11 +330,9 @@ class AlphaContract(unittest.TestCase):
 
     def test_macos_packages_signed_archive_product_not_build_product(self):
         stage=self.root/'stage'; cache=self.root/'cache'
-        sdk=self.root/'macos-sdk'; (sdk/'usr/lib').mkdir(parents=True); (sdk/'usr/lib/libsqlite3.tbd').write_text('fixture')
         args=SimpleNamespace(platform='macos-arm64',tag=TAG,build_number=1,output=self.root)
         environment={'MARKET_MACOS_SIGNING_IDENTITY':'synthetic identity','MARKET_APPLE_TEAM_ID':'synthetic team'}
         def fake_check_output(command, **kwargs):
-            if command[0] == 'xcrun': return str(sdk)
             return entitlements_xml[0]
         entitlements_xml = [plistlib.dumps({})]
         with patch.object(native.sys,'platform','darwin'), patch.object(native,'bindings'), patch.object(native,'rust'), patch.object(native,'apple_project'), patch.object(native,'run') as run, patch.object(native.subprocess,'check_output',side_effect=fake_check_output):
@@ -354,7 +350,6 @@ class AlphaContract(unittest.TestCase):
         self.assertEqual(commands[1],['codesign','--verify','--deep','--strict',app])
         self.assertIn('--zlibCompressionLevel', commands[2])
         self.assertEqual(commands[2][-2],app)
-        self.assertEqual(environment['SQLITE3_LIB_DIR'], str(sdk/'usr/lib'))
 
     def test_ios_framework_bundle_sets_rpath_install_name_and_plist(self):
         stage=self.root/'fw-stage'; (stage/'Bindings').mkdir(parents=True)
@@ -437,6 +432,12 @@ class AlphaContract(unittest.TestCase):
         with zipfile.ZipFile(bad,'w') as archive:
             archive.writestr('Payload/Market',b'x'*(1024*1024-3)+str(Path.home()).encode()+b'/private.rs')
         with self.assertRaises(ValueError):native.verify_release_paths(bad,{})
+
+    def test_native_archive_rejects_the_database_library_of_the_device(self):
+        old=self.root/'old.ipa'
+        with zipfile.ZipFile(old,'w') as archive:
+            archive.writestr('Payload/Market',b'x'*(1024*1024-5)+b'/usr/lib/libsqlite3.dylib\0')
+        with self.assertRaisesRegex(ValueError,'SQLite of the device: Payload/Market'):native.verify_release_paths(old,{})
 
     def test_rejects_ambiguous_identity(self):
         for tag in ('latest', 'v0.1.0', 'v0.1.0-alpha.0', '../alpha.1'):

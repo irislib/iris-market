@@ -149,8 +149,8 @@ built PWA lifecycle.
   Build with `./scripts/ios-core && ./scripts/ios-build`, launch an isolated
   macOS preview with `scripts/macos-test-launch`, and run simulator UI checks
   with `MARKET_IOS_SIMULATOR_ID=<id> ./scripts/ios-ui-check`. It also runs the
-  wallet tests in that booted simulator, because the apps use Apple's own SQLite
-  and other tests an older one.
+  wallet tests in that booted simulator. The apps bring their own SQLite, because
+  Apple's is as old as the phone or Mac it is on.
 - **Android:** Requires JDK 17, Android SDK 36, NDK `28.2.13676358`, and
   `aarch64-linux-android`. Build with `./scripts/android-build` and run emulator
   checks with `./scripts/android-ui-check emulator-<port>`.

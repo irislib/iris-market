@@ -34,20 +34,40 @@ test('fractional thumb values are labeled scores and never become counts or star
 });
 
 test('empty and incomplete lookups show the known count without a network warning',async()=>{
-  let complete=false,calls=0;
-  const ui=setupProductReviews({listing,query:async()=>{calls++;return{events:[],complete};}});await ui.start();
-  assert(find(ui.element,'No reviews of this item yet'));assert.equal(find(ui.element,'Refresh').hidden,false);
-  assert.equal(all(ui.element).some(node=>/unavailable|Couldn/.test(node.textContent)),false);
-  complete=true;await ui.refresh();assert.equal(calls,2);assert(find(ui.element,'No reviews of this item yet'));assert.equal(find(ui.element,'Refresh').hidden,true);ui.destroy();
+  const ui=setupProductReviews({listing,query:async()=>({events:[],complete:false})});await ui.start();
+  assert(find(ui.element,'No reviews of this item yet'));assert.equal(find(ui.element,'Refresh'),undefined,'nobody has to press for more');
+  assert.equal(all(ui.element).some(node=>/unavailable|Couldn/.test(node.textContent)),false);ui.destroy();
 });
 
-test('a failed refresh preserves visible reviews without an error notice',async()=>{
-  let failed=false;const value=review(),ui=setupProductReviews({listing,query:async filters=>{
-    if(failed)throw Error('Relay disconnected');return queryFor(value)(filters);
-  }});await ui.start();failed=true;await ui.refresh();
+/** A connection that stays open: `send` is what relays deliver, `open` the filters still listened to. */
+function connection(){const entries=[];return{subscribe(filters,{onEvent}){const entry={filters,onEvent};entries.push(entry);return{close(){entries.splice(entries.indexOf(entry),1);}};},open:()=>entries.map(entry=>entry.filters),send:event=>{for(const entry of [...entries])entry.onEvent(event);}};}
+const later=()=>new Promise(resolve=>setTimeout(resolve,130));
+
+test('a new review, its new version and its deletion appear without a press, and leaving the listing closes the connection',async()=>{
+  const live=connection(),ui=setupProductReviews({listing,query:async()=>({events:[],complete:true}),subscribe:live.subscribe});await ui.start();
+  assert(find(ui.element,'No reviews of this item yet'));assert.equal(live.open().length,1);assert.deepEqual(live.open()[0][0]['#d'],[`a:${target}`,target]);
+  const now=Math.floor(Date.now()/1000),first=review();live.send(first);await later();
   assert(find(ui.element,'1 review · Purchases not verified'));assert(find(ui.element,'Recommends this item'));
-  assert.equal(all(ui.element).some(node=>/Couldn|unavailable|disconnected/.test(node.textContent)),false);
-  assert.equal(find(ui.element,'Refresh').hidden,false);ui.destroy();
+  assert(live.open().flat().some(filter=>filter.kinds[0]===5&&filter['#e']?.includes(first.id)),'its deletion is listened for');
+  const second=finalizeEvent({kind:31555,created_at:now+1,content:'Changed my mind.',tags:[['d',`a:${target}`],['rating','0','thumb']]},secret);live.send(second);await later();
+  assert(find(ui.element,'Doesn’t recommend this item'));assert.equal(find(ui.element,'Recommends this item'),undefined);
+  live.send(finalizeEvent({kind:5,created_at:now+2,content:'',tags:[['e',second.id],['a',`31555:${author}:a:${target}`]]},secret));await later();
+  assert(find(ui.element,'No reviews of this item yet'));assert.equal(find(ui.element,'Doesn’t recommend this item'),undefined);
+  live.send(first);await later();assert(find(ui.element,'No reviews of this item yet'),'an older version does not come back');
+  ui.destroy();assert.equal(live.open().length,0);
+});
+
+test('a lookup that fails shows the reviews as soon as the connection delivers them',async()=>{
+  const live=connection(),ui=setupProductReviews({listing,query:async()=>{throw Error('Relay disconnected');},subscribe:live.subscribe});await ui.start();
+  assert(find(ui.element,'No reviews of this item yet'));assert.equal(all(ui.element).some(node=>/Couldn|unavailable|disconnected/.test(node.textContent)),false);
+  live.send(review());await later();assert(find(ui.element,'Recommends this item'));ui.destroy();
+});
+
+test('a review that was deleted stays away while the first lookup still runs',async()=>{
+  const live=connection(),gone=review(),deletion=finalizeEvent({kind:5,created_at:gone.created_at+1,content:'',tags:[['e',gone.id]]},secret);let answer;
+  const ui=setupProductReviews({listing,query:filters=>filters[0].kinds[0]===5?Promise.resolve({events:[deletion],complete:true}):answer?Promise.resolve({events:[gone],complete:true}):new Promise(resolve=>{answer=()=>resolve({events:[gone],complete:true});}),subscribe:live.subscribe});
+  const started=ui.start();live.send(gone);await later();assert.equal(find(ui.element,'Recommends this item'),undefined);
+  answer();await started;assert(find(ui.element,'No reviews of this item yet'));await later();assert.equal(find(ui.element,'Recommends this item'),undefined);ui.destroy();
 });
 
 test('navigation aborts a pending query and late results cannot repopulate the detached panel',async()=>{

@@ -48,10 +48,13 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
     if(/^orders\/[0-9a-f]{64}(?:%3[Aa]|:)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(path))return true
     return /^(?:|index\.html|saved|post|courier|settings(?:\/profile)?|wallet|orders(?:\/[A-Za-z0-9_-]+)?|messages(?:\/npub1[ac-hj-np-z02-9]{58})?|npub1[ac-hj-np-z02-9]{58}(?:\/[^/]+)?|naddr1[ac-hj-np-z02-9]+)$/.test(path)
   }
+  /** A file that belongs to one release only, as its name changes with what is in it. */
+  const releaseFile=(href:string)=>href.startsWith(base.href)&&isImmutablePath(href.slice(base.href.length))
+  const others=async()=>(await caches.keys()).filter(key=>key.startsWith(prefix)&&key!==name)
   function handles(request:Request) {
     if(request.method!=='GET')return false
     const url=new URL(request.url)
-    return request.mode==='navigate'?navigation(url):!url.search&&(files.has(url.href)||optionalFiles.has(url.href))
+    return request.mode==='navigate'?navigation(url):!url.search&&(files.has(url.href)||optionalFiles.has(url.href)||releaseFile(url.href))
   }
   return {
     name,handles,
@@ -59,7 +62,7 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
       // Verify the entire core shell release before finishing install. Write each verified
       // asset incrementally so peak RAM stays bounded, and delete the cache atomically on error.
       const entries=[...files.entries()]
-      const earlier=(await caches.keys()).filter(key=>key.startsWith(prefix)&&key!==name)
+      const earlier=await others()
       const cache=await caches.open(name)
       /** What an earlier release already saved and did not change is not downloaded again. */
       const kept=async(url:string,asset:ShellAsset)=>{
@@ -80,7 +83,8 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
       // Extras that somebody uses, such as the map, stay with them too.
       for(const [url,asset] of optionalFiles)try{const saved=await kept(url,asset);if(saved)await cache.put(url,saved)}catch{/* Saved again on the next use. */}
     },
-    async activate(){for(const key of await caches.keys())if(key.startsWith(prefix)&&key!==name)await caches.delete(key)},
+    /** The release before this one stays for the pages that are open with it. The browser lists caches oldest first. */
+    async activate(){for(const key of(await others()).slice(0,-1))await caches.delete(key)},
     async respond(request:Request){
       if(!handles(request))throw new Error('Request is outside the offline shell')
       const url=request.mode==='navigate'?index:request.url
@@ -93,6 +97,7 @@ export function createOfflineShell({scope,revision,assets,onDemand=[],caches,fet
         try{await cache.put(url,verified.clone())}catch{/* Storage pressure never blocks serving a verified response. */}
         return verified
       }
+      if(!files.has(url))for(const key of(await others()).reverse()){const saved=await(await caches.open(key)).match(url);if(saved)return saved}
       // Cache eviction may occur under storage pressure. Do not save an
       // unverified network replacement into this immutable release cache.
       return fetch(new Request(networkURL(url),{credentials:'omit',redirect:'error'}))

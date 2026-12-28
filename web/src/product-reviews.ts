@@ -110,8 +110,17 @@ export function productReviewSummary(reviews:ProductReview[]) {
   return {count:items.length,ratingMax:1 as const,averageThumb:items.length?items.reduce((sum,review)=>sum+review.rating,0)/items.length:null};
 }
 
+/** Every review that names this product, in the current or an older form. */
+export const productReviewFilters=(target:string):Filter[]=>[{kinds:[PRODUCT_REVIEW_KIND],'#d':[`a:${target}`,target],limit:64},{kinds:[PRODUCT_REVIEW_KIND],'#a':[target],limit:64}];
+/** What can change or remove these reviews later: a newer version and a deletion, both by the same person. */
+export function productReviewControlFilters(events:Event[]):Filter[] {
+  const reviews=events.filter(event=>event.kind===PRODUCT_REVIEW_KIND&&coordinate(event)).slice(0,PRODUCT_REVIEW_LIMITS.reviews);if(!reviews.length)return [];
+  const authors=[...new Set(reviews.map(event=>event.pubkey))].sort(),coordinates=[...new Set(reviews.map(coordinate))].sort(),identifiers=[...new Set(reviews.map(subject))].sort(),ids=[...new Set(reviews.map(event=>event.id))].sort();
+  return [{kinds:[PRODUCT_REVIEW_KIND],authors,'#d':identifiers,limit:128},{kinds:[5],authors,'#a':coordinates,limit:128},{kinds:[5],authors,'#e':ids,limit:128}];
+}
+
 /** Bounded public reads: exact targets, current replacements, then their signed deletions. */
-export async function loadProductReviews(target:string,{query,signal}:{query:ReviewQuery;signal?:AbortSignal}):Promise<{reviews:ProductReview[];partial:true;limited:boolean;incomplete:boolean}> {
+export async function loadProductReviews(target:string,{query,signal}:{query:ReviewQuery;signal?:AbortSignal}):Promise<{reviews:ProductReview[];events:Event[];partial:true;limited:boolean;incomplete:boolean}> {
   productReviewTarget(target);if(signal?.aborted)throw new DOMException('Review lookup cancelled.','AbortError');
   const controller=new AbortController(),abort=()=>controller.abort(new DOMException('Review lookup cancelled.','AbortError'));
   signal?.addEventListener('abort',abort,{once:true});let timer,bytes=0,limited=false,incomplete=false;
@@ -129,11 +138,11 @@ export async function loadProductReviews(target:string,{query,signal}:{query:Rev
     return events;
   }
   try {
-    const initial=await read([{kinds:[PRODUCT_REVIEW_KIND],'#d':[`a:${target}`,target],limit:64},{kinds:[PRODUCT_REVIEW_KIND],'#a':[target],limit:64}],128);
+    const initial=await read(productReviewFilters(target),128);
     const known=initial.filter(event=>event.kind===PRODUCT_REVIEW_KIND&&targetHint(event)===target&&coordinate(event));
     const byCoordinate=new Map<string,VerifiedEvent>();for(const event of known){const id=coordinate(event),old=byCoordinate.get(id);if(!old||newer(event,old))byCoordinate.set(id,event);}
     const selected=[...byCoordinate.values()].sort((a,b)=>b.created_at-a.created_at||a.id.localeCompare(b.id));
-    if(!selected.length)return {reviews:[],partial:true,limited,incomplete};
+    if(!selected.length)return {reviews:[],events:[],partial:true,limited,incomplete};
     const authors=[...new Set(selected.map(event=>event.pubkey))],coordinates=selected.map(coordinate),identifiers=[...new Set(selected.map(subject))];
     const controls=await read([{kinds:[PRODUCT_REVIEW_KIND],authors,'#d':identifiers,limit:128}],128);
     // Extra relay results cannot inject a new product review through the control lookup.
@@ -141,6 +150,7 @@ export async function loadProductReviews(target:string,{query,signal}:{query:Rev
     // Query the replacement's id too: e-only deletions must hide a newly discovered version.
     const ids=[...new Set([...selected,...scoped].map(event=>event.id))];
     const deletions=await read([{kinds:[5],authors,'#a':coordinates,limit:128},{kinds:[5],authors,'#e':ids,limit:128}],256);
-    return {reviews:projectVerified([...selected,...scoped,...deletions.filter(event=>event.kind===5)],target,now),partial:true,limited,incomplete};
+    const events=[...selected,...scoped,...deletions.filter(event=>event.kind===5)];
+    return {reviews:projectVerified(events,target,now),events,partial:true,limited,incomplete};
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);controller.abort();}
 }

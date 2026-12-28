@@ -35,7 +35,6 @@
 </div>
 <p class="review-summary">{r.view.summary}</p>
 <p class="small muted" role="status">{r.notice}</p>
-<button type="button" class="text-button" hidden={r.retryHidden} onclick={() => void r.read()}>Refresh</button>
 <form class="review-form" hidden={r.formHidden} onsubmit={submit}>
   <p class="review-public-note small">Your rating and review will be public.</p>
   <fieldset class="review-rating" disabled={r.busy}>

@@ -11,7 +11,7 @@ import {setupProfileReviews} from './reviews-ui.ts'
 export function setupAuthorReviews(options: ReviewPanelOptions) {
   const panel = setupProfileReviews(options)
   panel.element.classList.add('product-reviews')
-  return {element: panel.element, start: async () => {}, refresh: async () => panel.refresh(), destroy: () => panel.close()}
+  return {element: panel.element, start: async () => {}, destroy: () => panel.close()}
 }
 
 /** Read-only product recommendations. Seller/profile ratings have a separate projection. */
@@ -29,7 +29,6 @@ export function setupProductReviews(options: ProductReviewOptions) {
   return {
     element: panel,
     start: () => settled(state.start()),
-    refresh: () => settled(state.read()),
     destroy() { state.destroy(); void unmount(view) },
   }
 }

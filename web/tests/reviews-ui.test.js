@@ -8,7 +8,7 @@ import {flushSync} from 'svelte';
 const nativeClick=HTMLElement.prototype.click;
 HTMLElement.prototype.click=function(){nativeClick.call(this);flushSync();};
 const {setupProfileReviews}=await import('../src/reviews-ui.ts');
-const {parseReview}=await import('../src/reviews.ts');
+const {buildReviewDraft,parseReview,REVIEW_KIND}=await import('../src/reviews.ts');
 const {setupPeople}=await import('../src/people.ts');setupPeople({getRelays:()=>[],isPreview:()=>true});
 const all=node=>[node,...node.querySelectorAll('*')];
 // The innermost element whose whole text matches.
@@ -50,18 +50,20 @@ test('profile lock clears an open draft; signed-out and own-profile views cannot
 });
 
 test('empty and incomplete lookups show the known count without a network warning',async()=>{
-  let complete=false;const f=fixture({query:async()=>({events:[],complete})});await settle();
+  const f=fixture({query:async()=>({events:[],complete:false})});await settle();
   assert(find(f.root,'0 reviews'));assert.equal(f.ui.summary().label,'0 reviews');
   assert.equal(all(f.root).some(node=>/unavailable|refresh reviews|No reviews/.test(node.textContent)),false);
-  assert.equal(find(f.root,'Refresh').hidden,false);
-  complete=true;find(f.root,'Refresh').click();await settle();assert(find(f.root,'0 reviews'));assert.equal(find(f.root,'Refresh').hidden,true);f.ui.close();
+  assert.equal(find(f.root,'Refresh'),undefined,'nobody has to press for more');f.ui.close();
 });
 
-test('a failed background lookup keeps the known count and offers a quiet refresh',async()=>{
-  const f=fixture({query:async()=>{throw Error('Relay disconnected');}});await settle();
+test('a failed background lookup keeps the known count, and reviews appear as soon as the connection delivers them',async()=>{
+  let deliver,closed=0;const f=fixture({query:async()=>{throw Error('Relay disconnected');},subscribe:(filters,{onEvent})=>{assert.equal(filters[0].kinds[0],REVIEW_KIND);deliver=onEvent;return{close(){closed++;}};}});await settle();
   assert(find(f.root,'0 reviews'));assert.equal(f.ui.summary().count,0);
   assert.equal(all(f.root).some(node=>/Couldn|unavailable|disconnected/.test(node.textContent)),false);
-  assert.equal(find(f.root,'Refresh').hidden,false);f.ui.close();
+  const reviewer=generateSecretKey(),event=finalizeEvent(buildReviewDraft({target:f.target,author:getPublicKey(reviewer),rating:5,body:'Quick reply.'}),reviewer);
+  deliver(event);await settle();flushSync();assert(find(f.root,'Quick reply.'));assert.equal(f.ui.summary().count,1);
+  deliver({...event,content:'Forged'});await settle();flushSync();assert.equal(find(f.root,'Forged'),undefined);
+  f.ui.close();assert.equal(closed,1,'leaving closes the connection');
 });
 
 test('late lookups are aborted on navigation and do not replace an open review draft',async()=>{

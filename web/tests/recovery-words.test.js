@@ -61,8 +61,10 @@ test('the words are shown, and two of them typed back before they count as saved
   const answer=showRecoveryWords({words,saved:false,money:true});await settle();
   assert.deepEqual([...dialog().querySelectorAll('li')].map(node=>node.textContent),list);
   press('I wrote them down');
-  assert.equal(dialog().querySelectorAll('li').length,0,'nobody copies them from the screen now');
-  const fields=()=>[...dialog().querySelectorAll('input')],places=[...dialog().querySelectorAll('label')].map(node=>Number(node.textContent.match(/\d+/)[0])-1);
+  assert.equal(dialog().querySelectorAll('li').length,12,'the list stays where it was');
+  assert(!list.some(word=>new RegExp(`\\b${word}\\b`).test(dialog().querySelector('.word-list').textContent)),'nobody copies them from the screen now');
+  const fields=()=>[...dialog().querySelectorAll('input')],places=fields().map(node=>Number(node.getAttribute('aria-label').match(/\d+/)[0])-1);
+  assert.deepEqual(places,[...dialog().querySelectorAll('li')].flatMap((node,index)=>node.querySelector('input')?[index]:[]),'each empty place is where its word was');
   type(fields()[0],'wrong');type(fields()[1],list[places[1]]);press('Done');
   assert.match(dialog().querySelector('[role=alert]').textContent,new RegExp(`^Word ${places[0]+1} is different`));
   type(fields()[0],` ${list[places[0]].toUpperCase()} `);

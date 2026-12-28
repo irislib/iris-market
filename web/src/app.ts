@@ -20,8 +20,8 @@ import { setupTheme } from './theme.ts';
 import { setupHeaderMenu, setupStickyHeader } from './menu.ts';
 import { COUNTRY_CODES, createShippingResolver, matchesShippingDestination } from './shipping.ts';
 import { createSocialRootController } from './social-root.ts';
-import { registerPwa } from './pwa.ts';
-import { loadNewest, watchMissingParts } from './missing-part.ts';
+import { keepCurrent, registerPwa } from './pwa.ts';
+import { unsaved, watchMissingParts } from './missing-part.ts';
 import { getPublicRuntime, closePublicRuntimes } from './nostr-runtime.ts';
 import { usesDefaultPublicRelays, privateRelaySelection } from './public-relays.ts';
 import { art } from './art.ts';
@@ -86,13 +86,15 @@ function scheduleAfterLoadIdle(task: () => void, timeout = 5000, fallbackMs = 15
   };
 }
 const cancelPwaRegister = scheduleAfterLoadIdle(() => { void registerPwa(); });
+// An invitation or a sign-in link is under way while the address has something after #.
+keepCurrent({reload:()=>location.reload(),busy:unsaved,browsing:()=>['home','search','saved','profile','listing'].includes(currentRoute.type)&&!preview&&location.hash.length<2});
 function missingPartNote(text,...rest){
   document.querySelector('.missing-part')?.remove();const note=document.createElement('div');
   note.className='toast missing-part';note.setAttribute('role','status');note.append(text,...rest);document.body.append(note);
 }
 watchMissingParts({reload:()=>location.reload(),wait:pressed=>missingPartNote(`You’re offline. This page loads when you’re back online.${pressed?' Then press again.':''}`),ask:()=>{
   const again=document.createElement('button');
-  again.type='button';again.textContent='Reload';again.onclick=()=>{again.disabled=true;void loadNewest();};
+  again.type='button';again.textContent='Reload';again.onclick=()=>{again.disabled=true;location.reload();};
   missingPartNote('Part of the page didn’t load.',again);
 }});
 const $=byId;
@@ -101,8 +103,8 @@ const params=new URLSearchParams(location.search);
 let preview=params.get('preview')==='1', side='offer', savedOnly=false, listings=[], client;
 let detailReviews:ReturnType<typeof import('./product-reviews-ui.ts').setupProductReviews>|ReturnType<typeof import('./product-reviews-ui.ts').setupAuthorReviews>|undefined, detailReviewsKey='';
 /** Reading and writing what people say about each other, on a profile and on a listing that is all about the person. */
-const personReviews:Pick<import('./reviews/profile.svelte.ts').ReviewPanelOptions,'query'|'getAccount'|'publish'|'onSignIn'>={
-  query:(filters,options)=>getPublicRuntime(relays).query(filters,options),
+const personReviews:Pick<import('./reviews/profile.svelte.ts').ReviewPanelOptions,'query'|'subscribe'|'getAccount'|'publish'|'onSignIn'>={
+  query:(filters,options)=>getPublicRuntime(relays).query(filters,options),subscribe:(filters,handlers)=>getPublicRuntime(relays).subscribe(filters,handlers),
   getAccount:()=>({owner:accountUI?.state().ownerPubkey,canSign:!!accountUI?.state().canSign,pending:accountUI?.state().pendingReviews}),
   publish:async draft=>(await ensureAccountUI()).messaging.publishEvent(draft),onSignIn:()=>void ensureAccountUI().then(a=>a.showAccount({posting:true})),
 };
@@ -433,7 +435,7 @@ function openDetail(l,update=true){if(update){focusedListing=l;navigate(listingU
   if (noticeKey!==l.author || noticeViewer!==(accountUI?.state().ownerPubkey??accountUI?.state().status)) {noticeViewer=accountUI?.state().ownerPubkey??accountUI?.state().status;noticeKey=l.author;noticeControl=noticeUiMod.sellerNoticeControl(l.author,notices,()=>currentRoute.type==='listing' && focusedListing?.author===l.author && canNotifySellerInline(focusedListing,preview,accountUI?.state().ownerPubkey));}
   detail.querySelector('.detail-actions')?.after(noticeControl.root);
 } else { noticeKey=undefined;noticeControl=undefined; }
-const escrowEntry=escrowTrade?.entry(l);if(escrowEntry)detail.querySelector('.detail-actions')?.append(escrowEntry);if(detailAreaPreview){const media=detail.querySelector('.detail-media');if(!l.imageUrl&&media){media.classList.add('detail-area-media');media.replaceChildren(detailAreaPreview.element);}else detail.append(detailAreaPreview.element);}if(l.externalOrder)closeDetailReviews();else if(!preview){if(detailReviewsKey!==l.id){closeDetailReviews();detailReviewsKey=l.id;detailReviews=l.side==='request'||isTransportService(l)?reviewPanels!.setupAuthorReviews({target:l.author,onProfile:key=>openProfile(key),...personReviews}):reviewPanels!.setupProductReviews({listing:l,query:(filters,options)=>getPublicRuntime(relays).query(filters,options),onProfile:key=>openProfile(key),canWrite:()=>{const s=accountUI?.state(),owner=s?.ownerPubkey;return s?.status==='ready'&&!!s.canSign&&!!owner&&owner!==l.author&&(s.orders??[]).some(o=>o.buyer===owner&&o.status==='delivered'&&o.items?.some(item=>item.id===l.id));},publish:async draft=>{const acc=await ensureAccountUI();const signed=await acc.messaging.signEvent(draft);await acc.messaging.publishSignedEvent(signed);return signed;}});}detail.append(detailReviews.element);void detailReviews.start();}$('detail-content').replaceChildren(detail);if(rawOpen){const raw=detail.querySelector<HTMLDetailsElement>('.listing-raw-event');if(raw)raw.open=true;}if(detailAreaPreview)void detailAreaPreview.show();document.title=`${l.title} · Iris Market`;}
+const escrowEntry=escrowTrade?.entry(l);if(escrowEntry)detail.querySelector('.detail-actions')?.append(escrowEntry);if(detailAreaPreview){const media=detail.querySelector('.detail-media');if(!l.imageUrl&&media){media.classList.add('detail-area-media');media.replaceChildren(detailAreaPreview.element);}else detail.append(detailAreaPreview.element);}if(l.externalOrder)closeDetailReviews();else if(!preview){if(detailReviewsKey!==l.id){closeDetailReviews();detailReviewsKey=l.id;detailReviews=l.side==='request'||isTransportService(l)?reviewPanels!.setupAuthorReviews({target:l.author,onProfile:key=>openProfile(key),...personReviews}):reviewPanels!.setupProductReviews({listing:l,query:personReviews.query,subscribe:personReviews.subscribe,onProfile:key=>openProfile(key),canWrite:()=>{const s=accountUI?.state(),owner=s?.ownerPubkey;return s?.status==='ready'&&!!s.canSign&&!!owner&&owner!==l.author&&(s.orders??[]).some(o=>o.buyer===owner&&o.status==='delivered'&&o.items?.some(item=>item.id===l.id));},publish:async draft=>{const acc=await ensureAccountUI();const signed=await acc.messaging.signEvent(draft);await acc.messaging.publishSignedEvent(signed);return signed;}});}detail.append(detailReviews.element);void detailReviews.start();}$('detail-content').replaceChildren(detail);if(rawOpen){const raw=detail.querySelector<HTMLDetailsElement>('.listing-raw-event');if(raw)raw.open=true;}if(detailAreaPreview)void detailAreaPreview.show();document.title=`${l.title} · Iris Market`;}
 function start(paint = true){const runId=++startGeneration;searchDiscovery.reset();client?.close();aiFilter?.stop();listings=[];gridUI.reset();$('preview-note').hidden=!preview;$('mode-toggle').textContent=preview?'Live market':'Preview';$('refresh').disabled=preview;if(paint)render();if(preview){$('network-status').textContent='Preview';$('network-status').classList.remove('live');void import('./preview.json',{with:{type:'json'}}).then(({default:data})=>{if(runId!==startGeneration||!preview)return;listings=data;scheduleRender();showShared();});return;}try { client=new MarketRelayClient({relays,mapRelay:useDiscoveryRelays?'wss://relay.ditto.pub':undefined,browseDiscovery:true,tags:savedOnly?[]:feedTags,authors:savedOnly?null:feedAuthors,targetId:currentRoute.type==='listing'?currentRoute.id:undefined,onChange(data){listings=data;scheduleRender();showShared()},onPagination:()=>scheduleRender(),onStatus(status){$('network-status').textContent=status.state==='live'?`${status.connected} ${status.connected===1?'relay':'relays'}`:status.state==='offline'?'Relays unavailable':status.message||'Connecting…';$('network-status').classList.toggle('live',status.state==='live')}});client.setBuying(!savedOnly&&side==='request');client.start(); if(!savedOnly)client.setGeohashes(feedCells());mapUI?.refreshDiscovery(); } catch(error) { $('network-status').textContent='Connection unavailable'; toast(error.message); }}
 function syncCourierFeed(){
   if(!['courier','orders'].includes(currentRoute.type)){courierClient?.close();courierClient=null;courierListings=[];return;}
@@ -638,7 +640,7 @@ function ensureProfiles(){
   profilesPromise=Promise.all([import('./profile-ui.ts'),import('./collection-ui.ts')]).then(([{setupProfiles},{setupCollectionPanel}])=>{
     setupCollectionPanelFn=setupCollectionPanel;
     profiles=setupProfiles({page:$('profile-page'),onNavigate:key=>pageOpened(profileURL(key,location.href)),onClose:backToBrowse,getRelays:()=>relays,getContext:()=>contextKey,isPreview:()=>preview,onContextChange:key=>{persist('market-graph-context',key);rootChoice.selectContext(key)},onMessage:key=>void ensureAccountUI().then(a=>a.openChat(key).catch(error=>toast(error.message))),getOwner:()=>accountUI?.state().ownerPubkey,onEdit:()=>void ensureAccountUI().then(a=>a.showAccount()),renderListings:renderProfileListings,renderCollections:renderProfileCollections,
-      queryReviews:personReviews.query,getReviewAccount:personReviews.getAccount,publishReview:personReviews.publish,onReviewSignIn:personReviews.onSignIn});
+      queryReviews:personReviews.query,subscribeReviews:personReviews.subscribe,getReviewAccount:personReviews.getAccount,publishReview:personReviews.publish,onReviewSignIn:personReviews.onSignIn});
     return profiles;
   }).catch(error=>{profilesPromise=null;throw error;});
   return profilesPromise;

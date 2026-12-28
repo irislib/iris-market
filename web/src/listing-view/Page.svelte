@@ -12,6 +12,8 @@
   import {place} from '../svelte/place.ts'
   import {heroImage} from './hero.ts'
   import Photos from './Photos.svelte'
+  import {imageUrl} from '../media.ts'
+  import {art} from '../art.ts'
   import {withoutPhotos} from '../photos.ts'
   import Share from './Share.svelte'
   import type {ListingPageOptions, ListingPresentation} from './types.ts'
@@ -28,6 +30,13 @@
     hero.select(original, () => { showingOriginal = false })
   }
   selectImage(false)
+
+  const pictures = draftPreview ? [] : [listing.imageUrl, ...listing.photos ?? []].filter(url => !!imageUrl(url, {width: 1200}))
+  /** Fills the window with a photo. Gives back the one that was looked at last. */
+  async function fullSize(url: string) {
+    const {openPhotos} = await import('../photo-view.ts')
+    return pictures[await openPhotos({sources: pictures, title, index: pictures.indexOf(url), fallback: art(listing)})]
+  }
 
   const transport = isTransportCategory(listing) ? courierListingType(listing) : null
   const service = listing.side === 'offer' && isTransportService(listing)
@@ -90,16 +99,17 @@
   const dateLabel = (value: Date) => value.toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'})
 </script>
 
-{#snippet still()}
+{#snippet still(open: (url: string) => unknown)}
     {#each hero.nodes as node}<span hidden use:place={() => node}></span>{/each}
+    {#if pictures.includes(listing.imageUrl)}<button type="button" class="detail-open" aria-label="Open photo in full size" onclick={() => void open(listing.imageUrl)}></button>{/if}
     {#if hero.canToggle}
       <button type="button" class="image-original-toggle" aria-pressed={showingOriginal} aria-label={showingOriginal ? 'Pause image' : 'Show original image'} title={showingOriginal ? 'Pause image' : 'Show original'} onclick={() => selectImage(!showingOriginal)}></button>
     {/if}
 {/snippet}
 
 <article class={['detail-layout', quoteOnly && 'detail-quote-only']}>
-  {#if listing.photos?.length && !draftPreview}<Photos {listing} first={still} />
-  {:else}<div class="detail-media" hidden={quoteOnly}>{@render still()}</div>{/if}
+  {#if listing.photos?.length && !draftPreview}<Photos {listing} first={still} {fullSize} />
+  {:else}<div class="detail-media" hidden={quoteOnly}>{@render still(fullSize)}</div>{/if}
   <div class="detail-copy">
     <div class="eyebrow">{context}</div>
     <h1>{title}</h1>

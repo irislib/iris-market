@@ -631,7 +631,13 @@ export class AccountController {
     this.renderAccount()
     return saved
   }
-  copyBackup() { return this.withBusy(async () => { await navigator.clipboard.writeText(await this.messaging.exportKey()); this.backupCopied = true }).catch(() => {}) }
+  private copiedTimer: ReturnType<typeof setTimeout> | undefined
+  copyBackup() {
+    return this.withBusy(async () => {
+      await navigator.clipboard.writeText(await this.messaging.exportKey()); this.backupCopied = true
+      clearTimeout(this.copiedTimer); this.copiedTimer = setTimeout(() => { this.backupCopied = false }, 2000)
+    }).catch(() => {})
+  }
   /** New chat, as in Iris Chat: show your invitation as a QR code with share and copy. */
   showInvitePanel() {
     if (this.state.status !== 'ready') { this.showAccount(); return }

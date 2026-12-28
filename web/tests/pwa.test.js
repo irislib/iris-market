@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {runInNewContext} from 'node:vm'
 import {build} from 'esbuild'
 import {createOfflineShell} from '../src/offline-shell.ts'
-import {registerPwa} from '../src/pwa.ts'
+import {keepCurrent,registerPwa} from '../src/pwa.ts'
 import {loadsOnFirstUse} from '../scripts/vite-assets.ts'
 
 const hash=text=>createHash('sha256').update(text).digest('hex')
@@ -72,27 +72,42 @@ test('every page is saved with its release, only large extras wait for their fir
   for(const extra of ['chunks/maplibre-gl-Ab12.js','maplibre-gl-worker.mjs','topic-vectors.bin'])assert.equal(loadsOnFirstUse(extra),true,extra)
 })
 
-test('activation retires only old releases from the same mount, preserving private stores and other apps',async()=>{
-  const caches=memoryCaches(),old=createOfflineShell({scope,revision,assets,caches,fetch:fetchAsset});await old.install()
-  await caches.open('private-vault');await caches.open(`iris-market-shell:https://example.com/other/:${revision}`)
-  const next=createOfflineShell({scope,revision:hash('next'),assets,caches,fetch:fetchAsset});await next.install();await next.activate()
-  assert.deepEqual((await caches.keys()).sort(),['private-vault',`iris-market-shell:https://example.com/other/:${revision}`,next.name].sort())
+test('a page that is still open keeps getting the files of its own release',async()=>{
+  const serve=(path,text)=>async request=>new URL(request.url).pathname.endsWith(path)?new Response(text):fetchAsset(request),caches=memoryCaches()
+  const release=(name,file,text)=>createOfflineShell({scope,revision:hash(name),assets:[...assets.slice(0,2),{path:file,sha256:hash(text),bytes:text.length}],caches,fetch:async request=>{if(gone.has(request.url))return new Response('not found',{status:404});return serve(file,text)(request)}})
+  const gone=new Set(),first=release('1','chunks/orders-1.js','one'),second=release('2','chunks/orders-2.js','two'),third=release('3','chunks/orders-3.js','three')
+  await first.install();await first.activate();await second.install();await second.activate()
+  gone.add(new URL('chunks/orders-1.js',scope).href)
+  const earlier=new Request(new URL('chunks/orders-1.js',scope));assert(second.handles(earlier));assert.equal(await(await second.respond(earlier)).text(),'one')
+  assert.equal(await(await second.respond(new Request(new URL('chunks/orders-2.js',scope)))).text(),'two')
+  await third.install();await third.activate();assert.deepEqual(await caches.keys(),[second.name,third.name],'one earlier release is enough')
+  assert.equal((await third.respond(earlier)).status,404,'the page then says that a part is missing')
 })
 
-test('the installed worker claims open pages after retiring its old cache',async()=>{
+test('activation retires only old releases from the same mount, preserving private stores and other apps',async()=>{
+  const caches=memoryCaches();await createOfflineShell({scope,revision:hash('older'),assets,caches,fetch:fetchAsset}).install()
+  const old=createOfflineShell({scope,revision,assets,caches,fetch:fetchAsset});await old.install()
+  await caches.open('private-vault');await caches.open(`iris-market-shell:https://example.com/other/:${revision}`)
+  const next=createOfflineShell({scope,revision:hash('next'),assets,caches,fetch:fetchAsset});await next.install();await next.activate()
+  assert.deepEqual((await caches.keys()).sort(),['private-vault',`iris-market-shell:https://example.com/other/:${revision}`,old.name,next.name].sort())
+})
+
+test('a new worker takes over at once and claims open pages after retiring older caches',async()=>{
   const workerPath=fileURLToPath(new URL('../src/service-worker.ts',import.meta.url))
   const current=hash('next'),caches=memoryCaches(),listeners=new Map(),claims=[]
   const cacheKey=version=>`iris-market-shell:${scope}:${version}`
-  await caches.open(cacheKey(revision));await caches.open(cacheKey(current))
+  await caches.open(cacheKey(hash('older')));await caches.open(cacheKey(revision));await caches.open(cacheKey(current))
   const {outputFiles}=await build({entryPoints:[workerPath],bundle:true,write:false,format:'iife',
     define:{__MARKET_SHELL__:JSON.stringify(assets),__MARKET_REVISION__:JSON.stringify(current)}})
-  const self={registration:{scope},caches,clients:{claim:async()=>claims.push(await caches.keys())},
+  let skipped=0
+  const self={registration:{scope},caches,fetch:fetchAsset,skipWaiting:async()=>{skipped++},clients:{claim:async()=>claims.push(await caches.keys())},
     addEventListener:(type,fn)=>listeners.set(type,fn)}
-  runInNewContext(outputFiles[0].text,{self,URL})
+  runInNewContext(outputFiles[0].text,{self,URL,Request,Response,Headers,Uint8Array,crypto,Number})
   let activation
+  listeners.get('install')({waitUntil:work=>{activation=work}});await activation;assert.equal(skipped,1)
   listeners.get('activate')({waitUntil:work=>{activation=work}})
   await activation
-  assert.deepEqual(claims,[[cacheKey(current)]])
+  assert.deepEqual(claims,[[cacheKey(revision),cacheKey(current)]])
 })
 
 test('cache eviction uses network without persisting an unverified replacement',async()=>{
@@ -108,7 +123,34 @@ test('invalid paths, hashes and unbounded releases are rejected before any downl
   assert.throws(()=>make([{...assets[0],sha256:'bad'}]),/Invalid/)
 })
 
-test('registration stays at the current deployment base and never forces active tabs to reload',async()=>{
+function openPage(t,{controller={},browsing=true}={}){
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:1_000_000})
+  const page=new EventTarget(),target=new EventTarget(),serviceWorker=new EventTarget(),state={reloads:0,looked:0,browsing,busy:false}
+  page.hidden=false;serviceWorker.controller=controller;serviceWorker.getRegistration=async()=>({update:async()=>{state.looked++}})
+  keepCurrent({serviceWorker,page,target,browsing:()=>state.browsing,busy:()=>state.busy,reload:()=>state.reloads++})
+  return Object.assign(state,{arrive:()=>serviceWorker.dispatchEvent(new Event('controllerchange')),touch:()=>target.dispatchEvent(new Event('pointerdown')),
+    hide(hidden){page.hidden=hidden;page.dispatchEvent(new Event('visibilitychange'))},wait:minutes=>t.mock.timers.tick(minutes*60_000)})
+}
+test('a page nobody touched yet changes to the newest version by itself, once',t=>{
+  const p=openPage(t);p.arrive();assert.equal(p.reloads,1);p.arrive();assert.equal(p.reloads,1)
+})
+test('the first visit does not load twice',t=>{
+  const p=openPage(t,{controller:null});p.arrive();assert.equal(p.reloads,0);p.arrive();assert.equal(p.reloads,1)
+})
+test('a page in use changes only after it was out of sight for a while',t=>{
+  const p=openPage(t);p.touch();p.arrive();p.wait(60);assert.equal(p.reloads,0,'never while somebody looks at it')
+  p.hide(true);p.wait(10);p.hide(false);p.wait(60);assert.equal(p.reloads,0);p.hide(true);p.wait(29);assert.equal(p.reloads,0);p.wait(1);assert.equal(p.reloads,1)
+})
+test('an order, a payment or something typed is never loaded again',t=>{
+  const p=openPage(t,{browsing:false});p.arrive();p.touch();p.hide(true);p.wait(300);p.hide(false);assert.equal(p.reloads,0)
+  p.browsing=true;p.busy=true;p.hide(true);p.wait(300);p.hide(false);assert.equal(p.reloads,0);p.busy=false;p.hide(true);p.wait(30);assert.equal(p.reloads,1)
+})
+test('a page that stays open looks for a new version every hour, and when somebody comes back',async t=>{
+  const p=openPage(t),settle=()=>new Promise(done=>setImmediate(done));p.wait(59);await settle();assert.equal(p.looked,0);p.wait(1);await settle();assert.equal(p.looked,1)
+  p.hide(true);p.wait(120);await settle();assert.equal(p.looked,1,'not while nobody looks');p.hide(false);await settle();assert.equal(p.looked,2)
+})
+
+test('registration stays at the current deployment base',async()=>{
   const calls=[],serviceWorker={register:async(...args)=>{calls.push(args);return{scope:args[1].scope}}}
   const result=await registerPwa({serviceWorker,href:`${scope}index.html`})
   assert.equal(result.scope,'/mount/market/');assert.deepEqual(calls[0],[`${scope}sw.js`,{scope:'/mount/market/',type:'module',updateViaCache:'none'}])

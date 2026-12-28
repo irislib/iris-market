@@ -6,16 +6,18 @@
   import type {ListingPresentation} from './types.ts'
 
   /** Swipe or tap through a listing's photos. The first keeps its own controls. */
-  let {listing, first}: {listing: ListingPresentation; first: Snippet} = $props()
+  let {listing, first, fullSize}: {listing: ListingPresentation; first: Snippet<[(url: string) => unknown]>; fullSize: (url: string) => Promise<string>} = $props()
   const count = $derived((listing.photos?.length ?? 0) + 1)
   let strip: HTMLDivElement
   let current = $state(0)
 
   const photo = (url: string, number: number) => createStaticImage(url, {width: 1200, className: 'detail-art', alt: `${listing.title}, photo ${number} of ${count}`, fallback: art(listing)})
   const thumbnail = (url: string) => createStaticImage(url, {width: 160, height: 160, square: true, alt: '', fallback: art(listing)})
-  function show(index: number) {
+  /** The page then shows the photo that was looked at last. */
+  async function open(url: string) { const index = [listing.imageUrl, ...listing.photos].indexOf(await fullSize(url)); if (index >= 0) show(index, true) }
+  function show(index: number, atOnce = false) {
     current = index
-    strip.scrollTo({left: index * strip.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'})
+    strip.scrollTo({left: index * strip.clientWidth, behavior: atOnce || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'})
   }
   function scrolled() { if (strip.clientWidth) current = Math.min(count - 1, Math.max(0, Math.round(strip.scrollLeft / strip.clientWidth))) }
 </script>
@@ -23,8 +25,8 @@
 <div class="detail-photos">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="detail-photo-strip" bind:this={strip} onscroll={scrolled} tabindex="0" role="group" aria-label="Photos">
-    <div class="detail-media">{@render first()}</div>
-    {#each listing.photos as url, index (url)}<div class="detail-media"><span hidden use:place={() => photo(url, index + 2)}></span></div>{/each}
+    <div class="detail-media">{@render first(open)}</div>
+    {#each listing.photos as url, index (url)}<div class="detail-media"><span hidden use:place={() => photo(url, index + 2)}></span><button type="button" class="detail-open" aria-label="Open photo {index + 2} in full size" onclick={() => void open(url)}></button></div>{/each}
   </div>
   <div class="detail-thumbnails">
     {#each [listing.imageUrl, ...listing.photos] as url, index (index)}

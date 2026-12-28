@@ -1,7 +1,7 @@
 const RELOADED = 'iris-market:reloaded-for-missing-part'
 
 /** Something is typed or chosen in a field, or a window stands open. */
-function unsaved() {
+export function unsaved() {
   if (document.querySelector('dialog[open]')) return true
   return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].some(field =>
     !['checkbox', 'radio', 'hidden', 'range', 'search'].includes(field.type) && !!field.value && field.value !== field.defaultValue && field.getClientRects().length > 0)
@@ -47,13 +47,4 @@ export function watchMissingParts({ask, wait, reload, target = window, storage, 
   // The build tells the page when a part could not be loaded.
   target.addEventListener('vite:preloadError', () => { missing = true; if (touched) mend(); else setTimeout(() => mend(), pause) })
   target.addEventListener('online', () => mend(true))
-}
-
-/** Loads the page again with the newest version. A tab otherwise stays on its version until every tab is closed. */
-export async function loadNewest(serviceWorker: ServiceWorkerContainer | undefined = globalThis.navigator?.serviceWorker, reload = () => location.reload()) {
-  const waiting = await serviceWorker?.getRegistration().then(found => found?.waiting).catch(() => undefined)
-  if (!waiting) return reload()
-  serviceWorker!.addEventListener('controllerchange', reload, {once: true})
-  setTimeout(reload, 3_000)
-  waiting.postMessage('use-now')
 }

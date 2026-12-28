@@ -6,7 +6,7 @@ import {
 import {normalizePublicKey} from '../social.ts'
 import {warmProfiles} from '../people.ts'
 import {setupProfileReviews} from '../reviews-ui.ts'
-import type {PublishReview, ReviewAccount, ReviewQuery} from '../reviews.ts'
+import type {PublishReview, ReviewAccount, ReviewQuery, ReviewSubscribe} from '../reviews.ts'
 
 export interface ProfileOptions {
   page?: HTMLElement; getRelays: () => string[]; getContext?: () => string; isPreview?: () => boolean
@@ -15,7 +15,7 @@ export interface ProfileOptions {
   getOwner?: () => string | null | undefined; onEdit?: () => void
   onNavigate?: (key: string) => void; onClose?: () => void; renderListings?: (key: string, host: HTMLElement) => void | (() => void)
   renderCollections?: (key: string, host: HTMLElement) => () => void
-  queryReviews?: ReviewQuery; getReviewAccount?: () => ReviewAccount; publishReview?: PublishReview; onReviewSignIn?: () => void
+  queryReviews?: ReviewQuery; subscribeReviews?: ReviewSubscribe; getReviewAccount?: () => ReviewAccount; publishReview?: PublishReview; onReviewSignIn?: () => void
   loadFollowers?: typeof loadProfileFollowers; loadProfileData?: typeof loadProfile
 }
 export type ProfileData = Awaited<ReturnType<typeof loadProfile>>
@@ -143,7 +143,7 @@ export class ProfileState {
     if (this.page) { this.page.hidden = false; this.page.scrollTop = 0 }
     this.profile = readProfileMetadata(key, {relays: this.relays()})
     const o = this.options
-    this.reviews = setupProfileReviews({target: key, query: o.queryReviews, getAccount: o.getReviewAccount, publish: o.publishReview,
+    this.reviews = setupProfileReviews({target: key, query: o.queryReviews, subscribe: o.subscribeReviews, getAccount: o.getReviewAccount, publish: o.publishReview,
       preview: this.preview, onSignIn: o.onReviewSignIn, onProfile: other => void this.open(other),
       onSummary: value => { if (run === this.generation) this.reviewLabel = value.label }})
     this.reviewLabel = this.reviews.summary().label ?? 'Reviews'

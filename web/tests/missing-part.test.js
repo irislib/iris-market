@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {loadNewest, watchMissingParts} from '../src/missing-part.ts'
+import {watchMissingParts} from '../src/missing-part.ts'
 
 const pause = () => new Promise(done => setTimeout(done, 5))
 
@@ -53,14 +53,4 @@ test('a connection that comes back changes nothing when every part is there', ()
   const p = page()
   p.fire('online')
   assert.deepEqual(p.did, [])
-})
-
-test('asking for the page again takes the version that is waiting', async () => {
-  const did = [], serviceWorker = new EventTarget()
-  serviceWorker.getRegistration = async () => ({waiting: {postMessage: text => { did.push(text); serviceWorker.dispatchEvent(new Event('controllerchange')) }}})
-  await loadNewest(serviceWorker, () => did.push('reload'))
-  assert.deepEqual(did, ['use-now', 'reload'])
-  serviceWorker.getRegistration = async () => ({})
-  did.length = 0; await loadNewest(serviceWorker, () => did.push('reload'))
-  assert.deepEqual(did, ['reload'])
 })

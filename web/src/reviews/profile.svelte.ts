@@ -1,10 +1,11 @@
+import type {Event} from 'nostr-tools/core'
 import {getEventHash} from 'nostr-tools/pure'
-import {buildReviewDraft, cachedReviews, effectiveReviews, loadReviews, mergeReviews, parseReview, rememberReview, reviewLabel, reviewSummary} from '../reviews.ts'
-import type {PublishReview, Review, ReviewAccount, ReviewQuery} from '../reviews.ts'
+import {buildReviewDraft, cachedReviews, effectiveReviews, loadReviews, mergeReviews, parseReview, rememberReview, reviewFilters, reviewLabel, reviewSummary} from '../reviews.ts'
+import type {PublishReview, Review, ReviewAccount, ReviewQuery, ReviewSubscribe} from '../reviews.ts'
 
 export interface ReviewSummaryView {label: string; count: number}
 export interface ReviewPanelOptions {
-  target: string; query?: ReviewQuery; getAccount?: () => ReviewAccount; publish?: PublishReview; preview?: boolean
+  target: string; query?: ReviewQuery; subscribe?: ReviewSubscribe; getAccount?: () => ReviewAccount; publish?: PublishReview; preview?: boolean
   onSignIn?: () => void; onProfile?: (pubkey: string) => void; onSummary?: (summary: ReviewSummaryView) => void
 }
 
@@ -14,7 +15,6 @@ export class ProfileReviews {
   version = $state(0)
   reviews = $state.raw<Review[]>([])
   notice = $state('')
-  retryHidden = $state(true)
   formHidden = $state(true)
   rating = $state(0)
   text = $state('')
@@ -30,6 +30,8 @@ export class ProfileReviews {
   readonly onSignIn: () => void
   readonly onProfile: (pubkey: string) => void
   readonly onSummary: (summary: ReviewSummaryView) => void
+  private readonly subscribe: ReviewSubscribe | undefined
+  private live: {close(): void} | undefined
   private closed = false
   private formOwner: string | undefined
   private loadController: AbortController | undefined
@@ -38,8 +40,8 @@ export class ProfileReviews {
   private pendingKey = ''
   private accountOwner: string | undefined
 
-  constructor({target, query, getAccount = () => ({canSign: false}), publish, preview = false, onSignIn = () => {}, onProfile = () => {}, onSummary = () => {}}: ReviewPanelOptions) {
-    this.target = target; this.query = query; this.getAccount = getAccount; this.publish = publish; this.preview = preview
+  constructor({target, query, subscribe, getAccount = () => ({canSign: false}), publish, preview = false, onSignIn = () => {}, onProfile = () => {}, onSummary = () => {}}: ReviewPanelOptions) {
+    this.target = target; this.query = query; this.subscribe = subscribe; this.getAccount = getAccount; this.publish = publish; this.preview = preview
     this.onSignIn = onSignIn; this.onProfile = onProfile; this.onSummary = onSummary
   }
 
@@ -67,21 +69,32 @@ export class ProfileReviews {
     else queueMicrotask(() => void this.read())
   }
 
-  async read(): Promise<void> {
+  /** A review that was just published, or one that a slow relay sent late. */
+  private receive(event: Event) {
+    if (this.closed || this.reviews.some(review => review.event.id === event.id && review.delivery === 'published')) return
+    try {
+      const review = parseReview(event, this.target)
+      rememberReview(review); this.reviews = mergeReviews(this.reviews, [review]); this.draw()
+    } catch { /* Untrusted reviews do not enter projections. */ }
+  }
+
+  private async read(): Promise<void> {
     if (this.closed || this.preview) return
     if (this.loading) { this.reloadAfter = true; return this.loading }
-    if (!this.query) { this.notice = ''; this.retryHidden = true; this.draw(); return }
+    if (!this.query) { this.notice = ''; this.draw(); return }
+    this.live ??= this.subscribe?.(reviewFilters(this.target), {onEvent: event => this.receive(event)})
     const controller = new AbortController(), query = this.query
-    this.loadController = controller; this.notice = ''; this.retryHidden = true
+    this.loadController = controller; this.notice = ''
     this.loading = (async () => {
       try {
         const result = await loadReviews(this.target, {query, signal: controller.signal, pending: this.getAccount().pending})
         if (this.closed || controller.signal.aborted) return
         this.reviews = mergeReviews(result.reviews, cachedReviews(this.target, this.getAccount().pending))
-        this.notice = result.limited ? 'Showing recent reviews.' : ''; this.retryHidden = !result.incomplete; this.draw()
+        this.notice = result.limited ? 'Showing recent reviews.' : ''; this.draw()
       } catch {
         if (!this.closed && !controller.signal.aborted) {
-          this.notice = ''; this.retryHidden = false
+          // The subscription brings the reviews as soon as there is a connection.
+          this.notice = ''
           this.reviews = mergeReviews(this.reviews, cachedReviews(this.target, this.getAccount().pending)); this.draw()
         }
       } finally {
@@ -136,5 +149,5 @@ export class ProfileReviews {
     finally { this.busy = false; if (!this.closed) this.draw() }
   }
 
-  close() { this.closed = true; this.loadController?.abort(); this.text = '' }
+  close() { this.closed = true; this.live?.close(); this.loadController?.abort(); this.text = '' }
 }

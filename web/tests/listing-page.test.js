@@ -55,6 +55,21 @@ test('every photo is shown once, with one button each',async()=>{
   assert.equal(render(listing).querySelector('.detail-thumbnails'),null,'one photo needs no strip');
 });
 
+test('a photo opens in full size, with the others next to it, and the page stays on the last one',async()=>{
+  const photos=['https://photos.example/2.jpg','https://photos.example/3.jpg'],root=render({...listing,photos}),view=()=>document.querySelector('dialog.photo-view');
+  const open=[...root.querySelectorAll('.detail-open')];assert.equal(open.length,3);
+  assert.equal(document.querySelector('dialog.photo-view'),null,'nothing large loads before that');
+  open[1].click();for(let i=0;i<50&&!view();i++)await tick();
+  const count=()=>view().querySelector('.photo-count').textContent,label=text=>view().querySelector(`[aria-label="${text}"]`),large=()=>view().querySelector('.photo-place img:last-child');
+  assert.match(count(),/2 \/ 3/);assert.equal(large().src,imageUrl(photos[0],{width:1600}));
+  label('Next photo').click();assert.match(count(),/3 \/ 3/);assert.equal(large().src,imageUrl(photos[1],{width:1600}));assert.equal(label('Next photo').disabled,true);
+  label('Close').click();await tick();await tick();assert.equal(view(),null);
+  assert.equal(root.querySelectorAll('.detail-thumbnails button')[2].getAttribute('aria-pressed'),'true');
+  const single=render(listing);single.querySelector('.detail-open').click();for(let i=0;i<50&&!view();i++)await tick();
+  assert.equal(label('Next photo'),null,'one photo has nothing to go to');label('Close').click();await tick();
+  assert.equal(render({...listing,imageUrl:undefined}).querySelector('.detail-open'),null,'artwork is not a photo');
+});
+
 test('images start still; only explicit original/pause actions change their source',()=>{
   const root=render(listing),image=root.querySelector('img'),button=root.querySelector('.image-original-toggle');
   assert.equal(image.src,imageUrl(listing.imageUrl,{width:1200,static:true}));assert(button);assert.equal(button.getAttribute('aria-label'),'Show original image');
@@ -70,7 +85,7 @@ test('a failed original falls back to artwork and resets the control',()=>{
 });
 
 test('missing images have no original control and draft raster blobs remain local',()=>{
-  for(const [name,moves] of [['photo.jpg',false],['photo.JPEG?w=9',false],['loop.gif',true],['loop.webp',true],['image',true],['jpg/loop.gif',true]])
+  for(const [name,moves] of [['photo.jpg',false],['photo.png',false],['photo.webp',false],['image',false],['gif/photo.jpg',false],['loop.gif',true],['loop.GIF?w=9',true]])
     assert.equal(!!render({...listing,imageUrl:'https://example.com/'+name}).querySelector('.image-original-toggle'),moves,name);
   assert.equal(render({...listing,imageUrl:'javascript:alert(1)'}).querySelector('.image-original-toggle'),null);
   const draft=render(listing,{draftPreview:true,localImage:'blob:local-photo'});assert.equal(draft.querySelector('img').getAttribute('src'),'blob:local-photo');assert.equal(draft.querySelector('button'),null);

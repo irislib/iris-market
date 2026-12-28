@@ -10,6 +10,8 @@ export const REVIEW_LIMITS=Object.freeze({reviews:128,events:512,eventBytes:8192
 export interface Review {id:string;subject:string;author:string;target:string;rating:number;body:string;createdAt:number;updatedAt:number;event:VerifiedEvent;delivery:'queued'|'published'}
 export interface ReviewDraftInput {target:string;author:string;rating:number;body?:string;subject?:string;createdAt?:number;now?:number}
 export type ReviewQuery=(filters:Filter[],options?:{signal?:AbortSignal;deadline?:number;limit?:number;cache?:'cache-first'|'network-only'|'cache-only'})=>Promise<{events:Event[];complete?:boolean;reason?:string}>;
+/** Stays open: stored events come first, new ones as soon as they are published. */
+export type ReviewSubscribe=(filters:Filter[],handlers:{onEvent:(event:Event)=>void})=>{close():void};
 export interface ReviewAccount {owner?:string;canSign:boolean;pending?:Event[]}
 export type PublishReview=(draft:EventTemplate)=>Promise<{event:Event;delivery:string}>;
 const key=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/,seconds=()=>Math.floor(Date.now()/1000);
@@ -87,14 +89,15 @@ export function cachedReviews(target:string,pending:Event[]=[]):Review[] {
   return mergeReviews(cache.get(target)??[],queued);
 }
 export function rememberReview(review:Review):void {if(!cache.has(review.target)&&cache.size>=16)cache.delete(cache.keys().next().value);cache.set(review.target,mergeReviews(cache.get(review.target)??[],[review]));}
+export const reviewFilters=(target:string):Filter[]=>[{kinds:[REVIEW_KIND],'#i':[reviewTarget(target)],limit:256}];
 export async function loadReviews(target:string,{query,signal,pending=[]}:{query:ReviewQuery;signal?:AbortSignal;pending?:Event[]}):Promise<{reviews:Review[];partial:true;limited:boolean;incomplete:boolean}> {
-  const index=reviewTarget(target);if(signal?.aborted)throw new DOMException('Review lookup cancelled.','AbortError');
+  reviewTarget(target);if(signal?.aborted)throw new DOMException('Review lookup cancelled.','AbortError');
   const controller=new AbortController(),abort=()=>controller.abort(new DOMException('Review lookup cancelled.','AbortError'));signal?.addEventListener('abort',abort,{once:true});
   let timer;const deadline=Date.now()+REVIEW_LIMITS.timeoutMs;
   const cutoff=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{reject(new Error('Could not refresh reviews.'));controller.abort();},REVIEW_LIMITS.timeoutMs);});
   const cancelled=new Promise<never>((_,reject)=>controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true}));
   try {
-    const result=await Promise.race([query([{kinds:[REVIEW_KIND],'#i':[index],limit:256}],{signal:controller.signal,deadline,limit:REVIEW_LIMITS.events,cache:'cache-first'}),cutoff,cancelled]);
+    const result=await Promise.race([query(reviewFilters(target),{signal:controller.signal,deadline,limit:REVIEW_LIMITS.events,cache:'cache-first'}),cutoff,cancelled]);
     if(controller.signal.aborted)throw new DOMException('Review lookup cancelled.','AbortError');
     let bytes=0,limited=result.events.length>REVIEW_LIMITS.events;const observed:Review[]=[];
     for(const event of result.events.slice(0,REVIEW_LIMITS.events)){

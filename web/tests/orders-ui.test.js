@@ -97,7 +97,9 @@ test('someone with orders is asked to back up their profile until they have',asy
   try{
     await ask(f=>assert.equal(find(f.page,'Don’t lose your profile'),undefined));
     await ask(async f=>{
-      find(f.page,'Copy backup key').click();await settle();assert.equal(copies,1);assert(find(f.page,'I saved it'));
+      const card=f.page.querySelector('.backup-reminder'),words=card.querySelector('p').textContent,buttons=[...card.querySelectorAll('button')];
+      find(f.page,'Copy backup key').click();await settle();assert.equal(copies,1);assert(find(f.page,'Copied'));assert(find(f.page,'I saved it'));
+      assert.equal(card.querySelector('p').textContent,words,'the card says the same');assert.deepEqual([...card.querySelectorAll('button')],buttons,'and its buttons stay in place');
     },{backup});
     // Copying alone is not saving.
     await ask(async f=>{find(f.page,'Later').click();await settle();assert.equal(find(f.page,'Don’t lose your profile'),undefined);},{backup});
@@ -106,7 +108,7 @@ test('someone with orders is asked to back up their profile until they have',asy
     // A listing alone is enough to lose, an empty profile is not.
     await ask(async f=>{f.setState({orders:[]});assert.equal(find(f.page,'Don’t lose your profile'),undefined);},{backup});
     await ask(async f=>{f.setState({orders:[]});assert(find(f.page,'Don’t lose your profile'));},{backup,hasListings:()=>true});
-    await ask(async f=>{assert.equal(find(f.page,'Back up').getAttribute('href'),'https://login.example/backup');find(f.page,'Back up').click();await settle();find(f.page,'I saved it').click();await settle();},{backup:{url:'https://login.example/backup'}});
+    await ask(async f=>{assert.equal(find(f.page,'Back up on login.example').getAttribute('href'),'https://login.example/backup');find(f.page,'Back up on login.example').click();await settle();find(f.page,'I saved it').click();await settle();},{backup:{url:'https://login.example/backup'}});
     const {backupReminder}=await import('../src/backup-reminder.ts');assert.equal(backupReminder.due(buyer,Date.now()+1e11),false);
     backupReminder.later(buyer,0);assert.equal(backupReminder.due(buyer,6*86_400_000),false);assert.equal(backupReminder.due(buyer,8*86_400_000),true);
   }finally{window.localStorage.clear();}

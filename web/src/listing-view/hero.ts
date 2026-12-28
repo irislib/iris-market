@@ -11,8 +11,8 @@ export function heroImage(listing:{title:string;category?:string;imageUrl?:strin
   const local=draftPreview&&typeof localImage==='string'&&localImage.startsWith('blob:')?localImage:null;
   const stillImage=local?node('img',undefined,'detail-art'):createStaticImage(listing.imageUrl,{width:1200,className:'detail-art',alt:listing.title,fallback:art(listing),loading:'eager',fetchPriority:'high'});
   if(local){(stillImage as HTMLImageElement).src=local;(stillImage as HTMLImageElement).alt=listing.title;}
-  // A photo named JPEG has nothing to play, so it gets no button.
-  const original=!draftPreview&&/^(?:https?:)?\/\/(?!.*\.jpe?g(?:$|[?#]))/i.test(listing.imageUrl||'')?imageUrl(listing.imageUrl,{width:1200}):null;
+  // Only a GIF plays in place, so nothing else gets the button. The full-size view shows every original.
+  const original=!draftPreview&&/^(?:https?:)?\/\/.*\.gif(?:$|[?#])/i.test(listing.imageUrl||'')?imageUrl(listing.imageUrl,{width:1200}):null;
   const canvasStill=stillImage.tagName==='CANVAS';
   const image=canvasStill?node('img',undefined,'detail-art'):stillImage as HTMLImageElement;
   image.alt=listing.title;image.referrerPolicy='no-referrer';image.decoding='async';

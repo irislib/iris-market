@@ -159,7 +159,7 @@ fn redact_activity(entry: cashu_service::CashuWalletActivityEntry) -> Activity {
 pub struct Wallet {
     service: CashuWalletService,
     database_path: PathBuf,
-    escrow_database: tokio::sync::OnceCell<Arc<cdk_sqlite::WalletSqliteDatabase>>,
+    escrow_database: tokio::sync::OnceCell<Arc<cashu_service::sqlite::WalletSqliteDatabase>>,
     // Serializes the core wallet and escrow CDK operations against the same database.
     operation: tokio::sync::Mutex<()>,
     // Serializes read-modify-write updates to shared KV blobs during concurrent mint checks.

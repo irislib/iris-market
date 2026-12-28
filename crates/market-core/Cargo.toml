@@ -13,15 +13,14 @@ categories = ["network-programming"]
 
 [features]
 default = []
-cashu-wallet = ["dep:aes-gcm", "dep:cdk", "dep:cdk-sqlite", "dep:cashu-service", "dep:zeroize", "dep:qrcode"]
+cashu-wallet = ["dep:aes-gcm", "dep:cdk", "dep:cashu-service", "dep:zeroize", "dep:qrcode"]
 
 [dependencies]
 async-trait = "=0.1.92"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 anyhow.workspace = true
 cdk = { version = "=0.18.0", default-features = false, features = ["wallet"], optional = true }
-cdk-sqlite = { version = "=0.18.0", default-features = false, features = ["wallet"], optional = true }
-cashu-service = { package = "nvpn-cashu-service", version = "=0.4.12-market.1", default-features = false, features = ["wallet"], optional = true }
+cashu-service = { package = "nvpn-cashu-service", version = "=0.4.16", default-features = false, features = ["wallet"], optional = true }
 cashu = { version = "=0.18.0", default-features = false }
 qrcode = { version = "=0.14.1", default-features = false, optional = true }
 zeroize = { version = "=1.9.1", optional = true }
@@ -35,7 +34,7 @@ nostr-pubsub-relay.workspace = true
 nostr-pubsub-reconcile = "=0.1.5"
 tokio.workspace = true
 rusqlite = { workspace = true, features = ["blob"] }
-iris-chat-protocol = "=0.3.24"
+iris-chat-protocol = "=0.3.25"
 nostr-double-ratchet = "=0.0.182"
 nostr-double-ratchet-pairwise-codec = "=0.0.168"
 nostr-double-ratchet-sync = "=0.1.0"

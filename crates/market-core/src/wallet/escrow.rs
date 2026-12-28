@@ -148,11 +148,11 @@ impl Wallet {
     // by the service, and initialize this API handle only when first needed.
     pub(super) async fn escrow_db(
         &self,
-    ) -> Result<&std::sync::Arc<cdk_sqlite::WalletSqliteDatabase>> {
+    ) -> Result<&std::sync::Arc<cashu_service::sqlite::WalletSqliteDatabase>> {
         self.escrow_database
             .get_or_try_init(|| async {
                 Ok(std::sync::Arc::new(
-                    cdk_sqlite::WalletSqliteDatabase::new(&self.database_path).await?,
+                    cashu_service::sqlite::WalletSqliteDatabase::new(&self.database_path).await?,
                 ))
             })
             .await

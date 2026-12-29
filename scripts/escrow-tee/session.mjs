@@ -19,9 +19,37 @@ function receive(session, event) {
   return JSON.parse(message.content)
 }
 
+// Only exchange the signed agreement digest inside the ratchet. The judge
+// cannot invent the other trader's agreement or use it for another instance.
+const PIN_KIND = 21093
+const commitment = (provider, id) => JSON.stringify(['iris-escrow-pin-v1', provider, id])
+function checkPin(receipt, author, provider, id) {
+  check(receipt.kind === PIN_KIND && receipt.pubkey === author && receipt.tags.length === 0 &&
+    receipt.content === commitment(provider, id) && verifyEvent(receipt), 'Invalid trade confirmation')
+}
+
+function confirmations(provider) {
+  const pins = new Map()
+  function expire() {
+    for (const [key, pin] of pins) if (pin.until <= now()) pins.delete(key)
+  }
+  setInterval(expire, 60000).unref()
+  return (author, { id, peer, receipt }) => {
+    check(hex(id) && hex(peer) && author !== peer)
+    checkPin(receipt, author, provider, id)
+    expire()
+    const key = id + author
+    check(pins.has(key) || pins.size < 512)
+    pins.set(key, { peer, receipt, until: now() + 3600 })
+    const other = pins.get(id + peer)
+    return { id, receipt: other?.peer === author ? other.receipt : undefined }
+  }
+}
+
 export function service(secret, key, quote, review) {
   const provider = getPublicKey(secret)
   const pending = new Map()
+  const confirm = confirmations(provider)
   return async (event, packet) => {
     for (const [id, item] of pending) if (item.until <= now()) pending.delete(id)
     if (packet.op === 'challenge') {
@@ -53,12 +81,14 @@ export function service(secret, key, quote, review) {
     })
     const input = receive(session, message)
     check(input.challenge === challenge)
-    const result = await review(peer.inviteeIdentity, input)
+    const result = input.action === 'pin'
+      ? confirm(peer.inviteeIdentity, input)
+      : await review(peer.inviteeIdentity, input)
     return { message: send(session, { ...result, challenge }) }
   }
 }
 
-export async function review(relay, provider, verify, input, secret) {
+export async function review(relay, provider, verify, input, secret, tradePin, retry = false) {
   check(hex(provider) || (!input && provider === undefined), 'Expected provider public key')
   if (input) {
     check([input.buyer, input.seller].includes(getPublicKey(secret)), 'Wrong trader key')
@@ -70,20 +100,43 @@ export async function review(relay, provider, verify, input, secret) {
   const { offer, signature, document, provider: responder } = await exchange(relay, provider, challenge)
   provider ??= responder
   check(offer.kind === INVITE_EVENT_KIND && offer.pubkey === provider && verifyEvent(offer))
-  const { facts, model, expires } = await verify(document, nonce)
+  const { facts, model, expires, haps } = await verify(document, nonce)
   authenticate(facts, challenge.id, offer.id, signature)
   const until = Math.min(challenge.created_at + 60, expires, facts.freshnessExpiresAt.getTime() / 1000)
   check(until > now(), 'Expired verification')
-  const proof = { provider, cpu: facts.enclaveMeasurement.platform,
+  check(hex(haps?.release) && Number.isSafeInteger(haps.minimum) && haps.minimum > 0 &&
+    Number.isSafeInteger(haps.audits) && haps.audits >= haps.minimum, 'Missing Haps approval')
+  const proof = { haps, provider, cpu: facts.enclaveMeasurement.platform,
     gpu: 'NVIDIA GH100 signature', gpu_policy: 'Measured boot checks firmware and confidential mode',
     config: facts.config.digest, runtime: facts.runtime.digest, platform: facts.platform.digest, model }
   if (!input) return proof
-  const { session, event: acceptance } = await Invite.fromEvent(offer).accept(getPublicKey(secret), secret)
-  const message = send(session, { ...input, challenge: challenge.id })
+  const author = getPublicKey(secret)
+  const { id, confirmed, confirm } = await tradePin(input, author, provider, haps)
+  const peer = input.buyer === author ? input.seller : input.buyer
+  check(!retry || confirmed, 'Missing saved trade confirmation')
+  // Repeat explicit pins so the peer can recover a lost or expired receipt.
+  const exchangePins = !confirmed || input.action === 'pin'
+  const { session, event: acceptance } = await Invite.fromEvent(offer).accept(author, secret)
+  const payload = exchangePins ? {
+    action: 'pin', id, peer, receipt: finalizeEvent({
+      kind: PIN_KIND, created_at: now(), tags: [], content: commitment(provider, id)
+    }, secret)
+  } : input
+  const message = send(session, { ...payload, challenge: challenge.id })
   const packet = request(route, provider, { op: 'review', challenge: challenge.id, acceptance, message })
   check(until > now() && packet.content.length <= 24000, 'Expired verification or oversized evidence')
   const reply = await exchange(relay, provider, packet)
   const result = receive(session, reply.message)
-  check(result.challenge === challenge.id && result.id === caseId(input))
-  return { proof, id: result.id, advisory: result.status }
+  check(result.challenge === challenge.id && result.id === id)
+  if (exchangePins) {
+    if (result.receipt) {
+      checkPin(result.receipt, peer, provider, id)
+      if (!confirmed) await confirm()
+    } else if (!confirmed) return { proof, id, agreement: 'waiting' }
+    if (input.action === 'pin') return { proof, id, agreement: 'confirmed' }
+    // A first submit can also collect the other signature. Send the actual
+    // statement only on a fresh, independently verified session.
+    return review(relay, provider, verify, input, secret, tradePin, true)
+  }
+  return { proof, id, advisory: result.status }
 }

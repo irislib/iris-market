@@ -83,7 +83,7 @@ export async function verifierFor(directory) {
     : parseExpectedTdx(pins.measurement, ...Array(4).fill('0'.repeat(96)))
   const verifier = await Verifier.create({ kind: 'embeddedConfig', bytes: config },
     { pinnedRegisters, artifacts: { kind: 'embeddedArtifacts', runtime, platform } })
-  return async (document, nonce) => {
+  const verify = async (document, nonce) => {
     const bytes = Buffer.from(document, 'base64')
     const { steps, verifiedFacts: facts } = await verifier.verifyV3(bytes, nonce, {})
     check(['envelope', 'quote', 'policy'].every(layer =>
@@ -98,4 +98,5 @@ export async function verifierFor(directory) {
     checkHopper(devices[0].evidence, nonce)
     return { facts, model, expires: pins.expires }
   }
+  return { verify, pins }
 }

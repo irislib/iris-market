@@ -31,11 +31,11 @@ function validText(value) {
   return typeof value === 'string' && value.trim() && Buffer.byteLength(value) <= 3000
 }
 
-export function caseId({ trade_id, terms_hash, buyer, seller, agreement }) {
-  check([trade_id, terms_hash, buyer, seller].every(hex) && buyer !== seller && validText(agreement),
+export function caseId({ release, trade_id, terms_hash, buyer, seller, agreement }) {
+  check([release, trade_id, terms_hash, buyer, seller].every(hex) && buyer !== seller && validText(agreement),
     'Invalid trade, participants or agreement')
   return createHash('sha256').update(JSON.stringify([
-    'iris-escrow-review-v1', trade_id, terms_hash, buyer, seller, agreement
+    'iris-escrow-review-v2', release, trade_id, terms_hash, buyer, seller, agreement
   ])).digest('hex')
 }
 

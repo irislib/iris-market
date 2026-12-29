@@ -22,10 +22,11 @@ async function run([action, url, provider, directory, ...rest]) {
     return
   }
   const discover = action === 'verify' && provider === 'auto'
-  if (!['verify', 'submit', 'status'].includes(action) || (!discover && !hex(provider)) || !directory || rest.length) {
-    check(false, 'Use serve <relay> or verify|submit|status <relay> <provider-hex|auto-for-verify> <policy-directory>')
+  if (!['verify', 'pin', 'submit', 'status'].includes(action) || (!discover && !hex(provider)) || !directory || rest.length) {
+    check(false, 'Use serve <relay> or verify|pin|submit|status <relay> <provider-hex|auto-for-verify> <policy-directory>')
   }
-  const verify = await verifierFor(directory)
+  const { approval, tradePin } = await import('./haps.mjs')
+  const { verify, pins } = await verifierFor(directory)
   let secret, input
   if (action !== 'verify') {
     const value = process.env.IRIS_MARKET_SECRET_KEY
@@ -37,8 +38,8 @@ async function run([action, url, provider, directory, ...rest]) {
       body += chunk
       check(body.length <= 16000, 'Input too large')
     }
-    const { trade_id, terms_hash, agreement, buyer, seller, evidence } = JSON.parse(body)
-    input = { action, trade_id, terms_hash, agreement, buyer, seller }
+    const { release, trade_id, terms_hash, agreement, buyer, seller, evidence } = JSON.parse(body)
+    input = { action, release, trade_id, terms_hash, agreement, buyer, seller }
     if (action === 'submit') {
       check(typeof evidence === 'string' && evidence.trim() && Buffer.byteLength(evidence) <= 3000,
         'Provide one statement of up to 3000 bytes')
@@ -47,7 +48,13 @@ async function run([action, url, provider, directory, ...rest]) {
   }
   const relay = await connect(url)
   try {
-    console.log(JSON.stringify(await review(relay, discover ? undefined : provider, verify, input, secret)))
+    const checkWorkload = async (document, nonce) => {
+      const hardware = await verify(document, nonce)
+      const haps = await approval(relay, directory, pins)
+      return { ...hardware, haps }
+    }
+    const result = await review(relay, discover ? undefined : provider, checkWorkload, input, secret, tradePin)
+    console.log(JSON.stringify(result))
   } finally { relay.close() }
 }
 

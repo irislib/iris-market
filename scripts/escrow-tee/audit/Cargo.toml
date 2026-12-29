@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "iris-escrow-audit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+haps = "=0.1.45"
+nostr = "=0.44.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[profile.dev]
+debug = 0
+incremental = false

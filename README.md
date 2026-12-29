@@ -40,7 +40,7 @@ carriers are planned backup transports, not yet implemented.
 - `crates/market-app`: UniFFI bindings shared by native apps ([CONTRACT.md](./crates/market-app/CONTRACT.md))
 - `crates/market-cli`: `iris-market` CLI and MCP server
 - `crates/market-matcher`: optional matchmaker for deliveries and rides ([README](./crates/market-matcher/README.md))
-- [Escrow review prototype](scripts/escrow-tee/README.md): optional command-line experiment for hardware-verified private AI advice over Nostr. It cannot move funds.
+- [Escrow review prototype](scripts/escrow-tee/README.md): optional command-line experiment for private AI advice over Nostr. Both traders sign the same terms, provider and Haps release. The client checks trusted rebuild audits and fresh CPU and GPU evidence before sending statements. It cannot move funds.
 - `shared`: escrow screen, order guidance and live delivery rules used by every app
 - `ios`, `android`: SwiftUI (iOS/macOS) and Jetpack Compose native clients
 - `web`: Svelte browser client, Hashtree map shell, and optional local AI worker

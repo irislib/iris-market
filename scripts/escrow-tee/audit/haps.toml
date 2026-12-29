@@ -1,0 +1,11 @@
+[package]
+name = "iris-escrow-tee"
+version = "0.1.0"
+target = "x86_64-unknown-linux-gnu"
+description = "Iris escrow judge source and measured workload commitments"
+
+[build]
+commands = [["node", "package-escrow.mjs", "build"]]
+
+[build.artifacts]
+"." = "payload"

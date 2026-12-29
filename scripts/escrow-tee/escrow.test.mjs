@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, X509Certificate } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { tradePin } from './haps.mjs'
 import { once } from 'node:events'
 import { WebSocketServer } from 'ws'
 import { Relay } from 'nostr-tools/relay'
@@ -14,7 +16,7 @@ import { checkHopper, workload, verifierFor } from './hardware.mjs'
 import { cases } from './cases.mjs'
 
 const alice = generateSecretKey(), bob = generateSecretKey()
-const trade = { trade_id: toHex(randomNonce()), terms_hash: toHex(randomNonce()),
+const trade = { release: toHex(randomNonce()), trade_id: toHex(randomNonce()), terms_hash: toHex(randomNonce()),
   buyer: getPublicKey(alice), seller: getPublicKey(bob), agreement: 'One blue teapot' }
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const facts = {
@@ -26,10 +28,12 @@ const facts = {
 // No production mode can load this fake hardware verifier.
 async function fakeVerify(document, nonce) {
   assert.equal(document, toHex(nonce) + 'x'.repeat(91000))
-  return { facts, model: 'test', expires: now() + 60 }
+  return { facts, model: 'test', expires: now() + 60, haps: { release: trade.release, minimum: 2, audits: 2 } }
 }
 
 async function setup(t, decide) {
+  const root = await mkdtemp(tmpdir() + '/market-pin-')
+  const pin = (...args) => tradePin(...args, root)
   const events = []
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(server, 'listening')
@@ -53,7 +57,8 @@ async function setup(t, decide) {
   const url = 'ws://127.0.0.1:' + server.address().port
   const bot = await Relay.connect(url)
   const client = await Relay.connect(url)
-  t.after(() => {
+  t.after(async () => {
+    await rm(root, { recursive: true })
     bot.close()
     client.close()
     server.close()
@@ -63,20 +68,45 @@ async function setup(t, decide) {
   const ready = Promise.withResolvers()
   listen(bot, secret, provider, handler).oneose = ready.resolve
   await ready.promise
-  return { events, discover: () => review(client, undefined, fakeVerify), provider, ask: (key, evidence, verify = fakeVerify) =>
-    review(client, provider, verify, { ...trade, action: evidence ? 'submit' : 'status', evidence }, key) }
+  return {
+    events, provider, discover: () => review(client, undefined, fakeVerify),
+    pin: (key, agreement = trade) => review(client, provider, fakeVerify, { ...agreement, action: 'pin' }, key, pin),
+    ask: (key, evidence, verify = fakeVerify) =>
+      review(client, provider, verify, { ...trade, action: evidence ? 'submit' : 'status', evidence }, key, pin)
+  }
 }
 
 test('two traders verify independently, send privately and retrieve one advisory over Nostr', async t => {
   const calls = []
-  const { ask, events, discover, provider } = await setup(t, input => { calls.push(input); return 'seller' })
+  const { ask, events, discover, provider, pin } = await setup(t, input => { calls.push(input); return 'seller' })
   assert.equal((await discover()).provider, provider)
+  await assert.rejects(ask(alice, 'never sent'), /Pin this agreement/)
+  const first = await pin(alice)
+  assert.equal(first.agreement, 'waiting')
+  assert.equal((await ask(alice, 'never sent')).agreement, 'waiting')
+  const second = await pin(bob)
+  assert.equal(first.id, second.id)
+  assert.equal(second.agreement, 'confirmed')
+  assert.equal((await pin(bob)).agreement, 'confirmed')
   assert.equal((await ask(alice, 'private buyer')).advisory, 'waiting')
   assert.equal((await ask(bob, 'private seller')).advisory, 'seller')
   assert.equal((await ask(alice)).advisory, 'seller')
   assert.deepEqual(calls, [{ agreement: trade.agreement, buyer: 'private buyer', seller: 'private seller' }])
   const wire = JSON.stringify(events)
-  for (const term of [...Object.values(trade), 'private buyer', 'private seller']) assert(!wire.includes(term))
+  for (const term of [...Object.values(trade), 'private buyer', 'private seller', 'never sent']) assert(!wire.includes(term))
+})
+
+test('different agreement digests keep both statements on the traders’ devices', async t => {
+  const { ask, pin, events } = await setup(t, () => assert.fail())
+  await assert.rejects(pin(alice, { ...trade, release: trade.terms_hash }), /Wrong trader, provider or release/)
+  const first = await pin(alice)
+  const second = await pin(bob, { ...trade, agreement: 'Different terms' })
+  assert.notEqual(first.id, second.id)
+  assert.equal(second.agreement, 'waiting')
+  assert.equal((await ask(alice, 'never sent')).agreement, 'waiting')
+  await assert.rejects(ask(bob, 'never sent'), /different agreement/)
+  const wire = JSON.stringify(events)
+  for (const term of [first.id, second.id, 'Different terms', 'never sent']) assert(!wire.includes(term))
 })
 
 test('no evidence or profile leaves the client on verification failure', async t => {
@@ -86,7 +116,12 @@ test('no evidence or profile leaves the client on verification failure', async t
   await assert.rejects(ask(alice, 'private', async (document, nonce) => ({
     ...await fakeVerify(document, nonce), facts: { ...facts, cryptoMaterialData: () => wrongKey.toString('hex') }
   })), /authorize/)
-  assert.equal(events.filter(e => e.kind === 21091).length, 2)
+  for (const haps of [undefined, { release: trade.release, minimum: 2, audits: 1 }]) {
+    await assert.rejects(ask(alice, 'private', async (document, nonce) => ({
+      ...await fakeVerify(document, nonce), haps
+    })), /Missing Haps approval/)
+  }
+  assert.equal(events.filter(e => e.kind === 21091).length, 4)
   assert(events.filter(e => e.kind === 21091).every(e => JSON.parse(e.content).op === 'challenge'))
   assert(!JSON.stringify(events).includes(trade.buyer))
 })
@@ -179,7 +214,7 @@ test('only a locally pinned GPU policy can reach the real hardware verifier', as
   for (const c of config.containers) c.image = c.name + '@sha256:' + trade.trade_id
   await save('config', config)
   await writeFile(dir + '/policy.json', JSON.stringify(pins))
-  const verify = await verifierFor(dir)
+  const { verify } = await verifierFor(dir)
   await assert.rejects(verify(Buffer.from('{}').toString('base64'), randomNonce()), /envelope/)
   await writeFile(dir + '/policy.json', JSON.stringify({ ...pins, measurement: 'f'.repeat(96) }))
   await assert.rejects(verifierFor(dir), /independently reproduced/)
@@ -202,4 +237,18 @@ test('model failure is terminal for this case and cannot become a verdict', asyn
   await handle(trade.seller, input)
   assert.deepEqual(await handle(trade.buyer, input),
     { id: (await handle(trade.seller, { ...trade, action: 'status' })).id, status: 'unavailable' })
+})
+
+test('a trade cannot switch releases, terms, provider or lower its audit threshold', async t => {
+  const root = await mkdtemp(tmpdir() + '/market-pin-')
+  t.after(() => rm(root, { recursive: true }))
+  const provider = getPublicKey(generateSecretKey())
+  const approval = { release: trade.release, minimum: 2 }
+  const pin = (input, service, audit) => tradePin({ ...trade, action: 'pin', ...input },
+    trade.buyer, service ?? provider, audit ?? approval, root)
+  assert.equal((await pin()).id, (await pin()).id)
+  await assert.rejects(pin({ release: trade.trade_id }, provider, { ...approval, release: trade.trade_id }))
+  await assert.rejects(pin({ agreement: 'Other terms' }))
+  await assert.rejects(pin({}, trade.seller))
+  await assert.rejects(pin({}, provider, { ...approval, minimum: 1 }))
 })

@@ -1,0 +1,35 @@
+{
+  "cvm-version": "<gpu-runtime-version>@sha256:<runtime-manifest-sha256>",
+  "cpus": 16,
+  "memory": 65536,
+  "gpus": 1,
+  "security": { "include-config-in-attestation": true },
+  "attested-keys": [{ "id": "escrow-signing", "key": "ed25519", "uid": 1000, "gid": 1000 }],
+  "networks": {
+    "relay": { "egress": "allowlist", "allow": ["<relay-host>"] },
+    "internal": { "egress": "closed" }
+  },
+  "models": [{ "name": "weights", "repo": "<owner>/<model>@<commit>", "mpk": "<model-package>" }],
+  "containers": [
+    {
+      "name": "judge",
+      "image": "<escrow-image>@sha256:<escrow-digest>",
+      "attestation": true,
+      "keys": ["escrow-signing"],
+      "networks": ["internal", "relay"],
+      "command": ["wss://<relay-host>"]
+    },
+    {
+      "name": "model",
+      "image": "<vllm-image>@sha256:<vllm-digest>",
+      "runtime": "nvidia",
+      "gpus": "all",
+      "networks": ["internal"],
+      "models": ["weights"],
+      "command": ["/tinfoil/models/weights", "--served-model-name", "judge", "--port", "8000", "--disable-log-requests", "--no-enable-prefix-caching"],
+      "env": [{ "HF_HUB_OFFLINE": "1" }, { "VLLM_NO_USAGE_STATS": "1" }],
+      "shm_size": "4g"
+    }
+  ],
+  "shim": { "upstream-container": "judge", "upstream-port": 8080, "paths": ["/unused"] }
+}

@@ -13,7 +13,7 @@ export interface ProfileOptions {
   onContextChange?: (key: string) => void; onAuthorListings?: (key: string) => void; onMessage?: (key: string) => void
   /** Whose own page offers editing instead of a message to themselves. */
   getOwner?: () => string | null | undefined; onEdit?: () => void
-  onNavigate?: (key: string) => void; onClose?: () => void; renderListings?: (key: string, host: HTMLElement) => void | (() => void)
+  onNavigate?: (key: string) => void; onProfileLoaded?: (key: string, profile: PublicProfile, settled: boolean) => void; onClose?: () => void; renderListings?: (key: string, host: HTMLElement) => void | (() => void)
   renderCollections?: (key: string, host: HTMLElement) => () => void
   queryReviews?: ReviewQuery; subscribeReviews?: ReviewSubscribe; getReviewAccount?: () => ReviewAccount; publishReview?: PublishReview; onReviewSignIn?: () => void
   loadFollowers?: typeof loadProfileFollowers; loadProfileData?: typeof loadProfile
@@ -142,6 +142,7 @@ export class ProfileState {
     this.key = key
     if (this.page) { this.page.hidden = false; this.page.scrollTop = 0 }
     this.profile = readProfileMetadata(key, {relays: this.relays()})
+    this.options.onProfileLoaded?.(key, this.profile, false)
     const o = this.options
     this.reviews = setupProfileReviews({target: key, query: o.queryReviews, subscribe: o.subscribeReviews, getAccount: o.getReviewAccount, publish: o.publishReview,
       preview: this.preview, onSignIn: o.onReviewSignIn, onProfile: other => void this.open(other),
@@ -156,11 +157,13 @@ export class ProfileState {
     this.unsubscribeMetadata = subscribeProfileMetadata(profile => {
       if (run !== this.generation || this.destroyed || profile.pubkey !== this.key) return
       this.profile = profile
+      this.options.onProfileLoaded?.(profile.pubkey, profile, false)
     }, {relays: this.relays()})
     try {
       const data = await (o.loadProfileData ?? loadProfile)(key, {relays: this.relays(), contextPubkey: o.getContext?.() || DEFAULT_SOCIAL_GRAPH_ROOT, signal})
       if (run !== this.generation || this.destroyed) return
       this.profile = readProfileMetadata(key, {relays: this.relays()})
+      this.options.onProfileLoaded?.(key, this.profile, true)
       this.data = {...data, relation: excludeKnownFollowers(data.relation, this.followers?.excludedKnownFollowers)}
       this.setStatus('')
     } catch (error) {

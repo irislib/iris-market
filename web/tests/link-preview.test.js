@@ -6,7 +6,9 @@ import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure
 import worker, {
   DEFAULT_MARKET_IMAGE,
   DEFAULT_MARKET_TITLE,
+  INDEX_ROBOTS,
   NOSTR_API_ORIGIN,
+  buildMissingHeadTagsHtml,
   parseActiveListing,
   parseMarketPreviewRoute,
   resolveMarketLinkPreview,
@@ -116,9 +118,18 @@ test('resolveMarketLinkPreview formats active listings, rejects sold/expired/den
   assert.equal(meta.title, 'Gravel Bike · 650 EUR · Iris Market');
   assert.match(meta.description, /Helsinki · by Helsinki Bikes — Lightly ridden gravel bike/);
   assert.equal(meta.canonical, `https://market.iris.to/${npub}/gravel-bike`);
+  assert.equal(meta.ogType, 'product');
+  assert.equal(meta.productPriceAmount, '650');
+  assert.equal(meta.productPriceCurrency, 'EUR');
   assert.equal(meta.twitterCard, 'summary_large_image');
-  assert.equal(meta.robots, 'index, follow');
+  assert.equal(meta.robots, INDEX_ROBOTS);
   assert.ok(meta.image.startsWith('https://imgproxy.iris.to/'));
+  assert.equal(meta.imageType, 'image/jpeg');
+  assert.equal(meta.jsonLd?.['@type'], 'Product');
+  assert.equal(meta.jsonLd?.offers?.price, '650');
+  assert.equal(meta.jsonLd?.offers?.priceCurrency, 'EUR');
+  assert.match(meta.noscriptHtml, /<h1>Gravel Bike<\/h1>/);
+  assert.match(meta.noscriptHtml, new RegExp(`href="/${npub}"`));
 
   // Sold listing falls back to generic card without emitting noindex
   const soldMeta = await resolveMarketLinkPreview(
@@ -128,16 +139,60 @@ test('resolveMarketLinkPreview formats active listings, rejects sold/expired/den
   assert.equal(soldMeta.title, DEFAULT_MARKET_TITLE);
   assert.equal(soldMeta.robots, '');
   assert.equal(soldMeta.canonical, '');
+  assert.equal(soldMeta.jsonLd, null);
 
-  // Seller profile
+  // Seller profile deduplicates replaceable events and renders crawlable listing links + ProfilePage JSON-LD
+  const olderActiveSold = makeEvent(
+    sk,
+    30402,
+    'Older revision before sold.',
+    [['d', 'old-bike'], ['title', 'Old Bike'], ['status', 'active']],
+    1_749_999_000,
+  );
   const profMeta = await resolveMarketLinkPreview(
     { kind: 'profile', pubkey: pk },
-    { fetchImpl: fakeFetch, now: () => nowMs },
+    {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ allowed: true, profile: profileEv, events: [activeListing, olderActiveSold, soldListing, expiredListing] }),
+          { status: 200 },
+        ),
+      now: () => nowMs,
+    },
   );
   assert.equal(profMeta.title, 'Helsinki Bikes · Iris Market');
   assert.equal(profMeta.description, 'Quality used bicycles.');
   assert.equal(profMeta.ogType, 'profile');
+  assert.equal(profMeta.robots, INDEX_ROBOTS);
   assert.ok(profMeta.image.startsWith('https://imgproxy.iris.to/'));
+  assert.equal(profMeta.imageWidth, 512);
+  assert.equal(profMeta.imageHeight, 512);
+  assert.equal(profMeta.jsonLd?.['@type'], 'ProfilePage');
+  assert.equal(profMeta.jsonLd?.hasPart?.numberOfItems, 1);
+  assert.match(profMeta.noscriptHtml, new RegExp(`href="/${npub}/gravel-bike"`));
+  assert.doesNotMatch(profMeta.noscriptHtml, /old-bike/);
+
+  // Buy request emits Demand JSON-LD and Wanted title prefix
+  const buyRequest = makeEvent(
+    sk,
+    30402,
+    '# Looking for **steel frame** https://cdn.example/ref.jpg',
+    [['d', 'want-frame'], ['title', 'Steel Bike Frame'], ['k', 'buy'], ['location', 'Turku']],
+  );
+  const reqMeta = await resolveMarketLinkPreview(
+    { kind: 'listing', eventKind: 30402, pubkey: pk, dTag: 'want-frame' },
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ allowed: true, event: buyRequest, profile: profileEv }), { status: 200 }),
+      now: () => nowMs,
+    },
+  );
+  assert.equal(reqMeta.title, 'Wanted: Steel Bike Frame · Iris Market');
+  assert.equal(reqMeta.ogType, 'website');
+  assert.match(reqMeta.description, /Turku · by Helsinki Bikes — Looking for steel frame/);
+  assert.equal(reqMeta.jsonLd?.mainEntity?.['@type'], 'Demand');
+  const headHtml = buildMissingHeadTagsHtml(meta);
+  assert.match(headHtml, /application\/ld\+json/);
+  assert.match(headHtml, /product:price:amount/);
 
   // Denied author falls back to generic card without blocking search indexing
   const denied = await resolveMarketLinkPreview(
@@ -238,6 +293,23 @@ test('worker skips api.iris.to for interactive browsers, caches crawler response
   );
   assert.equal(cachedRes.status, 200);
   assert.equal(apiCalls, 1);
+
+  // Malformed Nostr path returns HTTP 404 to crawlers without calling api.iris.to
+  const badCrawlerRes = await worker.fetch(
+    new Request('https://market.iris.to/npub1invalidnotvalid', { headers: { 'user-agent': 'Googlebot/2.1' } }),
+    env,
+  );
+  assert.equal(badCrawlerRes.status, 404);
+  assert.equal(apiCalls, 1);
+
+  // Interactive browser still gets the SPA shell on malformed Nostr path without invoking preview rewriting
+  const badBrowserRes = await worker.fetch(
+    new Request('https://market.iris.to/npub1invalidnotvalid', {
+      headers: { 'sec-fetch-mode': 'navigate', 'user-agent': 'Mozilla/5.0 Chrome/134.0.0.0' },
+    }),
+    env,
+  );
+  assert.equal(badBrowserRes.status, 200);
 
   // Verify wrangler.jsonc scopes run_worker_first exclusively to public Nostr paths and locked listing photos
   const wrangler = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));

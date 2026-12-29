@@ -141,15 +141,17 @@ function assetSources(downloads: boolean) {
   const sources = new Map<string, () => Promise<string | Buffer>>();
   const file = (name: string, path = name) => sources.set(name, () => readFile(resolve(root, path)));
   file('icon.svg');
+  file('favicon.ico');
   sources.set('theme-init.js', () => classicScript('theme-init.ts'));
   if (downloads) {
     sources.set('styles.css', async () => {
       const css = await readFile(resolve(root, 'styles.css'), 'utf8');
       return (await transform(css, { loader: 'css', minify: true })).code;
     });
-    for (const name of ['app-light.jpg', 'app-dark.jpg']) file(name, '../site/' + name);
+    for (const name of ['app-light.jpg', 'app-dark.jpg', 'og-image.png', '404.html']) file(name, '../site/' + name);
+    for (const size of [180, 192]) file(`pwa-icon-${size}.png`);
   } else {
-    for (const name of ['demo-delivery.svg', 'demo-ride.svg', 'manifest.webmanifest']) file(name);
+    for (const name of ['demo-delivery.svg', 'demo-ride.svg', 'manifest.webmanifest', 'og-image.png']) file(name);
     for (const size of [180, 192, 512, 1024]) file(`pwa-icon-${size}.png`);
     file('escrow.css', '../shared/escrow/trade.css');
     file('topic-vectors.bin', 'assets/topic-vectors.bin');
@@ -172,7 +174,7 @@ function assetSources(downloads: boolean) {
   return sources;
 }
 
-const mime = { css: 'text/css', js: 'text/javascript', mjs: 'text/javascript', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', webmanifest: 'application/manifest+json' };
+const mime = { css: 'text/css', html: 'text/html; charset=utf-8', ico: 'image/x-icon', js: 'text/javascript', mjs: 'text/javascript', svg: 'image/svg+xml', jpg: 'image/jpeg', png: 'image/png', txt: 'text/plain; charset=utf-8', webmanifest: 'application/manifest+json', xml: 'application/xml; charset=utf-8' };
 
 /** Large extras that are saved when somebody first uses them. Every page of the app is saved in full: a tab stays on its
  * release until it closes, and by then the server only has the files of a newer one. */
@@ -262,15 +264,43 @@ export function marketAssets(downloads: boolean): Plugin {
         '/*', ...headers, '',
         '/chunks/*', '  Cache-Control: public, max-age=31536000, immutable', '',
         '/assets/*', '  Cache-Control: public, max-age=31536000, immutable', '',
+        '/THIRD_PARTY_NOTICES.txt', '  X-Robots-Tag: noindex', '',
       ];
-      if (!downloads) {
+      if (downloads) {
+        blocks.push('/404.html', '  X-Robots-Tag: noindex', '');
+      } else {
         const mapLines = Object.entries(nativeMapHeaders()).map(([key, value]) => `  ${key}: ${value}`);
         for (const path of ['/native-map', '/native-map.html']) {
-          blocks.push(path, '  ! Permissions-Policy', '  ! Content-Security-Policy', ...mapLines, '');
+          blocks.push(path, '  ! Permissions-Policy', '  ! Content-Security-Policy', ...mapLines, '  X-Robots-Tag: noindex', '');
         }
+        blocks.push('/sw.js', '  X-Robots-Tag: noindex', '');
+        for (const path of ['/messages', '/messages/*', '/orders', '/orders/*', '/wallet', '/settings', '/settings/*', '/saved', '/post', '/courier']) {
+          blocks.push(path, '  X-Robots-Tag: noindex', '');
+        }
+        blocks.push('/search', '  X-Robots-Tag: noindex, follow', '');
       }
       await writeFile(resolve(dir, '_headers'), blocks.join('\n'));
-      await writeFile(resolve(dir, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+      const origin = downloads ? 'https://getmarket.iris.to' : 'https://market.iris.to';
+      const robotsTxt = downloads
+        ? `User-agent: *\nAllow: /\n\nSitemap: ${origin}/sitemap.xml\n`
+        : [
+            'User-agent: *',
+            'Allow: /',
+            'Disallow: /messages',
+            'Disallow: /orders',
+            'Disallow: /wallet',
+            'Disallow: /settings',
+            'Disallow: /saved',
+            'Disallow: /post',
+            'Disallow: /courier',
+            'Disallow: /native-map',
+            '',
+            `Sitemap: ${origin}/sitemap.xml`,
+            '',
+          ].join('\n');
+      const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${origin}/</loc></url>\n</urlset>\n`;
+      await writeFile(resolve(dir, 'robots.txt'), robotsTxt);
+      await writeFile(resolve(dir, 'sitemap.xml'), sitemapXml);
       if (downloads) {
         const html = await readFile(resolve(dir, 'index.html'), 'utf8');
         for (const [, src] of html.matchAll(/<img\b[^>]*\bsrc=["']([^"']+)["']/g)) {
@@ -280,7 +310,7 @@ export function marketAssets(downloads: boolean): Plugin {
         }
       } else {
         // The native map is a separate online page. The AI runtimes load on demand, and empty maplibre-gl-shared.mjs is unused.
-        const excluded = new Set<string>(['native-map.html', 'native-map.js', 'maplibre-gl-shared.mjs', CPU_RUNTIME.mjs, CPU_RUNTIME.wasm, RUNTIME.mjs, RUNTIME.wasm]);
+        const excluded = new Set<string>(['native-map.html', 'native-map.js', 'maplibre-gl-shared.mjs', 'favicon.ico', 'og-image.png', CPU_RUNTIME.mjs, CPU_RUNTIME.wasm, RUNTIME.mjs, RUNTIME.wasm]);
         // The start page and everything it loads at once, whatever its name.
         const coreShell = new Set<string>(['index.html', 'icon.svg', 'theme-init.js', 'manifest.webmanifest', 'pwa-icon-180.png', 'pwa-icon-192.png']);
         const addChunkClosure = (startName: string) => {

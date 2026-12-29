@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Iris Market",
   "short_name": "Market",
-  "description": "Buy and sell on Iris Market.",
+  "description": "Buy and sell goods, services, and local offers on Iris Market.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

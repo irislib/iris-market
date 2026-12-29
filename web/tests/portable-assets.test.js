@@ -10,7 +10,7 @@ const origin = 'https://gateway.example';
 const prefix = `${origin}/htree/nhash1example/market/`;
 
 test('every HTML entry keeps own assets and home links under its deployment prefix', async () => {
-  for (const file of ['../index.html','../../site/index.html','../native-map.html']) {
+  for (const file of ['../index.html','../../site/index.html','../../site/404.html','../native-map.html']) {
     const html = await readFile(new URL(file,import.meta.url),'utf8');
     const references = [...html.matchAll(/\b(?:href|src)="([^"]+)"/g)].map(match=>match[1]);
     assert(references.some(path=>path==='./styles.css'));

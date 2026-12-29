@@ -8,9 +8,14 @@ import {photoAddress, servePhoto} from './photo.mjs';
 export const MARKET_ORIGIN = 'https://market.iris.to';
 export const NOSTR_API_ORIGIN = 'https://api.iris.to';
 export const IMGPROXY_ORIGIN = 'https://imgproxy.iris.to';
-export const DEFAULT_MARKET_TITLE = 'Iris Market';
-export const DEFAULT_MARKET_DESCRIPTION = 'Buy and sell on Iris Market.';
-export const DEFAULT_MARKET_IMAGE = `${MARKET_ORIGIN}/pwa-icon-512.png`;
+export const MARKET_SITE_NAME = 'Iris Market';
+export const DEFAULT_MARKET_TITLE = 'Iris Market — Buy and sell goods and services';
+export const DEFAULT_MARKET_DESCRIPTION =
+  'Browse offers and requests, message sellers privately, and arrange pickup, delivery, or protected payments on Iris Market. No sign-up needed to browse.';
+export const DEFAULT_MARKET_IMAGE = `${MARKET_ORIGIN}/og-image.png`;
+export const DEFAULT_MARKET_IMAGE_ALT = 'Iris Market — Buy and sell goods, services, and local offers';
+export const INDEX_ROBOTS = 'index, follow, max-image-preview:large';
+export const NOINDEX_ROBOTS = 'noindex';
 
 const LISTING_KIND = 30402;
 const BITCOIN_KIND = 38383;
@@ -19,6 +24,8 @@ const IMGPROXY_SALT_HEX = '5e608e60945dcd2a787e8465d76ba34149894765061d39287609f
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const SIG_128_RE = /^[0-9a-f]{128}$/;
+const NOSTR_PATH_PREFIX_RE = /^\/(?:npub1|nprofile1|naddr1)/i;
+const NON_ISO_CURRENCIES = new Set(['BTC', 'SATS', 'SAT', 'XBT', 'TESTSAT']);
 const BOT_UA_RE =
   /bot|crawl|spider|slurp|facebookexternalhit|facebot|twitterbot|discordbot|telegrambot|slackbot|whatsapp|signal|linkedinbot|embedly|vkshare|pinterest|applebot|googlebot|bingbot|duckduckbot|yandex|baiduspider|mastodon|misskey|pleroma|nostr|curl|wget|httpie|undici|node-fetch|python-requests|go-http-client|cfnetwork|preview|unfurl|meta-externalagent|oai-searchbot|claudebot|gptbot/i;
 
@@ -48,12 +55,37 @@ export function cleanSingleLine(value, limit = 200) {
     .join('');
 }
 
+export function cleanMarkdownText(value, limit = 200) {
+  if (typeof value !== 'string') return '';
+  const stripped = value
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/[^\s"'<>()]+/gi, ' ')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/[*_`~>]+/g, ' ');
+  return cleanSingleLine(stripped, limit);
+}
+
 function escapeHtmlAttr(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function escapeHtmlText(value) {
+  return escapeHtmlAttr(value).replace(/'/g, '&#39;');
+}
+
+function serializeJsonLd(data) {
+  return JSON.stringify(data).replaceAll('<', '\\u003c');
+}
+
+function isIsoFiatCurrency(currency) {
+  if (typeof currency !== 'string') return false;
+  const code = currency.trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(code) && !NON_ISO_CURRENCIES.has(code);
 }
 
 function sanitizeHttpsUrl(raw) {
@@ -205,21 +237,32 @@ export function parseMarketPreviewRoute(pathname) {
 
 export function buildDefaultMarketPreviewMeta({
   status = 200,
+  title = DEFAULT_MARKET_TITLE,
+  description = DEFAULT_MARKET_DESCRIPTION,
   robots = '',
   canonical = '',
   cacheMaxAge = 120,
+  noscriptHtml = '',
 } = {}) {
   return {
-    siteName: DEFAULT_MARKET_TITLE,
-    title: DEFAULT_MARKET_TITLE,
-    description: DEFAULT_MARKET_DESCRIPTION,
+    siteName: MARKET_SITE_NAME,
+    title,
+    description,
     canonical,
     ogUrl: canonical || `${MARKET_ORIGIN}/`,
     ogType: 'website',
     robots,
     image: DEFAULT_MARKET_IMAGE,
-    imageAlt: DEFAULT_MARKET_TITLE,
-    twitterCard: 'summary',
+    imageAlt: DEFAULT_MARKET_IMAGE_ALT,
+    imageType: 'image/png',
+    imageWidth: 1200,
+    imageHeight: 630,
+    isDefaultImage: true,
+    twitterCard: 'summary_large_image',
+    productPriceAmount: '',
+    productPriceCurrency: '',
+    jsonLd: null,
+    noscriptHtml,
     status,
     cacheMaxAge,
   };
@@ -269,12 +312,31 @@ function parseProfile(event) {
     return {
       name: typeof parsed.name === 'string' ? cleanSingleLine(parsed.name, 80) : '',
       displayName: typeof parsed.display_name === 'string' ? cleanSingleLine(parsed.display_name, 80) : '',
-      about: typeof parsed.about === 'string' ? cleanSingleLine(parsed.about, 220) : '',
+      about: typeof parsed.about === 'string' ? cleanMarkdownText(parsed.about, 220) : '',
       picture: typeof parsed.picture === 'string' ? sanitizeHttpsUrl(parsed.picture) : '',
+      website: typeof parsed.website === 'string' ? sanitizeHttpsUrl(parsed.website) : '',
     };
   } catch {
     return null;
   }
+}
+
+function listingSide(tags) {
+  let sawBuy = false;
+  let sawSell = false;
+  let sawWant = false;
+  for (const tag of tags) {
+    if (!Array.isArray(tag) || typeof tag[1] !== 'string') continue;
+    if (tag[0] === 'k') {
+      if (tag[1] === 'buy') sawBuy = true;
+      else if (tag[1] === 'sell') sawSell = true;
+    } else if (tag[0] === 'type' && (tag[1] === 'want_buy' || tag[1] === 'want_rent')) {
+      sawWant = true;
+    }
+  }
+  if (sawBuy && !sawSell) return 'request';
+  if (!sawBuy && !sawSell && sawWant) return 'request';
+  return 'offer';
 }
 
 export function parseActiveListing(event, nowSec) {
@@ -282,34 +344,84 @@ export function parseActiveListing(event, nowSec) {
   const statusTag = getTag(event, 'status')?.[1];
   if (statusTag && statusTag !== 'active' && statusTag !== 'pending') return null;
   const expRaw = getTag(event, 'expiration')?.[1];
+  let expiration = null;
   if (expRaw !== undefined) {
     if (!/^\+?\d+$/.test(expRaw)) return null;
     const exp = Number(expRaw);
     if (!Number.isSafeInteger(exp) || exp <= nowSec) return null;
+    expiration = exp;
   }
   const title = cleanSingleLine(getTag(event, 'title')?.[1] ?? '', 120);
   if (!title) return null;
 
+  const side = listingSide(event.tags);
   const priceTag = getTag(event, 'price');
+  let priceAmount = '';
+  let priceCurrency = '';
+  let priceFrequency = '';
   let priceLabel = '';
   if (priceTag?.[1]) {
     const amount = cleanSingleLine(priceTag[1], 24);
     const currency = cleanSingleLine(priceTag[2] ?? '', 12).toUpperCase();
+    const frequency = cleanSingleLine(priceTag[3] ?? '', 24).toLowerCase();
     if (/^\d+(?:\.\d+)?$/.test(amount)) {
+      priceAmount = amount;
+      priceCurrency = currency;
+      priceFrequency = frequency;
       priceLabel = currency ? `${amount} ${currency}` : amount;
+      if (frequency) priceLabel = `${priceLabel}/${frequency}`;
     }
   } else if (event.kind === BITCOIN_KIND) {
     const fiatAmt = cleanSingleLine(getTag(event, 'fa')?.[1] ?? '', 24);
     const fiatCur = cleanSingleLine(getTag(event, 'f')?.[1] ?? '', 12).toUpperCase();
-    if (fiatAmt && fiatCur) priceLabel = `${fiatAmt} ${fiatCur}`;
+    if (fiatAmt && fiatCur) {
+      priceLabel = `${fiatAmt} ${fiatCur}`;
+      if (/^\d+(?:\.\d+)?$/.test(fiatAmt)) {
+        priceAmount = fiatAmt;
+        priceCurrency = fiatCur;
+      }
+    }
   }
 
   const rawLocation = cleanSingleLine(getTag(event, 'location')?.[1] ?? '', 80);
   const location = rawLocation && !/^[0-9a-z]{4,12}$/.test(rawLocation) ? rawLocation : '';
-  const summary = cleanSingleLine(getTag(event, 'summary')?.[1] ?? event.content ?? '', 200);
-  const image = sanitizeHttpsUrl(getTag(event, 'image')?.[1] ?? '');
+  const rawSummary = getTag(event, 'summary')?.[1] ?? event.content ?? '';
+  const summary = cleanMarkdownText(rawSummary, 200);
+  const detailExcerpt = cleanMarkdownText(event.content || rawSummary, 500);
 
-  return { title, priceLabel, location, summary, image };
+  const images = [];
+  const tags = [];
+  for (const tag of event.tags) {
+    if (!Array.isArray(tag) || typeof tag[1] !== 'string') continue;
+    if (tag[0] === 'image' && images.length < 6) {
+      const safe = sanitizeHttpsUrl(tag[1]);
+      if (safe && !images.includes(safe)) images.push(safe);
+    } else if (tag[0] === 't' && !tag[1].startsWith('market:') && tags.length < 8) {
+      const cleaned = cleanSingleLine(tag[1], 48);
+      if (cleaned && !tags.includes(cleaned)) tags.push(cleaned);
+    }
+  }
+  const image = images[0] ?? '';
+  const dTag = getTag(event, 'd')?.[1] ?? '';
+
+  return {
+    dTag,
+    side,
+    title,
+    priceAmount,
+    priceCurrency,
+    priceFrequency,
+    priceLabel,
+    location,
+    summary,
+    detailExcerpt,
+    image,
+    images,
+    tags,
+    category: tags[0] ?? '',
+    expiration,
+    createdAt: event.created_at,
+  };
 }
 
 function canonicalListingUrl(route) {
@@ -322,6 +434,126 @@ function canonicalListingUrl(route) {
     return `${MARKET_ORIGIN}/${naddr}`;
   }
   return `${MARKET_ORIGIN}/${npubEncode(route.pubkey)}/${encodeURIComponent(route.dTag)}`;
+}
+
+function listingPathFor(eventKind, pubkey, dTag) {
+  return canonicalListingUrl({ eventKind, pubkey, dTag }).slice(MARKET_ORIGIN.length);
+}
+
+function buildListingNoscriptHtml({ listing, seller, profilePath, image, isDefaultImage }) {
+  const metaParts = [listing.priceLabel, listing.location].filter(Boolean).map(escapeHtmlText);
+  if (seller) {
+    metaParts.push(`by <a href="${escapeHtmlAttr(profilePath)}">${escapeHtmlText(seller)}</a>`);
+  }
+  const heading = listing.side === 'request' ? `Wanted: ${listing.title}` : listing.title;
+  const parts = [
+    '<main class="noscript-page">',
+    `<h1>${escapeHtmlText(heading)}</h1>`,
+    ...(metaParts.length ? [`<p class="muted">${metaParts.join(' · ')}</p>`] : []),
+    ...(!isDefaultImage && image
+      ? [`<img class="noscript-image" src="${escapeHtmlAttr(image)}" alt="${escapeHtmlAttr(listing.title)}">`]
+      : []),
+    ...(listing.detailExcerpt ? [`<p>${escapeHtmlText(listing.detailExcerpt)}</p>`] : []),
+    ...(listing.tags.length ? [`<p class="small muted">Tags: ${escapeHtmlText(listing.tags.join(', '))}</p>`] : []),
+    `<p class="noscript-links"><a href="${escapeHtmlAttr(profilePath)}">More from this seller</a> · <a href="/">Browse Iris Market</a></p>`,
+    '</main>',
+  ];
+  return parts.join('');
+}
+
+function buildProfileNoscriptHtml({ displayName, about, website, activeListings, pubkey }) {
+  const items = activeListings.slice(0, 24).map((item) => {
+    const href = listingPathFor(LISTING_KIND, pubkey, item.dTag);
+    const suffix = [item.priceLabel, item.location].filter(Boolean).join(' · ');
+    return `<li><a href="${escapeHtmlAttr(href)}">${escapeHtmlText(item.title)}</a>${suffix ? ` — ${escapeHtmlText(suffix)}` : ''}</li>`;
+  });
+  const parts = [
+    '<main class="noscript-page">',
+    `<h1>${escapeHtmlText(displayName)}</h1>`,
+    ...(about ? [`<p>${escapeHtmlText(about)}</p>`] : []),
+    ...(website ? [`<p><a href="${escapeHtmlAttr(website)}" rel="nofollow noopener noreferrer">${escapeHtmlText(website)}</a></p>`] : []),
+    ...(items.length ? [`<h2>Active listings</h2><ul>${items.join('')}</ul>`] : []),
+    '<p class="noscript-links"><a href="/">Browse Iris Market</a></p>',
+    '</main>',
+  ];
+  return parts.join('');
+}
+
+function buildListingJsonLd({ listing, canonical, description, seller, sellerUrl, images }) {
+  const sellerNode = seller || sellerUrl
+    ? { '@type': 'Person', ...(seller ? { name: seller } : {}), ...(sellerUrl ? { url: sellerUrl } : {}) }
+    : undefined;
+
+  if (listing.side === 'request') {
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: `Wanted: ${listing.title}`,
+      description,
+      url: canonical,
+      mainEntity: {
+        '@type': 'Demand',
+        name: listing.title,
+        description,
+        ...(sellerNode ? { seller: sellerNode } : {}),
+        ...(listing.location ? { areaServed: listing.location } : {}),
+      },
+    };
+  }
+
+  const offer = {
+    '@type': 'Offer',
+    url: canonical,
+    availability: 'https://schema.org/InStock',
+    ...(listing.priceAmount && isIsoFiatCurrency(listing.priceCurrency)
+      ? { price: listing.priceAmount, priceCurrency: listing.priceCurrency }
+      : {}),
+    ...(listing.expiration
+      ? { priceValidUntil: new Date(listing.expiration * 1000).toISOString().slice(0, 10) }
+      : {}),
+    ...(sellerNode ? { seller: sellerNode } : {}),
+  };
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: listing.title,
+    description,
+    url: canonical,
+    ...(images.length ? { image: images } : {}),
+    ...(listing.category ? { category: listing.category } : {}),
+    offers: offer,
+  };
+}
+
+function buildProfileJsonLd({ displayName, about, canonical, image, isDefaultImage, website, activeListings, pubkey }) {
+  const itemList = activeListings.length
+    ? {
+        '@type': 'ItemList',
+        numberOfItems: activeListings.length,
+        itemListElement: activeListings.slice(0, 24).map((item, index) => ({
+          '@type': 'ListItem',
+          position: index + 1,
+          url: canonicalListingUrl({ eventKind: LISTING_KIND, pubkey, dTag: item.dTag }),
+          name: item.title,
+        })),
+      }
+    : undefined;
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ProfilePage',
+    url: canonical,
+    mainEntity: {
+      '@type': 'Person',
+      name: displayName,
+      url: canonical,
+      ...(about ? { description: about } : {}),
+      ...(!isDefaultImage && image ? { image } : {}),
+      ...(website ? { sameAs: [website] } : {}),
+    },
+    ...(itemList ? { hasPart: itemList } : {}),
+  };
 }
 
 async function fetchJson(url, { fetchImpl = globalThis.fetch, timeoutMs = 2500, signal } = {}) {
@@ -372,7 +604,7 @@ export async function resolveMarketLinkPreview(
     const profile = parseProfile(profileEv);
     const seller = profile?.displayName || profile?.name || '';
 
-    const titleParts = [listing.title];
+    const titleParts = [listing.side === 'request' ? `Wanted: ${listing.title}` : listing.title];
     if (listing.priceLabel) titleParts.push(listing.priceLabel);
     const title = `${titleParts.join(' · ')} · Iris Market`;
 
@@ -383,30 +615,76 @@ export async function resolveMarketLinkPreview(
       : cleanSingleLine(fallbackDesc, 200);
 
     let image = DEFAULT_MARKET_IMAGE;
-    let twitterCard = 'summary';
-    if (listing.image) {
-      const proxied = await signImage(listing.image, { width: 1200 }).catch(() => '');
-      if (proxied) {
-        image = proxied;
+    let imageType = 'image/png';
+    let imageWidth = 1200;
+    let imageHeight = 630;
+    let isDefaultImage = true;
+    let twitterCard = 'summary_large_image';
+    const proxiedImages = [];
+
+    if (listing.images.length) {
+      const signed = await Promise.all(
+        listing.images.slice(0, 4).map((src) => signImage(src, { width: 1200 }).catch(() => '')),
+      );
+      for (const url of signed) if (url) proxiedImages.push(url);
+      if (proxiedImages[0]) {
+        image = proxiedImages[0];
+        imageType = image.endsWith('.jpg') ? 'image/jpeg' : '';
+        imageWidth = 0;
+        imageHeight = 0;
+        isDefaultImage = false;
         twitterCard = 'summary_large_image';
       }
     } else if (profile?.picture) {
       const proxied = await signImage(profile.picture, { width: 512, height: 512, square: true }).catch(() => '');
-      if (proxied) image = proxied;
+      if (proxied) {
+        image = proxied;
+        imageType = image.endsWith('.jpg') ? 'image/jpeg' : '';
+        imageWidth = 512;
+        imageHeight = 512;
+        isDefaultImage = false;
+        twitterCard = 'summary';
+      }
     }
 
     const canonical = canonicalListingUrl(route);
+    const npub = npubEncode(route.pubkey);
+    const profilePath = `/${npub}`;
+    const sellerUrl = `${MARKET_ORIGIN}${profilePath}`;
+    const isProduct = listing.side === 'offer' && Boolean(listing.priceAmount) && isIsoFiatCurrency(listing.priceCurrency);
+
     return {
-      siteName: DEFAULT_MARKET_TITLE,
+      siteName: MARKET_SITE_NAME,
       title,
       description,
       canonical,
       ogUrl: canonical,
-      ogType: 'website',
-      robots: 'index, follow',
+      ogType: isProduct ? 'product' : 'website',
+      robots: INDEX_ROBOTS,
       image,
-      imageAlt: `${listing.title} on Iris Market`,
+      imageAlt: isDefaultImage ? DEFAULT_MARKET_IMAGE_ALT : `${listing.title} on Iris Market`,
+      imageType,
+      imageWidth,
+      imageHeight,
+      isDefaultImage,
       twitterCard,
+      productPriceAmount: isProduct ? listing.priceAmount : '',
+      productPriceCurrency: isProduct ? listing.priceCurrency : '',
+      jsonLd: buildListingJsonLd({
+        listing,
+        canonical,
+        description,
+        seller,
+        sellerUrl,
+        images: proxiedImages,
+      }),
+      noscriptHtml: buildListingNoscriptHtml({
+        listing,
+        seller,
+        profilePath,
+        image,
+        isDefaultImage,
+      }),
       status: 200,
       cacheMaxAge: 300,
     };
@@ -427,7 +705,8 @@ export async function resolveMarketLinkPreview(
   });
   const profile = parseProfile(profileEv);
 
-  let activeCount = 0;
+  // Deduplicate replaceable NIP-99 events by d-tag before counting active listings.
+  const latestByDTag = new Map();
   if (Array.isArray(data.events)) {
     for (const raw of data.events) {
       const verified = verifyCandidateEvent(raw, {
@@ -435,9 +714,24 @@ export async function resolveMarketLinkPreview(
         expectedPubkey: route.pubkey,
         nowSec,
       });
-      if (parseActiveListing(verified, nowSec)) activeCount++;
+      if (!verified) continue;
+      const dTag = getTag(verified, 'd')?.[1];
+      if (!dTag) continue;
+      const prev = latestByDTag.get(dTag);
+      if (!prev || verified.created_at > prev.created_at || (verified.created_at === prev.created_at && verified.id < prev.id)) {
+        latestByDTag.set(dTag, verified);
+      }
     }
   }
+
+  const activeListings = [];
+  for (const event of latestByDTag.values()) {
+    const parsed = parseActiveListing(event, nowSec);
+    if (parsed && parsed.dTag) activeListings.push(parsed);
+  }
+  activeListings.sort((a, b) => b.createdAt - a.createdAt || a.dTag.localeCompare(b.dTag));
+  const activeCount = activeListings.length;
+
   if (!profile && activeCount === 0) return buildDefaultMarketPreviewMeta();
 
   const npub = npubEncode(route.pubkey);
@@ -449,23 +743,58 @@ export async function resolveMarketLinkPreview(
   const description = profile?.about || fallbackDesc;
 
   let image = DEFAULT_MARKET_IMAGE;
+  let imageType = 'image/png';
+  let imageWidth = 1200;
+  let imageHeight = 630;
+  let isDefaultImage = true;
+  let twitterCard = 'summary_large_image';
   if (profile?.picture) {
     const proxied = await signImage(profile.picture, { width: 512, height: 512, square: true }).catch(() => '');
-    if (proxied) image = proxied;
+    if (proxied) {
+      image = proxied;
+      imageType = image.endsWith('.jpg') ? 'image/jpeg' : '';
+      imageWidth = 512;
+      imageHeight = 512;
+      isDefaultImage = false;
+      twitterCard = 'summary';
+    }
   }
 
   const canonical = `${MARKET_ORIGIN}/${npub}`;
   return {
-    siteName: DEFAULT_MARKET_TITLE,
+    siteName: MARKET_SITE_NAME,
     title: `${displayName} · Iris Market`,
     description,
     canonical,
     ogUrl: canonical,
     ogType: 'profile',
-    robots: 'index, follow',
+    robots: INDEX_ROBOTS,
     image,
-    imageAlt: `${displayName} on Iris Market`,
-    twitterCard: 'summary',
+    imageAlt: isDefaultImage ? DEFAULT_MARKET_IMAGE_ALT : `${displayName} on Iris Market`,
+    imageType,
+    imageWidth,
+    imageHeight,
+    isDefaultImage,
+    twitterCard,
+    productPriceAmount: '',
+    productPriceCurrency: '',
+    jsonLd: buildProfileJsonLd({
+      displayName,
+      about: profile?.about || '',
+      canonical,
+      image,
+      isDefaultImage,
+      website: profile?.website || '',
+      activeListings,
+      pubkey: route.pubkey,
+    }),
+    noscriptHtml: buildProfileNoscriptHtml({
+      displayName,
+      about: profile?.about || '',
+      website: profile?.website || '',
+      activeListings,
+      pubkey: route.pubkey,
+    }),
     status: 200,
     cacheMaxAge: 300,
   };
@@ -489,7 +818,13 @@ export function buildMissingHeadTagsHtml(meta, seen = new Set()) {
     ['og:description', meta.description],
     ['og:url', meta.ogUrl || meta.canonical],
     ['og:image', meta.image],
+    ['og:image:type', meta.image ? meta.imageType : ''],
+    ['og:image:width', meta.image && meta.imageWidth ? String(meta.imageWidth) : ''],
+    ['og:image:height', meta.image && meta.imageHeight ? String(meta.imageHeight) : ''],
     ['og:image:alt', meta.image ? meta.imageAlt : ''],
+    ['product:price:amount', meta.productPriceAmount],
+    ['product:price:currency', meta.productPriceCurrency],
+    ['product:availability', meta.productPriceAmount && meta.productPriceCurrency ? 'in stock' : ''],
   ]) {
     if (val && !seen.has(`property:${prop}`)) {
       tags.push(`<meta property="${prop}" content="${escapeHtmlAttr(val)}">`);
@@ -506,7 +841,17 @@ export function buildMissingHeadTagsHtml(meta, seen = new Set()) {
       tags.push(`<meta name="${name}" content="${escapeHtmlAttr(val)}">`);
     }
   }
+  if (meta.jsonLd) {
+    tags.push(`<script type="application/ld+json">${serializeJsonLd(meta.jsonLd)}</script>`);
+  }
   return tags.join('');
+}
+
+function rewriteRelativeAssetAttr(el, attr) {
+  const value = el.getAttribute?.(attr);
+  if (typeof value === 'string' && value.startsWith('./')) {
+    el.setAttribute(attr, '/' + value.slice(2));
+  }
 }
 
 export async function rewriteMarketPreviewHtml(
@@ -524,7 +869,7 @@ export async function rewriteMarketPreviewHtml(
   const rewriter = new HTMLRewriterImpl()
     .on('head', {
       element(el) {
-        el.onEndTag((endTag) => {
+        el.onEndTag?.((endTag) => {
           const missing = buildMissingHeadTagsHtml(meta, seen);
           if (missing) endTag.before(missing, { html: true });
         });
@@ -535,21 +880,39 @@ export async function rewriteMarketPreviewHtml(
         if (meta.title) el.setInnerContent(meta.title, { html: false });
       },
     })
+    .on('script[src]', {
+      element(el) {
+        rewriteRelativeAssetAttr(el, 'src');
+      },
+    })
+    .on('script[type="application/ld+json"]', {
+      element(el) {
+        el.remove?.();
+      },
+    })
+    .on('noscript', {
+      element(el) {
+        if (meta.noscriptHtml) {
+          el.setInnerContent(meta.noscriptHtml, { html: true });
+        }
+      },
+    })
     .on('link[href]', {
       element(el) {
-        if (el.getAttribute('rel') === 'canonical') {
+        rewriteRelativeAssetAttr(el, 'href');
+        if (el.getAttribute?.('rel') === 'canonical') {
           if (meta.canonical) {
             seen.add('link:canonical');
             el.setAttribute('href', meta.canonical);
           } else {
-            el.remove();
+            el.remove?.();
           }
         }
       },
     })
     .on('meta[name]', {
       element(el) {
-        const name = el.getAttribute('name');
+        const name = el.getAttribute?.('name');
         const map = {
           description: meta.description,
           robots: meta.robots,
@@ -567,7 +930,34 @@ export async function rewriteMarketPreviewHtml(
     })
     .on('meta[property]', {
       element(el) {
-        const prop = el.getAttribute('property');
+        const prop = el.getAttribute?.('property');
+        if (prop === 'og:image:type') {
+          if (meta.image && meta.imageType) {
+            seen.add('property:og:image:type');
+            el.setAttribute('content', meta.imageType);
+          } else {
+            el.remove?.();
+          }
+          return;
+        }
+        if (prop === 'og:image:width') {
+          if (meta.image && meta.imageWidth) {
+            seen.add('property:og:image:width');
+            el.setAttribute('content', String(meta.imageWidth));
+          } else {
+            el.remove?.();
+          }
+          return;
+        }
+        if (prop === 'og:image:height') {
+          if (meta.image && meta.imageHeight) {
+            seen.add('property:og:image:height');
+            el.setAttribute('content', String(meta.imageHeight));
+          } else {
+            el.remove?.();
+          }
+          return;
+        }
         const map = {
           'og:site_name': meta.siteName,
           'og:type': meta.ogType,
@@ -686,7 +1076,29 @@ export default {
       ? parseMarketPreviewRoute(url.pathname)
       : null;
 
-    if (!route || isInteractiveBrowserNavigation(request.headers)) {
+    const finalize = (response) =>
+      method === 'HEAD'
+        ? new Response(null, { status: response.status, headers: response.headers })
+        : response;
+
+    if (!route) {
+      if (isRead && typeof htmlRewriter === 'function' && NOSTR_PATH_PREFIX_RE.test(url.pathname) && !isInteractiveBrowserNavigation(request.headers)) {
+        const rawShell = await env.ASSETS.fetch(new Request(`${url.origin}/`, { method: 'GET' }));
+        const shellWithHeaders = await withMarketSecurityHeaders(rawShell);
+        const notFoundMeta = buildDefaultMarketPreviewMeta({
+          status: 404,
+          title: 'Page not found · Iris Market',
+          robots: NOINDEX_ROBOTS,
+          canonical: '',
+          cacheMaxAge: 60,
+          noscriptHtml: '<main class="noscript-page"><h1>Page not found</h1><p class="muted">This link is not a valid Iris Market page.</p><p class="noscript-links"><a href="/">Browse Iris Market</a></p></main>',
+        });
+        const rendered = await rewriteMarketPreviewHtml(shellWithHeaders, notFoundMeta, {
+          cacheControl: 'public, max-age=60',
+          HTMLRewriterImpl: htmlRewriter,
+        });
+        return finalize(rendered);
+      }
       const assetResponse = await env.ASSETS.fetch(request);
       const contentType = assetResponse.headers.get('content-type') || '';
       if (contentType.includes('text/html')) {
@@ -695,10 +1107,14 @@ export default {
       return assetResponse;
     }
 
-    const finalize = (response) =>
-      method === 'HEAD'
-        ? new Response(null, { status: response.status, headers: response.headers })
-        : response;
+    if (isInteractiveBrowserNavigation(request.headers)) {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const contentType = assetResponse.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) {
+        return withMarketSecurityHeaders(assetResponse);
+      }
+      return assetResponse;
+    }
 
     const cache = env?.PREVIEW_CACHE ?? globalThis.caches?.default;
     const cacheKey = cache ? new Request(cacheKeyFor(url, route), { method: 'GET' }) : null;

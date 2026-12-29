@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {npubEncode,naddrEncode} from 'nostr-tools/nip19';
+import {npubEncode,naddrEncode,nprofileEncode} from 'nostr-tools/nip19';
 import {parseMarketRoute,listingURL,profileURL,pageURL,listingAddress,searchURL} from '../src/routes.ts';
 import {routeBase} from '../src/route-base.ts';
-const key='12'.repeat(32),npub=npubEncode(key),id=key+':oak-desk';
+const key='12'.repeat(32),npub=npubEncode(key),nprofile=nprofileEncode({pubkey:key}),id=key+':oak-desk';
 test('submitted searches have shareable result routes without retaining listing context',()=>{
  const href=searchURL('wood & tools',listingURL(id,'https://market.iris.to/'));
  assert.equal(href,'https://market.iris.to/search?q=wood+%26+tools');
+ assert.equal(routeBase(href).href,'https://market.iris.to/');
+ assert.equal(routeBase(`https://market.iris.to/${nprofile}/oak-desk`).href,'https://market.iris.to/');
  assert.deepEqual(parseMarketRoute(href),{type:'search',query:'wood & tools'});
  assert.deepEqual(parseMarketRoute(searchURL('  ',href)),{type:'home'});
  const hosted=searchURL('desk','https://example.com/tree/path/index.html');
